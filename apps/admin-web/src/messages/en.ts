@@ -2471,6 +2471,32 @@ export const en = {
       "Customers can't sign up by email until you connect your store's email account in Notifications.",
     noEmailAccountLink: "Open Notifications",
   },
+  /** Tracking P2-D12 - Settings → Customer privacy: the cookie notice switch and the consent policy line. */
+  customerPrivacySettings: {
+    title: "Customer privacy",
+    subtitle: "Choose whether your store shows visitors a short cookie notice.",
+    back: "Back to settings",
+    noticeTitle: "Cookie notice",
+    noticeLabel: "Show cookie notice",
+    noticeHint:
+      "A short note at the bottom of your store with one OK button. It tells visitors that cookies keep their cart and help measure your ads. Changes reach your store within a minute.",
+    policyTitle: "Consent policy",
+    policyLabel: "Consent policy",
+    policyNoticeOnly: "Notice only",
+    policyNoticeOnlyHint:
+      "Visitors are informed by the notice. It doesn't switch tracking on or off, so turning the notice off changes what visitors see, not what is measured.",
+    policyOther: "Set by Morbeh",
+    policyOtherHint: "This policy is managed outside this page and is kept as it is when you save.",
+    readOnly: "You can view these settings but not change them.",
+    conflict:
+      "These settings were changed by someone else. Reload the page to see the latest, then try again.",
+    save: "Save",
+    saving: "Saving…",
+    saved: "Saved",
+    unsaved: "Unsaved changes",
+    loadError: "Couldn't load your privacy settings. Try again.",
+    unauthorized: "Sign in to manage privacy settings.",
+  },
   /** Lead site D1 - Settings → Ad platforms: one card per platform (ids, token, switch, status). */
   adPlatformsSettings: {
     title: "Ad platforms",

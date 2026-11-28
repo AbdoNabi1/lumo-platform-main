@@ -21,6 +21,14 @@ vi.mock("@/lib/request-locale", () => ({
 /** Wave 2a: the header's account icon reads the shop's checkout settings (display only). */
 const account = vi.hoisted(() => ({ visible: true }));
 vi.mock("@/lib/checkout-settings", () => ({ getAccountLinkVisible: async () => account.visible }));
+/** Tracking P2-D12: the cookie notice (the shop's switch and this browser's `_mb_notice` cookie). */
+const notice = vi.hoisted(() => ({ show: false, reads: 0 }));
+vi.mock("@/lib/cookie-notice", () => ({
+  shouldShowCookieNotice: async () => {
+    notice.reads += 1;
+    return notice.show;
+  },
+}));
 const redirect = vi.hoisted(() =>
   vi.fn((to: string) => {
     throw new Error(`REDIRECT:${to}`);
@@ -30,6 +38,8 @@ vi.mock("next/navigation", () => ({ redirect }));
 const { default: StoreLayout } = await import("./layout");
 
 beforeEach(() => {
+  notice.show = false;
+  notice.reads = 0;
   redirect.mockClear();
   request.lockedView = false;
   request.token = null;
@@ -40,6 +50,7 @@ type ChromeProps = {
   previewExpired: boolean;
   locale: string;
   showAccountLink: boolean;
+  showCookieNotice: boolean;
 };
 
 async function chromeProps(shell: Partial<StorefrontShell>, token: string | null) {
@@ -56,6 +67,29 @@ describe("StoreLayout and the header's account icon (Wave 2a)", () => {
     expect((await chromeProps({ mode: "live" }, null)).showAccountLink).toBe(false);
     account.visible = true;
     expect((await chromeProps({ mode: "live" }, null)).showAccountLink).toBe(true);
+  });
+});
+
+describe("StoreLayout and the cookie notice (Tracking P2-D12)", () => {
+  it("tells the chrome to show the notice when the shop has it on and this browser has not pressed OK", async () => {
+    notice.show = true;
+    expect((await chromeProps({ mode: "live" }, null)).showCookieNotice).toBe(true);
+    notice.show = false;
+    expect((await chromeProps({ mode: "live" }, null)).showCookieNotice).toBe(false);
+  });
+
+  it("never shows it in a preview", async () => {
+    notice.show = true;
+    expect((await chromeProps({ mode: "preview" }, "tok")).showCookieNotice).toBe(false);
+  });
+
+  it("a locked view renders LockedFrame, which has no notice, and does not even read the setting", async () => {
+    notice.show = true;
+    request.lockedView = true;
+    request.shell = { ...FALLBACK_SHELL, locked: true };
+    const element = await StoreLayout({ children: <p>policy</p> });
+    expect(isValidElement(element) && element.type === LockedFrame).toBe(true);
+    expect(notice.reads).toBe(0);
   });
 });
 

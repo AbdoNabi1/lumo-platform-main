@@ -98,7 +98,7 @@ export const SETTINGS_NAV_ITEMS: readonly SettingsNavItem[] = [
     id: "customer-privacy",
     label: (t) => t.settingsNav.customerPrivacy,
     href: "/settings/customer-privacy",
-    available: false,
+    available: true,
   },
   {
     id: "policies",

@@ -116,6 +116,13 @@ describe("storefront <-> admin API: the public online-store, policy and page rou
     expect(calls.some((c) => c.path.startsWith("/public/carts"))).toBe(true);
   });
 
+  it("the cookie notice's read (Tracking P2-D12) is a real public route the storefront calls", () => {
+    expect(
+      publicRoutes.some((r) => r.method === "GET" && r.path === "/public/tracking/settings"),
+    ).toBe(true);
+    expect(calls.some((c) => c.path === "/public/tracking/settings")).toBe(true);
+  });
+
   it("matches a parameter on either side as one segment (the content routes)", () => {
     const served = new Set(routes.map((r) => r.path));
     for (const route of ["/public/policies/:param", "/public/pages/:param", "/public/pages"]) {

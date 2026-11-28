@@ -1,6 +1,7 @@
 import { headers } from "next/headers";
 import { SHOP_ID_HEADER } from "./shop-host";
 import type { ShippableCountries } from "./checkout-address";
+import { parsePublicTrackingSettings, type PublicTrackingSettings } from "./cookie-notice-model";
 import {
   parsePublicCheckoutSettings,
   type PublicCheckoutSettings,
@@ -405,6 +406,28 @@ export async function fetchPublicCheckoutSettings(
     });
     if (response.status !== 200) return null;
     return parsePublicCheckoutSettings(await response.json().catch(() => null));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * One shop's cookie-notice switch (`GET /public/tracking/settings`, Tracking P2-D12) for an EXPLICIT shop:
+ * no request headers are read, so it is safe inside `unstable_cache`. `no-store` at the fetch level, 3 s
+ * timeout. `null` for any failure, non-200, or a body that is not exactly `{ cookieNoticeEnabled }`; the
+ * caller decides what that means (the notice stays hidden: a failed read never blocks shopping).
+ */
+export async function fetchPublicTrackingSettings(
+  shopId: string,
+): Promise<PublicTrackingSettings | null> {
+  try {
+    const response = await fetch(`${RUNTIME_API_URL}/api/v1/public/tracking/settings`, {
+      headers: { "x-tenant-id": shopId },
+      cache: "no-store",
+      signal: AbortSignal.timeout(CHECKOUT_SETTINGS_TIMEOUT_MS),
+    });
+    if (response.status !== 200) return null;
+    return parsePublicTrackingSettings(await response.json().catch(() => null));
   } catch {
     return null;
   }

@@ -46,6 +46,12 @@ export const ar: Dictionary = {
     expired: "انتهت صلاحية رابط المعاينة",
     unavailable: "غير متاح أثناء المعاينة",
   },
+  cookieNotice: {
+    label: "إشعار ملفات تعريف الارتباط",
+    message: "بنستخدم ملفات تعريف الارتباط (الكوكيز) عشان نحتفظ بسلتك ونقيس إعلاناتنا.",
+    ok: "تمام",
+    privacyLink: "سياسة الخصوصية",
+  },
   password: {
     title: "كلمة المرور",
     defaultMessage: "سيفتح المتجر قريبًا",

@@ -41,6 +41,13 @@ export const en = {
     expired: "Preview link expired",
     unavailable: "Not available in preview",
   },
+  /** Tracking P2-D12: the cookie notice. Informational only: one button, no choice offered. */
+  cookieNotice: {
+    label: "Cookie notice",
+    message: "We use cookies to keep your cart and to measure our ads.",
+    ok: "OK",
+    privacyLink: "Privacy policy",
+  },
   password: {
     title: "Password",
     defaultMessage: "Opening soon",

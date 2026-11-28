@@ -199,3 +199,64 @@ describe("StoreChrome section focus listener", () => {
     expect(screen.getByText("focus-listener:https://admin.morbeh.test")).toBeInTheDocument();
   });
 });
+
+describe("StoreChrome cookie notice (Tracking P2-D12)", () => {
+  it("shows nothing unless the layout asks for it", () => {
+    render(
+      <StoreChrome shell={FALLBACK_SHELL} locale="en" previewToken={null} previewExpired={false}>
+        <Probe />
+      </StoreChrome>,
+    );
+    expect(screen.queryByRole("region", { name: en.cookieNotice.label })).toBeNull();
+  });
+
+  it("shows the notice after the page, linking to the privacy policy only when the store has one", () => {
+    const { rerender } = render(
+      <StoreChrome
+        shell={{ ...FALLBACK_SHELL, footer: { ...FALLBACK_SHELL.footer, policies: ["privacy"] } }}
+        locale="en"
+        previewToken={null}
+        previewExpired={false}
+        showCookieNotice
+      >
+        <Probe />
+      </StoreChrome>,
+    );
+    const region = screen.getByRole("region", { name: en.cookieNotice.label });
+    expect(within(region).getByRole("link", { name: en.cookieNotice.privacyLink })).toHaveAttribute(
+      "href",
+      "/policies/privacy-policy",
+    );
+    expect(within(region).getAllByRole("button")).toHaveLength(1);
+
+    rerender(
+      <StoreChrome
+        shell={{ ...FALLBACK_SHELL, footer: { ...FALLBACK_SHELL.footer, policies: ["refund"] } }}
+        locale="en"
+        previewToken={null}
+        previewExpired={false}
+        showCookieNotice
+      >
+        <Probe />
+      </StoreChrome>,
+    );
+    expect(
+      within(screen.getByRole("region", { name: en.cookieNotice.label })).queryByRole("link"),
+    ).toBeNull();
+  });
+
+  it("never shows it inside a preview", () => {
+    render(
+      <StoreChrome
+        shell={preview}
+        locale="en"
+        previewToken="tok"
+        previewExpired={false}
+        showCookieNotice
+      >
+        <Probe />
+      </StoreChrome>,
+    );
+    expect(screen.queryByRole("region", { name: en.cookieNotice.label })).toBeNull();
+  });
+});
