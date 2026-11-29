@@ -545,8 +545,12 @@ export type {
   DeliveryRetryEntry,
   DeliveryRetryQueuePort,
   RetryDisposition,
+  SettledUnavailable,
+  StoredDestinationAvailability,
+  StoredDestinationLookup,
+  StoredResumePlan,
 } from "./runtime/delivery-retry";
-export { dispositionOf, planIntentBackfill, storableError } from "./runtime/delivery-retry";
+export { dispositionOf, planStoredResume, storableError } from "./runtime/delivery-retry";
 export type {
   RetryTenantRuntime,
   RetrySweepDeps,

@@ -42,7 +42,11 @@ import {
   type DeliveryDeps,
   type DeliveryResult,
 } from "../delivery/delivery-pipeline";
-import type { DestinationDefinition, DestinationKey } from "../delivery/destination";
+import type {
+  DestinationDefinition,
+  DestinationKey,
+  DestinationRegistryPort,
+} from "../delivery/destination";
 import { toRoutingContext } from "../delivery/destination";
 import type { RoutingDecision } from "../delivery/router";
 import {
@@ -84,6 +88,8 @@ import {
   storableError,
   type DeliveryRetryEntry,
   type DeliveryRetryQueuePort,
+  type SettledUnavailable,
+  type StoredDestinationLookup,
 } from "./delivery-retry";
 
 /**
@@ -191,6 +197,13 @@ export interface RecordingRuntimeDeps {
    * means the behaviour from before P1-D2 (an exhausted delivery is dead-lettered).
    */
   readonly retryQueue?: DeliveryRetryQueuePort;
+  /**
+   * The registry as it is now, for a duplicate append only: a destination found in the STORED record that today's
+   * routing no longer reaches is looked up here. Still enabled => it gets a row and is sent from its stored
+   * payload; disabled, retired or unknown => its stored work is settled as unavailable. Absent => only
+   * destinations routed right now count as available.
+   */
+  readonly destinations?: Pick<DestinationRegistryPort, "resolve">;
   /** Jitter source for the first durable retry slot; absent means the exact schedule. */
   readonly random?: () => number;
   /**
@@ -232,9 +245,10 @@ export interface ReceiveEventOutput {
    * Set when the record already existed (a redelivered message whose first attempt crashed or lost its
    * acknowledgement): nothing was sent here — every unsettled destination is a durable intent row the sweeper
    * resumes — so `results` is empty and `record` is the stored one. `backfilled` counts rows created for a legacy
-   * record that had none.
+   * record that had none. `settledUnavailable` (only when above zero) counts stored destinations that could no
+   * longer be sent to and were durably settled as dead-lettered instead.
    */
-  readonly duplicate?: { readonly backfilled: number };
+  readonly duplicate?: { readonly backfilled: number; readonly settledUnavailable?: number };
 }
 
 function stage(
@@ -433,13 +447,20 @@ export async function receiveAndDeliver(
       intents,
       leaseToken,
       at: appendedAt,
+      lookup: storedDestinationLookup(deps, prepared),
     });
     if (appended.kind === "duplicate") {
+      const settled = await recordUnavailable(deps, appended.record, appended.unavailable);
       return {
-        record: appended.record,
+        record: settled,
         results: [],
         renderFailures,
-        duplicate: { backfilled: appended.backfilled },
+        duplicate: {
+          backfilled: appended.backfilled,
+          ...(appended.unavailable.length === 0
+            ? {}
+            : { settledUnavailable: appended.unavailable.length }),
+        },
       };
     }
   } else {
@@ -581,6 +602,90 @@ function markRetryable(attempts: readonly RetryHistoryEntry[]): readonly RetryHi
       ? { ...attempt, outcome: "retryable_failure" }
       : attempt,
   );
+}
+
+/**
+ * What a duplicate append may assume about a destination found in the stored record: routed right now means
+ * enabled (the router only routes enabled ones); otherwise the registry as it is - enabled means sendable from the
+ * stored payload, disabled or gone means unavailable.
+ */
+function storedDestinationLookup(
+  deps: RecordingRuntimeDeps,
+  prepared: readonly { readonly destination: DestinationDefinition }[],
+): StoredDestinationLookup {
+  return (key) => {
+    const routed = prepared.find((item) => item.destination.key === key);
+    if (routed !== undefined) return { kind: "available", platform: routed.destination.platform };
+    const found = deps.destinations?.resolve(key) ?? null;
+    if (found === null) return { kind: "unavailable", reason: "destination_unavailable: removed" };
+    return found.enabled
+      ? { kind: "available", platform: found.platform }
+      : {
+          kind: "unavailable",
+          reason: "destination_unavailable: disabled",
+          platform: found.platform,
+        };
+  };
+}
+
+/**
+ * The queue settled these stored destinations as unavailable (durable, in the append's transaction); this adds the
+ * matching line to the event record's history so the inspector does not show them pending forever. Best effort and
+ * append-only, like the sweeper's settlement: the queue row is the settlement, a failure here changes nothing.
+ */
+async function recordUnavailable(
+  deps: RecordingRuntimeDeps,
+  stored: EventRecord,
+  unavailable: readonly SettledUnavailable[],
+): Promise<EventRecord> {
+  if (unavailable.length === 0) return stored;
+  const at = deps.clock.now().toISOString();
+  const updated: DestinationHistoryEntry[] = [];
+  for (const { destination, reason } of unavailable) {
+    const history = stored.destinationHistory.find((item) => item.destination === destination);
+    if (history === undefined) continue;
+    updated.push({
+      ...history,
+      status: "dead_lettered",
+      attempts: [
+        ...history.attempts,
+        {
+          attempt: history.attempts.length + 1,
+          at,
+          outcome: "permanent_failure",
+          error: storableError(reason),
+        },
+      ],
+      firstAttemptAt: history.firstAttemptAt ?? at,
+      lastAttemptAt: at,
+    });
+  }
+  if (updated.length === 0) return stored;
+  const merged = stored.destinationHistory.map(
+    (item) => updated.find((entry) => entry.destination === item.destination) ?? item,
+  );
+  const state = deriveEventState(merged);
+  try {
+    await deps.records.appendHistory({
+      eventId: stored.eventId,
+      tenantId: stored.tenantId,
+      stages: [
+        {
+          stage: "retry",
+          status: "failed",
+          at,
+          detail: `durable retry: ${storableError(unavailable[0]?.reason ?? "destination_unavailable")}`,
+        },
+      ],
+      destinations: updated,
+      state,
+      at,
+    });
+  } catch {
+    // The queue rows are the settlement; a missing bookkeeping line must not fail the acknowledgement.
+    return stored;
+  }
+  return { ...stored, destinationHistory: merged, state, updatedAt: at };
 }
 
 function defaultLeaseToken(): string {

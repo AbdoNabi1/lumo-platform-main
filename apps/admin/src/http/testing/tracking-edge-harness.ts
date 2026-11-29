@@ -149,6 +149,8 @@ export interface SendOptions {
   readonly omitTimestamp?: boolean;
   /** The connecting address the transport sees (`request.ip`): the storefront server, or an attacker. */
   readonly remoteAddress?: string;
+  /** Extra request headers (e.g. a forged `x-forwarded-for`); the signing headers always win. */
+  readonly extraHeaders?: Readonly<Record<string, string>>;
 }
 
 /** Serialises once and signs those exact bytes, like the storefront does. */
@@ -167,6 +169,7 @@ export function sendSigned(
     method: "POST",
     url: COLLECT_URL,
     headers: {
+      ...options.extraHeaders,
       "content-type": "application/json",
       "x-tenant-id": options.tenantHeader ?? SHOP,
       ...(options.omitTimestamp === true ? {} : { "x-mb-ts": String(timestamp) }),

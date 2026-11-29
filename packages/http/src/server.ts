@@ -493,9 +493,14 @@ async function executeRoute(
         ? `rl:${tenantId}:public:${request.ip}`
         : `rl:${tenantId}:${principal.id}`;
   const routeLimit = ownBucket?.limit ?? deps.rateLimit.limit;
-  let decision: RateLimitDecision;
+  // `scope: "handler"`: the route counts its own bucket after it has authenticated the caller; the transport
+  // consumes nothing here, in the shared public bucket or any other.
+  const handlerOwned = ownBucket?.scope === "handler";
+  let decision: RateLimitDecision = { allowed: true, remaining: routeLimit, retryAfterMs: 0 };
   try {
-    decision = await deps.rateLimiter.consume(rateLimitKey, routeLimit, deps.rateLimit.windowMs);
+    if (!handlerOwned) {
+      decision = await deps.rateLimiter.consume(rateLimitKey, routeLimit, deps.rateLimit.windowMs);
+    }
   } catch (error) {
     // H-02 (audit): previously uncaught — a transient broker failure (Redis down) fell straight
     // through to `mapError`'s UNEXPECTED catch-all, a bare 500 in ~1-2ms, for EVERY route

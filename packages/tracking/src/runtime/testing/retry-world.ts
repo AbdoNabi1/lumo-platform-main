@@ -249,6 +249,7 @@ export function world(destinations: readonly DestinationDefinition[], options: W
     destinationState,
     clock,
     retryQueue: queue,
+    destinations: registry,
   };
   const routing: RoutingDecision = {
     routed: destinations.map((d) => ({ destination: d })),

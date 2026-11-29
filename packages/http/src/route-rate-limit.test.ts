@@ -38,7 +38,7 @@ afterEach(async () => {
 async function build(options: {
   readonly sharedLimit: number;
   readonly collectLimit: number;
-  readonly collectScope?: "tenant" | "peer";
+  readonly collectScope?: "tenant" | "peer" | "handler";
   readonly limiter?: RateLimiter;
   readonly keys?: string[];
 }): Promise<FastifyInstance> {
@@ -188,5 +188,64 @@ describe('a public route whose own bucket is scoped to the peer ("peer")', () =>
     expect((await collect(app, tenant, "198.51.100.1")).statusCode).toBe(202);
     expect((await collect(app, tenant, "198.51.100.2")).statusCode).toBe(202);
     expect((await collect(app, tenant, "198.51.100.3")).statusCode).toBe(429);
+  });
+});
+
+describe('a public route whose own bucket is counted by its handler ("handler")', () => {
+  it("counts nothing before the handler: no key, no 429 over the limit, no shared bucket", async () => {
+    const keys: string[] = [];
+    const app = await build({ sharedLimit: 2, collectLimit: 1, collectScope: "handler", keys });
+    for (let i = 0; i < 10; i += 1) {
+      expect((await collect(app, tenant, "198.51.100.1")).statusCode).toBe(202);
+    }
+    expect(keys).toEqual([]);
+    // the shared public bucket is still untouched for shopping
+    expect((await catalog(app)).statusCode).toBe(200);
+    expect(keys).toEqual(["rl:t-1:public:127.0.0.1"]);
+  });
+
+  it("hands the handler the connecting address (never a forwarded header) to key its own brake", async () => {
+    const seen: Array<string | undefined> = [];
+    const limiter = new InProcessRateLimiter();
+    const deps: HttpServerDeps = {
+      logger,
+      idGenerator: { generate: () => crypto.randomUUID() },
+      authenticator: { verify: async () => null },
+      guard: { ensure: async () => null },
+      tenantResolvers: [headerTenantResolver],
+      rateLimiter: limiter,
+      rateLimit: { limit: 100, windowMs: 60_000 },
+      idempotencyKeys,
+      responseCache: cache,
+      health: new HealthRegistry(),
+      api: { title: "t", description: "t" },
+    };
+    const app = createHttpServer(deps);
+    await registerRoutes(app, deps, [
+      defineRoute({
+        method: "POST",
+        path: "/collect",
+        version: 1,
+        permission: "tracking:collect",
+        public: true,
+        rateLimit: { bucket: "tracking-collect", limit: 1, scope: "handler" },
+        summary: "Public: collect",
+        schema: {},
+        handle: async ({ context }) => {
+          seen.push(context.ip);
+          return { status: 202, body: { ok: true } };
+        },
+      }),
+    ]);
+    await app.ready();
+    apps.push(app);
+    await app.inject({
+      method: "POST",
+      url: "/api/v1/collect",
+      headers: { ...tenant, "x-forwarded-for": "203.0.113.99" },
+      payload: {},
+      remoteAddress: "192.0.2.10",
+    });
+    expect(seen).toEqual(["192.0.2.10"]);
   });
 });

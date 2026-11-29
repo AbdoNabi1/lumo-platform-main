@@ -1,6 +1,6 @@
 import type { IdGenerator } from "@platform/contracts";
 import type { Database } from "@platform/db";
-import type { DeliveryRetryEntry, EventRecord } from "@platform/tracking";
+import type { DeliveryRetryEntry, EventRecord, StoredDestinationLookup } from "@platform/tracking";
 import { beforeEach, describe, expect, it } from "vitest";
 import { isBaseRecordConflict, PrismaDeliveryRetryQueue } from "./prisma-delivery-retry-queue";
 
@@ -122,6 +122,12 @@ function claimedRow(overrides: Record<string, unknown> = {}) {
     ...overrides,
   };
 }
+
+/** Every stored destination is still sendable (what a duplicate append sees when nothing was disconnected). */
+const available: StoredDestinationLookup = (destination) => ({
+  kind: "available",
+  platform: destination.startsWith("ga4") ? "ga4" : "meta",
+});
 
 function intent(overrides: Partial<DeliveryRetryEntry> = {}): DeliveryRetryEntry {
   return {
@@ -247,7 +253,13 @@ describe("PrismaDeliveryRetryQueue statements (P1-D2)", () => {
     const { db, log } = stubDb({ dueTenants: ["t-1", "t-2"] });
     const queue = new PrismaDeliveryRetryQueue(db, ids);
     await queue.claimDue({ limit: 10, now: T0, leaseMs: 1_000 });
-    await queue.appendWithIntents({ record, intents: [intent()], leaseToken: "tok", at: T0 });
+    await queue.appendWithIntents({
+      record,
+      intents: [intent()],
+      leaseToken: "tok",
+      at: T0,
+      lookup: available,
+    });
     await queue.markDelivered(key, "tok", T0);
     await queue.release([{ ...intent(), leaseToken: "tok" }], T0);
     const all = log.map((entry) => entry.sql).join("\n");
@@ -277,6 +289,7 @@ describe("the record and its intent rows are one transaction (B1)", () => {
       intents: [intent(), intent({ destination: "ga4.mp.shop", platform: "ga4" })],
       leaseToken: "first-send",
       at: T0,
+      lookup: available,
     });
 
     expect(out).toEqual({ kind: "appended" });
@@ -299,7 +312,13 @@ describe("the record and its intent rows are one transaction (B1)", () => {
   it("a record with no routed destination still appends, with no row write", async () => {
     const { db, log } = stubDb();
     const queue = new PrismaDeliveryRetryQueue(db, ids);
-    await queue.appendWithIntents({ record, intents: [], leaseToken: "t", at: T0 });
+    await queue.appendWithIntents({
+      record,
+      intents: [],
+      leaseToken: "t",
+      at: T0,
+      lookup: available,
+    });
     expect(log.some((entry) => entry.sql.startsWith("retry.createMany"))).toBe(false);
   });
 
@@ -330,9 +349,10 @@ describe("the record and its intent rows are one transaction (B1)", () => {
       intents: [intent(), intent({ destination: "ga4.mp.shop", platform: "ga4" })],
       leaseToken: "second-send",
       at: T0,
+      lookup: available,
     });
 
-    expect(out).toMatchObject({ kind: "duplicate", backfilled: 1 });
+    expect(out).toMatchObject({ kind: "duplicate", backfilled: 1, unavailable: [] });
     const createMany =
       log.filter((entry) => entry.sql.startsWith("retry.createMany")).pop()?.sql ?? "";
     // only the destination with no settled outcome; held by nobody; due now
@@ -344,6 +364,88 @@ describe("the record and its intent rows are one transaction (B1)", () => {
     expect(log.filter((entry) => entry.sql.startsWith("record.create"))).toHaveLength(1);
   });
 
+  const conflict = Object.assign(new Error("unique"), {
+    code: "P2002",
+    meta: { target: ["tenant_id", "event_id"] },
+  });
+  const storedBase = (destinations: Array<[string, string]>) => ({
+    ...record,
+    capturedAt: T0,
+    consent: {},
+    identity: {},
+    attribution: null,
+    identityConfidence: null,
+    destinationHistory: destinations.map(([destination, status]) => ({
+      destination,
+      status,
+      attempts: [],
+      renderedPayload: {},
+    })),
+  });
+
+  it("a duplicate enumerates the STORED destinations: one today's routing dropped still gets its row (Q4)", async () => {
+    const { db, log } = stubDb({
+      createThrows: conflict,
+      baseRow: storedBase([
+        ["meta.capi.shop", "pending"],
+        ["ga4.mp.shop", "pending"],
+      ]),
+      existingDestinations: [],
+    });
+    const out = await new PrismaDeliveryRetryQueue(db, ids).appendWithIntents({
+      record,
+      // routing now reaches GA4 only
+      intents: [intent({ destination: "ga4.mp.shop", platform: "ga4" })],
+      leaseToken: "second-send",
+      at: T0,
+      lookup: available,
+    });
+    expect(out).toMatchObject({ kind: "duplicate", backfilled: 2, unavailable: [] });
+    const createMany =
+      log.filter((entry) => entry.sql.startsWith("retry.createMany")).pop()?.sql ?? "";
+    expect(createMany).toContain("meta.capi.shop");
+    expect(createMany).toContain("ga4.mp.shop");
+    expect(createMany).toContain('"status":"pending"');
+    expect(createMany).toContain('"leaseToken":null');
+  });
+
+  it("a stored destination that can no longer be sent to gets a terminal dead-lettered row with its reason (Q4)", async () => {
+    const { db, log } = stubDb({
+      createThrows: conflict,
+      baseRow: storedBase([
+        ["meta.capi.shop", "pending"],
+        ["ga4.mp.shop", "retrying"],
+      ]),
+      existingDestinations: [],
+    });
+    const lookup: StoredDestinationLookup = (destination) =>
+      destination === "meta.capi.shop"
+        ? { kind: "unavailable", reason: "destination_unavailable: removed" }
+        : { kind: "available", platform: "ga4" };
+    const out = await new PrismaDeliveryRetryQueue(db, ids).appendWithIntents({
+      record,
+      intents: [],
+      leaseToken: "second-send",
+      at: T0,
+      lookup,
+    });
+    expect(out).toMatchObject({
+      kind: "duplicate",
+      backfilled: 1,
+      unavailable: [{ destination: "meta.capi.shop", reason: "destination_unavailable: removed" }],
+    });
+    const writes = log.filter((entry) => entry.sql.startsWith("retry.createMany"));
+    expect(writes).toHaveLength(2);
+    expect(writes[0]?.sql).toContain("ga4.mp.shop");
+    expect(writes[0]?.sql).toContain('"status":"pending"');
+    expect(writes[1]?.sql).toContain("meta.capi.shop");
+    expect(writes[1]?.sql).toContain('"status":"dead_lettered"');
+    expect(writes[1]?.sql).toContain('"deadLetterReason":"destination_unavailable: removed"');
+    expect(writes[1]?.sql).toContain(`"settledAt":"${T0.toISOString()}"`);
+    // both land in the ONE transaction that read the record
+    expect(log.filter((entry) => entry.kind === "tx-start")).toHaveLength(2);
+  });
+
   it("any other failure is thrown, never read as 'already recorded'", async () => {
     const other = Object.assign(new Error("unique"), {
       code: "P2002",
@@ -352,7 +454,13 @@ describe("the record and its intent rows are one transaction (B1)", () => {
     const { db } = stubDb({ createThrows: other });
     const queue = new PrismaDeliveryRetryQueue(db, ids);
     await expect(
-      queue.appendWithIntents({ record, intents: [intent()], leaseToken: "t", at: T0 }),
+      queue.appendWithIntents({
+        record,
+        intents: [intent()],
+        leaseToken: "t",
+        at: T0,
+        lookup: available,
+      }),
     ).rejects.toBe(other);
 
     const timeout = new Error("Transaction API error: timeout");
@@ -363,6 +471,7 @@ describe("the record and its intent rows are one transaction (B1)", () => {
         intents: [intent()],
         leaseToken: "t",
         at: T0,
+        lookup: available,
       }),
     ).rejects.toBe(timeout);
   });

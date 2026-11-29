@@ -1,7 +1,7 @@
 import type { IdGenerator } from "@platform/contracts";
 import { runReadScoped, runInTenantTransaction } from "@platform/db";
 import { createTestPrismaClient, runWithRlsEnforced } from "@platform/db/testing";
-import type { DeliveryRetryEntry, EventRecord } from "@platform/tracking";
+import type { DeliveryRetryEntry, EventRecord, StoredDestinationLookup } from "@platform/tracking";
 import { beforeEach, describe, expect, it } from "vitest";
 import { PrismaDeliveryRetryQueue } from "./prisma-delivery-retry-queue";
 
@@ -28,6 +28,41 @@ const idGenerator: IdGenerator = { generate: () => crypto.randomUUID() };
 const T0 = new Date("2026-11-27T10:00:00.000Z");
 const MINUTE = 60_000;
 const DESTINATION = "ga4.mp.shop";
+
+/** Every stored destination is still sendable (nothing disconnected since the record was written). */
+const stillSendable: StoredDestinationLookup = (destination) => ({
+  kind: "available",
+  platform: destination.startsWith("meta") ? "meta" : "ga4",
+});
+
+/** What the previous release left: the base record only, two destinations rendered and unfinished. */
+async function storeLegacyRecord(
+  prisma: ReturnType<typeof createTestPrismaClient>,
+  tenantId: string,
+): Promise<void> {
+  await runInTenantTransaction(prisma, tenantId, (tx) =>
+    tx.trackingEventRecord.create({
+      data: {
+        id: crypto.randomUUID(),
+        tenantId,
+        eventId: "evt-001",
+        dedupId: "lead_evt-001",
+        eventName: "lead",
+        capturedAt: T0,
+        envelope: { eventId: "evt-001", timestamp: T0.toISOString() },
+        consent: {},
+        identity: {},
+        versions: {},
+        stageHistory: [],
+        destinationHistory: [
+          { destination: DESTINATION, status: "pending", attempts: [], renderedPayload: {} },
+          { destination: "meta.capi.shop", status: "pending", attempts: [], renderedPayload: {} },
+        ],
+        state: "processing",
+      },
+    }),
+  );
+}
 
 function entry(
   tenantId: string,
@@ -113,6 +148,10 @@ const rowsOf = (prisma: Prisma, tenantId: string) =>
   runReadScoped(prisma, tenantId, (tx) =>
     tx.trackingDeliveryRetry.findMany({ where: { tenantId }, orderBy: { eventId: "asc" } }),
   );
+
+/** One event's rows, ordered by destination (the order the event-id sort leaves open). */
+const rowsByDestination = async (prisma: Prisma, tenantId: string) =>
+  (await rowsOf(prisma, tenantId)).sort((a, b) => a.destination.localeCompare(b.destination));
 
 describe.runIf(Boolean(databaseUrl))("tracking.delivery_retries (integration)", () => {
   it("two (or more) sweepers claiming at once never take the same row", async () => {
@@ -355,6 +394,7 @@ describe.runIf(Boolean(databaseUrl))("tracking.delivery_retries (integration)", 
         ],
         leaseToken: "first-send",
         at: T0,
+        lookup: stillSendable,
       });
       expect(out).toEqual({ kind: "appended" });
 
@@ -395,13 +435,20 @@ describe.runIf(Boolean(databaseUrl))("tracking.delivery_retries (integration)", 
       const queue = new PrismaDeliveryRetryQueue(prisma, idGenerator);
       const stored = record(tenantId, "evt-001", [{ destination: DESTINATION, status: "pending" }]);
       const intents = [entry(tenantId, 1, { attempts: 0, lastError: null })];
-      await queue.appendWithIntents({ record: stored, intents, leaseToken: "first-send", at: T0 });
+      await queue.appendWithIntents({
+        record: stored,
+        intents,
+        leaseToken: "first-send",
+        at: T0,
+        lookup: stillSendable,
+      });
 
       const again = await queue.appendWithIntents({
         record: stored,
         intents,
         leaseToken: "second-send",
         at: new Date(T0.getTime() + MINUTE),
+        lookup: stillSendable,
       });
       expect(again).toMatchObject({ kind: "duplicate", backfilled: 0 });
 
@@ -464,8 +511,9 @@ describe.runIf(Boolean(databaseUrl))("tracking.delivery_retries (integration)", 
         ],
         leaseToken: "second-send",
         at: T0,
+        lookup: stillSendable,
       });
-      expect(out).toMatchObject({ kind: "duplicate", backfilled: 1 });
+      expect(out).toMatchObject({ kind: "duplicate", backfilled: 1, unavailable: [] });
 
       const rows = await rowsOf(prisma, tenantId);
       expect(
@@ -478,6 +526,91 @@ describe.runIf(Boolean(databaseUrl))("tracking.delivery_retries (integration)", 
       await prisma.$disconnect();
     }
   }, 30_000);
+  it("a duplicate append covers EVERY stored unfinished destination, not just the ones routed now (Q4)", async () => {
+    const prisma = createTestPrismaClient(databaseUrl);
+    const tenantId = `tenant-itest-retry-q4-${crypto.randomUUID()}`;
+    try {
+      const queue = new PrismaDeliveryRetryQueue(prisma, idGenerator);
+      await storeLegacyRecord(prisma, tenantId);
+
+      // routing now reaches GA4 only, yet Meta is still enabled: both stored destinations get a due row
+      const out = await queue.appendWithIntents({
+        record: record(tenantId, "evt-001", []),
+        intents: [entry(tenantId, 1, { attempts: 0, lastError: null })],
+        leaseToken: "second-send",
+        at: T0,
+        lookup: stillSendable,
+      });
+      expect(out).toMatchObject({ kind: "duplicate", backfilled: 2, unavailable: [] });
+
+      const rows = await rowsByDestination(prisma, tenantId);
+      expect(
+        rows.map((row) => [row.destination, row.platform, row.status, row.leaseToken]),
+      ).toEqual([
+        [DESTINATION, "ga4", "pending", null],
+        ["meta.capi.shop", "meta", "pending", null],
+      ]);
+      const due = await queue.claimDue({ limit: 1_000, now: T0, leaseMs: MINUTE });
+      expect(due.filter((row) => row.tenantId === tenantId)).toHaveLength(2);
+    } finally {
+      await prisma.$disconnect();
+    }
+  }, 30_000);
+
+  it("a stored destination disabled or removed since is settled as dead-lettered with a reason, never left without a row (Q4)", async () => {
+    const prisma = createTestPrismaClient(databaseUrl);
+    const tenantId = `tenant-itest-retry-q4-gone-${crypto.randomUUID()}`;
+    try {
+      const queue = new PrismaDeliveryRetryQueue(prisma, idGenerator);
+      await storeLegacyRecord(prisma, tenantId);
+
+      const lookup: StoredDestinationLookup = (destination) =>
+        destination === "meta.capi.shop"
+          ? { kind: "unavailable", reason: "destination_unavailable: removed" }
+          : { kind: "available", platform: "ga4" };
+      const out = await queue.appendWithIntents({
+        record: record(tenantId, "evt-001", []),
+        intents: [],
+        leaseToken: "second-send",
+        at: T0,
+        lookup,
+      });
+      expect(out).toMatchObject({
+        kind: "duplicate",
+        backfilled: 1,
+        unavailable: [
+          { destination: "meta.capi.shop", reason: "destination_unavailable: removed" },
+        ],
+      });
+
+      const rows = await rowsByDestination(prisma, tenantId);
+      expect(rows.map((row) => [row.destination, row.status, row.deadLetterReason])).toEqual([
+        [DESTINATION, "pending", null],
+        ["meta.capi.shop", "dead_lettered", "destination_unavailable: removed"],
+      ]);
+      expect(rows[1]?.settledAt?.getTime()).toBe(T0.getTime());
+
+      // the terminal row is never claimed; only the pending one is due
+      const due = await queue.claimDue({ limit: 1_000, now: T0, leaseMs: MINUTE });
+      expect(due.filter((row) => row.tenantId === tenantId).map((row) => row.destination)).toEqual([
+        DESTINATION,
+      ]);
+
+      // a redelivery now is a plain duplicate: nothing created, nothing re-settled
+      const again = await queue.appendWithIntents({
+        record: record(tenantId, "evt-001", []),
+        intents: [],
+        leaseToken: "third-send",
+        at: new Date(T0.getTime() + MINUTE),
+        lookup,
+      });
+      expect(again).toMatchObject({ kind: "duplicate", backfilled: 0, unavailable: [] });
+      expect(await rowsByDestination(prisma, tenantId)).toHaveLength(2);
+    } finally {
+      await prisma.$disconnect();
+    }
+  }, 30_000);
+
   it("an ordinary tenant-scoped session cannot read another tenant's retry rows; only the scan switch opens pending rows to discovery (A1)", async () => {
     const prisma = createTestPrismaClient(databaseUrl);
     const suffix = crypto.randomUUID();

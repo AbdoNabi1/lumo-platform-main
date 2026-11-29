@@ -61,15 +61,41 @@ export interface ClaimedRetryEntry extends DeliveryRetryEntry {
   readonly leaseToken: string;
 }
 
+/** Whether a destination of a STORED record can still be sent to (the registry as it is now). */
+export type StoredDestinationAvailability =
+  | { readonly kind: "available"; readonly platform: string }
+  /** Disabled or removed since the record was written: nothing can be sent, so the work is settled, not queued. */
+  | {
+      readonly kind: "unavailable";
+      readonly reason: string;
+      /** The vendor family when the registry still knows it; absent for a removed destination. */
+      readonly platform?: string;
+    };
+
+/** Answers {@link StoredDestinationAvailability} for a destination key found in a stored record. */
+export type StoredDestinationLookup = (key: DestinationKey) => StoredDestinationAvailability;
+
+/** A stored destination whose work was durably settled as unavailable instead of being queued. */
+export interface SettledUnavailable {
+  readonly destination: DestinationKey;
+  readonly reason: string;
+}
+
 export type AppendWithIntentsOutcome =
   /** The record and every intent row were written. The caller holds the rows under its `leaseToken`. */
   | { readonly kind: "appended" }
   /**
-   * The record already existed (the exact `(tenant, event)` base constraint). Nothing was sent or settled
-   * here: the rows of the first attempt are left to their owner or to the sweeper, and any destination of a
-   * legacy record (from before intent rows) with no settled outcome got its row (`backfilled`).
+   * The record already existed (the exact `(tenant, event)` base constraint). Nothing was sent here: the rows of
+   * the first attempt are left to their owner or to the sweeper. Every destination the STORED record shows
+   * unfinished and that has no row yet was dealt with in the same transaction — given a due row (`backfilled`)
+   * or, when it can no longer be sent to, a terminal dead-lettered row (`unavailable`).
    */
-  | { readonly kind: "duplicate"; readonly record: EventRecord; readonly backfilled: number };
+  | {
+      readonly kind: "duplicate";
+      readonly record: EventRecord;
+      readonly backfilled: number;
+      readonly unavailable: readonly SettledUnavailable[];
+    };
 
 export interface DeliveryRetryQueuePort {
   /**
@@ -77,15 +103,18 @@ export interface DeliveryRetryQueuePort {
    * leased to `leaseToken` until their `nextRetryAt`. Either both exist afterwards or neither does.
    *
    * When the record already exists (only the base `(tenant, event)` unique constraint counts — any other
-   * failure is thrown), nothing is overwritten: the existing record is read back and a row is created for
-   * every given destination that has no row yet and no settled outcome in the record, so a legacy record is
-   * resumed rather than acknowledged as done. The caller then acknowledges without sending.
+   * failure is thrown), nothing is overwritten: the existing record is read back and EVERY destination it shows
+   * unfinished is enumerated from the stored record itself — not from today's routing. One with a row is left
+   * alone; one without gets a due row built from the stored data (`planStoredResume`), or, when `lookup` says it
+   * can no longer be sent to, a terminal dead-lettered row. All of it commits with the read, so the caller may
+   * acknowledge without sending only once every stored unfinished destination is queued or settled.
    */
   appendWithIntents(input: {
     readonly record: EventRecord;
     readonly intents: readonly DeliveryRetryEntry[];
     readonly leaseToken: string;
     readonly at: Date;
+    readonly lookup: StoredDestinationLookup;
   }): Promise<AppendWithIntentsOutcome>;
   /**
    * Takes up to `limit` pending entries due at `now`, oldest first, and LEASES them: each returned
@@ -229,27 +258,76 @@ const SETTLED_STATES: readonly DeliveryState[] = [
 ];
 
 /**
- * Which intent rows a duplicate append must create (pure, so it is tested without a database).
- *
- * A destination needs one when it has no row at all and the record does not already show it settled. A
- * destination the record never rendered (the registry changed since) gets none: there is no stored payload to
- * send. Rows that exist — pending, delivered or dead-lettered — are left exactly as they are.
+ * The stored event's own time: the envelope's, else the capture time the record itself carries, else `fallback`.
+ * Never an invalid date - a row with one could not be written.
  */
-export function planIntentBackfill(input: {
-  readonly record: EventRecord;
-  readonly wanted: readonly DeliveryRetryEntry[];
-  readonly existing: readonly DestinationKey[];
-}): readonly DeliveryRetryEntry[] {
-  const have = new Set(input.existing);
-  return input.wanted.filter((entry) => {
-    if (have.has(entry.destination)) return false;
-    const history = input.record.destinationHistory.find(
-      (item) => item.destination === entry.destination,
-    );
-    if (history === undefined) return false;
-    return !SETTLED_STATES.includes(history.status);
-  });
+function storedEventTimeMs(record: EventRecord, fallback: Date): number {
+  const own = Date.parse(record.envelope.timestamp);
+  if (Number.isFinite(own)) return own;
+  const stamped = record.envelope.eventTimestampMs;
+  if (typeof stamped === "number" && Number.isFinite(stamped)) return stamped;
+  const captured = Date.parse(record.capturedAt);
+  return Number.isFinite(captured) ? captured : fallback.getTime();
 }
+
+/** What a duplicate append must do for the destinations of a stored record. */
+export interface StoredResumePlan {
+  /** Pending rows to create, due at once and held by nobody. */
+  readonly create: readonly DeliveryRetryEntry[];
+  /** Rows to create already dead-lettered: the destination is disabled or removed, nothing can be sent. */
+  readonly unavailable: readonly (DeliveryRetryEntry & { readonly reason: string })[];
+}
+
+/**
+ * What a duplicate append must do (pure, so it is tested without a database).
+ *
+ * It enumerates the STORED record's destinations, never the current routing: a destination the record shows
+ * unfinished (not delivered, dead-lettered, blocked or excluded) and that has no row yet needs one, whatever the
+ * routing says today — an enabled destination that stopped matching a rule still owes its historical event. The
+ * row is built from the stored envelope (event time → vendor window) and history entry (payload stays in the
+ * record; attempts so far). If `lookup` says the destination can no longer be sent to, it is planned as
+ * `unavailable` — a terminal row with a reason — instead of being left pending without any row. Rows that
+ * exist, pending, delivered or dead-lettered, are left exactly as they are.
+ */
+export function planStoredResume(input: {
+  readonly record: EventRecord;
+  readonly existing: readonly DestinationKey[];
+  readonly lookup: StoredDestinationLookup;
+  readonly at: Date;
+}): StoredResumePlan {
+  const have = new Set(input.existing);
+  const eventMs = storedEventTimeMs(input.record, input.at);
+  const create: DeliveryRetryEntry[] = [];
+  const unavailable: (DeliveryRetryEntry & { readonly reason: string })[] = [];
+  const seen = new Set<DestinationKey>();
+
+  for (const history of input.record.destinationHistory) {
+    if (have.has(history.destination) || seen.has(history.destination)) continue;
+    if (SETTLED_STATES.includes(history.status)) continue;
+    seen.add(history.destination);
+
+    const found = input.lookup(history.destination);
+    const platform = found.platform ?? UNKNOWN_PLATFORM;
+    const entry: DeliveryRetryEntry = {
+      tenantId: input.record.tenantId,
+      eventId: input.record.eventId,
+      destination: history.destination,
+      platform,
+      attempts: history.attempts.filter((attempt) => attempt.outcome === "retryable_failure")
+        .length,
+      eventTimestamp: new Date(eventMs),
+      windowExpiresAt: new Date(windowExpiresAtMs(platform, eventMs)),
+      nextRetryAt: input.at,
+      lastError: null,
+    };
+    if (found.kind === "available") create.push(entry);
+    else unavailable.push({ ...entry, reason: found.reason });
+  }
+  return { create, unavailable };
+}
+
+/** The platform written on a terminal row for a destination the registry no longer knows. */
+const UNKNOWN_PLATFORM = "unknown";
 
 /**
  * When the first durable retry of a delivery whose first round failed transiently (or was deferred by an

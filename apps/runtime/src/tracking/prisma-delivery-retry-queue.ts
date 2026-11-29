@@ -31,9 +31,10 @@
  *
  * `appendWithIntents` writes the base event record and one pending row per routed destination in ONE
  * transaction, under the first send's lease token. A second append of the same record (the exact base
- * `(tenant_id, event_id)` constraint — nothing else) is not an error: it reads the stored record back and gives
- * every destination that has no row yet and no settled outcome its row, so a record from before this existed is
- * resumed too.
+ * `(tenant_id, event_id)` constraint — nothing else) is not an error: it reads the stored record back and, from
+ * the STORED destinations (not today's routing), gives every unfinished one that has no row yet its due row — or,
+ * when it is disabled or removed, a terminal dead-lettered row with the reason — so a record from before this
+ * existed is resumed too and nothing is acknowledged while a destination has neither a row nor a settlement.
  *
  * ## Tenancy
  *
@@ -52,13 +53,14 @@ import { randomUUID } from "node:crypto";
 import type { IdGenerator } from "@platform/contracts";
 import { runInTenantTransaction, type Database, type Prisma } from "@platform/db";
 import {
-  planIntentBackfill,
+  planStoredResume,
   type AppendWithIntentsOutcome,
   type ClaimedRetryEntry,
   type DeliveryRetryEntry,
   type DeliveryRetryKey,
   type DeliveryRetryQueuePort,
   type EventRecord,
+  type StoredDestinationLookup,
 } from "@platform/tracking";
 
 import { eventRecordRow, foldRecord } from "./prisma-event-record-store";
@@ -147,8 +149,9 @@ export class PrismaDeliveryRetryQueue implements DeliveryRetryQueuePort {
     readonly intents: readonly DeliveryRetryEntry[];
     readonly leaseToken: string;
     readonly at: Date;
+    readonly lookup: StoredDestinationLookup;
   }): Promise<AppendWithIntentsOutcome> {
-    const { record, intents, leaseToken, at } = input;
+    const { record, intents, leaseToken, at, lookup } = input;
     try {
       await runInTenantTransaction(
         this.db,
@@ -201,21 +204,41 @@ export class PrismaDeliveryRetryQueue implements DeliveryRetryQueuePort {
           where: { tenantId: record.tenantId, eventId: record.eventId },
           select: { destination: true },
         });
-        const missing = planIntentBackfill({
+        // Every destination the STORED record shows unfinished, whatever today's routing says.
+        const plan = planStoredResume({
           record: stored,
-          wanted: intents,
           existing: existing.map((row) => row.destination),
+          lookup,
+          at,
         });
         let backfilled = 0;
-        if (missing.length > 0) {
+        if (plan.create.length > 0) {
           // Due at once and held by nobody: the first attempt that should have owned these is gone.
           const created = await tx.trackingDeliveryRetry.createMany({
             skipDuplicates: true,
-            data: missing.map((entry) => this.intentRow(entry, at, { token: null, dueAt: at })),
+            data: plan.create.map((entry) => this.intentRow(entry, at, { token: null, dueAt: at })),
           });
           backfilled = created.count;
         }
-        return { kind: "duplicate", record: stored, backfilled } as const;
+        if (plan.unavailable.length > 0) {
+          // Disabled or removed since: nothing can be sent, so the work ends HERE, durably, with its reason —
+          // never left pending without a row.
+          await tx.trackingDeliveryRetry.createMany({
+            skipDuplicates: true,
+            data: plan.unavailable.map(({ reason, ...entry }) => ({
+              ...this.intentRow(entry, at, { token: null, dueAt: at }),
+              status: "dead_lettered",
+              deadLetterReason: reason,
+              settledAt: at,
+            })),
+          });
+        }
+        return {
+          kind: "duplicate",
+          record: stored,
+          backfilled,
+          unavailable: plan.unavailable.map(({ destination, reason }) => ({ destination, reason })),
+        } as const;
       },
       TX_OPTIONS,
     );

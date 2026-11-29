@@ -87,10 +87,10 @@ describe("collect traffic never throttles catalog / cart / checkout", () => {
     const collectKeys = new Set(limiter.keys);
     expect([...collectKeys].some((key) => key.includes(":public:"))).toBe(false);
     expect(collectKeys.has(`rl:${SHOP}:tracking-collect`)).toBe(true);
-    // the pre-authentication brake is per connecting address, never the shop-wide key
+    // the per-peer failure brake counts only refused signatures: an authentic request never touches it
     expect(
       [...collectKeys].some((key) => key.startsWith(`rl:${SHOP}:tracking-collect:peer:`)),
-    ).toBe(true);
+    ).toBe(false);
     await catalog(app);
     expect(limiter.keys.some((key) => key.startsWith(`rl:${SHOP}:public:`))).toBe(true);
   });
@@ -154,19 +154,14 @@ describe("collect's own limits", () => {
     expect((await sendSigned(app, withIp("203.0.113.60"))).statusCode).toBe(202);
   });
 
-  it("a limiter that throws does not fail collect inside the handler (the transport already degrades public routes)", async () => {
-    let calls = 0;
-    const flaky: RateLimiter = {
-      consume: () => {
-        calls += 1;
-        // The transport's per-peer call (first) works; the handler's visitor and shop calls then fail.
-        return calls === 1
-          ? Promise.resolve({ allowed: true, remaining: 9, retryAfterMs: 0 })
-          : Promise.reject(new Error("redis down"));
-      },
-    };
-    const { app } = await boot({ rateLimiter: flaky });
+  it("a limiter that throws does not fail an authentic collect, nor turn a forged one into a 5xx", async () => {
+    const down: RateLimiter = { consume: () => Promise.reject(new Error("redis down")) };
+    const { app } = await boot({ rateLimiter: down });
     expect((await sendSigned(app, withIp("203.0.113.70"))).statusCode).toBe(202);
+    expect(
+      (await sendSigned(app, withIp("203.0.113.70"), { secret: `${EDGE_SECRET}-wrong` }))
+        .statusCode,
+    ).toBe(401);
   });
 });
 
@@ -210,8 +205,8 @@ describe("invalid signatures never spend the authenticated shop budget (A4)", ()
     expect(limiter.keys.filter((key) => key === "rl:other-shop:tracking-collect")).toEqual([]);
   });
 
-  it("the pre-authentication brake is per peer: one abusive address is refused alone, others are not", async () => {
-    // peer allowance = 2 x the shop budget = 6
+  it("the failure brake is per peer: one abusive address is refused alone, others are not", async () => {
+    // peer failure allowance = 2 x the shop budget = 6
     const { app } = await boot({ collectRateLimitPerMinute: 3 });
     for (let i = 0; i < 6; i += 1) {
       expect((await forged(app, "198.51.100.66")).statusCode).toBe(401);
@@ -234,13 +229,103 @@ describe("invalid signatures never spend the authenticated shop budget (A4)", ()
     expect(shopSpends).toBe(120); // the 121st was refused by the visitor backstop before the shop key
   });
 
-  it("an authentic event is counted once on the shop key, after the peer brake and the visitor backstop", async () => {
+  it("an authentic event is counted once on the shop key, after the visitor backstop, and never on the brake", async () => {
     const { app, limiter } = await boot();
     expect((await sendSigned(app, withIp(visitor(2)))).statusCode).toBe(202);
     expect(limiter.keys.filter((key) => key === `rl:${SHOP}:tracking-collect`)).toHaveLength(1);
     const order = limiter.keys.map((key) =>
       key.includes(":peer:") ? "peer" : key.includes(":ip:") ? "visitor" : "shop",
     );
-    expect(order).toEqual(["peer", "visitor", "shop"]);
+    expect(order).toEqual(["visitor", "shop"]);
+  });
+});
+
+/**
+ * Whole-branch re-review Q1: behind ONE connecting proxy the attacker and the storefront share a connecting
+ * address (and Fastify does not trust forwarded headers). The brake counts only refused signatures, so a flood of
+ * forged requests can never refuse or starve an authentic one from the same peer.
+ */
+describe("a forged flood from a shared connecting peer never starves authentic capture (Q1)", () => {
+  const PEER = "192.0.2.10";
+  const peerKey = `rl:${SHOP}:tracking-collect:peer:${PEER}`;
+  const shopKey = `rl:${SHOP}:tracking-collect`;
+  const viaProxy = (n: number) => ({ "x-forwarded-for": `198.51.100.${n}` });
+
+  it("forged requests answer 401 and then 429; the next authentic one from the same peer is 202 and published", async () => {
+    // shop budget 3 => the brake allows 6 refused signatures a minute per peer
+    const { app, limiter, published } = await boot({ collectRateLimitPerMinute: 3 });
+    const forgedStatuses: number[] = [];
+    for (let i = 0; i < 6; i += 1) {
+      const res = await sendSigned(app, withIp("203.0.113.80"), {
+        secret: `${EDGE_SECRET}-wrong`,
+        remoteAddress: PEER,
+        extraHeaders: viaProxy(i + 1),
+      });
+      forgedStatuses.push(res.statusCode);
+    }
+    expect(forgedStatuses).toEqual([401, 401, 401, 401, 401, 401]);
+    const refused = await sendSigned(app, withIp("203.0.113.80"), {
+      secret: `${EDGE_SECRET}-wrong`,
+      remoteAddress: PEER,
+      extraHeaders: viaProxy(7),
+    });
+    expect(refused.statusCode).toBe(429);
+    expect(refused.json()).toMatchObject({ code: "RATE_LIMITED" });
+    // the forged traffic spent nothing of the shop's budget
+    expect(limiter.keys.filter((key) => key === shopKey)).toEqual([]);
+
+    const authentic = await sendSigned(app, withIp(visitor(1)), {
+      remoteAddress: PEER,
+      extraHeaders: viaProxy(8),
+    });
+    expect(authentic.statusCode).toBe(202);
+    expect(published).toHaveLength(1);
+    expect(limiter.keys.filter((key) => key === shopKey)).toHaveLength(1);
+    // a forwarded-for value neither splits nor widens the brake: one key, the connecting peer
+    expect([...new Set(limiter.keys.filter((key) => key.includes(":peer:")))]).toEqual([peerKey]);
+    expect(limiter.keys.filter((key) => key === peerKey)).toHaveLength(7); // the authentic one never counted
+  });
+
+  it("an exhausted brake never refuses a valid signature: authentic requests run to the shop budget alone", async () => {
+    const { app, published } = await boot({ collectRateLimitPerMinute: 3 });
+    for (let i = 0; i < 12; i += 1) {
+      await sendSigned(app, withIp("203.0.113.81"), {
+        secret: `${EDGE_SECRET}-wrong`,
+        remoteAddress: PEER,
+        extraHeaders: viaProxy(i),
+      });
+    }
+    for (let i = 0; i < 3; i += 1) {
+      const res = await sendSigned(app, withIp(visitor(i)), {
+        remoteAddress: PEER,
+        extraHeaders: viaProxy(i),
+      });
+      expect(res.statusCode).toBe(202);
+    }
+    expect(published).toHaveLength(3);
+    // control: the SHOP budget (3), not the brake, is what refuses the next authentic request
+    const over = await sendSigned(app, withIp(visitor(9)), { remoteAddress: PEER });
+    expect(over.statusCode).toBe(429);
+    expect(published).toHaveLength(3);
+  });
+
+  it("a missing signature counts in the brake like a forged one", async () => {
+    const { app, limiter } = await boot({ collectRateLimitPerMinute: 1 });
+    // brake allowance 2: two unsigned requests, then refused
+    const statuses: number[] = [];
+    for (let i = 0; i < 3; i += 1) {
+      statuses.push(
+        (
+          await sendSigned(app, withIp("203.0.113.82"), {
+            signature: null,
+            remoteAddress: PEER,
+            extraHeaders: viaProxy(i),
+          })
+        ).statusCode,
+      );
+    }
+    expect(statuses).toEqual([401, 401, 429]);
+    expect(limiter.keys.filter((key) => key === peerKey)).toHaveLength(3);
+    expect(limiter.keys.filter((key) => key === shopKey)).toEqual([]);
   });
 });

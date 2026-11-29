@@ -271,6 +271,8 @@ export function wireTrackingRuntime(input: TrackingRuntimeInput): TrackingRuntim
     // invariant that pinning protects: reading versions from a snapshot that had been swapped since
     // routing would stamp a record with provenance describing bytes it never produced.
     versions: snapshot,
+    // The same snapshot answers "is this stored destination still sendable?" on a duplicate append.
+    destinations: snapshot,
     destinationState,
     clock: input.clock,
     // Jitter for the first durable retry slot, so a vendor outage's failures do not return in lockstep.

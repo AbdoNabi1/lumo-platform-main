@@ -9,12 +9,13 @@
 import type { DestinationKey } from "../../delivery/destination";
 import type { EventRecord } from "../../inspector/event-record";
 import {
-  planIntentBackfill,
+  planStoredResume,
   type AppendWithIntentsOutcome,
   type ClaimedRetryEntry,
   type DeliveryRetryEntry,
   type DeliveryRetryKey,
   type DeliveryRetryQueuePort,
+  type StoredDestinationLookup,
 } from "../delivery-retry";
 
 export type RetryRow = { -readonly [K in keyof DeliveryRetryEntry]: DeliveryRetryEntry[K] } & {
@@ -54,9 +55,10 @@ export class InMemoryRetryQueue implements DeliveryRetryQueuePort {
     readonly intents: readonly DeliveryRetryEntry[];
     readonly leaseToken: string;
     readonly at: Date;
+    readonly lookup: StoredDestinationLookup;
   }): Promise<AppendWithIntentsOutcome> {
     if (this.failAppend) return Promise.reject(new Error("queue down"));
-    const { record, intents, leaseToken, at } = input;
+    const { record, intents, leaseToken, at, lookup } = input;
     const recordKey = `${record.tenantId}|${record.eventId}`;
     const stored = this.store.get(recordKey);
 
@@ -76,18 +78,29 @@ export class InMemoryRetryQueue implements DeliveryRetryQueuePort {
     const existing: DestinationKey[] = [...this.rows.values()]
       .filter((row) => row.tenantId === record.tenantId && row.eventId === record.eventId)
       .map((row) => row.destination);
-    const missing = planIntentBackfill({ record: stored, wanted: intents, existing });
-    for (const entry of missing) {
+    const plan = planStoredResume({ record: stored, existing, lookup, at });
+    for (const entry of plan.create) {
       this.rows.set(InMemoryRetryQueue.idOf(entry), {
         ...entry,
-        attempts: 0,
-        nextRetryAt: at,
         status: "pending",
         reason: null,
         leaseToken: null,
       });
     }
-    return Promise.resolve({ kind: "duplicate", record: stored, backfilled: missing.length });
+    for (const { reason, ...entry } of plan.unavailable) {
+      this.rows.set(InMemoryRetryQueue.idOf(entry), {
+        ...entry,
+        status: "dead_lettered",
+        reason,
+        leaseToken: null,
+      });
+    }
+    return Promise.resolve({
+      kind: "duplicate",
+      record: stored,
+      backfilled: plan.create.length,
+      unavailable: plan.unavailable.map(({ destination, reason }) => ({ destination, reason })),
+    });
   }
 
   claimDue(input: {

@@ -134,7 +134,12 @@ function stack(options: { order?: OrderTrackingReadModel | null; appendThrows?: 
       if (options.appendThrows !== undefined) return Promise.reject(options.appendThrows);
       const existing = appended.find((candidate) => candidate.eventId === record.eventId);
       if (existing !== undefined) {
-        return Promise.resolve({ kind: "duplicate", record: existing, backfilled: 0 });
+        return Promise.resolve({
+          kind: "duplicate",
+          record: existing,
+          backfilled: 0,
+          unavailable: [],
+        });
       }
       appended.push(record);
       return Promise.resolve({ kind: "appended" });

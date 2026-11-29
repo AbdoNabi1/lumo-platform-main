@@ -34,14 +34,15 @@ const MAX_BODY_BYTES = 64 * 1024;
  *
  * Two budgets, in this order (whole-branch review A4):
  *
- * 1. BEFORE authentication, the transport counts a per-PEER abuse brake (`rl:<shop>:tracking-collect:peer:<ip>`, the
- *    connecting address) — a stranger who knows a public shop id can only spend their own address's allowance.
- * 2. AFTER the HMAC and the signed-tenant check, the handler counts the shop-wide budget
- *    (`rl:<shop>:tracking-collect`), so a forged request can never spend the budget real storefront traffic needs.
+ * The signature is verified FIRST, for every request (re-review Q1): the transport counts nothing before the handler
+ * (`scope: "handler"`), because behind one shared proxy the connecting address is common to an attacker and the
+ * storefront, so any count made before authentication would let the attacker refuse the storefront.
  *
- * The peer brake is deliberately looser than the shop budget ({@link PEER_LIMIT_FACTOR} times it): the legitimate
- * caller is the storefront server, usually ONE address sending the shop's whole traffic, which must hit the shop
- * budget (and its clear 429) before it ever hits the brake.
+ * 1. A request whose HMAC and signed tenant verify NEVER touches the per-peer brake and is never refused by it; it
+ *    spends the visitor backstop and then the shop-wide budget (`rl:<shop>:tracking-collect`).
+ * 2. Only a request that FAILS verification counts in the per-PEER failure brake
+ *    (`rl:<shop>:tracking-collect:peer:<connecting ip>`, never a forwarded header) and is answered 429 once that
+ *    address has used its allowance of refusals ({@link PEER_LIMIT_FACTOR} times the shop budget a minute).
  */
 export const COLLECT_BUCKET = "tracking-collect";
 export const DEFAULT_COLLECT_LIMIT_PER_MINUTE = 3000;
@@ -106,8 +107,8 @@ export interface PublicTrackingRouteDeps {
   readonly clock: Clock;
   /**
    * The platform limiter, for the per-visitor-address backstop and the shop-wide budget (both run only after the
-   * signature and the tenant are verified, so a stranger can spend neither). Absent ⇒ neither is counted; the
-   * transport's pre-authentication per-peer brake still applies.
+   * signature and the tenant are verified, so a stranger can spend neither) and for the per-peer failure brake
+   * (only refused requests count). Absent ⇒ nothing is counted.
    */
   readonly rateLimiter?: RateLimiter;
   /** This shop's collect budget per minute; absent ⇒ {@link DEFAULT_COLLECT_LIMIT_PER_MINUTE}. */
@@ -203,6 +204,36 @@ async function refuseShopBurst(
     return decision.allowed ? null : rateLimited(decision.retryAfterMs, "Rate limit exceeded");
   } catch (cause) {
     logger.warn("tracking edge: shop rate limiter unavailable; failing open", {
+      error: cause instanceof Error ? cause.name : "unknown",
+    });
+    return null;
+  }
+}
+
+/**
+ * The per-peer FAILURE brake: counts one refused request (a missing or wrong signature, a stale timestamp, an
+ * over-size body) against the connecting address and answers 429 once that address has used its allowance, or null
+ * (the caller then answers its own 401/413). It is never called for a request whose signature verified. The
+ * address is the transport's connecting peer (`context.ip`), never a forwarded header, and the tenant is the
+ * header's: an attacker can only spend a key no authentic request ever reads. Fails open — a limiter that is down
+ * turns into the plain refusal, never a 5xx.
+ */
+async function refuseFailureBurst(
+  limiter: RateLimiter | undefined,
+  tenantId: string,
+  peer: string | undefined,
+  limitPerMinute: number,
+): Promise<TransportResponse | null> {
+  if (limiter === undefined) return null;
+  try {
+    const decision = await limiter.consume(
+      `rl:${tenantId}:${COLLECT_BUCKET}:peer:${peer ?? "unknown"}`,
+      limitPerMinute,
+      SHOP_WINDOW_MS,
+    );
+    return decision.allowed ? null : rateLimited(decision.retryAfterMs, "Rate limit exceeded");
+  } catch (cause) {
+    logger.warn("tracking edge: failure brake unavailable; failing open", {
       error: cause instanceof Error ? cause.name : "unknown",
     });
     return null;
@@ -349,6 +380,8 @@ async function restoreCookies(
  * does for the standalone collector, and the result is published to `tracking.event.captured.v1`.
  */
 export function publicTrackingRoutes(deps: PublicTrackingRouteDeps): readonly RouteDefinition[] {
+  const shopLimit = deps.rateLimitPerMinute ?? DEFAULT_COLLECT_LIMIT_PER_MINUTE;
+  const failureLimit = shopLimit * PEER_LIMIT_FACTOR;
   return [
     defineRoute({
       method: "POST",
@@ -356,11 +389,12 @@ export function publicTrackingRoutes(deps: PublicTrackingRouteDeps): readonly Ro
       version: 1,
       permission: "tracking:collect",
       public: true,
-      // Only the per-peer brake runs before the handler; the shop-wide budget is spent after the signature.
+      // The transport counts nothing before the handler: the signature is verified first, and only then does
+      // the handler count (the shop budget for an authentic request, the per-peer failure brake for a refused one).
       rateLimit: {
         bucket: COLLECT_BUCKET,
-        limit: (deps.rateLimitPerMinute ?? DEFAULT_COLLECT_LIMIT_PER_MINUTE) * PEER_LIMIT_FACTOR,
-        scope: "peer",
+        limit: failureLimit,
+        scope: "handler",
       },
       summary:
         "Public: accept a canonical tracking event from the storefront server (HMAC-signed with TRACKING_EDGE_SECRET)",
@@ -388,10 +422,20 @@ export function publicTrackingRoutes(deps: PublicTrackingRouteDeps): readonly Ro
           };
         }
 
+        // Verification comes first and is cheap (a 64 KiB cap, one HMAC, a constant-time compare). A refused
+        // request is the only kind that counts in the per-peer failure brake; an authentic one never touches it.
+        const refuse = async (response: TransportResponse): Promise<TransportResponse> =>
+          (await refuseFailureBurst(
+            deps.rateLimiter,
+            context.tenantId,
+            context.ip,
+            failureLimit,
+          )) ?? response;
+
         const rawBody = context.rawBody;
-        if (rawBody === undefined) return { status: 401, body: TRACKING_UNAUTHORIZED_BODY };
+        if (rawBody === undefined) return refuse({ status: 401, body: TRACKING_UNAUTHORIZED_BODY });
         if (rawBody.byteLength > MAX_BODY_BYTES) {
-          return { status: 413, body: { code: "PAYLOAD_TOO_LARGE" } };
+          return refuse({ status: 413, body: { code: "PAYLOAD_TOO_LARGE" } });
         }
 
         const verdict = verifyEdgeRequest({
@@ -404,7 +448,7 @@ export function publicTrackingRoutes(deps: PublicTrackingRouteDeps): readonly Ro
         if (!verdict.ok) {
           // Counts-only: the reason class, never a header value, the body or the secret.
           logger.warn("tracking edge: request refused", { reason: verdict.reason });
-          return { status: 401, body: TRACKING_UNAUTHORIZED_BODY };
+          return refuse({ status: 401, body: TRACKING_UNAUTHORIZED_BODY });
         }
 
         const parsed = edgeBody.safeParse(JSON.parse(new TextDecoder().decode(rawBody)) as unknown);
@@ -430,11 +474,7 @@ export function publicTrackingRoutes(deps: PublicTrackingRouteDeps): readonly Ro
         // WITHOUT spending the shop's budget, which would otherwise let one noisy address drain it.
         const refusedVisitor = await refuseVisitorBurst(deps.rateLimiter, tenantId, body.client.ip);
         if (refusedVisitor !== null) return refusedVisitor;
-        const refusedShop = await refuseShopBurst(
-          deps.rateLimiter,
-          tenantId,
-          deps.rateLimitPerMinute ?? DEFAULT_COLLECT_LIMIT_PER_MINUTE,
-        );
+        const refusedShop = await refuseShopBurst(deps.rateLimiter, tenantId, shopLimit);
         if (refusedShop !== null) return refusedShop;
         const cookieJar: Readonly<Record<string, string | undefined>> = {
           _fbp: body.client.cookies.fbp,

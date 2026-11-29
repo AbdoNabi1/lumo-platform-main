@@ -257,6 +257,175 @@ describe("a record from before intent rows existed is resumed, never acknowledge
   });
 });
 
+/**
+ * Re-review Q4: the stored record, not today's routing, says which destinations are unfinished. Each case below
+ * starts from the same pre-intent state (two destinations rendered and recorded, nothing else), then redelivers
+ * the event while the routing and the registry have moved on.
+ */
+describe("a duplicate append resumes EVERY stored unfinished destination, whatever the routing says now (Q4)", () => {
+  async function legacyTwoDestinations(w: World): Promise<void> {
+    const { retryQueue: _queue, ...withoutQueue } = w.ingestDeps;
+    void _queue;
+    await expect(
+      receiveAndDeliver(
+        { ...withoutQueue, destinationState: dyingAt(w, 1) },
+        { envelope: envelope(), routing: w.routing },
+      ),
+    ).rejects.toThrow("process died");
+    expect(w.store.size).toBe(1);
+    expect(w.queue.rows.size).toBe(0);
+  }
+
+  /** Redelivery after the routing narrowed to GA4 only. */
+  const onlyGa4 = (w: World, deps: Parameters<World["ingest"]>[1] = {}) =>
+    receiveAndDeliver(
+      { ...w.ingestDeps, ...deps },
+      { envelope: envelope(), routing: { ...w.routing, routed: [{ destination: GA4 }] } },
+    );
+
+  it("enabled but no longer routed: both stored destinations get rows and the sweep delivers both", async () => {
+    const w = world([META, GA4]);
+    await legacyTwoDestinations(w);
+
+    const out = await onlyGa4(w);
+    expect(out.duplicate).toEqual({ backfilled: 2 });
+    expect(w.calls).toEqual([]);
+    expect(
+      [...w.queue.rows.values()].map((row) => [row.destination, row.status, row.leaseToken]),
+    ).toEqual([
+      [META.key, "pending", null],
+      [GA4.key, "pending", null],
+    ]);
+
+    expect(await w.sweep()).toMatchObject({ claimed: 2, delivered: 2, errored: 0 });
+    expect(urlsOf(w)).toEqual([GA4.endpoint.url, META.endpoint.url].map(withToken).sort());
+    expect(
+      [...w.store.values()][0]?.destinationHistory.map((entry) => [
+        entry.destination,
+        entry.status,
+      ]),
+    ).toEqual([
+      [META.key, "delivered"],
+      [GA4.key, "delivered"],
+    ]);
+  });
+
+  it("builds the row from the stored record: event time and the vendor window of that destination", async () => {
+    const w = world([META, GA4]);
+    await legacyTwoDestinations(w);
+    await onlyGa4(w);
+
+    const meta = w.queue.rowOf({ tenantId: "t-1", eventId: EVENT_ID, destination: META.key });
+    const ga4 = w.queue.rowOf({ tenantId: "t-1", eventId: EVENT_ID, destination: GA4.key });
+    expect(meta?.platform).toBe("meta");
+    expect(meta!.windowExpiresAt.getTime() - meta!.eventTimestamp.getTime()).toBe(
+      7 * 24 * HOUR - HOUR,
+    );
+    expect(ga4!.windowExpiresAt.getTime() - ga4!.eventTimestamp.getTime()).toBe(72 * HOUR);
+    expect(meta!.nextRetryAt.getTime()).toBe(T0);
+  });
+
+  it("removed from the registry: its work is settled as unavailable, explicitly and durably, nothing left pending", async () => {
+    const w = world([META, GA4]);
+    await legacyTwoDestinations(w);
+
+    // the merchant disconnected Meta: the registry no longer knows it, and routing no longer reaches it
+    const registry = { resolve: (key: string) => (key === GA4.key ? GA4 : null) };
+    const out = await onlyGa4(w, { destinations: registry });
+    expect(out.duplicate).toEqual({ backfilled: 1, settledUnavailable: 1 });
+    expect(w.calls).toEqual([]);
+
+    const meta = w.queue.rowOf({ tenantId: "t-1", eventId: EVENT_ID, destination: META.key });
+    expect(meta).toMatchObject({
+      status: "dead_lettered",
+      reason: "destination_unavailable: removed",
+      leaseToken: null,
+    });
+    expect(
+      w.queue.rowOf({ tenantId: "t-1", eventId: EVENT_ID, destination: GA4.key }),
+    ).toMatchObject({
+      status: "pending",
+    });
+    // the record says so too, instead of showing Meta pending forever
+    expect(
+      out.record.destinationHistory.find((entry) => entry.destination === META.key)?.status,
+    ).toBe("dead_lettered");
+    expect(
+      [...w.store.values()][0]?.destinationHistory.find((entry) => entry.destination === META.key)
+        ?.status,
+    ).toBe("dead_lettered");
+
+    // only GA4 is ever sent; Meta is never claimed again
+    expect(await w.sweep()).toMatchObject({ claimed: 1, delivered: 1 });
+    expect(urlsOf(w)).toEqual([GA4.endpoint.url].map(withToken));
+    expect([...w.queue.rows.values()].filter((row) => row.status === "pending")).toEqual([]);
+  });
+
+  it("disabled in the registry: the same explicit terminal outcome, with its own reason", async () => {
+    const w = world([META, GA4]);
+    await legacyTwoDestinations(w);
+
+    const registry = {
+      resolve: (key: string) => (key === META.key ? { ...META, enabled: false } : GA4),
+    };
+    const out = await onlyGa4(w, { destinations: registry });
+    expect(out.duplicate).toEqual({ backfilled: 1, settledUnavailable: 1 });
+    expect(
+      w.queue.rowOf({ tenantId: "t-1", eventId: EVENT_ID, destination: META.key }),
+    ).toMatchObject({ status: "dead_lettered", reason: "destination_unavailable: disabled" });
+    expect(await w.sweep()).toMatchObject({ claimed: 1 });
+    expect(urlsOf(w)).toEqual([GA4.endpoint.url].map(withToken));
+  });
+
+  it("a redelivery after that is a plain duplicate: no second row, no second settlement", async () => {
+    const w = world([META, GA4]);
+    await legacyTwoDestinations(w);
+    const registry = { resolve: (key: string) => (key === GA4.key ? GA4 : null) };
+    await onlyGa4(w, { destinations: registry });
+    const before = JSON.stringify([...w.queue.rows.values()]);
+
+    const again = await onlyGa4(w, { destinations: registry });
+    expect(again.duplicate).toEqual({ backfilled: 0 });
+    expect(JSON.stringify([...w.queue.rows.values()])).toBe(before);
+  });
+
+  it("an unfinished destination that already has a row is left exactly as it is", async () => {
+    const w = world([META, GA4]);
+    await legacyTwoDestinations(w);
+    w.queue.rows.set(`t-1|${EVENT_ID}|${META.key}`, {
+      tenantId: "t-1",
+      eventId: EVENT_ID,
+      destination: META.key,
+      platform: "meta",
+      attempts: 3,
+      eventTimestamp: new Date(T0 - 1_000),
+      windowExpiresAt: new Date(T0 + HOUR),
+      nextRetryAt: new Date(T0 + 5 * MINUTE),
+      lastError: "http 503",
+      status: "pending",
+      reason: null,
+      leaseToken: null,
+    });
+    const out = await onlyGa4(w);
+    expect(out.duplicate).toEqual({ backfilled: 1 });
+    expect(
+      w.queue.rowOf({ tenantId: "t-1", eventId: EVENT_ID, destination: META.key }),
+    ).toMatchObject({ attempts: 3, lastError: "http 503", nextRetryAt: new Date(T0 + 5 * MINUTE) });
+  });
+
+  it("a genuinely new event with no connections keeps its zero-setup behaviour: recorded, no rows, nothing sent", async () => {
+    const w = world([]);
+    const out = await w.ingest();
+    expect(out.duplicate).toBeUndefined();
+    expect(w.store.size).toBe(1);
+    expect(w.queue.rows.size).toBe(0);
+    expect(w.calls).toEqual([]);
+    // and its redelivery is a clean duplicate with nothing to resume
+    expect((await w.ingest()).duplicate).toEqual({ backfilled: 0 });
+    expect(w.queue.rows.size).toBe(0);
+  });
+});
+
 describe("a credential store that cannot be read is transient; an absent credential is permanent (B2)", () => {
   const unreadable = (): Promise<string | null> =>
     Promise.reject(new Error("connect ETIMEDOUT postgres://user:hunter2@db/secrets"));
