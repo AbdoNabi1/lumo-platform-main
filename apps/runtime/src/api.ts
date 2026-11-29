@@ -686,6 +686,8 @@ export async function startApi(config: RuntimeConfig, core?: RuntimeCore): Promi
     ...(runtime.config.TRACKING_EDGE_SECRET === undefined
       ? {}
       : { trackingEdgeSecret: runtime.config.TRACKING_EDGE_SECRET }),
+    // Collect's own per-shop rate limit; page views never use the shared public bucket that shopping uses.
+    trackingCollectRateLimitPerMinute: runtime.config.TRACKING_COLLECT_RATE_LIMIT_PER_MINUTE,
     ...(runtime.config.PLATFORM_STORE_DOMAIN === undefined
       ? {}
       : { platformStoreDomain: runtime.config.PLATFORM_STORE_DOMAIN }),

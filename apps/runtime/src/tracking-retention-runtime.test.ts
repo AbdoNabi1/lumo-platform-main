@@ -171,8 +171,11 @@ describe("config: TRACKING_RETENTION_INTERVAL_MS", () => {
     APP_ENV: "local",
   } as NodeJS.ProcessEnv;
 
-  it("defaults to six hours and refuses a busy loop", () => {
+  it("defaults to six hours and never lets a busy-loop value through (it falls back, it does not crash boot)", () => {
     expect(loadRuntimeConfig(base).TRACKING_RETENTION_INTERVAL_MS).toBe(6 * 60 * 60 * 1000);
-    expect(() => loadRuntimeConfig({ ...base, TRACKING_RETENTION_INTERVAL_MS: "1000" })).toThrow();
+    expect(
+      loadRuntimeConfig({ ...base, TRACKING_RETENTION_INTERVAL_MS: "1000" })
+        .TRACKING_RETENTION_INTERVAL_MS,
+    ).toBe(6 * 60 * 60 * 1000);
   });
 });

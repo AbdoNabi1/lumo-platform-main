@@ -1,4 +1,5 @@
 import { assertStorefrontProductionEnv, missingStorefrontEnv } from "./lib/storefront-env";
+import { trackingEnvWarnings } from "./lib/tracking-env-warnings";
 
 /**
  * Next calls this once per server start. A production storefront without its secrets does not boot.
@@ -9,6 +10,8 @@ import { assertStorefrontProductionEnv, missingStorefrontEnv } from "./lib/store
  */
 export function register(): void {
   if (process.env["NEXT_RUNTIME"] !== "nodejs") return;
+  // Optional tracking variables never stop the storefront starting: a bad one is off/default, and said so once here.
+  for (const warning of trackingEnvWarnings()) console.warn(warning);
   assertStorefrontProductionEnv();
   if (process.env["NODE_ENV"] !== "production") return;
   const missing = missingStorefrontEnv();

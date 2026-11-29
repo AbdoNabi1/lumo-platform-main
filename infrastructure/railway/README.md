@@ -475,6 +475,11 @@ refused). Nothing is captured until **the same random value is set on both servi
    never in git or a chat). Redeploy both.
 3. Either side missing it is safe: `runtime-api` answers `503 NOT_CONFIGURED` and the storefront sends
    nothing. Nothing crashes and no page slows down.
+   An empty or shorter-than-32-character value is treated the same as an absent one: one warning naming the variable is
+   logged at boot, capture stays off, and the service still starts (the same goes for `AD_PLATFORM_CREDENTIALS_KEK_REF`).
+   Collect has its own rate limit per shop (`TRACKING_COLLECT_RATE_LIMIT_PER_MINUTE`, default 3000/min, plus 120/min per
+   visitor address), separate from the shared public limit that catalog, cart and checkout use, so page views never
+   slow shopping down.
 
 Events then travel over whichever transport is configured (`EVENT_TRANSPORT`): under `postgres` the API
 appends each one to `platform.outbox` and the worker's relay hands it to the tracking ingest consumer, which

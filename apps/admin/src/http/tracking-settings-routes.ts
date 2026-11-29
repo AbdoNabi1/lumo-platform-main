@@ -17,6 +17,10 @@ import { uncached } from "./uncached-response";
  * The tenant is always the request's (`context.tenantId`), never the body's.
  */
 
+/** The notice switch's own per-shop bucket (requests per minute): never the shared public one that shopping uses. */
+const SETTINGS_BUCKET = "tracking-settings";
+const SETTINGS_LIMIT_PER_MINUTE = 3000;
+
 const settingsBody = z
   .object({
     consentPolicy: z.enum(["notice_only", "opt_in"]),
@@ -94,6 +98,8 @@ export function publicTrackingSettingsRoutes(
       version: 1,
       permission: "settings:read",
       public: true,
+      // Its own bucket: the storefront reads it per page render, and a refusal would hide the cookie notice.
+      rateLimit: { bucket: SETTINGS_BUCKET, limit: SETTINGS_LIMIT_PER_MINUTE },
       summary: "Public: whether the storefront shows its cookie notice (that switch only)",
       schema: {},
       handle: async ({ context }) =>

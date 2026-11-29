@@ -217,12 +217,17 @@ export async function middleware(
   // Tracking P1-D5: the master cookie, click ids and the one background touch. No network call is awaited
   // here; the touch runs after the response through `waitUntil`.
   if (scope.capture) {
-    applyEdgeCapture({
-      request,
-      response,
-      shopId: scope.shopId,
-      ...(event === undefined ? {} : { waitUntil: (promise) => event.waitUntil(promise) }),
-    });
+    try {
+      applyEdgeCapture({
+        request,
+        response,
+        shopId: scope.shopId,
+        ...(event === undefined ? {} : { waitUntil: (promise) => event.waitUntil(promise) }),
+      });
+    } catch {
+      // `applyEdgeCapture` already swallows its own failures; this keeps a future change there from ever
+      // becoming a failed page. Tracking is optional, the page is not.
+    }
   }
   return response;
 }

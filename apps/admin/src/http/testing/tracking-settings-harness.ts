@@ -47,7 +47,9 @@ export interface TrackingSettingsApp {
   readonly store: InMemoryTrackingSettingsStore;
 }
 
-export async function buildTrackingSettingsApp(): Promise<TrackingSettingsApp> {
+export async function buildTrackingSettingsApp(
+  options: { readonly rateLimiter?: RateLimiter } = {},
+): Promise<TrackingSettingsApp> {
   const clock: Clock = { now: () => new Date("2026-11-28T10:00:00.000Z") };
   const kv = new Map<string, unknown>();
   const responseCache: Cache = {
@@ -67,7 +69,7 @@ export async function buildTrackingSettingsApp(): Promise<TrackingSettingsApp> {
       });
     },
   };
-  const rateLimiter: RateLimiter = {
+  const rateLimiter: RateLimiter = options.rateLimiter ?? {
     consume: () => Promise.resolve({ allowed: true, remaining: 99, retryAfterMs: 0 }),
   };
   const sessions = sessionsOf();

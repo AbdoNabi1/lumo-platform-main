@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import type { Clock, IdGenerator } from "@platform/contracts";
+import type { Clock, IdGenerator, RateLimiter } from "@platform/contracts";
 import { topicFor, type EventSerializer } from "@platform/domain-events";
 import { defineRoute, type RouteDefinition, type TransportResponse } from "@platform/http";
 import {
@@ -16,6 +16,7 @@ import {
   type TrackingEnvelope,
 } from "@platform/tracking";
 import { logger, ValidationError } from "@platform/utils";
+import { rateLimited } from "./rate-limited-response";
 import {
   EDGE_SIGNATURE_HEADER,
   EDGE_TIMESTAMP_HEADER,
@@ -26,6 +27,16 @@ import {
 const PRODUCER = "tracking-edge";
 /** A canonical event plus its client context is a few KB; anything near this is not one. */
 const MAX_BODY_BYTES = 64 * 1024;
+/**
+ * Collect's own per-shop bucket, in requests per minute. Page views are machine-to-machine and numerous, so they
+ * never share the public bucket (300/min per shop) that catalog, cart and checkout calls use: 3000 here, and
+ * `TRACKING_COLLECT_RATE_LIMIT_PER_MINUTE` can change it. The bucket name is also the transport's route option.
+ */
+export const COLLECT_BUCKET = "tracking-collect";
+export const DEFAULT_COLLECT_LIMIT_PER_MINUTE = 3000;
+/** One visitor address (the storefront-resolved client IP in the SIGNED body) may send this many events a minute. */
+const VISITOR_IP_LIMIT_PER_MINUTE = 120;
+const VISITOR_IP_WINDOW_MS = 60_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** The one 401 body: a missing header, a stale timestamp and a wrong signature are indistinguishable. */
@@ -80,6 +91,13 @@ export interface PublicTrackingRouteDeps {
   readonly serializer: EventSerializer;
   readonly idGenerator: IdGenerator;
   readonly clock: Clock;
+  /**
+   * The platform limiter, for the per-visitor-address backstop (it runs only after the signature and the tenant are
+   * verified, so a stranger cannot spend a visitor's budget). Absent ⇒ no backstop; the per-shop bucket still applies.
+   */
+  readonly rateLimiter?: RateLimiter;
+  /** This shop's collect budget per minute; absent ⇒ {@link DEFAULT_COLLECT_LIMIT_PER_MINUTE}. */
+  readonly rateLimitPerMinute?: number;
 }
 
 /** The cookies the storefront server forwards. Each is optional and opaque; none is trusted for tenancy. */
@@ -149,6 +167,29 @@ function headerOf(
 ): string | undefined {
   const value = headers?.[name];
   return Array.isArray(value) ? value[0] : value;
+}
+
+/**
+ * The per-visitor backstop: null lets the event through. It fails OPEN (a limiter that is down never costs an event;
+ * the transport already degrades a public route to an in-process limiter) and counts nothing for a visitor whose
+ * address the storefront could not resolve. The key holds the address, the log never does.
+ */
+async function refuseVisitorBurst(
+  limiter: RateLimiter | undefined,
+  tenantId: string,
+  visitorIp: string | null,
+): Promise<TransportResponse | null> {
+  if (limiter === undefined || visitorIp === null) return null;
+  try {
+    const decision = await limiter.consume(
+      `rl:${tenantId}:${COLLECT_BUCKET}:ip:${visitorIp}`,
+      VISITOR_IP_LIMIT_PER_MINUTE,
+      VISITOR_IP_WINDOW_MS,
+    );
+    return decision.allowed ? null : rateLimited(decision.retryAfterMs, "Too many events");
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -275,6 +316,10 @@ export function publicTrackingRoutes(deps: PublicTrackingRouteDeps): readonly Ro
       version: 1,
       permission: "tracking:collect",
       public: true,
+      rateLimit: {
+        bucket: COLLECT_BUCKET,
+        limit: deps.rateLimitPerMinute ?? DEFAULT_COLLECT_LIMIT_PER_MINUTE,
+      },
       summary:
         "Public: accept a canonical tracking event from the storefront server (HMAC-signed with TRACKING_EDGE_SECRET)",
       schema: { body: anyBody },
@@ -339,6 +384,8 @@ export function publicTrackingRoutes(deps: PublicTrackingRouteDeps): readonly Ro
         }
 
         const tenantId = body.tenantId;
+        const refused = await refuseVisitorBurst(deps.rateLimiter, tenantId, body.client.ip);
+        if (refused !== null) return refused;
         const cookieJar: Readonly<Record<string, string | undefined>> = {
           _fbp: body.client.cookies.fbp,
           _fbc: body.client.cookies.fbc,

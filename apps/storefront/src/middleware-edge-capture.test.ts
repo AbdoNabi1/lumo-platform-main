@@ -728,3 +728,127 @@ describe("privacy of the capture path", () => {
     expect(raw).not.toContain("secret-session");
   });
 });
+
+describe("fail open: tracking can never break or delay a page", () => {
+  /** Names of the cookies a response sets. */
+  const setCookieNames = (response: Response): string[] =>
+    response.headers.getSetCookie().map((line) => line.split("=")[0] ?? "");
+  const TRACKING_COOKIES = ["_mb_id", "_mb_clk", "_fbc"];
+
+  it("capture throwing after it already set cookies: the page is served and NO tracking cookie is left on it", async () => {
+    vi.doMock("./lib/edge-capture", async (importOriginal) => ({
+      ...(await importOriginal<Record<string, unknown>>()),
+      captureLanding: () => {
+        throw new Error("capture exploded");
+      },
+    }));
+    try {
+      const { response, waits } = await visit("/?gclid=G-1&fbclid=F-1");
+
+      expect(response.status).toBe(200);
+      expect(response.headers.get("x-middleware-next")).toBe("1"); // an ordinary pass-through
+      for (const name of TRACKING_COOKIES) expect(setCookieNames(response)).not.toContain(name);
+      expect(setCookieNames(response).length).toBeGreaterThan(0); // the visitor session cookie is untouched
+      expect(waits).toBe(0);
+      expect(collectCalls).toEqual([]);
+    } finally {
+      vi.doUnmock("./lib/edge-capture");
+    }
+  });
+
+  it("the send throwing synchronously or waitUntil throwing leaves the page served and the cookies as before", async () => {
+    const { middleware } = await import("./middleware");
+    const response = await middleware(
+      new NextRequest("https://a.example/", {
+        headers: { accept: "text/html", host: "a.example", "user-agent": BROWSER_UA },
+      }),
+      {
+        waitUntil: () => {
+          throw new Error("waitUntil is gone");
+        },
+      } as never,
+    );
+
+    expect(response.status).toBe(200);
+    for (const name of TRACKING_COOKIES) expect(setCookieNames(response)).not.toContain(name);
+  });
+
+  it("a collect endpoint that never answers (and ignores the abort signal) does not hold the page", async () => {
+    const fetchMock = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
+    const base = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((input: string, init?: RequestInit) =>
+      new URL(input).pathname.endsWith("/public/tracking/collect")
+        ? new Promise<Response>(() => undefined)
+        : base(input, init),
+    );
+    const { middleware } = await import("./middleware");
+    const waits: Promise<unknown>[] = [];
+
+    const started = Date.now();
+    const response = await middleware(
+      new NextRequest("https://a.example/", {
+        headers: { accept: "text/html", host: "a.example", "user-agent": BROWSER_UA },
+      }),
+      { waitUntil: (p: Promise<unknown>) => void waits.push(p) } as never,
+    );
+
+    expect(Date.now() - started).toBeLessThan(1_500);
+    expect(response.status).toBe(200);
+    expect(setCookieNames(response)).toContain("_mb_id"); // capture itself still worked
+    expect(waits).toHaveLength(1); // the send is fire-and-forget through waitUntil
+  });
+
+  it("a collect endpoint that hangs is abandoned within 1.5 s and the background send then settles quietly", async () => {
+    const fetchMock = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
+    const base = fetchMock.getMockImplementation()!;
+    let sawSignal: AbortSignal | undefined;
+    fetchMock.mockImplementation((input: string, init?: RequestInit) => {
+      if (!new URL(input).pathname.endsWith("/public/tracking/collect")) return base(input, init);
+      sawSignal = init?.signal ?? undefined;
+      return new Promise<Response>((_resolve, reject) => {
+        sawSignal?.addEventListener("abort", () => reject(new Error("aborted")));
+      });
+    });
+    const { middleware } = await import("./middleware");
+    const waits: Promise<unknown>[] = [];
+
+    const started = Date.now();
+    const response = await middleware(
+      new NextRequest("https://a.example/", {
+        headers: { accept: "text/html", host: "a.example", "user-agent": BROWSER_UA },
+      }),
+      { waitUntil: (p: Promise<unknown>) => void waits.push(p) } as never,
+    );
+    const returnedAfter = Date.now() - started;
+    await Promise.all(waits); // never rejects: the send swallows its own failure
+    const settledAfter = Date.now() - started;
+
+    expect(response.status).toBe(200);
+    expect(returnedAfter).toBeLessThan(1_500);
+    expect(sawSignal).toBeDefined();
+    expect(settledAfter).toBeLessThan(2_500); // the abort fires at the timeout, 1.5 s at most (+ scheduling)
+    expect(logged).toEqual([]); // a slow runtime is not a log line
+  });
+});
+
+describe("fail open: capture failures are counted, never described", () => {
+  it("logs at most a count when capture throws: no IP, agent, click id, cookie or URL", async () => {
+    vi.doMock("./lib/edge-capture", async (importOriginal) => ({
+      ...(await importOriginal<Record<string, unknown>>()),
+      captureLanding: () => {
+        throw new Error("boom 203.0.113.7 G-secret-1");
+      },
+    }));
+    try {
+      await visit("/?gclid=G-secret-1", { headers: { "x-forwarded-for": "203.0.113.7" } });
+
+      const text = logged.join("\n");
+      expect(text).not.toContain("203.0.113.7");
+      expect(text).not.toContain("G-secret-1");
+      expect(text).not.toContain("boom");
+      expect(logged.length).toBeLessThanOrEqual(1);
+    } finally {
+      vi.doUnmock("./lib/edge-capture");
+    }
+  });
+});

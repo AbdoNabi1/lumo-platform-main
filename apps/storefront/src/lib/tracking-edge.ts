@@ -18,8 +18,11 @@ import { MIN_SECRET_BYTES } from "./storefront-env";
 export const EDGE_SIGNATURE_HEADER = "x-mb-sig";
 export const EDGE_TIMESTAMP_HEADER = "x-mb-ts";
 export const COLLECT_PATH = "/api/v1/public/tracking/collect";
-/** A hung runtime must not hold a storefront request: give up quickly, the caller never awaits this. */
-const SEND_TIMEOUT_MS = 3_000;
+/**
+ * A hung runtime must not hold a storefront request: give up quickly. The page never awaits this (the middleware hands
+ * it to `waitUntil` after the response is on its way); the short limit only bounds how long the background send lives.
+ */
+export const SEND_TIMEOUT_MS = 1_500;
 
 type Env = Readonly<Record<string, string | undefined>>;
 

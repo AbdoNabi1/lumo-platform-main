@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import {
   COLLECT_PATH,
+  SEND_TIMEOUT_MS,
   sendTrackingEvent,
   signTrackingRequest,
   trackingEdgeSecret,
@@ -33,6 +34,30 @@ describe("trackingEdgeSecret", () => {
     expect(trackingEdgeSecret({})).toBeNull();
     expect(trackingEdgeSecret({ TRACKING_EDGE_SECRET: "short" })).toBeNull();
     expect(trackingEdgeSecret({ TRACKING_EDGE_SECRET: SECRET })).toBe(SECRET);
+  });
+});
+
+describe("sendTrackingEvent timeout", () => {
+  it("gives up on a hung runtime within 1.5 s (the page never waits on it, and neither does the background send for long)", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    try {
+      const fetchImpl = vi.fn(async () => json({ eventId: "e", cookies: [] }, 202));
+      await sendTrackingEvent(INPUT, { env: { TRACKING_EDGE_SECRET: SECRET }, fetchImpl });
+      expect(timeout).toHaveBeenCalledTimes(1);
+      expect(timeout.mock.calls[0]![0]).toBeLessThanOrEqual(1_500);
+      expect(SEND_TIMEOUT_MS).toBeLessThanOrEqual(1_500);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it("an aborted send is an `unavailable` result, not an exception", async () => {
+    const fetchImpl = vi.fn(async () => {
+      throw new DOMException("The operation timed out", "TimeoutError");
+    });
+    await expect(
+      sendTrackingEvent(INPUT, { env: { TRACKING_EDGE_SECRET: SECRET }, fetchImpl }),
+    ).resolves.toEqual({ ok: false, reason: "unavailable" });
   });
 });
 

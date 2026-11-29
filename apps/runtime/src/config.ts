@@ -329,6 +329,12 @@ const schema = z
      * Default 6 h; each pass is idempotent and bounded.
      */
     TRACKING_RETENTION_INTERVAL_MS: z.coerce.number().int().min(60_000).default(21_600_000),
+    /**
+     * Requests per minute, per shop, that `POST /public/tracking/collect` may make. Its own bucket: page views must
+     * never use up the shared public one (`RATE_LIMIT_PER_MINUTE`) that catalog, cart and checkout calls draw on.
+     * Optional; an unusable value falls back to the default with a warning (see `sanitizeTrackingEnv`).
+     */
+    TRACKING_COLLECT_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(1).default(3_000),
 
     // ── H-3 (G-SEC-2) cloud KMS / HSM / Vault + threat-intel provider selection ──
     /** Which KMS/crypto provider backs Security's key operations (default `local` = node:crypto). */
@@ -611,8 +617,58 @@ function dropUnusablePreviousKeys(config: RuntimeConfig): RuntimeConfig {
   return result;
 }
 
+/**
+ * Release hardening, the same lesson as O15 (production incident 2026-11-27: a mis-set key made a config guard throw
+ * at boot and the API returned 502): the variables that only switch an OPTIONAL tracking feature on must never be
+ * able to take the process down. A secret that is empty or shorter than 32 characters, an empty path, or an
+ * interval/limit that is not a whole number at or above its floor is treated as UNSET: the feature stays off (collect
+ * answers 503 NOT_CONFIGURED, ad-platform token saves answer 503) or runs at its default, and ONE warning names the
+ * variable and the rule, never the value. Variables that existed before this release keep their strict validation.
+ */
+const OPTIONAL_TRACKING_SECRETS = [
+  "TRACKING_EDGE_SECRET",
+  "AD_PLATFORM_CREDENTIALS_KEK_REF",
+] as const;
+const MIN_TRACKING_SECRET_LENGTH = 32;
+const OPTIONAL_TRACKING_INTEGERS = [
+  { name: "TRACKING_RETRY_SWEEP_INTERVAL_MS", min: 1_000, fallback: 60_000 },
+  { name: "TRACKING_RETENTION_INTERVAL_MS", min: 60_000, fallback: 21_600_000 },
+  { name: "TRACKING_COLLECT_RATE_LIMIT_PER_MINUTE", min: 1, fallback: 3_000 },
+] as const;
+
+function sanitizeTrackingEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const clean: NodeJS.ProcessEnv = { ...env };
+  for (const name of OPTIONAL_TRACKING_SECRETS) {
+    const value = clean[name];
+    if (value === undefined || value.length >= MIN_TRACKING_SECRET_LENGTH) continue;
+    logger.warn(
+      `${name} ignored: it must be at least ${MIN_TRACKING_SECRET_LENGTH} characters (it is ${
+        value === "" ? "empty" : "shorter"
+      }); the feature stays off until a valid value is set`,
+    );
+    delete clean[name];
+  }
+  if (clean["TRACKING_GEO_DB_PATH"] === "") {
+    logger.warn(
+      "TRACKING_GEO_DB_PATH ignored: it must be a file path (it is empty); country detection stays off",
+    );
+    delete clean["TRACKING_GEO_DB_PATH"];
+  }
+  for (const { name, min, fallback } of OPTIONAL_TRACKING_INTEGERS) {
+    const value = clean[name];
+    if (value === undefined) continue;
+    const number = value.trim() === "" ? Number.NaN : Number(value);
+    if (Number.isInteger(number) && number >= min) continue;
+    logger.warn(
+      `${name} ignored: it must be a whole number of at least ${min}; using the default ${fallback}`,
+    );
+    delete clean[name];
+  }
+  return clean;
+}
+
 export function loadRuntimeConfig(env: NodeJS.ProcessEnv = process.env): RuntimeConfig {
-  const parsed = schema.safeParse(env);
+  const parsed = schema.safeParse(sanitizeTrackingEnv(env));
   if (!parsed.success) {
     const issues = parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
     throw new Error(`Invalid runtime configuration: ${issues}`);

@@ -73,6 +73,20 @@ export interface RouteDefinition<TBody = unknown, TParams = unknown, TQuery = un
    */
   readonly public?: boolean;
   /**
+   * A PUBLIC route's own per-tenant rate-limit bucket (`rl:<tenant>:<bucket>`, one window of
+   * `HttpServerDeps.rateLimit.windowMs`). When set, the route's calls are counted ONLY there and never in the shared
+   * public bucket (`rl:<tenant>:public:<ip>`) that catalog, cart and checkout reads draw on, so a high-volume
+   * machine-to-machine route (tracking collect, one call per page view) can never throttle shopping, and exceeding
+   * `limit` answers 429 for this route alone. Ignored on a non-public route. Absent => the shared bucket, unchanged
+   * for every route defined before this field existed.
+   */
+  readonly rateLimit?: {
+    /** Bucket name, unique per limit class (e.g. `tracking-collect`); never contains the tenant or the caller. */
+    readonly bucket: string;
+    /** Requests allowed per window per tenant. */
+    readonly limit: number;
+  };
+  /**
    * T10.6: opt-in for a route a SUSPENDED tenant must still be able to call (paying an overdue
    * invoice). Absent ⇒ refused while suspended, unless it is an authenticated `GET` — see
    * `suspendedTenantMayCall`. A cancelled tenant is refused regardless.

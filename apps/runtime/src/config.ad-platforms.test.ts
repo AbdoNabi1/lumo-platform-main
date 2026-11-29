@@ -22,10 +22,11 @@ describe("AD_PLATFORM_CREDENTIALS_KEK_REF (Lead Site Part D1)", () => {
     expect(loadRuntimeConfig(validEnv).AD_PLATFORM_CREDENTIALS_KEK_REF).toBeUndefined();
   });
 
-  it("refuses 31 characters, naming the variable", () => {
-    expect(() =>
-      loadRuntimeConfig({ ...validEnv, AD_PLATFORM_CREDENTIALS_KEK_REF: "k".repeat(31) }),
-    ).toThrow(/AD_PLATFORM_CREDENTIALS_KEK_REF/);
+  it("treats 31 characters as unset instead of refusing to boot (see config.tracking-guards.test.ts)", () => {
+    expect(
+      loadRuntimeConfig({ ...validEnv, AD_PLATFORM_CREDENTIALS_KEK_REF: "k".repeat(31) })
+        .AD_PLATFORM_CREDENTIALS_KEK_REF,
+    ).toBeUndefined();
   });
 
   it("accepts 32 characters", () => {

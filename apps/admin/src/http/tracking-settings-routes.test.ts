@@ -201,3 +201,29 @@ describe("tracking settings routes", () => {
     expect(res.json()).toEqual({ cookieNoticeEnabled: true });
   });
 });
+
+describe("the public notice switch has its own rate-limit bucket", () => {
+  it("never spends the shared public bucket that catalog, cart and checkout draw on", async () => {
+    expect.hasAssertions();
+    const seen: Array<{ key: string; limit: number }> = [];
+    const harness = await buildTrackingSettingsApp({
+      rateLimiter: {
+        consume: (key, limit) => {
+          seen.push({ key, limit });
+          return Promise.resolve({ allowed: true, remaining: 1, retryAfterMs: 0 });
+        },
+      },
+    });
+    try {
+      const res = await harness.app.inject({
+        method: "GET",
+        url: `${API}/public/tracking/settings`,
+        headers: { "x-tenant-id": SHOP_A },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(seen).toEqual([{ key: `rl:${SHOP_A}:tracking-settings`, limit: 3000 }]);
+    } finally {
+      await harness.app.close();
+    }
+  });
+});

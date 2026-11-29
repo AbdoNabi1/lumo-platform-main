@@ -481,17 +481,19 @@ async function executeRoute(
   //    per (tenant, caller IP) instead: every anonymous visitor shares the same fixed principal id,
   //    so a per-principal bucket would let one visitor's traffic throttle every other visitor of the
   //    same storefront.
+  //    A public route that declares its own bucket (`route.rateLimit`) is counted there instead, per tenant, and
+  //    never in the shared public bucket.
+  const ownBucket = route.public === true ? route.rateLimit : undefined;
   const rateLimitKey =
-    route.public === true
-      ? `rl:${tenantId}:public:${request.ip}`
-      : `rl:${tenantId}:${principal.id}`;
+    ownBucket !== undefined
+      ? `rl:${tenantId}:${ownBucket.bucket}`
+      : route.public === true
+        ? `rl:${tenantId}:public:${request.ip}`
+        : `rl:${tenantId}:${principal.id}`;
+  const routeLimit = ownBucket?.limit ?? deps.rateLimit.limit;
   let decision: RateLimitDecision;
   try {
-    decision = await deps.rateLimiter.consume(
-      rateLimitKey,
-      deps.rateLimit.limit,
-      deps.rateLimit.windowMs,
-    );
+    decision = await deps.rateLimiter.consume(rateLimitKey, routeLimit, deps.rateLimit.windowMs);
   } catch (error) {
     // H-02 (audit): previously uncaught — a transient broker failure (Redis down) fell straight
     // through to `mapError`'s UNEXPECTED catch-all, a bare 500 in ~1-2ms, for EVERY route
@@ -526,7 +528,7 @@ async function executeRoute(
     });
     decision = await degradedLimiterFor(deps).consume(
       rateLimitKey,
-      Math.max(1, Math.floor(deps.rateLimit.limit * DEGRADED_LIMIT_FACTOR)),
+      Math.max(1, Math.floor(routeLimit * DEGRADED_LIMIT_FACTOR)),
       deps.rateLimit.windowMs,
     );
   }

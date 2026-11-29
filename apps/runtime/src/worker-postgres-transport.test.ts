@@ -348,11 +348,12 @@ describe("tracking delivery retry sweeper (P1-D2) under EVENT_TRANSPORT=postgres
     }
   });
 
-  it("config: the sweep interval defaults to a minute and refuses a busy loop", () => {
+  it("config: the sweep interval defaults to a minute and a busy-loop value falls back to it", () => {
     expect(loadRuntimeConfig(BASE_ENV).TRACKING_RETRY_SWEEP_INTERVAL_MS).toBe(60_000);
-    expect(() =>
-      loadRuntimeConfig({ ...BASE_ENV, TRACKING_RETRY_SWEEP_INTERVAL_MS: "10" }),
-    ).toThrow();
+    expect(
+      loadRuntimeConfig({ ...BASE_ENV, TRACKING_RETRY_SWEEP_INTERVAL_MS: "10" })
+        .TRACKING_RETRY_SWEEP_INTERVAL_MS,
+    ).toBe(60_000);
   });
 });
 
@@ -389,9 +390,11 @@ describe("config: EVENT_TRANSPORT", () => {
     expect(config.TRACKING_INGEST_ENABLED).toBe(true);
   });
 
-  it("TRACKING_EDGE_SECRET is optional and needs at least 32 characters when present", () => {
+  it("TRACKING_EDGE_SECRET is optional and a value under 32 characters is treated as unset, not a crash", () => {
     expect(loadRuntimeConfig(BASE_ENV).TRACKING_EDGE_SECRET).toBeUndefined();
-    expect(() => loadRuntimeConfig({ ...BASE_ENV, TRACKING_EDGE_SECRET: "too-short" })).toThrow();
+    expect(
+      loadRuntimeConfig({ ...BASE_ENV, TRACKING_EDGE_SECRET: "too-short" }).TRACKING_EDGE_SECRET,
+    ).toBeUndefined();
     const secret = "edge-secret-".padEnd(40, "x");
     expect(
       loadRuntimeConfig({ ...BASE_ENV, TRACKING_EDGE_SECRET: secret }).TRACKING_EDGE_SECRET,

@@ -92,6 +92,7 @@ const touchThrottle = new Map<string, number>();
 export function resetEdgeIdentityState(): void {
   pendingRestores.clear();
   touchThrottle.clear();
+  captureFailures = 0;
 }
 
 const isProduction = (env: NodeJS.ProcessEnv): boolean => env["NODE_ENV"] === "production";
@@ -213,10 +214,36 @@ function touchEvent(input: {
  * Callers pass only responses for real shop pages (not refusals, redirects to the gate or previews).
  */
 export function applyEdgeCapture(input: EdgeCaptureInput): void {
+  // What the response already carried (the visitor session cookie, whatever `route` set): a failed capture puts the
+  // response back to exactly this, so a half-applied capture can never leave some tracking cookies and not others.
+  let before: readonly string[] = [];
   try {
+    before = input.response.headers.getSetCookie();
     capture(input);
   } catch {
-    // The page must render; a capture failure is never the visitor's problem.
+    // The page must render; a capture failure is never the visitor's problem. Counted, never described: an error
+    // message could carry an address, a click id or a URL.
+    restoreSetCookies(input.response, before);
+    noteCaptureFailure();
+  }
+}
+
+let captureFailures = 0;
+
+/** One line for the first failure and then one per hundred, with the running count only. */
+function noteCaptureFailure(): void {
+  captureFailures += 1;
+  if (captureFailures === 1 || captureFailures % 100 === 0) {
+    console.warn(`storefront: edge capture failed and was skipped (${captureFailures} so far)`);
+  }
+}
+
+function restoreSetCookies(response: NextResponse, lines: readonly string[]): void {
+  try {
+    response.headers.delete("set-cookie");
+    for (const line of lines) response.headers.append("set-cookie", line);
+  } catch {
+    // A response that cannot be restored is still a response: the page is served.
   }
 }
 

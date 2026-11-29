@@ -8,6 +8,7 @@ import type {
   IdGenerator,
   IdempotencyClaim,
   IdempotencyKeyStore,
+  RateLimiter,
 } from "@platform/contracts";
 import { JsonEventSerializer } from "@platform/domain-events";
 import { InMemoryAuditTrail } from "../../infrastructure/in-memory-audit-trail";
@@ -47,6 +48,10 @@ export interface EdgeAppOptions {
   readonly enricher?: CollectEnricher;
   /** The store's manual IP block list (P1-D9). */
   readonly blocklist?: TrackingIpBlocklist;
+  /** The transport's limiter; default allows everything. */
+  readonly rateLimiter?: RateLimiter;
+  /** Collect's own per-shop limit per minute (`TRACKING_COLLECT_RATE_LIMIT_PER_MINUTE`); default 3000. */
+  readonly collectRateLimitPerMinute?: number;
 }
 
 export async function buildEdgeApp(options: EdgeAppOptions = {}): Promise<EdgeApp> {
@@ -95,9 +100,12 @@ export async function buildEdgeApp(options: EdgeAppOptions = {}): Promise<EdgeAp
     auditTrail: new InMemoryAuditTrail(),
     authenticator,
     accessControl: new RoleTableAccessControl(),
-    rateLimiter: {
+    rateLimiter: options.rateLimiter ?? {
       consume: () => Promise.resolve({ allowed: true, remaining: 99, retryAfterMs: 0 }),
     },
+    ...(options.collectRateLimitPerMinute === undefined
+      ? {}
+      : { trackingCollectRateLimitPerMinute: options.collectRateLimitPerMinute }),
     idempotencyKeys,
     responseCache,
     ...(secret === null ? {} : { trackingEdgeSecret: secret }),

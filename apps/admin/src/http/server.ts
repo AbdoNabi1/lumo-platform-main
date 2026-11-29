@@ -79,6 +79,8 @@ export interface AdminHttpDeps extends AdminWiringDeps {
    * `POST /public/tracking/collect` with. Absent ⇒ that route answers 503 NOT_CONFIGURED.
    */
   readonly trackingEdgeSecret?: string;
+  /** `TRACKING_COLLECT_RATE_LIMIT_PER_MINUTE`: collect's own per-shop budget; absent ⇒ 3000. Never the shared public bucket. */
+  readonly trackingCollectRateLimitPerMinute?: number;
   /** Where accepted tracking events go (outbox under `postgres`, the broker under Kafka). */
   readonly trackingEventSink?: TrackingEventSink;
   /** Tracking P1-D6: restores lost vendor cookies from the visitor profile. Absent ⇒ none are listed. */
@@ -243,6 +245,10 @@ export async function createAdminHttpApi(deps: AdminHttpDeps): Promise<FastifyIn
           }),
       trackingEdge: {
         secret: deps.trackingEdgeSecret,
+        rateLimiter: deps.rateLimiter,
+        ...(deps.trackingCollectRateLimitPerMinute === undefined
+          ? {}
+          : { rateLimitPerMinute: deps.trackingCollectRateLimitPerMinute }),
         sink: deps.trackingEventSink,
         ...(deps.trackingCookieKeeper === undefined
           ? {}
