@@ -10,12 +10,27 @@
  * because everything needed to send again (the rendered payload, the envelope, the consent snapshot)
  * is already in the immutable event record, and re-reading it from there is what guarantees the retry
  * sends the SAME bytes under the SAME `event_id`.
+ *
+ * ## Intent rows (review finding B1)
+ *
+ * A row exists for EVERY routed destination from the moment the event record exists: the record and one
+ * "intent" row per destination are written in ONE transaction (`appendWithIntents`). The first, in-process
+ * send settles its own row. A crash, a thrown error or a lost acknowledgement anywhere after the append
+ * therefore leaves a due row the sweeper picks up — the existence of the record never stands in for "delivered".
+ *
+ * ## Fencing (review finding B4)
+ *
+ * Whoever holds a row holds a random `leaseToken` — written by the claim, or by the append for the first
+ * in-process send. Settling, rescheduling and releasing require that token, so a sweeper whose lease ran out
+ * (and whose row another worker took) cannot overwrite the newer owner's schedule or outcome: its write finds
+ * the token changed and reports `false`.
  */
 
 import type { DeliveryOutcome } from "../delivery/delivery-pipeline";
 import type { DestinationDefinition, DestinationKey } from "../delivery/destination";
-import { planNextRetry, windowExpiresAtMs } from "../delivery/retry-schedule";
+import { planNextRetry, windowExpiresAtMs, type NextRetry } from "../delivery/retry-schedule";
 import type { EnrichedEnvelope } from "../envelope/envelope";
+import type { DeliveryState, EventRecord } from "../inspector/event-record";
 
 /** Identifies one parked delivery. */
 export interface DeliveryRetryKey {
@@ -27,7 +42,10 @@ export interface DeliveryRetryKey {
 export interface DeliveryRetryEntry extends DeliveryRetryKey {
   /** The destination's vendor family (`ga4`, `meta`, …): selects the window. */
   readonly platform: string;
-  /** Failed delivery rounds so far; the in-process batch is round 1. Drives the backoff. */
+  /**
+   * Failed delivery rounds so far. 0 for an intent row nothing has been sent for yet; the in-process batch
+   * that fails is round 1. Drives the backoff.
+   */
   readonly attempts: number;
   /** The event's own time — the vendor window runs from here. */
   readonly eventTimestamp: Date;
@@ -38,34 +56,69 @@ export interface DeliveryRetryEntry extends DeliveryRetryKey {
   readonly lastError: string | null;
 }
 
+/** A claimed entry: the row plus the lease token its settlement must present. */
+export interface ClaimedRetryEntry extends DeliveryRetryEntry {
+  readonly leaseToken: string;
+}
+
+export type AppendWithIntentsOutcome =
+  /** The record and every intent row were written. The caller holds the rows under its `leaseToken`. */
+  | { readonly kind: "appended" }
+  /**
+   * The record already existed (the exact `(tenant, event)` base constraint). Nothing was sent or settled
+   * here: the rows of the first attempt are left to their owner or to the sweeper, and any destination of a
+   * legacy record (from before intent rows) with no settled outcome got its row (`backfilled`).
+   */
+  | { readonly kind: "duplicate"; readonly record: EventRecord; readonly backfilled: number };
+
 export interface DeliveryRetryQueuePort {
   /**
-   * Parks a delivery for retry. Idempotent per key: parking the same (tenant, event, destination)
-   * again leaves the existing pending row as it is rather than resetting its schedule.
+   * Appends the immutable base record AND one pending intent row per entry in ONE transaction, the rows
+   * leased to `leaseToken` until their `nextRetryAt`. Either both exist afterwards or neither does.
+   *
+   * When the record already exists (only the base `(tenant, event)` unique constraint counts — any other
+   * failure is thrown), nothing is overwritten: the existing record is read back and a row is created for
+   * every given destination that has no row yet and no settled outcome in the record, so a legacy record is
+   * resumed rather than acknowledged as done. The caller then acknowledges without sending.
    */
-  schedule(entry: DeliveryRetryEntry, at: Date): Promise<void>;
+  appendWithIntents(input: {
+    readonly record: EventRecord;
+    readonly intents: readonly DeliveryRetryEntry[];
+    readonly leaseToken: string;
+    readonly at: Date;
+  }): Promise<AppendWithIntentsOutcome>;
   /**
    * Takes up to `limit` pending entries due at `now`, oldest first, and LEASES them: each returned
-   * entry's `nextRetryAt` is pushed `leaseMs` ahead so a second sweeper (or a crashed one coming back)
-   * does not take it too. A lease is not a settlement — an entry whose sweeper died is simply due again.
+   * entry's `nextRetryAt` is pushed `leaseMs` ahead and a fresh random `leaseToken` is written, so a second
+   * sweeper (or a crashed one coming back) does not take it too. A lease is not a settlement — an entry
+   * whose sweeper died is simply due again, under a new token.
    */
   claimDue(input: {
     readonly limit: number;
     readonly now: Date;
     readonly leaseMs: number;
-  }): Promise<readonly DeliveryRetryEntry[]>;
-  markDelivered(key: DeliveryRetryKey, at: Date): Promise<void>;
+  }): Promise<readonly ClaimedRetryEntry[]>;
+  /** Each settling call applies only while the row is pending AND still holds `leaseToken`; `false` ⇒ it did not. */
+  markDelivered(key: DeliveryRetryKey, leaseToken: string, at: Date): Promise<boolean>;
   reschedule(
     key: DeliveryRetryKey,
+    leaseToken: string,
     change: {
       readonly attempts: number;
       readonly nextRetryAt: Date;
       readonly lastError: string | null;
     },
     at: Date,
-  ): Promise<void>;
+  ): Promise<boolean>;
   /** Ends the entry for good with a human-readable reason (window closed, permanent refusal, …). */
-  markDeadLettered(key: DeliveryRetryKey, reason: string, at: Date): Promise<void>;
+  markDeadLettered(
+    key: DeliveryRetryKey,
+    leaseToken: string,
+    reason: string,
+    at: Date,
+  ): Promise<boolean>;
+  /** Gives claims this sweeper did not get to back to the queue, due now, each only if it still holds its token. */
+  release(claims: readonly ClaimedRetryEntry[], at: Date): Promise<void>;
 }
 
 /** What a delivery outcome means for the durable queue. */
@@ -88,9 +141,10 @@ const MIN_RATE_LIMIT_WAIT_MS = 5_000;
 
 /**
  * The one place that decides transient versus permanent (the Segment rule the queue research settled
- * on): 5xx, timeouts, 408/429 — the adapter's `retryable` — retry; a 4xx, a missing credential, a
- * revoked token, or any enforcement gate (consent, hashing, mapping…) never will, so it is dead-lettered
- * with its reason instead of being re-sent until the window closes.
+ * on): 5xx, timeouts, 408/429, a credential store that could not be read — the adapter's `retryable` —
+ * retry; a 4xx, a missing credential, a revoked token, a vendor's own validation refusal, or any enforcement
+ * gate (consent, hashing, mapping…) never will, so it is dead-lettered with its reason instead of being
+ * re-sent until the window closes.
  */
 export function dispositionOf(outcome: DeliveryOutcome): RetryDisposition {
   switch (outcome.status) {
@@ -139,50 +193,83 @@ export function eventTimeMs(envelope: EnrichedEnvelope): number {
   return Number.isFinite(parsed) ? parsed : envelope.eventTimestampMs;
 }
 
-export type ParkOutcome =
-  /** Recorded for the sweeper; it will be tried again at `at`. */
-  | { readonly kind: "parked"; readonly at: Date }
-  /** The vendor window leaves no useful moment for another try. */
-  | { readonly kind: "window_closed" };
+/** How long the first, in-process send holds its intent rows before the sweeper may take them. */
+export const INITIAL_INTENT_LEASE_MS = 10 * 60_000;
 
 /**
- * Parks a delivery whose first round failed transiently (or was deferred by an open circuit / empty
- * bucket), scheduling its first durable retry. The queue write is idempotent per (tenant, event,
- * destination), so a redelivered ingest message cannot reset the schedule.
+ * The intent row for one routed destination of an event: due when the first send's lease ends, no failed
+ * round yet. The window is the vendor's, counted from the event's own time (the same rule the sweeper applies).
  */
-export async function parkDelivery(input: {
-  readonly queue: DeliveryRetryQueuePort;
+export function buildIntent(input: {
+  readonly envelope: EnrichedEnvelope;
+  readonly destination: DestinationDefinition;
+  readonly now: Date;
+  readonly leaseMs: number;
+}): DeliveryRetryEntry {
+  const eventMs = eventTimeMs(input.envelope);
+  return {
+    tenantId: input.envelope.tenancy.tenantId,
+    eventId: input.envelope.eventId,
+    destination: input.destination.key,
+    platform: input.destination.platform,
+    attempts: 0,
+    eventTimestamp: new Date(eventMs),
+    windowExpiresAt: new Date(windowExpiresAtMs(input.destination.platform, eventMs)),
+    nextRetryAt: new Date(input.now.getTime() + input.leaseMs),
+    lastError: null,
+  };
+}
+
+/** Destination outcomes that need no further sending: a row would only be dead weight. */
+const SETTLED_STATES: readonly DeliveryState[] = [
+  "delivered",
+  "dead_lettered",
+  "blocked",
+  "excluded",
+];
+
+/**
+ * Which intent rows a duplicate append must create (pure, so it is tested without a database).
+ *
+ * A destination needs one when it has no row at all and the record does not already show it settled. A
+ * destination the record never rendered (the registry changed since) gets none: there is no stored payload to
+ * send. Rows that exist — pending, delivered or dead-lettered — are left exactly as they are.
+ */
+export function planIntentBackfill(input: {
+  readonly record: EventRecord;
+  readonly wanted: readonly DeliveryRetryEntry[];
+  readonly existing: readonly DestinationKey[];
+}): readonly DeliveryRetryEntry[] {
+  const have = new Set(input.existing);
+  return input.wanted.filter((entry) => {
+    if (have.has(entry.destination)) return false;
+    const history = input.record.destinationHistory.find(
+      (item) => item.destination === entry.destination,
+    );
+    if (history === undefined) return false;
+    return !SETTLED_STATES.includes(history.status);
+  });
+}
+
+/**
+ * When the first durable retry of a delivery whose first round failed transiently (or was deferred by an
+ * open circuit / empty bucket) should run, within the vendor window. `attempts` is what the row then holds:
+ * a failed vendor round counts, a deferral without a vendor call does not.
+ */
+export function planFirstRetry(input: {
   readonly envelope: EnrichedEnvelope;
   readonly destination: DestinationDefinition;
   readonly disposition: Extract<RetryDisposition, { kind: "transient" }>;
   readonly now: Date;
   readonly random?: () => number;
-}): Promise<ParkOutcome> {
+}): { readonly plan: NextRetry; readonly attempts: number } {
   const eventMs = eventTimeMs(input.envelope);
-  const expiresMs = windowExpiresAtMs(input.destination.platform, eventMs);
   const plan = planNextRetry({
     roundsFailed: 1,
     nowMs: input.now.getTime(),
-    windowExpiresAtMs: expiresMs,
+    windowExpiresAtMs: windowExpiresAtMs(input.destination.platform, eventMs),
     ...(input.disposition.delayMs === undefined ? {} : { delayMs: input.disposition.delayMs }),
     ...(input.random === undefined ? {} : { random: input.random }),
   });
-  if (plan.kind === "window_closed") return { kind: "window_closed" };
-
-  const at = new Date(plan.atMs);
-  await input.queue.schedule(
-    {
-      tenantId: input.envelope.tenancy.tenantId,
-      eventId: input.envelope.eventId,
-      destination: input.destination.key,
-      platform: input.destination.platform,
-      attempts: 1,
-      eventTimestamp: new Date(eventMs),
-      windowExpiresAt: new Date(expiresMs),
-      nextRetryAt: at,
-      lastError: storableError(input.disposition.error),
-    },
-    input.now,
-  );
-  return { kind: "parked", at };
+  return { plan, attempts: input.disposition.countsAsFailure ? 1 : 0 };
 }

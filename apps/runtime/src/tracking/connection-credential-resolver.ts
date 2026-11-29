@@ -6,14 +6,16 @@
  * the vendor expects and keeps it out of the recorded request. Any other reference (`vault://…`) goes to the
  * existing resolver untouched.
  *
- * Failure policy: a missing or disabled connection resolves to `null` (the adapter records a permanent
- * "credential … unresolved" failure — retrying cannot conjure a token). The connection reader throws only a
- * generic "unavailable" error; it is mapped to the same `null` here and never echoed, logged or rethrown, so
- * nothing about the vault or the row can surface.
+ * Failure policy (two outcomes, never one): a missing or disabled connection resolves to `null` (the adapter
+ * records a permanent "credential … unresolved" failure — retrying cannot conjure a token). A lookup that THROWS
+ * (a slow or unreachable database, the vault) is not an absent credential: it is rethrown as the typed, message-less
+ * `CredentialLookupUnavailableError`, which the adapter reads as a transient failure, so the delivery is parked for
+ * the durable retry instead of being dead-lettered for good (review finding B2). Nothing the reader threw is kept —
+ * not its message, not its cause — so nothing about the vault or the row can surface.
  */
 
 import type { ConnectionsForDelivery } from "@platform/ad-platforms";
-import type { CredentialResolverPort } from "@platform/tracking";
+import { CredentialLookupUnavailableError, type CredentialResolverPort } from "@platform/tracking";
 
 import { SERVER_PLATFORM_KEYS, type ServerPlatform } from "./ad-platform-destinations";
 
@@ -38,7 +40,7 @@ export class ConnectionCredentialResolver implements CredentialResolverPort {
       const secret = await this.deps.connections.openSecret(tenantId, platform);
       return secret === null || secret === "" ? null : secret;
     } catch {
-      return null;
+      throw new CredentialLookupUnavailableError();
     }
   }
 }

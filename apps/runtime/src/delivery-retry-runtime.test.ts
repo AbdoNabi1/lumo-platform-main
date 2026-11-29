@@ -3,6 +3,7 @@ import type { RetrySweepReport } from "@platform/tracking";
 import type { Logger } from "@platform/utils";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeCore } from "./composition";
+import { RETRY_LOCK_TTL_MS } from "./delivery-retry-bounds";
 import { DELIVERY_RETRY_LOCK_KEY, startDeliveryRetrySweep } from "./delivery-retry-runtime";
 
 const T0 = Date.parse("2026-11-27T10:00:00.000Z");
@@ -10,7 +11,8 @@ const clock: Clock = { now: () => new Date() };
 
 function fakeCore(overrides: { lockAcquire?: ReturnType<typeof vi.fn>; intervalMs?: number } = {}) {
   const release = vi.fn().mockResolvedValue(true);
-  const lockAcquire = overrides.lockAcquire ?? vi.fn().mockResolvedValue({ release });
+  const extend = vi.fn().mockResolvedValue(true);
+  const lockAcquire = overrides.lockAcquire ?? vi.fn().mockResolvedValue({ release, extend });
   const info = vi.fn();
   const error = vi.fn();
   const logger = {
@@ -26,7 +28,7 @@ function fakeCore(overrides: { lockAcquire?: ReturnType<typeof vi.fn>; intervalM
     logger,
     distributedLock: { acquire: lockAcquire },
   } as unknown as RuntimeCore;
-  return { core, lockAcquire, release, info, error };
+  return { core, lockAcquire, release, extend, info, error };
 }
 
 const REPORT: RetrySweepReport = {
@@ -35,6 +37,8 @@ const REPORT: RetrySweepReport = {
   rescheduled: 1,
   deadLettered: 0,
   errored: 0,
+  released: 0,
+  lostLease: 0,
 };
 const EMPTY: RetrySweepReport = {
   claimed: 0,
@@ -42,6 +46,8 @@ const EMPTY: RetrySweepReport = {
   rescheduled: 0,
   deadLettered: 0,
   errored: 0,
+  released: 0,
+  lostLease: 0,
 };
 
 beforeEach(() => {
@@ -61,8 +67,7 @@ describe("delivery retry runtime (P1-D2)", () => {
     expect(sweep).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1_000);
 
-    expect(lockAcquire).toHaveBeenCalledWith(DELIVERY_RETRY_LOCK_KEY, expect.any(Number));
-    expect(lockAcquire.mock.calls[0]?.[1]).toBeGreaterThanOrEqual(6 * 60_000);
+    expect(lockAcquire).toHaveBeenCalledWith(DELIVERY_RETRY_LOCK_KEY, RETRY_LOCK_TTL_MS);
     expect(sweep).toHaveBeenCalledTimes(1);
     expect(release).toHaveBeenCalledTimes(1);
     handle.stop();
@@ -129,6 +134,26 @@ describe("delivery retry runtime (P1-D2)", () => {
     finish(EMPTY);
     await vi.advanceTimersByTimeAsync(1_000);
     expect(sweep).toHaveBeenCalledTimes(2);
+    handle.stop();
+  });
+
+  it("hands the pass a heartbeat that renews the short lock, and reports a lost or unreachable lock as false (B4)", async () => {
+    const { core, extend } = fakeCore();
+    const beats: boolean[] = [];
+    const sweep = vi.fn().mockImplementation(async (heartbeat: () => Promise<boolean>) => {
+      beats.push(await heartbeat());
+      extend.mockResolvedValueOnce(false);
+      beats.push(await heartbeat());
+      extend.mockRejectedValueOnce(new Error("redis down"));
+      beats.push(await heartbeat());
+      return EMPTY;
+    });
+    const handle = startDeliveryRetrySweep(core, sweep);
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(beats).toEqual([true, false, false]);
+    expect(extend).toHaveBeenCalledTimes(3);
+    expect(extend).toHaveBeenCalledWith(RETRY_LOCK_TTL_MS);
     handle.stop();
   });
 

@@ -9,6 +9,7 @@ import {
 } from "@platform/messaging";
 import {
   InMemoryDestinationState,
+  type DeliveryRetryQueuePort,
   type EventRecord,
   type EventRecordWriterPort,
   type IngestRuntimeDeps,
@@ -79,10 +80,14 @@ const order = (overrides: Partial<OrderTrackingReadModel> = {}): OrderTrackingRe
   ...overrides,
 });
 
-function ingestDeps(records: EventRecordWriterPort): IngestRuntimeDeps {
+function ingestDeps(
+  records: EventRecordWriterPort,
+  retryQueue: DeliveryRetryQueuePort,
+): IngestRuntimeDeps {
   const recording: RecordingRuntimeDeps = {
     delivery: {} as RecordingRuntimeDeps["delivery"],
     records,
+    retryQueue,
     hasher: { sha256Hex: () => Promise.resolve("digest") },
     versions: {
       destinationVersion: () => 1,
@@ -115,26 +120,34 @@ function ingestDeps(records: EventRecordWriterPort): IngestRuntimeDeps {
   };
 }
 
-function stack(
-  options: { order?: OrderTrackingReadModel | null; duplicateAppendFails?: boolean } = {},
-) {
+function stack(options: { order?: OrderTrackingReadModel | null; appendThrows?: unknown } = {}) {
   const appended: EventRecord[] = [];
   const records: EventRecordWriterPort = {
-    append: (record) => {
-      if (
-        options.duplicateAppendFails === true &&
-        appended.some((existing) => existing.eventId === record.eventId)
-      ) {
-        return Promise.reject(Object.assign(new Error("unique constraint"), { code: "P2002" }));
+    append: () => Promise.reject(new Error("the durable queue appends, never the bare store")),
+    appendHistory: () => Promise.resolve(),
+  };
+  // The production shape (B1): the record and its intent rows are one append; a second append of a record that
+  // exists reports `duplicate` (the adapter only does so for the base (tenant, event) key) and writes nothing.
+  const unused = (): Promise<never> => Promise.reject(new Error("not used by ingest"));
+  const retryQueue: DeliveryRetryQueuePort = {
+    appendWithIntents: ({ record }) => {
+      if (options.appendThrows !== undefined) return Promise.reject(options.appendThrows);
+      const existing = appended.find((candidate) => candidate.eventId === record.eventId);
+      if (existing !== undefined) {
+        return Promise.resolve({ kind: "duplicate", record: existing, backfilled: 0 });
       }
       appended.push(record);
-      return Promise.resolve();
+      return Promise.resolve({ kind: "appended" });
     },
-    appendHistory: () => Promise.resolve(),
+    claimDue: () => unused(),
+    markDelivered: () => unused(),
+    reschedule: () => unused(),
+    markDeadLettered: () => unused(),
+    release: () => unused(),
   };
   const deadLetters = new InMemoryDeadLetterStore();
   const ingest = new TrackingIngestHandler({
-    ingest: () => Promise.resolve(ingestDeps(records)),
+    ingest: () => Promise.resolve(ingestDeps(records, retryQueue)),
     deadLetters,
     logger: silentLogger,
     clock,
@@ -301,9 +314,9 @@ describe("ingest of a business event (P2-D5 and the 7-day window)", () => {
     } as never);
   }
 
-  it("a second append of the same business event (a crash before the ack) is success, not a retry", async () => {
+  it("a redelivered business event whose record exists is acknowledged through the queue: nothing appended, nothing resent", async () => {
     const event = await publishedEvent();
-    const { ingest, appended } = stack({ duplicateAppendFails: true });
+    const { ingest, appended } = stack();
 
     await ingest.handle(event as never);
     await expect(ingest.handle(event as never)).resolves.toBeUndefined();
@@ -317,21 +330,12 @@ describe("ingest of a business event (P2-D5 and the 7-day window)", () => {
     });
   });
 
-  it("a unique violation on a BROWSER event is not swallowed", async () => {
+  it("a unique violation the queue does not take for the base record is NOT read as 'already done' (B1)", async () => {
     const event = await publishedEvent();
-    const browser = {
-      ...event,
-      payload: {
-        envelope: {
-          ...(event.payload.envelope as object),
-          eventOrigin: "browser",
-          dedupId: "ord_x",
-        },
-      },
-    };
-    const { ingest } = stack({ duplicateAppendFails: true });
-    await ingest.handle(browser as never);
-    await expect(ingest.handle(browser as never)).rejects.toMatchObject({ code: "P2002" });
+    const other = Object.assign(new Error("unique constraint"), { code: "P2002" });
+    const { ingest } = stack({ appendThrows: other });
+    await expect(ingest.handle(event as never)).rejects.toMatchObject({ code: "P2002" });
+    expect(ingest.counters()).toMatchObject({ received: 1, duplicates: 0, accepted: 0 });
   });
 
   it("an order event older than 7 days by the time it reaches ingest is refused once (acked, dead-lettered), not looped", async () => {

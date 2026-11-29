@@ -24,6 +24,19 @@
  * on the unchanged event id. The residual case — a sweeper that sent and died before settling — is one
  * extra send of an event the vendor already holds, which it discards.
  *
+ * ## Time bounds and fencing (review finding B4)
+ *
+ * A pass is bounded, and everything it holds is bounded with it:
+ * - ONE vendor attempt per durable round. The in-process backoff (five tries, seconds of sleeping) is the first
+ *   send's business; a retry that fails is rescheduled on the durable schedule instead of looping here.
+ * - The budget is checked BEFORE every entry, not once per batch. The claims a pass did not reach are released
+ *   (due again at once, under no token) rather than left to sit out their lease.
+ * - Each entry is given `entryTimeoutMs`; a straggler is abandoned (counted `errored`) so a hung vendor call or
+ *   database cannot stretch the pass past `budgetMs + entryTimeoutMs`.
+ * - `heartbeat` runs before every claim and entry: the caller renews its lock there, and a lost lock stops the pass.
+ * - Every settling write presents the claim's lease token. If the lease ran out and another worker took the row,
+ *   the write changes nothing and the entry counts as `lostLease`: a stale owner never overwrites a newer one.
+ *
  * ## Outcomes
  *
  * - delivered → `delivered`.
@@ -37,6 +50,8 @@
  *
  * Logs and counters here are counts only; the queue row holds no payload and no identity.
  */
+
+import { RetryPolicy } from "@platform/messaging";
 
 import {
   deadLetterDelivery,
@@ -63,7 +78,7 @@ import { buildRetryHistory } from "../inspector/record-delivery";
 import {
   dispositionOf,
   storableError,
-  type DeliveryRetryEntry,
+  type ClaimedRetryEntry,
   type DeliveryRetryQueuePort,
 } from "./delivery-retry";
 import type { DestinationStatePort } from "./delivery-runtime";
@@ -87,11 +102,21 @@ export interface RetrySweepDeps {
   readonly batchSize: number;
   /** How long a claimed entry is reserved for this sweeper before another may take it. */
   readonly leaseMs: number;
-  /** Stop starting new batches after this long (the lock the caller holds is finite). */
+  /** Stop starting new entries after this long (the lock the caller holds is finite); claims not reached are released. */
   readonly budgetMs: number;
+  /** How long ONE entry may take before the pass stops waiting for it (default {@link DEFAULT_ENTRY_TIMEOUT_MS}). */
+  readonly entryTimeoutMs?: number;
+  /**
+   * Called before every claim and every entry. The caller renews its lock here; `false` (the lock is gone) ends the
+   * pass at once, releasing what it has not started.
+   */
+  readonly heartbeat?: () => Promise<boolean>;
   /** Jitter source; absent ⇒ the exact schedule. */
   readonly random?: () => number;
 }
+
+/** No entry — one vendor request, a record read and a settlement — is expected to need more than this. */
+export const DEFAULT_ENTRY_TIMEOUT_MS = 60_000;
 
 /** Counts only — safe to log. */
 export interface RetrySweepReport {
@@ -99,23 +124,61 @@ export interface RetrySweepReport {
   readonly delivered: number;
   readonly rescheduled: number;
   readonly deadLettered: number;
-  /** Entries whose handling threw (queue/record/registry unreachable); they come due again after the lease. */
+  /** Entries whose handling threw or timed out (queue/record/registry unreachable); they come due again after the lease. */
   readonly errored: number;
+  /** Claims the pass ran out of budget (or lock) before reaching; handed back, due again at once. */
+  readonly released: number;
+  /** Entries whose lease expired and was taken by another worker: this pass changed nothing for them. */
+  readonly lostLease: number;
 }
 
 const ALWAYS_NEW: DeliveryDeps["processed"] = { recordIfNew: () => Promise.resolve(true) };
 
-type Settled = "delivered" | "rescheduled" | "dead_lettered";
+/** One vendor request per durable round: a failure goes back on the durable schedule, not into a sleep loop. */
+const ONE_ATTEMPT = new RetryPolicy({ maxAttempts: 1, baseDelayMs: 0, factor: 1, maxDelayMs: 0 });
+
+type Settled = "delivered" | "rescheduled" | "dead_lettered" | "lost_lease";
+
+class EntryTimeoutError extends Error {
+  constructor() {
+    super("retry entry timed out");
+    this.name = "EntryTimeoutError";
+  }
+}
+
+function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new EntryTimeoutError()), ms);
+    work.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error: unknown) => {
+        clearTimeout(timer);
+        reject(error instanceof Error ? error : new Error("retry entry failed"));
+      },
+    );
+  });
+}
 
 export async function sweepDeliveryRetries(deps: RetrySweepDeps): Promise<RetrySweepReport> {
   const startedAt = deps.clock.now().getTime();
+  const entryTimeoutMs = deps.entryTimeoutMs ?? DEFAULT_ENTRY_TIMEOUT_MS;
   let claimed = 0;
   let delivered = 0;
   let rescheduled = 0;
   let deadLettered = 0;
   let errored = 0;
+  let released = 0;
+  let lostLease = 0;
+
+  const outOfTime = (): boolean => deps.clock.now().getTime() - startedAt >= deps.budgetMs;
+  const lockHeld = async (): Promise<boolean> =>
+    deps.heartbeat === undefined ? true : await deps.heartbeat();
 
   for (;;) {
+    if (!(await lockHeld())) break;
     const batch = await deps.queue.claimDue({
       limit: deps.batchSize,
       now: deps.clock.now(),
@@ -123,11 +186,25 @@ export async function sweepDeliveryRetries(deps: RetrySweepDeps): Promise<RetryS
     });
     claimed += batch.length;
 
-    for (const entry of batch) {
+    for (const [index, entry] of batch.entries()) {
+      // Checked before EVERY entry: a batch of slow vendors must not run past the pass budget (or the lock)
+      // just because it was already claimed. What is left goes straight back.
+      if (outOfTime() || !(await lockHeld())) {
+        const untouched = batch.slice(index);
+        try {
+          await deps.queue.release(untouched, deps.clock.now());
+          released += untouched.length;
+        } catch {
+          // Still leased to us: due again when the lease ends.
+          errored += untouched.length;
+        }
+        return { claimed, delivered, rescheduled, deadLettered, errored, released, lostLease };
+      }
       try {
-        const settled = await retryOne(deps, entry);
+        const settled = await withTimeout(retryOne(deps, entry), entryTimeoutMs);
         if (settled === "delivered") delivered += 1;
         else if (settled === "rescheduled") rescheduled += 1;
+        else if (settled === "lost_lease") lostLease += 1;
         else deadLettered += 1;
       } catch {
         errored += 1;
@@ -135,31 +212,44 @@ export async function sweepDeliveryRetries(deps: RetrySweepDeps): Promise<RetryS
     }
 
     if (batch.length < deps.batchSize) break;
-    if (deps.clock.now().getTime() - startedAt >= deps.budgetMs) break;
+    if (outOfTime()) break;
   }
 
-  return { claimed, delivered, rescheduled, deadLettered, errored };
+  return { claimed, delivered, rescheduled, deadLettered, errored, released, lostLease };
 }
 
-async function retryOne(deps: RetrySweepDeps, entry: DeliveryRetryEntry): Promise<Settled> {
+async function retryOne(deps: RetrySweepDeps, entry: ClaimedRetryEntry): Promise<Settled> {
   const key = { tenantId: entry.tenantId, eventId: entry.eventId, destination: entry.destination };
   const now = deps.clock.now();
   const runtime = await deps.runtimeFor(entry.tenantId);
 
   const record = await runtime.records.get(entry.eventId, entry.tenantId);
   if (record === null) {
-    await deps.queue.markDeadLettered(key, "record_missing", now);
-    return "dead_lettered";
+    return (await deps.queue.markDeadLettered(key, entry.leaseToken, "record_missing", now))
+      ? "dead_lettered"
+      : "lost_lease";
   }
   const history = record.destinationHistory.find((item) => item.destination === entry.destination);
   if (history === undefined) {
-    await deps.queue.markDeadLettered(key, "destination_entry_missing", now);
-    return "dead_lettered";
+    return (await deps.queue.markDeadLettered(
+      key,
+      entry.leaseToken,
+      "destination_entry_missing",
+      now,
+    ))
+      ? "dead_lettered"
+      : "lost_lease";
   }
   const destination = runtime.destinations.resolve(entry.destination);
   if (destination === null || !destination.enabled) {
     // Disconnected or disabled since the failure: nothing to send to, and it will not come back by itself.
-    await deps.queue.markDeadLettered(key, "destination_unavailable", now);
+    const applied = await deps.queue.markDeadLettered(
+      key,
+      entry.leaseToken,
+      "destination_unavailable",
+      now,
+    );
+    if (!applied) return "lost_lease";
     await recordSettlement(
       runtime,
       record,
@@ -176,7 +266,7 @@ async function retryOne(deps: RetrySweepDeps, entry: DeliveryRetryEntry): Promis
 
   // The vendor no longer takes (or would mis-date) the event: never send, say why.
   if (now.getTime() >= entry.windowExpiresAt.getTime()) {
-    await deadLetterAndSettle(deps, runtime, {
+    return await deadLetterAndSettle(deps, runtime, {
       entry,
       record,
       history,
@@ -186,12 +276,16 @@ async function retryOne(deps: RetrySweepDeps, entry: DeliveryRetryEntry): Promis
       error: entry.lastError ?? "window_expired",
       now,
     });
-    return "dead_lettered";
   }
 
   const state = runtime.destinationState.get(destination, now.getTime());
   const result = await deliver(
-    { ...runtime.delivery, processed: ALWAYS_NEW, deferTransientFailures: true },
+    {
+      ...runtime.delivery,
+      processed: ALWAYS_NEW,
+      deferTransientFailures: true,
+      retryPolicy: ONE_ATTEMPT,
+    },
     {
       envelope,
       destination,
@@ -213,7 +307,7 @@ async function retryOne(deps: RetrySweepDeps, entry: DeliveryRetryEntry): Promis
 
   switch (disposition.kind) {
     case "done": {
-      await deps.queue.markDelivered(key, settledAt);
+      if (!(await deps.queue.markDelivered(key, entry.leaseToken, settledAt))) return "lost_lease";
       await recordSettlement(
         runtime,
         record,
@@ -226,7 +320,13 @@ async function retryOne(deps: RetrySweepDeps, entry: DeliveryRetryEntry): Promis
       return "delivered";
     }
     case "permanent": {
-      await deps.queue.markDeadLettered(key, storableError(disposition.reason), settledAt);
+      const applied = await deps.queue.markDeadLettered(
+        key,
+        entry.leaseToken,
+        storableError(disposition.reason),
+        settledAt,
+      );
+      if (!applied) return "lost_lease";
       await recordSettlement(
         runtime,
         record,
@@ -248,8 +348,9 @@ async function retryOne(deps: RetrySweepDeps, entry: DeliveryRetryEntry): Promis
         ...(deps.random === undefined ? {} : { random: deps.random }),
       });
       if (plan.kind === "retry") {
-        await deps.queue.reschedule(
+        const applied = await deps.queue.reschedule(
           key,
+          entry.leaseToken,
           {
             attempts,
             nextRetryAt: new Date(plan.atMs),
@@ -257,6 +358,7 @@ async function retryOne(deps: RetrySweepDeps, entry: DeliveryRetryEntry): Promis
           },
           settledAt,
         );
+        if (!applied) return "lost_lease";
         if (disposition.countsAsFailure) {
           await recordSettlement(
             runtime,
@@ -270,7 +372,7 @@ async function retryOne(deps: RetrySweepDeps, entry: DeliveryRetryEntry): Promis
         }
         return "rescheduled";
       }
-      await deadLetterAndSettle(deps, runtime, {
+      return await deadLetterAndSettle(deps, runtime, {
         entry,
         record,
         history,
@@ -281,7 +383,6 @@ async function retryOne(deps: RetrySweepDeps, entry: DeliveryRetryEntry): Promis
         now: settledAt,
         result,
       });
-      return "dead_lettered";
     }
   }
 }
@@ -303,7 +404,7 @@ async function deadLetterAndSettle(
   deps: RetrySweepDeps,
   runtime: RetryTenantRuntime,
   input: {
-    readonly entry: DeliveryRetryEntry;
+    readonly entry: ClaimedRetryEntry;
     readonly record: EventRecord;
     readonly history: DestinationHistoryEntry;
     readonly destination: DestinationDefinition;
@@ -313,7 +414,7 @@ async function deadLetterAndSettle(
     readonly now: Date;
     readonly result?: DeliveryResult;
   },
-): Promise<void> {
+): Promise<Settled> {
   const key = {
     tenantId: input.entry.tenantId,
     eventId: input.entry.eventId,
@@ -328,7 +429,13 @@ async function deadLetterAndSettle(
     error: storableError(input.error),
     failedAt: input.now.toISOString(),
   });
-  await deps.queue.markDeadLettered(key, storableError(input.reason), input.now);
+  const applied = await deps.queue.markDeadLettered(
+    key,
+    input.entry.leaseToken,
+    storableError(input.reason),
+    input.now,
+  );
+  if (!applied) return "lost_lease";
   await recordSettlement(
     runtime,
     input.record,
@@ -338,6 +445,7 @@ async function deadLetterAndSettle(
     input.reason,
     input.now,
   );
+  return "dead_lettered";
 }
 
 /**

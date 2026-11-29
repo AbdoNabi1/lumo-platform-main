@@ -1,335 +1,26 @@
 /**
  * Tracking P1-D2: parking a transient failure, and the sweeper that retries it inside the vendor window.
  * Everything runs against in-memory ports (a real Postgres claim is covered by the app-level
- * integration test); the vendor is a scripted HTTP transport.
+ * integration test); the vendor is a scripted HTTP transport. The world lives in `testing/retry-world.ts`.
  */
 
-import { createHash } from "node:crypto";
-
-import { RetryPolicy } from "@platform/messaging";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { HttpJsonAdapter, type HttpTransportPort } from "../delivery/adapters";
-import type { DeliveryDeps } from "../delivery/delivery-pipeline";
-import type { DestinationDefinition, DestinationRegistryPort } from "../delivery/destination";
-import type { MappingProfile } from "../delivery/mapping";
-import { STANDARD_RETRY } from "../delivery/platform-profiles";
-import type { RoutingDecision } from "../delivery/router";
-import type { EnrichedEnvelope } from "../envelope/envelope";
-import type { HashPort } from "../ids/dedup-id";
-import type {
-  DestinationHistoryEntry,
-  EventRecord,
-  StageHistoryEntry,
-} from "../inspector/event-record";
-import type {
-  DeliveryRetryEntry,
-  DeliveryRetryKey,
-  DeliveryRetryQueuePort,
-} from "./delivery-retry";
-import { sweepDeliveryRetries, type RetryTenantRuntime } from "./delivery-retry-sweeper";
+import type { DestinationDefinition } from "../delivery/destination";
+import type { EventRecord } from "../inspector/event-record";
+import { receiveAndDeliver } from "./delivery-runtime";
 import {
-  InMemoryDestinationState,
-  receiveAndDeliver,
-  type RecordingRuntimeDeps,
-} from "./delivery-runtime";
-
-const MINUTE = 60_000;
-const HOUR = 60 * MINUTE;
-const DAY = 24 * HOUR;
-const EVENT_TIME_MS = 1764000000123;
-const T0 = EVENT_TIME_MS + 1_000;
-
-const hasher: HashPort = {
-  sha256Hex: async (s) => createHash("sha256").update(s, "utf8").digest("hex"),
-};
-
-function envelope(eventId = "01919d1e-0000-7000-8000-000000000001"): EnrichedEnvelope {
-  return {
-    eventId,
-    eventName: "form_submitted",
-    eventVersion: 1,
-    dedupId: `lead_${eventId}`,
-    timestamp: new Date(EVENT_TIME_MS).toISOString(),
-    receivedAt: new Date(T0).toISOString(),
-    eventTimestampMs: EVENT_TIME_MS,
-    source: "server",
-    environment: "production",
-    consent: {
-      analytics: true,
-      marketing: true,
-      personalization: true,
-      grants: { ad_storage: true, ad_user_data: true, ad_personalization: true },
-    },
-    context: {
-      page: { url: "https://clinic.example/offers" },
-      identity: { email: "h-em", phone: "h-ph", hashStatus: "sha256" },
-      technical: { clientIpAddress: "203.0.113.7", clientUserAgent: "Mozilla/5.0 (test)" },
-      attribution: {
-        meta: { fbp: "fb.1.1764000000000.123456789" },
-        browserIds: { gaClientId: "111111111.1764000000" },
-      },
-    },
-    properties: {},
-    tenancy: { tenantId: "t-1" },
-  } as EnrichedEnvelope;
-}
-
-function destination(
-  key: string,
-  platform: string,
-  builderKey: DestinationDefinition["builderKey"],
-  target: string,
-  url: string,
-): DestinationDefinition {
-  return {
-    key,
-    platform,
-    transport: "http_json",
-    channel: "server",
-    consentPurpose: "marketing",
-    mappingProfileKey: `${key}.stub`,
-    endpoint: {
-      url,
-      method: "POST",
-      credentialRef: `conn://t-1/${platform}`,
-      auth: { kind: "query", param: "access_token" },
-      timeoutMs: 5_000,
-    },
-    retry: STANDARD_RETRY,
-    enabled: true,
-    builderKey,
-    vendorTarget: { id: target },
-  };
-}
-
-const META = destination(
-  "meta.capi.shop",
-  "meta",
-  "meta.capi.v27",
-  "123456789012345",
-  "https://graph.facebook.com/v27.0/123456789012345/events",
-);
-const GA4 = destination(
-  "ga4.mp.shop",
-  "ga4",
-  "ga4.mp",
-  "G-ABCD1234",
-  "https://www.google-analytics.com/mp/collect?measurement_id=G-ABCD1234",
-);
-
-/** An in-memory queue with the real contract: one row per key, leases, settle states. */
-class FakeQueue implements DeliveryRetryQueuePort {
-  readonly rows = new Map<
-    string,
-    { -readonly [K in keyof DeliveryRetryEntry]: DeliveryRetryEntry[K] } & {
-      status: "pending" | "delivered" | "dead_lettered";
-      reason: string | null;
-    }
-  >();
-  failSchedule = false;
-
-  private static idOf(key: DeliveryRetryKey): string {
-    return `${key.tenantId}|${key.eventId}|${key.destination}`;
-  }
-
-  schedule(entry: DeliveryRetryEntry): Promise<void> {
-    if (this.failSchedule) return Promise.reject(new Error("queue down"));
-    const id = FakeQueue.idOf(entry);
-    if (!this.rows.has(id)) this.rows.set(id, { ...entry, status: "pending", reason: null });
-    return Promise.resolve();
-  }
-
-  claimDue(input: { limit: number; now: Date; leaseMs: number }): Promise<DeliveryRetryEntry[]> {
-    const due = [...this.rows.values()]
-      .filter((row) => row.status === "pending" && row.nextRetryAt.getTime() <= input.now.getTime())
-      .sort((a, b) => a.nextRetryAt.getTime() - b.nextRetryAt.getTime())
-      .slice(0, input.limit);
-    const out = due.map((row) => ({ ...row }));
-    for (const row of due) row.nextRetryAt = new Date(input.now.getTime() + input.leaseMs);
-    return Promise.resolve(out);
-  }
-
-  markDelivered(key: DeliveryRetryKey): Promise<void> {
-    const row = this.rows.get(FakeQueue.idOf(key));
-    if (row !== undefined) row.status = "delivered";
-    return Promise.resolve();
-  }
-
-  reschedule(
-    key: DeliveryRetryKey,
-    change: { attempts: number; nextRetryAt: Date; lastError: string | null },
-  ): Promise<void> {
-    const row = this.rows.get(FakeQueue.idOf(key));
-    if (row !== undefined) Object.assign(row, change);
-    return Promise.resolve();
-  }
-
-  markDeadLettered(key: DeliveryRetryKey, reason: string): Promise<void> {
-    const row = this.rows.get(FakeQueue.idOf(key));
-    if (row !== undefined) {
-      row.status = "dead_lettered";
-      row.reason = reason;
-    }
-    return Promise.resolve();
-  }
-
-  only(): DeliveryRetryEntry & { status: string; reason: string | null } {
-    expect(this.rows.size).toBe(1);
-    return [...this.rows.values()][0]!;
-  }
-}
-
-interface Reply {
-  readonly status: number;
-  readonly error?: string;
-}
-
-function world(destinations: readonly DestinationDefinition[]) {
-  let nowMs = T0;
-  const clock = { now: (): Date => new Date(nowMs) };
-  const calls: { url: string; body: { data?: { event_id?: string }[] } }[] = [];
-  const replies: Reply[] = [];
-  const deadLetters: { messageId: string; error: string; attempts: number }[] = [];
-  const processedKeys: string[] = [];
-  const store = new Map<string, EventRecord>();
-  const histories: { stages?: readonly StageHistoryEntry[]; state: string }[] = [];
-
-  const http: HttpTransportPort = {
-    send: (input) => {
-      calls.push({ url: input.url, body: JSON.parse(input.body ?? "{}") });
-      return Promise.resolve(replies.shift() ?? { status: 200 });
-    },
-  };
-  const adapter = new HttpJsonAdapter({
-    http,
-    credentials: { resolve: () => Promise.resolve("s3cret-token") },
-    now: () => nowMs,
-  });
-  const delivery: DeliveryDeps = {
-    adapters: { resolve: () => adapter },
-    mappings: {
-      resolve: (): MappingProfile => ({
-        key: "stub",
-        version: 1,
-        destination: "stub",
-        fields: [{ target: "event_name", source: "event.name" }],
-      }),
-      resolveVersion: (): null => null,
-    },
-    retryPolicy: new RetryPolicy({
-      maxAttempts: 2,
-      baseDelayMs: 1,
-      factor: 2,
-      maxDelayMs: 4,
-      jitter: () => 0,
-    }),
-    // Like the real store: a key seen once is a duplicate forever.
-    processed: {
-      recordIfNew: (key) => {
-        if (processedKeys.includes(key)) return Promise.resolve(false);
-        processedKeys.push(key);
-        return Promise.resolve(true);
-      },
-    },
-    deadLetters: {
-      add: (entry) => {
-        deadLetters.push(entry);
-        return Promise.resolve();
-      },
-    },
-    sleep: () => Promise.resolve(),
-    now: clock.now,
-  };
-  const destinationState = new InMemoryDestinationState();
-  const records = {
-    append: (record: EventRecord): Promise<void> => {
-      store.set(`${record.tenantId}|${record.eventId}`, record);
-      return Promise.resolve();
-    },
-    appendHistory: (input: {
-      eventId: string;
-      tenantId: string;
-      stages?: readonly StageHistoryEntry[];
-      destinations?: readonly DestinationHistoryEntry[];
-      state: EventRecord["state"];
-    }): Promise<void> => {
-      const key = `${input.tenantId}|${input.eventId}`;
-      const record = store.get(key)!;
-      const merged = new Map(record.destinationHistory.map((e) => [e.destination, e]));
-      for (const entry of input.destinations ?? []) merged.set(entry.destination, entry);
-      store.set(key, {
-        ...record,
-        stageHistory: [...record.stageHistory, ...(input.stages ?? [])],
-        destinationHistory: [...merged.values()],
-        state: input.state,
-      });
-      histories.push({
-        ...(input.stages === undefined ? {} : { stages: input.stages }),
-        state: input.state,
-      });
-      return Promise.resolve();
-    },
-    get: (eventId: string, tenantId: string): Promise<EventRecord | null> =>
-      Promise.resolve(store.get(`${tenantId}|${eventId}`) ?? null),
-  };
-  const queue = new FakeQueue();
-
-  const registry: DestinationRegistryPort = {
-    resolve: (key) => destinations.find((d) => d.key === key) ?? null,
-    resolveVersion: () => null,
-    listActive: () => destinations,
-  };
-  const ingestDeps: RecordingRuntimeDeps = {
-    delivery,
-    records,
-    hasher,
-    versions: { destinationVersion: () => 1, mappingVersion: () => 1, ruleSet: () => null },
-    destinationState,
-    clock,
-    retryQueue: queue,
-  };
-  const routing: RoutingDecision = {
-    routed: destinations.map((d) => ({ destination: d })),
-    excluded: [],
-    evaluation: {} as RoutingDecision["evaluation"],
-    degraded: false,
-  };
-  const runtime: RetryTenantRuntime = {
-    delivery,
-    destinations: registry,
-    destinationState,
-    records,
-  };
-  const sweep = (overrides: Partial<Parameters<typeof sweepDeliveryRetries>[0]> = {}) =>
-    sweepDeliveryRetries({
-      queue,
-      runtimeFor: () => Promise.resolve(runtime),
-      clock,
-      batchSize: 10,
-      leaseMs: 10 * MINUTE,
-      budgetMs: 5 * MINUTE,
-      ...overrides,
-    });
-  return {
-    calls,
-    replies,
-    deadLetters,
-    store,
-    histories,
-    queue,
-    ingestDeps,
-    routing,
-    sweep,
-    setNow: (ms: number): void => {
-      nowMs = ms;
-    },
-    runtime,
-    ingest: (env = envelope()) => receiveAndDeliver(ingestDeps, { envelope: env, routing }),
-  };
-}
-
-const FAIL_503: Reply = { status: 503 };
+  DAY,
+  envelope,
+  EVENT_TIME_MS,
+  FAIL_503,
+  GA4,
+  HOUR,
+  META,
+  MINUTE,
+  T0,
+  world,
+} from "./testing/retry-world";
 
 describe("parking a transient failure (P1-D2)", () => {
   beforeEach(() => {
@@ -371,11 +62,13 @@ describe("parking a transient failure (P1-D2)", () => {
     expect(w.queue.only().windowExpiresAt.getTime()).toBe(EVENT_TIME_MS + 7 * DAY - HOUR);
   });
 
-  it("a permanent refusal is dead-lettered at once and never parked", async () => {
+  it("a permanent refusal is dead-lettered at once, its row ended, never parked", async () => {
     const w = world([META]);
     w.replies.push({ status: 400 });
     const out = await w.ingest();
-    expect(w.queue.rows.size).toBe(0);
+    // the intent row exists from the append, and the first send ended it: nothing is left to the sweeper
+    expect(w.queue.only()).toMatchObject({ status: "dead_lettered", leaseToken: null });
+    expect(w.queue.only().reason).toMatch(/^permanent_refusal: /);
     expect(w.deadLetters).toHaveLength(1);
     expect(out.record.destinationHistory[0]?.status).toBe("dead_lettered");
   });
@@ -390,13 +83,28 @@ describe("parking a transient failure (P1-D2)", () => {
     expect(out.record.destinationHistory[0]?.status).toBe("dead_lettered");
   });
 
-  it("when the queue itself is down the event is dead-lettered, not lost", async () => {
+  it("when the queue cannot take the record nothing is sent: the error reaches the consumer's retry", async () => {
+    const w = world([META]);
+    w.queue.failAppend = true;
+    await expect(w.ingest()).rejects.toThrow("queue down");
+    expect(w.calls).toEqual([]);
+    expect(w.store.size).toBe(0);
+    expect(w.queue.rows.size).toBe(0);
+  });
+
+  it("when the queue cannot be written after the send, the row stays leased and the sweeper settles it", async () => {
     const w = world([META]);
     w.replies.push(FAIL_503, FAIL_503);
-    w.queue.failSchedule = true;
+    w.queue.failOnce.add("reschedule");
     const out = await w.ingest();
-    expect(w.deadLetters).toHaveLength(1);
-    expect(out.record.destinationHistory[0]?.status).toBe("dead_lettered");
+    // still an open delivery, not a dead letter, and no row was lost
+    expect(out.record.destinationHistory[0]?.status).toBe("retrying");
+    expect(w.deadLetters).toEqual([]);
+    expect(w.queue.only().status).toBe("pending");
+
+    w.setNow(T0 + 11 * MINUTE); // the first send's lease has run out
+    const report = await w.sweep();
+    expect(report).toMatchObject({ claimed: 1, delivered: 1 });
   });
 
   it("the jitter source spreads the first slot over ±20%, still inside the window", async () => {
@@ -441,6 +149,8 @@ describe("the sweeper (P1-D2)", () => {
       rescheduled: 0,
       deadLettered: 0,
       errored: 0,
+      released: 0,
+      lostLease: 0,
     });
     expect(w.calls).toEqual([]);
   });
@@ -474,6 +184,8 @@ describe("the sweeper (P1-D2)", () => {
     const report = await w.sweep();
 
     expect(report).toMatchObject({ claimed: 1, rescheduled: 1, delivered: 0 });
+    // one vendor attempt per durable round: the second 503 was not spent in a sleep loop
+    expect(w.calls).toHaveLength(1);
     const row = w.queue.only();
     expect(row).toMatchObject({ status: "pending", attempts: 2 });
     expect(row.nextRetryAt.getTime()).toBe(T0 + 2 * MINUTE + 5 * MINUTE);
@@ -492,7 +204,7 @@ describe("the sweeper (P1-D2)", () => {
       if (row.status !== "pending") break;
       expect(row.nextRetryAt.getTime()).toBeLessThanOrEqual(expires - 2 * MINUTE);
       w.setNow(row.nextRetryAt.getTime());
-      w.replies.push(FAIL_503, FAIL_503);
+      w.replies.push(FAIL_503);
       await w.sweep();
       guard += 1;
       expect(guard).toBeLessThan(40);

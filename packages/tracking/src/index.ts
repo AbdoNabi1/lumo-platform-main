@@ -353,9 +353,12 @@ export type {
 export {
   HttpJsonAdapter,
   NoopAdapter,
+  CredentialLookupUnavailableError,
   isRetryableStatus,
   redactSecrets,
 } from "./delivery/adapters";
+export type { VendorResponseInput, VendorVerdict } from "./delivery/vendor-response";
+export { classifyVendorResponse } from "./delivery/vendor-response";
 
 // --- Delivery: per-vendor typed request builders (lead-site plan D1) -------
 export type { VendorBuilderKey, CanonicalEvent } from "./delivery/vendor-event-names";
@@ -536,18 +539,20 @@ export {
 
 // --- Runtime: durable per-destination retry within the vendor window (P1-D2) ---
 export type {
+  AppendWithIntentsOutcome,
+  ClaimedRetryEntry,
   DeliveryRetryKey,
   DeliveryRetryEntry,
   DeliveryRetryQueuePort,
   RetryDisposition,
 } from "./runtime/delivery-retry";
-export { dispositionOf, storableError } from "./runtime/delivery-retry";
+export { dispositionOf, planIntentBackfill, storableError } from "./runtime/delivery-retry";
 export type {
   RetryTenantRuntime,
   RetrySweepDeps,
   RetrySweepReport,
 } from "./runtime/delivery-retry-sweeper";
-export { sweepDeliveryRetries } from "./runtime/delivery-retry-sweeper";
+export { DEFAULT_ENTRY_TIMEOUT_MS, sweepDeliveryRetries } from "./runtime/delivery-retry-sweeper";
 export {
   DURABLE_RETRY_BACKOFF_MS,
   VENDOR_WINDOW_MS,

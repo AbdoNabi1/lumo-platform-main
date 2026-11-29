@@ -178,6 +178,8 @@ model TrackingDeliveryRetry {
   createdAt        DateTime  @map("created_at")
   updatedAt        DateTime  @map("updated_at")
   settledAt        DateTime? @map("settled_at")
+  // Random token of whoever holds the row (the first send, or a sweeper's claim); settle/reschedule/release require it.
+  leaseToken       String?   @map("lease_token")
 
   @@unique([tenantId, eventId, destination])
   @@index([status, nextRetryAt])

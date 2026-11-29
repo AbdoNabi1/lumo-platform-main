@@ -18,6 +18,9 @@ import type {
   DestinationTransport,
 } from "./destination";
 import { findTransportMetadata, type TransportEnvelopeFactory } from "./transport-envelope";
+import { classifyVendorResponse, isRetryableStatus } from "./vendor-response";
+
+export { isRetryableStatus };
 
 /** Minimal HTTP surface. The concrete client (fetch/undici) is wired at the composition root. */
 export interface HttpTransportPort {
@@ -34,18 +37,27 @@ export interface HttpTransportPort {
   }>;
 }
 
-/** Resolves a Vault reference to a credential. Secrets are never held in a definition. */
+/**
+ * Resolves a Vault reference to a credential. Secrets are never held in a definition.
+ *
+ * Two different answers, kept apart on purpose (review finding B2): `null` means the credential is NOT
+ * there (removed, switched off, never set) and no amount of waiting conjures it — a permanent failure.
+ * A THROWN {@link CredentialLookupUnavailableError} (or any throw) means the store could not be asked
+ * right now — a slow database, an unreachable vault — and a later try may well succeed.
+ */
 export interface CredentialResolverPort {
   resolve(ref: string): Promise<string | null>;
 }
 
 /**
- * HTTP status codes worth retrying. 429 and 5xx are transient; 4xx (bad payload, revoked token,
- * unknown pixel) will fail identically forever, so retrying them only burns rate limit and delays
- * the dead-letter a human must act on.
+ * The credential store could not be read. Carries NO cause and no message from it: what a database or
+ * vault says about itself must not reach a delivery record, a dead letter or a log.
  */
-export function isRetryableStatus(status: number): boolean {
-  return status === 408 || status === 429 || status >= 500;
+export class CredentialLookupUnavailableError extends Error {
+  constructor() {
+    super("credential lookup unavailable");
+    this.name = "CredentialLookupUnavailableError";
+  }
 }
 
 const REDACTED = "[redacted]";
@@ -182,7 +194,19 @@ export class HttpJsonAdapter implements DestinationAdapter {
     let url = request.endpoint.url;
 
     if (request.endpoint.credentialRef !== undefined) {
-      const resolved = await this.deps.credentials?.resolve(request.endpoint.credentialRef);
+      let resolved: string | null | undefined;
+      try {
+        resolved = await this.deps.credentials?.resolve(request.endpoint.credentialRef);
+      } catch {
+        // The store could not be asked (B2): transient, so the delivery is parked rather than dead-lettered.
+        // Whatever it threw is dropped here — the recorded text is fixed.
+        return {
+          ok: false,
+          retryable: true,
+          error: "credential lookup unavailable",
+          latencyMs: clock() - startedAt,
+        };
+      }
 
       // A missing credential is NOT retryable: retrying cannot conjure one, and the attempt would
       // otherwise be sent unauthenticated.
@@ -229,7 +253,16 @@ export class HttpJsonAdapter implements DestinationAdapter {
         timeoutMs: request.endpoint.timeoutMs,
       });
 
-      const ok = response.status >= 200 && response.status < 300;
+      // One reading of the answer, shared with the test-event sender (B6): HTTP status AND, where the
+      // platform answers 200 with its own error code, that code.
+      const verdict = classifyVendorResponse({
+        platform: request.platform,
+        url: request.endpoint.url,
+        status: response.status,
+        body: response.body,
+      });
+      const ok = verdict.kind === "accepted";
+      const acceptedStatus = response.status >= 200 && response.status < 300;
 
       const vendorResponse =
         response.body === undefined ? undefined : safeVendorResponse(response.body, needles);
@@ -237,12 +270,13 @@ export class HttpJsonAdapter implements DestinationAdapter {
       return {
         ok,
         statusCode: response.status,
-        retryable: !ok && isRetryableStatus(response.status),
-        ...(ok
+        retryable: verdict.kind === "rejected" && verdict.retryable,
+        ...(verdict.kind === "accepted"
           ? {}
           : {
-              error:
-                credential === undefined
+              error: acceptedStatus
+                ? verdict.reason
+                : credential === undefined
                   ? (response.error ?? `status ${String(response.status)}`)
                   : trustedHttpError(response.status),
             }),

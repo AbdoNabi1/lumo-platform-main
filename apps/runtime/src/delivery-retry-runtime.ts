@@ -1,15 +1,10 @@
 import type { RetrySweepReport } from "@platform/tracking";
 import type { RuntimeCore } from "./composition";
+import { RETRY_LOCK_TTL_MS } from "./delivery-retry-bounds";
 
 export interface DeliveryRetryHandle {
   stop(): void;
 }
-
-/**
- * A pass can run for its own budget (4 minutes, `composition.ts`) plus the handlers already in flight
- * when it ends, so the lock outlives that; a crashed worker's successor waits at most this long.
- */
-const MIN_LOCK_TTL_MS = 6 * 60_000;
 
 /** The shared name of the single-flight lock: one sweeper at a time across every worker. */
 export const DELIVERY_RETRY_LOCK_KEY = "tracking-delivery-retry";
@@ -29,7 +24,7 @@ export const DELIVERY_RETRY_LOCK_KEY = "tracking-delivery-retry";
  */
 export function startDeliveryRetrySweep(
   core: RuntimeCore,
-  sweep: () => Promise<RetrySweepReport>,
+  sweep: (heartbeat: () => Promise<boolean>) => Promise<RetrySweepReport>,
 ): DeliveryRetryHandle {
   const intervalMs = core.config.TRACKING_RETRY_SWEEP_INTERVAL_MS;
   let passRunning = false;
@@ -38,13 +33,20 @@ export function startDeliveryRetrySweep(
     if (passRunning) return; // a slow pass is not overlapped by the next tick
     passRunning = true;
     try {
-      const handle = await core.distributedLock.acquire(
-        DELIVERY_RETRY_LOCK_KEY,
-        Math.max(intervalMs * 2, MIN_LOCK_TTL_MS),
-      );
+      // A short lock, RENEWED by the pass before every claim and every entry (`heartbeat`): its size is the longest
+      // single unit of work (`delivery-retry-bounds.ts`), not the whole pass, so a crashed worker's successor waits
+      // minutes rather than a full budget, and a pass that loses the lock stops instead of running unguarded.
+      const handle = await core.distributedLock.acquire(DELIVERY_RETRY_LOCK_KEY, RETRY_LOCK_TTL_MS);
       if (handle === null) return; // another worker is sweeping
+      const heartbeat = async (): Promise<boolean> => {
+        try {
+          return await handle.extend(RETRY_LOCK_TTL_MS);
+        } catch {
+          return false; // Redis unreachable: not holding the lock any more as far as this pass can tell
+        }
+      };
       try {
-        const report = await sweep();
+        const report = await sweep(heartbeat);
         if (report.claimed > 0 || report.errored > 0) {
           core.logger.info("tracking delivery retry sweep", { ...report });
         }

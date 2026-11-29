@@ -447,6 +447,7 @@ export async function deliver(deps: DeliveryDeps, input: DeliverInput): Promise<
     payload,
     dedupId: input.envelope.dedupId,
     eventId: input.envelope.eventId,
+    platform: input.destination.platform,
   };
 
   // --- Attempt loop: backoff comes from messaging's RetryPolicy ---
@@ -597,12 +598,14 @@ export async function deadLetterDelivery(
   });
 }
 
-/** Encodes the payload for dead-letter storage, preserving it verbatim for byte-identical replay. */
-function encodePayload(payload: Readonly<Record<string, unknown>>): Uint8Array {
-  const json = JSON.stringify(payload);
-  const bytes = new Uint8Array(json.length);
-  for (let i = 0; i < json.length; i += 1) bytes[i] = json.charCodeAt(i) & 0xff;
-  return bytes;
+/**
+ * Encodes the payload for dead-letter storage as UTF-8, so the bytes decode to exactly the JSON that was
+ * sent. (Truncating each UTF-16 code unit to a byte — what this did before — turned Arabic text into
+ * unrelated Latin-1 characters and lost astral characters, so the dead letter could not reproduce the
+ * recorded payload.)
+ */
+export function encodePayload(payload: Readonly<Record<string, unknown>>): Uint8Array {
+  return new TextEncoder().encode(JSON.stringify(payload));
 }
 
 /** Derives a health snapshot from accumulated counters. */

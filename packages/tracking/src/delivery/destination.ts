@@ -119,6 +119,11 @@ export interface DeliveryRequest {
   /** Shared cross-emitter key, so the vendor deduplicates the pixel/CAPI pair. */
   readonly dedupId: string;
   readonly eventId: string;
+  /**
+   * The destination's vendor family (`tiktok`, `ga4`, …). Lets the adapter read a vendor's own answer shape
+   * (a 200 that carries an error code) the same way for a live send and a test send. Absent ⇒ HTTP status only.
+   */
+  readonly platform?: string;
 }
 
 /**

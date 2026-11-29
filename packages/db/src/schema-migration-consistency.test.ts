@@ -1563,6 +1563,16 @@ describe("tracking.delivery_retries — migration matches the Prisma model", () 
     }
   });
 
+  it("carries the lease token the settlement fence needs (B4), created in the same unapplied migration", () => {
+    expect(modelColumns()).toContain("lease_token");
+    expect(columnsEverAddedTo("tracking", "delivery_retries", retrySql).has("lease_token")).toBe(
+      true,
+    );
+    expect(retrySql).toMatch(/"lease_token"\s+TEXT,/);
+    // additive within the one migration: nothing alters the table afterwards
+    expect(retrySql).not.toMatch(/ALTER TABLE "tracking"\."delivery_retries" ADD COLUMN/);
+  });
+
   it("is RLS-forced, tenant-isolated, readable cross-tenant for the due scan, with a tenant-led unique key", () => {
     expect(retrySql).toContain(
       'ALTER TABLE "tracking"."delivery_retries" FORCE ROW LEVEL SECURITY;',

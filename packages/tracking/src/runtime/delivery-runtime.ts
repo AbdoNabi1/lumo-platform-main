@@ -77,9 +77,12 @@ import {
   type StageHistoryEntry,
 } from "../inspector/event-record";
 import {
+  buildIntent,
   dispositionOf,
-  parkDelivery,
+  INITIAL_INTENT_LEASE_MS,
+  planFirstRetry,
   storableError,
+  type DeliveryRetryEntry,
   type DeliveryRetryQueuePort,
 } from "./delivery-retry";
 
@@ -190,6 +193,13 @@ export interface RecordingRuntimeDeps {
   readonly retryQueue?: DeliveryRetryQueuePort;
   /** Jitter source for the first durable retry slot; absent means the exact schedule. */
   readonly random?: () => number;
+  /**
+   * Mints the lease token under which this send holds its intent rows (B1/B4). Random per event; injectable so a
+   * test can name it. Default: a fresh `crypto.randomUUID()`.
+   */
+  readonly newLeaseToken?: () => string;
+  /** How long this send holds its intent rows before the sweeper may take them. Default: ten minutes. */
+  readonly intentLeaseMs?: number;
 }
 
 export interface ReceiveEventInput {
@@ -218,6 +228,13 @@ export interface ReceiveEventOutput {
     readonly destination: DestinationKey;
     readonly detail: string;
   }[];
+  /**
+   * Set when the record already existed (a redelivered message whose first attempt crashed or lost its
+   * acknowledgement): nothing was sent here — every unsettled destination is a durable intent row the sweeper
+   * resumes — so `results` is empty and `record` is the stored one. `backfilled` counts rows created for a legacy
+   * record that had none.
+   */
+  readonly duplicate?: { readonly backfilled: number };
 }
 
 function stage(
@@ -397,7 +414,37 @@ export async function receiveAndDeliver(
     })),
   });
 
-  await deps.records.append(initial);
+  // With a durable queue the record and one intent row per routed destination are written in ONE transaction, the
+  // rows leased to this send. Whatever goes wrong after this line — a crash, a thrown error, a lost ack — leaves due
+  // rows for the sweeper; a redelivery that finds the record already there resumes through them instead of resending.
+  const leaseToken = (deps.newLeaseToken ?? defaultLeaseToken)();
+  if (deps.retryQueue !== undefined) {
+    const appendedAt = deps.clock.now();
+    const intents: DeliveryRetryEntry[] = prepared.map(({ destination }) =>
+      buildIntent({
+        envelope,
+        destination,
+        now: appendedAt,
+        leaseMs: deps.intentLeaseMs ?? INITIAL_INTENT_LEASE_MS,
+      }),
+    );
+    const appended = await deps.retryQueue.appendWithIntents({
+      record: initial,
+      intents,
+      leaseToken,
+      at: appendedAt,
+    });
+    if (appended.kind === "duplicate") {
+      return {
+        record: appended.record,
+        results: [],
+        renderFailures,
+        duplicate: { backfilled: appended.backfilled },
+      };
+    }
+  } else {
+    await deps.records.append(initial);
+  }
 
   // --- Phase: deliver ---
   const results: { destination: DestinationKey; result: DeliveryResult }[] = [];
@@ -412,15 +459,50 @@ export async function receiveAndDeliver(
 
   for (const { destination, payload } of prepared) {
     const state = deps.destinationState.get(destination, deps.clock.now().getTime());
-
-    const result = await deliver(delivery, {
-      envelope,
-      destination,
-      routingContext,
-      circuit: state.circuit,
-      rateLimit: state.rateLimit,
+    const pendingEntry = pending.find((entry) => entry.destination === destination.key);
+    const base: DestinationHistoryEntry = pendingEntry ?? {
+      destination: destination.key,
+      destinationVersion: deps.versions.destinationVersion(destination.key),
+      mappingKey: destination.mappingProfileKey,
+      mappingVersion: deps.versions.mappingVersion(destination.mappingProfileKey),
       renderedPayload: payload,
-    });
+      status: "pending",
+      attempts: [],
+    };
+
+    let result: DeliveryResult;
+    try {
+      result = await deliver(delivery, {
+        envelope,
+        destination,
+        routingContext,
+        circuit: state.circuit,
+        rateLimit: state.rateLimit,
+        renderedPayload: payload,
+      });
+    } catch (cause) {
+      // Without a durable queue nothing can resume this destination: the error is the caller's, as before.
+      if (deps.retryQueue === undefined) throw cause;
+      // With one, the destination's intent row is still held and due: say so, move to the next destination
+      // (a failure partway must not abandon the later ones), and let the sweeper send this one.
+      const failedAt = deps.clock.now();
+      await deferAfterError(deps, { envelope, destination, leaseToken, now: failedAt });
+      finalEntries.push({
+        ...base,
+        status: "retrying",
+        attempts: [
+          {
+            attempt: 1,
+            at: failedAt.toISOString(),
+            outcome: "retryable_failure",
+            error: "delivery error before the vendor answered",
+          },
+        ],
+        firstAttemptAt: at,
+        lastAttemptAt: failedAt.toISOString(),
+      });
+      continue;
+    }
 
     deps.destinationState.set(destination.key, {
       circuit: result.circuit,
@@ -430,24 +512,18 @@ export async function receiveAndDeliver(
 
     // --- Phases: append delivery result + retry history ---
     const completedAt = deps.clock.now().toISOString();
-    const pendingEntry = pending.find((entry) => entry.destination === destination.key);
 
-    const parked = await parkIfTransient(deps, {
+    const parked = await settleIntent(deps, {
       envelope,
       destination,
       payload,
       result,
+      leaseToken,
       now: deps.clock.now(),
     });
 
     finalEntries.push({
-      ...(pendingEntry ?? {
-        destination: destination.key,
-        destinationVersion: deps.versions.destinationVersion(destination.key),
-        mappingKey: destination.mappingProfileKey,
-        mappingVersion: deps.versions.mappingVersion(destination.mappingProfileKey),
-        renderedPayload: payload,
-      }),
+      ...base,
       // A parked delivery is not a failure yet: it is `retrying` until the sweeper settles it.
       status: parked ? "retrying" : toDeliveryState(result.outcome),
       attempts: parked
@@ -507,53 +583,138 @@ function markRetryable(attempts: readonly RetryHistoryEntry[]): readonly RetryHi
   );
 }
 
+function defaultLeaseToken(): string {
+  return globalThis.crypto.randomUUID();
+}
+
 /**
- * Hands a delivery the sweeper can still save to the durable queue (P1-D2); returns whether it was
- * parked. Anything the queue cannot take (no queue, a permanent outcome, a window with no useful
- * moment left, a queue write that failed) falls back to what happened before: an exhausted transient
- * failure, which `deliver` deliberately did not dead-letter, is dead-lettered here, so the event is
- * never neither retried nor recorded as lost.
+ * Settles this send's own intent row from what `deliver` returned (B1): delivered / permanently refused /
+ * rescheduled for the sweeper. Returns whether the destination is left `retrying`.
+ *
+ * Every queue call here is fenced by the lease token and best-effort: if one fails or finds the token changed
+ * (the lease ran out and a sweeper owns the row now) the row simply stays as the queue has it — still pending and
+ * due — and the sweeper settles it. Nothing a failed settlement does can lose the delivery; the worst case is one
+ * resend of an event the vendor deduplicates on its `event_id`.
  */
-async function parkIfTransient(
+async function settleIntent(
   deps: RecordingRuntimeDeps,
   input: {
     readonly envelope: EnrichedEnvelope;
     readonly destination: DestinationDefinition;
     readonly payload: Readonly<Record<string, unknown>>;
     readonly result: DeliveryResult;
+    readonly leaseToken: string;
     readonly now: Date;
   },
 ): Promise<boolean> {
+  const queue = deps.retryQueue;
+  if (queue === undefined) return false;
+
   const { outcome } = input.result;
-  if (deps.retryQueue === undefined) return false;
-
+  const key = {
+    tenantId: input.envelope.tenancy.tenantId,
+    eventId: input.envelope.eventId,
+    destination: input.destination.key,
+  };
   const disposition = dispositionOf(outcome);
-  if (disposition.kind !== "transient") return false;
 
-  let parked = false;
   try {
-    const result = await parkDelivery({
-      queue: deps.retryQueue,
-      envelope: input.envelope,
-      destination: input.destination,
-      disposition,
-      now: input.now,
-      ...(deps.random === undefined ? {} : { random: deps.random }),
-    });
-    parked = result.kind === "parked";
+    switch (disposition.kind) {
+      case "done":
+        await queue.markDelivered(key, input.leaseToken, input.now);
+        return false;
+      case "permanent":
+        await queue.markDeadLettered(
+          key,
+          input.leaseToken,
+          storableError(disposition.reason),
+          input.now,
+        );
+        return false;
+      case "transient": {
+        const { plan, attempts } = planFirstRetry({
+          envelope: input.envelope,
+          destination: input.destination,
+          disposition,
+          now: input.now,
+          ...(deps.random === undefined ? {} : { random: deps.random }),
+        });
+        if (plan.kind === "retry") {
+          await queue.reschedule(
+            key,
+            input.leaseToken,
+            {
+              attempts,
+              nextRetryAt: new Date(plan.atMs),
+              lastError: storableError(disposition.error),
+            },
+            input.now,
+          );
+          return true;
+        }
+        // The vendor window leaves no useful moment: end the row, and keep the payload where an operator finds it.
+        await queue.markDeadLettered(
+          key,
+          input.leaseToken,
+          storableError(`window_closed: ${disposition.error}`),
+          input.now,
+        );
+        if (outcome.status === "dead_lettered") {
+          await deadLetterDelivery(deps.delivery.deadLetters, {
+            envelope: input.envelope,
+            destination: input.destination.key,
+            payload: input.payload,
+            attempts: outcome.attempts,
+            error: storableError(outcome.error),
+            failedAt: input.now.toISOString(),
+          });
+        }
+        return false;
+      }
+    }
   } catch {
-    // The queue is unreachable: fall through to the dead letter rather than lose the event.
+    // The queue could not be written: the row is still pending and leased, so the sweeper takes it when the
+    // lease ends. A transient outcome stays `retrying`; the others are what `deliver` said they were.
+    return disposition.kind === "transient";
   }
+}
 
-  if (!parked && outcome.status === "dead_lettered") {
-    await deadLetterDelivery(deps.delivery.deadLetters, {
-      envelope: input.envelope,
-      destination: input.destination.key,
-      payload: input.payload,
-      attempts: outcome.attempts,
-      error: storableError(outcome.error),
-      failedAt: input.now.toISOString(),
-    });
+/**
+ * `deliver` threw (e.g. the idempotency store was unreachable) before it could answer. The intent row is still
+ * ours and still pending; bring its due time forward from the end of the lease to the first retry slot so the
+ * sweeper does not wait ten minutes. If even that write fails the lease simply runs out.
+ */
+async function deferAfterError(
+  deps: RecordingRuntimeDeps,
+  input: {
+    readonly envelope: EnrichedEnvelope;
+    readonly destination: DestinationDefinition;
+    readonly leaseToken: string;
+    readonly now: Date;
+  },
+): Promise<void> {
+  const queue = deps.retryQueue;
+  if (queue === undefined) return;
+  const { plan } = planFirstRetry({
+    envelope: input.envelope,
+    destination: input.destination,
+    disposition: { kind: "transient", error: "delivery_error", countsAsFailure: true },
+    now: input.now,
+    ...(deps.random === undefined ? {} : { random: deps.random }),
+  });
+  if (plan.kind !== "retry") return;
+  try {
+    await queue.reschedule(
+      {
+        tenantId: input.envelope.tenancy.tenantId,
+        eventId: input.envelope.eventId,
+        destination: input.destination.key,
+      },
+      input.leaseToken,
+      { attempts: 1, nextRetryAt: new Date(plan.atMs), lastError: "delivery_error" },
+      input.now,
+    );
+  } catch {
+    // left to the lease
   }
-  return parked;
 }

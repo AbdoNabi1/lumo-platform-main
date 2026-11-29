@@ -117,6 +117,12 @@ import {
 } from "./tracking/tracking-registry-handle";
 import { TenantRuntimes } from "./tracking/tenant-runtimes";
 import { wireTrackingRuntime, type TrackingRuntime } from "./tracking/wire-tracking-runtime";
+import {
+  RETRY_ENTRY_TIMEOUT_MS,
+  RETRY_SWEEP_BATCH,
+  RETRY_SWEEP_BUDGET_MS,
+  RETRY_SWEEP_LEASE_MS,
+} from "./delivery-retry-bounds";
 import { PrismaDeliveryRetryQueue } from "./tracking/prisma-delivery-retry-queue";
 import { PrismaAttributionSnapshotStore } from "./tracking/prisma-attribution-snapshot-store";
 import { PrismaEventNetworkRedaction } from "./tracking/prisma-event-network-redaction";
@@ -1137,11 +1143,6 @@ export function buildTrackingRetention(
     });
 }
 
-/** Entries claimed per round trip, how long a claim is reserved, and how long one pass may run. */
-const RETRY_SWEEP_BATCH = 25;
-const RETRY_SWEEP_LEASE_MS = 10 * 60_000;
-const RETRY_SWEEP_BUDGET_MS = 4 * 60_000;
-
 /**
  * Tracking P1-D2: one pass of the durable per-destination retry — claims due rows from
  * `tracking.delivery_retries` and re-delivers each with its original event id through the tenant's own
@@ -1151,10 +1152,12 @@ const RETRY_SWEEP_BUDGET_MS = 4 * 60_000;
  */
 export function buildDeliveryRetrySweep(
   core: RuntimeCore,
-): (() => Promise<RetrySweepReport>) | null {
+): ((heartbeat?: () => Promise<boolean>) => Promise<RetrySweepReport>) | null {
   if (!core.config.TRACKING_INGEST_ENABLED) return null;
   const { retryQueue, tenantRuntimes } = trackingTenantParts(core);
-  return () =>
+  // The batch, budget, lease and lock sizes live together in `delivery-retry-bounds.ts`, where the bound that
+  // relates them (lock < lease, pass = budget + one entry) is stated and tested.
+  return (heartbeat) =>
     sweepDeliveryRetries({
       queue: retryQueue,
       runtimeFor: async (tenantId) => (await tenantRuntimes.for(tenantId)).retry(),
@@ -1162,6 +1165,8 @@ export function buildDeliveryRetrySweep(
       batchSize: RETRY_SWEEP_BATCH,
       leaseMs: RETRY_SWEEP_LEASE_MS,
       budgetMs: RETRY_SWEEP_BUDGET_MS,
+      entryTimeoutMs: RETRY_ENTRY_TIMEOUT_MS,
+      ...(heartbeat === undefined ? {} : { heartbeat }),
       random: Math.random,
     });
 }

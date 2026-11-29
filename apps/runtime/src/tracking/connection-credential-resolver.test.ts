@@ -1,4 +1,9 @@
 import { connectionsForDelivery, wireAdPlatforms } from "@platform/ad-platforms";
+import {
+  CredentialLookupUnavailableError,
+  HttpJsonAdapter,
+  type DeliveryRequest,
+} from "@platform/tracking";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ConnectionCredentialResolver } from "./connection-credential-resolver";
@@ -98,13 +103,71 @@ describe("ConnectionCredentialResolver", () => {
     expect(base.resolve).toHaveBeenCalledWith(ref);
   });
 
-  it("maps a failing connection read to an unresolved credential without echoing anything", async () => {
+  it("a connection read that THROWS is a typed, message-less 'unavailable' — not an absent credential (B2)", async () => {
     const resolver = new ConnectionCredentialResolver({
       connections: { openSecret: () => Promise.reject(new Error(`vault says ${SECRET}`)) },
       fallback: fallback(),
     });
 
-    await expect(resolver.resolve("conn://t-1/meta")).resolves.toBeNull();
+    const failure = await resolver.resolve("conn://t-1/meta").then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(failure).toBeInstanceOf(CredentialLookupUnavailableError);
+    // nothing the vault said survives: not the message, not a cause
+    expect(
+      JSON.stringify([String(failure), (failure as Error).message, (failure as Error).cause]),
+    ).not.toContain(SECRET);
+    expect((failure as Error).cause).toBeUndefined();
+  });
+
+  it("through the delivery adapter: absent is permanent, a failed lookup is retryable, and neither leaks", async () => {
+    const send = vi.fn().mockResolvedValue({ status: 200 });
+    const request: DeliveryRequest = {
+      destination: "meta.capi.shop",
+      endpoint: {
+        url: "https://graph.facebook.com/v27.0/1/events",
+        method: "POST",
+        credentialRef: "conn://t-1/meta",
+        auth: { kind: "query", param: "access_token" },
+        timeoutMs: 5_000,
+      },
+      payload: { data: [] },
+      dedupId: "lead_1",
+      eventId: "e-1",
+      platform: "meta",
+    };
+    const adapterFor = (openSecret: () => Promise<string | null>) =>
+      new HttpJsonAdapter({
+        http: { send },
+        credentials: new ConnectionCredentialResolver({
+          connections: { openSecret },
+          fallback: fallback(),
+        }),
+      });
+
+    const absent = await adapterFor(() => Promise.resolve(null)).send(request);
+    expect(absent).toMatchObject({ ok: false, retryable: false });
+    expect(absent.error).toBe("credential conn://t-1/meta unresolved");
+
+    const unreadable = await adapterFor(() =>
+      Promise.reject(new Error(`ETIMEDOUT postgres://u:${SECRET}@db`)),
+    ).send(request);
+    expect(unreadable).toMatchObject({
+      ok: false,
+      retryable: true,
+      error: "credential lookup unavailable",
+    });
+    expect(JSON.stringify(unreadable)).not.toContain(SECRET);
+
+    // the lookup that failed once then succeeds: the next send goes out
+    let calls = 0;
+    const flaky = adapterFor(() =>
+      (calls += 1) === 1 ? Promise.reject(new Error("blip")) : Promise.resolve(SECRET),
+    );
+    expect(await flaky.send(request)).toMatchObject({ ok: false, retryable: true });
+    expect(await flaky.send(request)).toMatchObject({ ok: true });
+    expect(send).toHaveBeenCalledTimes(1); // nothing went out until the secret was in hand
   });
 
   it("treats an empty secret as unresolved", async () => {

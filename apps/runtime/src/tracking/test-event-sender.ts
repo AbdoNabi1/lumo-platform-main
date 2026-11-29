@@ -227,6 +227,7 @@ export class AdPlatformTestEventSender implements TestEventService {
       payload: payload.payload,
       dedupId: testId,
       eventId: testId,
+      platform,
     });
 
     const base: Omit<TestEventResult, "status"> = {
@@ -235,17 +236,14 @@ export class AdPlatformTestEventSender implements TestEventService {
       sentAt,
     };
 
-    let status: TestEventResult["status"] = response.ok ? "sent" : "rejected";
-    let messages: readonly string[] | undefined;
-    if (platform === "ga4" && response.ok) {
-      messages = messagesOf(response.vendorResponse);
-      if (messages.length > 0) status = "rejected";
-    }
-    // TikTok answers HTTP 200 with its own error code in the body.
-    if (platform === "tiktok" && response.ok) {
-      const code = response.vendorResponse?.code;
-      if (typeof code === "number" && code !== 0) status = "rejected";
-    }
+    // The adapter reads the vendor's answer with the SAME classifier live delivery uses (B6): a TikTok 200 with a
+    // nonzero `code` and a GA4 debug answer that lists validation messages both arrive here as `ok: false`.
+    const status: TestEventResult["status"] = response.ok ? "sent" : "rejected";
+    // GA4's debug endpoint answers 200 and explains what is wrong in `validationMessages`; show them (they are advice,
+    // not secrets). An empty list is part of the answer: "valid".
+    const answered = response.statusCode !== undefined && response.statusCode < 300;
+    const messages =
+      platform === "ga4" && answered ? messagesOf(response.vendorResponse) : undefined;
 
     this.log(platform, status);
     return {

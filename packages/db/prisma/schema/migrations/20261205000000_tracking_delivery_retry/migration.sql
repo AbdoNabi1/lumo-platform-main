@@ -9,6 +9,13 @@
 -- stored per row: `window_expires_at` = the event time + the vendor's accepted age (GA4 72 h; Meta, TikTok,
 -- Snap 7 days minus 1 h). Past it, or on a permanent refusal, the row is dead-lettered, never sent.
 --
+-- INTENT ROWS (review finding B1). A row is written for EVERY routed destination in the same transaction that
+-- appends the event record (status 'pending', attempts 0, due when the first in-process send's lease ends), and
+-- that first send settles its own row. A crash or error anywhere after the append therefore leaves a due row; the
+-- existence of the record never means "delivered". `lease_token` (review finding B4) is a random token written by
+-- whoever holds the row (the first send, or a sweeper's claim): settling, rescheduling and releasing require it, so a
+-- holder whose lease ran out cannot overwrite the worker that took the row after it.
+--
 -- Holds no payload and no identity: ids, counters, timestamps and a short error text (the same text the
 -- event record's attempt list and `platform.dead_letters` already keep). Tenant-scoped with the standard
 -- RLS policy, plus a read-only policy so the CROSS-TENANT due scan keeps working once the connection role
@@ -32,6 +39,7 @@ CREATE TABLE "tracking"."delivery_retries" (
   "created_at"         TIMESTAMP(3) NOT NULL,
   "updated_at"         TIMESTAMP(3) NOT NULL,
   "settled_at"         TIMESTAMP(3),
+  "lease_token"        TEXT,
   CONSTRAINT "delivery_retries_pkey" PRIMARY KEY ("id"),
   CONSTRAINT "delivery_retries_status_check" CHECK ("status" IN ('pending', 'delivered', 'dead_lettered'))
 );

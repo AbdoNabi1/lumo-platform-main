@@ -71,7 +71,11 @@ export interface IngestCounters {
   readonly refused: number;
   /** Events of a store with nothing to send to (P2-D2): profile updated, nothing recorded, nothing delivered. */
   readonly unrouted: number;
-  /** Business events whose record was already appended (a redelivery after a crash): success, nothing redone. */
+  /**
+   * Events whose record was already appended (a redelivery after a crash or a lost ack). Acknowledged only after the
+   * durable queue showed every unsettled destination as a pending intent row for the sweeper — never because the
+   * record merely exists. Nothing is sent again here.
+   */
   readonly duplicates: number;
   readonly deadLettered: number;
   readonly deliveredTargets: number;
@@ -153,28 +157,29 @@ export class TrackingIngestHandler implements EventHandler<TrackingCapturedPaylo
       return;
     }
 
-    // Pinned once, here, for the whole event.
-    let outcome: IngestOutcome;
-    try {
-      outcome = await ingestTrackingEvent(await this.deps.ingest(tenantId), {
-        envelope: event.payload.envelope,
-      });
-    } catch (cause) {
-      // P2-D5: a server business event (`ord_/dlv_/cnl_/lead_`) has a derived, stable event id, so the record's unique
-      // key `(tenant, event id)` refusing a second append means the first attempt already recorded it (it crashed
-      // before the ack). That is "already done", not a fault: retrying would only loop into the dead letters.
-      if (isDuplicateBusinessRecord(cause, event.payload.envelope)) {
-        this.duplicates += 1;
-        this.deps.logger.info("tracking business event already recorded", {
-          messageId: event.messageId,
-          tenantId,
-        });
-        return;
-      }
-      throw cause;
-    }
+    // Pinned once, here, for the whole event. An error from ingest is thrown on to the consumer runtime's retry: it is
+    // never read as "already done" (B1) — a record that exists is not a delivery that happened.
+    const outcome: IngestOutcome = await ingestTrackingEvent(await this.deps.ingest(tenantId), {
+      envelope: event.payload.envelope,
+    });
 
     if (outcome.status === "accepted") {
+      if (outcome.delivery.duplicate !== undefined) {
+        // P2-D5 / B1: the first attempt already appended this event's record together with one durable intent row per
+        // destination, so whatever it did not finish is a due row the sweeper resumes. That is what was checked before
+        // this ack — the record alone would not be enough.
+        this.duplicates += 1;
+        this.deps.logger.info(
+          "tracking event already recorded; unfinished destinations resume from the queue",
+          {
+            messageId: event.messageId,
+            tenantId,
+            eventId: outcome.delivery.record.eventId,
+            backfilled: outcome.delivery.duplicate.backfilled,
+          },
+        );
+        return;
+      }
       this.accepted += 1;
       this.deliveredTargets += outcome.delivery.results.filter(
         (result) => result.result.outcome.status === "delivered",
@@ -246,20 +251,6 @@ export class TrackingIngestHandler implements EventHandler<TrackingCapturedPaylo
 
     this.deps.logger.warn("tracking event refused", { messageId: event.messageId, reason });
   }
-}
-
-const BUSINESS_DEDUP_ID = /^(ord|dlv|cnl|lead)_/u;
-
-/**
- * True when `cause` is the database's unique-violation (Prisma `P2002`) on the record append of a SERVER business
- * event. Anything else — another error code, a browser event, a business id claimed by a browser — is not.
- */
-function isDuplicateBusinessRecord(cause: unknown, envelope: unknown): boolean {
-  if (typeof cause !== "object" || cause === null) return false;
-  if ((cause as { code?: unknown }).code !== "P2002") return false;
-  if (typeof envelope !== "object" || envelope === null) return false;
-  const { eventOrigin, dedupId } = envelope as { eventOrigin?: unknown; dedupId?: unknown };
-  return eventOrigin === "server" && typeof dedupId === "string" && BUSINESS_DEDUP_ID.test(dedupId);
 }
 
 /** Renders a refusal as a stable, greppable string. */
