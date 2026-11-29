@@ -56,6 +56,26 @@ describe.each(["TRACKING_EDGE_SECRET", "AD_PLATFORM_CREDENTIALS_KEK_REF"] as con
       expect(all).not.toContain(SECRET_VALUE.slice(0, 31));
     });
 
+    it.each([[" ".repeat(32)], [" ".repeat(80)], ["\t\r\n ".repeat(12)], ["\u00a0".repeat(40)]])(
+      "treats an all-whitespace value (%j) as unset and warns once, name and rule only",
+      (blank) => {
+        const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+        const config = loadRuntimeConfig({ ...base, [name]: blank });
+        expect(config[name]).toBeUndefined();
+        const mine = warnings(warn).filter((m) => m.includes(name));
+        expect(mine).toHaveLength(1);
+        expect(mine[0]).toMatch(/only whitespace/);
+        expect(JSON.stringify(warn.mock.calls)).not.toContain(JSON.stringify(blank).slice(1, -1));
+      },
+    );
+
+    it("never trims a usable value: surrounding whitespace is kept byte for byte", () => {
+      const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+      const value = ` \t${"k".repeat(32)}\n `;
+      expect(loadRuntimeConfig({ ...base, [name]: value })[name]).toBe(value);
+      expect(warnings(warn).filter((m) => m.includes(name))).toEqual([]);
+    });
+
     it("accepts exactly 32 characters, without a warning", () => {
       const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
       const value = "k".repeat(32);

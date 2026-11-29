@@ -1,6 +1,6 @@
 import type { IdGenerator } from "@platform/contracts";
 import { runReadScoped, runInTenantTransaction } from "@platform/db";
-import { createTestPrismaClient } from "@platform/db/testing";
+import { createTestPrismaClient, runWithRlsEnforced } from "@platform/db/testing";
 import type { DeliveryRetryEntry, EventRecord } from "@platform/tracking";
 import { beforeEach, describe, expect, it } from "vitest";
 import { PrismaDeliveryRetryQueue } from "./prisma-delivery-retry-queue";
@@ -478,4 +478,85 @@ describe.runIf(Boolean(databaseUrl))("tracking.delivery_retries (integration)", 
       await prisma.$disconnect();
     }
   }, 30_000);
+  it("an ordinary tenant-scoped session cannot read another tenant's retry rows; only the scan switch opens pending rows to discovery (A1)", async () => {
+    const prisma = createTestPrismaClient(databaseUrl);
+    const suffix = crypto.randomUUID();
+    const a = `tenant-itest-retry-rls-a-${suffix}`;
+    const b = `tenant-itest-retry-rls-b-${suffix}`;
+    const table = [{ schema: "tracking", table: "delivery_retries" }] as const;
+    try {
+      const queue = new PrismaDeliveryRetryQueue(prisma, idGenerator);
+      await seed(prisma, a, [entry(a, 1)]);
+      // tenant B has one due pending row, one pending row due in the future, and one settled row (with an error text)
+      await seed(prisma, b, [
+        entry(b, 1),
+        entry(b, 2, { nextRetryAt: new Date(T0.getTime() + 60 * MINUTE) }),
+        entry(b, 3, { lastError: "status 400 secret-looking detail" }),
+      ]);
+      await runInTenantTransaction(prisma, b, (tx) =>
+        tx.trackingDeliveryRetry.updateMany({
+          where: { tenantId: b, eventId: "evt-003" },
+          data: { status: "dead_lettered", settledAt: T0 },
+        }),
+      );
+
+      // the test database's connection role is a superuser (RLS never applies to it), so the policies are
+      // exercised under a NOBYPASSRLS role: they alone decide what an ordinary tenant-scoped session reads
+      const ordinary = await runWithRlsEnforced(
+        prisma,
+        a,
+        table,
+        (tx) =>
+          tx.$queryRaw<
+            { tenant_id: string; event_id: string }[]
+          >`SELECT tenant_id, event_id FROM "tracking"."delivery_retries"`,
+      );
+      expect(ordinary.map((row) => row.tenant_id)).toEqual([a]);
+      const viaOrm = await runWithRlsEnforced(prisma, a, table, (tx) =>
+        tx.trackingDeliveryRetry.findMany({ where: { tenantId: b } }),
+      );
+      expect(viaOrm).toEqual([]);
+      // ... and it cannot touch them either
+      const touched = await runWithRlsEnforced(prisma, a, table, (tx) =>
+        tx.trackingDeliveryRetry.updateMany({ where: { tenantId: b }, data: { lastError: null } }),
+      );
+      expect(touched.count).toBe(0);
+
+      // the scan switch (exactly as the discovery query sets it) opens PENDING rows only: never the settled one
+      const scanned = await prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT set_config('app.tenant_id', ${a}, true)`;
+        await tx.$executeRawUnsafe("SET LOCAL ROLE rls_probe");
+        await tx.$executeRaw`SELECT set_config('app.tracking_retry_scan', 'on', true)`;
+        return tx.$queryRaw<
+          { tenant_id: string; event_id: string }[]
+        >`SELECT tenant_id, event_id FROM "tracking"."delivery_retries" ORDER BY tenant_id, event_id`;
+      });
+      expect(scanned.filter((row) => row.tenant_id === b).map((row) => row.event_id)).toEqual([
+        "evt-001",
+        "evt-002",
+      ]);
+
+      // the switch is transaction-local: the next ordinary transaction on the pool sees nothing of B again
+      const after = await runWithRlsEnforced(
+        prisma,
+        a,
+        table,
+        (tx) =>
+          tx.$queryRaw<
+            { tenant_id: string }[]
+          >`SELECT tenant_id FROM "tracking"."delivery_retries"`,
+      );
+      expect(after.map((row) => row.tenant_id)).toEqual([a]);
+
+      // discovery through the adapter still finds both tenants, and each claim stays in its own tenant's scope
+      const claimed = await queue.claimDue({ limit: 1_000, now: T0, leaseMs: 10 * MINUTE });
+      const mine = claimed.filter((row) => row.tenantId === a || row.tenantId === b);
+      expect(mine.map((row) => `${row.tenantId === a ? "a" : "b"}:${row.eventId}`).sort()).toEqual([
+        "a:evt-001",
+        "b:evt-001",
+      ]);
+    } finally {
+      await prisma.$disconnect();
+    }
+  }, 60_000);
 });

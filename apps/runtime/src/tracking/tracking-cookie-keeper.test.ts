@@ -75,6 +75,47 @@ describe("createTrackingCookieKeeper", () => {
   });
 });
 
+describe("createTrackingCookieKeeper after successive merges (review B3)", () => {
+  it("restores for the device folded in by the FIRST merge, after a second merge absorbed its survivor", async () => {
+    const store = new InMemoryTrackingProfileStore();
+    for (const visitorId of ["mb-oldest", "mb-middle", "mb-newest"]) {
+      await seed(store, "shop-1", visitorId, visitorId === "mb-oldest" ? { scid: "scid-1" } : {});
+    }
+    const read = async (visitorId: string): Promise<TrackingProfile> => {
+      const found = await store.findByVisitorId("shop-1", visitorId);
+      if (found === null) throw new Error(`expected ${visitorId}`);
+      return found;
+    };
+    // merge 1: the middle device survives, the newest is folded into it
+    const middle = await read("mb-middle");
+    const newest = await read("mb-newest");
+    expect(
+      await store.persist({
+        profile: middle,
+        aliases: [],
+        absorbed: [{ visitorId: "mb-newest", version: newest.version }],
+      }),
+    ).toBe(true);
+    // merge 2: the oldest survives and absorbs the middle (the newest's pointer used to be left behind)
+    const oldest = await read("mb-oldest");
+    const middle2 = await read("mb-middle");
+    expect(
+      await store.persist({
+        profile: oldest,
+        aliases: [],
+        absorbed: [{ visitorId: "mb-middle", version: middle2.version }],
+      }),
+    ).toBe(true);
+
+    const keeper = createTrackingCookieKeeper(store, clock);
+    for (const visitorId of ["mb-oldest", "mb-middle", "mb-newest"]) {
+      expect(await keeper({ tenantId: "shop-1", visitorId, present: new Set() })).toEqual([
+        { name: "_scid", value: "scid-1", maxAgeSeconds: 400 * 86_400 },
+      ]);
+    }
+  });
+});
+
 describe("buildTrackingCookieKeeper", () => {
   const core = (ingest: boolean) =>
     ({

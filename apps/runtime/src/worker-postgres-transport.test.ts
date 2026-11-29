@@ -298,12 +298,35 @@ describe("tracking delivery retry sweeper (P1-D2) under EVENT_TRANSPORT=postgres
     }
   });
 
-  it("does not start the retention pass (and never reads the tables) when tracking ingest is off", async () => {
+  it("still schedules the privacy retention when tracking ingest is off, but no ingest, delivery or sweeps (A3)", async () => {
     const OFF_ENV = { ...POSTGRES_ENV, TRACKING_INGEST_ENABLED: "off" } as NodeJS.ProcessEnv;
-    const { core } = coreWithoutBroker(OFF_ENV);
-    const supervisor = await startWorker(loadRuntimeConfig(OFF_ENV), core);
-    expect(retentionStarts).toEqual([]);
-    await supervisor.stopAll();
+    const { core, brokerCalls } = coreWithoutBroker(OFF_ENV);
+    const handlers = new Map<string, () => void>();
+    const once = vi.spyOn(process, "once").mockImplementation(((event: string, fn: () => void) => {
+      handlers.set(event, fn);
+      return process;
+    }) as never);
+    try {
+      const supervisor = await startWorker(loadRuntimeConfig(OFF_ENV), core);
+
+      // data written while ingest was on keeps ageing out: the retention timer is started ...
+      expect(retentionStarts).toHaveLength(1);
+      expect(typeof retentionStarts[0]?.run).toBe("function");
+      // ... and nothing else of tracking is: no ingest or business consumer reaches the delivery loop,
+      // no retry sweep, no lead sweep, and the broker is untouched
+      const groups = deliveryStarts[0]?.consumers.map((c) => c.consumerGroup) ?? [];
+      expect(groups.filter((group) => group.startsWith("tracking."))).toEqual([]);
+      expect(retrySweepStarts).toEqual([]);
+      expect(leadSweepStarts).toEqual([]);
+      expect(brokerCalls).toEqual([]);
+
+      // it is stopped with the worker
+      handlers.get("SIGTERM")?.();
+      await vi.waitFor(() => expect(retentionStarts[0]?.stop).toHaveBeenCalledTimes(1));
+      await supervisor.stopAll();
+    } finally {
+      once.mockRestore();
+    }
   });
 
   it("starts the lead tracking sweeper with the worker when tracking ingest is on, and stops it with it (P2-D9)", async () => {

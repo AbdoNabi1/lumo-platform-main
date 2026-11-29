@@ -177,6 +177,26 @@ export class InMemoryTrackingProfileStore implements TrackingProfileStore, Expir
 
     const tombstoned = new Set([...change.aliases, ...change.absorbed.map((a) => a.visitorId)]);
     tombstoned.delete(profile.visitorId);
+
+    // Alias chains (review B3): a cookie id that already resolved to a profile folded in NOW would otherwise point
+    // at a tombstone, and a lookup follows one hop only. Every tombstone naming an absorbed id is repointed to the
+    // new survivor in the same step. (A tombstone only ever names a LIVE profile, so only absorbed ids can be named;
+    // an alias is never live.) Only `mergedInto` changes: the tombstone keeps its own (emptied) data and expiry, so
+    // retention still lapses it on its own clock and erasing the survivor's customer still reaches it.
+    const absorbedIds = new Set(change.absorbed.map((a) => a.visitorId));
+    absorbedIds.delete(profile.visitorId);
+    for (const [key, row] of this.rows) {
+      if (
+        row.mergedInto !== undefined &&
+        row.profile.tenantId === profile.tenantId &&
+        absorbedIds.has(row.mergedInto) &&
+        !tombstoned.has(row.profile.visitorId) &&
+        row.profile.visitorId !== profile.visitorId
+      ) {
+        this.rows.set(key, { ...row, mergedInto: profile.visitorId });
+      }
+    }
+
     for (const visitorId of tombstoned) {
       this.rows.set(keyOf(profile.tenantId, visitorId), {
         mergedInto: profile.visitorId,

@@ -201,11 +201,11 @@ export async function startWorker(
   const retrySweep = buildDeliveryRetrySweep(runtime);
   const retryHandle = retrySweep === null ? null : startDeliveryRetrySweep(runtime, retrySweep);
 
-  // Tracking P1-D10: the privacy retention (anonymous profiles after 400 days, IP/UA in event records after 90).
-  // Database-only like the retry sweep, so it starts under both transports; `null` when tracking ingest is off.
-  const retentionRun = buildTrackingRetention(runtime);
-  const retentionHandle =
-    retentionRun === null ? null : startTrackingRetention(runtime, retentionRun);
+  // Tracking P1-D10: the privacy retention (anonymous profiles after 400 days, IP/UA in event records after 90,
+  // attribution snapshots). Database-only like the retry sweep, so it starts under both transports. It is NOT
+  // gated by `TRACKING_INGEST_ENABLED` (review A3): data written while ingest was on keeps ageing out after
+  // an operator turns capture off. It builds no registry watcher and no consumer.
+  const retentionHandle = startTrackingRetention(runtime, buildTrackingRetention(runtime));
 
   // Tracking P2-D9: the lead sweeper. A lead whose server event could not be handed over at submit time stays `pending`;
   // this re-sends those older than two minutes (and marks the ones older than seven days failed). Database-only like
@@ -229,7 +229,7 @@ export async function startWorker(
     logger.info("worker shutting down");
     health.close();
     retryHandle?.stop();
-    retentionHandle?.stop();
+    retentionHandle.stop();
     leadSweepHandle?.stop();
     await stopDelivery();
     await supervisor.stopAll();

@@ -481,12 +481,14 @@ async function executeRoute(
   //    per (tenant, caller IP) instead: every anonymous visitor shares the same fixed principal id,
   //    so a per-principal bucket would let one visitor's traffic throttle every other visitor of the
   //    same storefront.
-  //    A public route that declares its own bucket (`route.rateLimit`) is counted there instead, per tenant, and
-  //    never in the shared public bucket.
+  //    A public route that declares its own bucket (`route.rateLimit`) is counted there instead, per tenant (or per
+  //    tenant and connecting address for `scope: "peer"`), and never in the shared public bucket.
   const ownBucket = route.public === true ? route.rateLimit : undefined;
   const rateLimitKey =
     ownBucket !== undefined
-      ? `rl:${tenantId}:${ownBucket.bucket}`
+      ? ownBucket.scope === "peer"
+        ? `rl:${tenantId}:${ownBucket.bucket}:peer:${request.ip}`
+        : `rl:${tenantId}:${ownBucket.bucket}`
       : route.public === true
         ? `rl:${tenantId}:public:${request.ip}`
         : `rl:${tenantId}:${principal.id}`;

@@ -147,6 +147,8 @@ export interface SendOptions {
   /** Overrides the computed signature (e.g. garbage, or one for a different body). */
   readonly signature?: string | null;
   readonly omitTimestamp?: boolean;
+  /** The connecting address the transport sees (`request.ip`): the storefront server, or an attacker. */
+  readonly remoteAddress?: string;
 }
 
 /** Serialises once and signs those exact bytes, like the storefront does. */
@@ -171,5 +173,6 @@ export function sendSigned(
       ...(signature === null ? {} : { "x-mb-sig": signature }),
     },
     payload: raw,
+    ...(options.remoteAddress === undefined ? {} : { remoteAddress: options.remoteAddress }),
   });
 }

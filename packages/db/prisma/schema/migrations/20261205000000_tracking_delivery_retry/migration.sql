@@ -19,7 +19,11 @@
 -- Holds no payload and no identity: ids, counters, timestamps and a short error text (the same text the
 -- event record's attempt list and `platform.dead_letters` already keep). Tenant-scoped with the standard
 -- RLS policy, plus a read-only policy so the CROSS-TENANT due scan keeps working once the connection role
--- stops bypassing RLS (as `platform.outbox` already does); every write is made in the row's own tenant scope.
+-- stops bypassing RLS: `due_scan_read` is open ONLY while the reading transaction sets the transaction-local
+-- switch `app.tracking_retry_scan = 'on'` (the discovery query does so, for that one query, and selects tenant ids
+-- only) and only for rows still `pending` (as the other cross-tenant sweeps do: `app.tracking_sweep`,
+-- `app.retention_scan`). An ordinary tenant-scoped session therefore never reads another tenant's retry rows,
+-- settled rows or error text. Every write is made in the row's own tenant scope.
 -- Tenant-led unique key (ADR-0008). No FKs (bare-id refs, D-002). No grants: earlier migrations add none.
 SET row_security = off;
 
@@ -53,6 +57,6 @@ CREATE POLICY tenant_isolation ON "tracking"."delivery_retries" FOR ALL
   WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
 DROP POLICY IF EXISTS due_scan_read ON "tracking"."delivery_retries";
 CREATE POLICY due_scan_read ON "tracking"."delivery_retries" FOR SELECT
-  USING (true);
+  USING (current_setting('app.tracking_retry_scan', true) = 'on' AND status = 'pending');
 
 RESET row_security;

@@ -18,7 +18,10 @@
  * ## Tombstones
  *
  * An absorbed or aliased cookie id keeps a row with `merged_into` set and EVERY data column emptied. Reading a
- * cookie id follows exactly one hop to the surviving row.
+ * cookie id follows exactly one hop to the surviving row, so a merge keeps that true: in the SAME transaction as
+ * the fold it repoints every tombstone that named a folded id to the new survivor (review B3) — otherwise an older
+ * device's id would point at a tombstone and stop resolving after the next merge. Only `merged_into` is rewritten
+ * there; the tombstone keeps its own expiry, and erasing a customer still reaches it through the survivor.
  *
  * Rows hold hashes and ids only; nothing here logs a row.
  */
@@ -337,6 +340,21 @@ export class PrismaTrackingProfileStore implements TrackingProfileStore, Expired
         }
 
         const absorbedIds = new Set(change.absorbed.map((absorbed) => absorbed.visitorId));
+
+        // Chains (B3): a tombstone only ever names a LIVE profile, so the ones to move are those that named a
+        // profile folded in now (an alias was never live, so nothing names one). They now point at the survivor.
+        const foldedIds = [...absorbedIds].filter((visitorId) => visitorId !== profile.visitorId);
+        if (foldedIds.length > 0) {
+          await tx.trackingProfile.updateMany({
+            where: {
+              tenantId: profile.tenantId,
+              mergedInto: { in: foldedIds },
+              visitorId: { notIn: [profile.visitorId, ...foldedIds] },
+            },
+            data: { mergedInto: profile.visitorId },
+          });
+        }
+
         for (const alias of change.aliases) {
           if (alias === profile.visitorId || absorbedIds.has(alias)) continue;
           const {

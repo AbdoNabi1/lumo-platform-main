@@ -1120,15 +1120,19 @@ const RETENTION_BUDGET_MS = 4 * 60_000;
 
 /**
  * Tracking P1-D10: one pass of the privacy retention — deletes anonymous visitor profiles past their 400 days and
- * removes the IP and user agent from event records older than 90 days. Returns `null` when tracking ingest is
- * off (no profile or record is written then, so there is nothing to retain). The caller owns the schedule and the
- * single-flight lock (`startTrackingRetention`); this is just the work.
+ * removes the IP and user agent from event records older than 90 days (and, since P2-D8, the network fields and the
+ * rows of attribution snapshots). The caller owns the schedule and the single-flight lock (`startTrackingRetention`);
+ * this is just the work.
+ *
+ * NOT gated by `TRACKING_INGEST_ENABLED` (whole-branch review A3): the switch turns capture and delivery off, but
+ * profiles, snapshots and event records written while it was on are still personal data with a clock running, so
+ * the clock-based cleanup keeps running with it off. It builds only its own database adapters — no tenant runtime,
+ * no registry watcher, no consumer is created (`trackingTenantParts` is never touched). A table that does not exist
+ * yet (a deployment ahead of its migration) fails inside the pass: `runTrackingRetention` counts it in `errored`
+ * and the timer logs the pass, then the next tick tries again.
  */
-export function buildTrackingRetention(
-  core: RuntimeCore,
-): (() => Promise<TrackingRetentionReport>) | null {
-  if (!core.config.TRACKING_INGEST_ENABLED) return null;
-  const { profiles } = trackingTenantParts(core);
+export function buildTrackingRetention(core: RuntimeCore): () => Promise<TrackingRetentionReport> {
+  const profiles = new PrismaTrackingProfileStore(core.prisma, core.idGenerator);
   const events = new PrismaEventNetworkRedaction(core.prisma);
   const snapshots = new PrismaAttributionSnapshotStore(core.prisma);
   return () =>

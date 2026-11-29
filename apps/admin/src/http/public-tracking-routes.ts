@@ -31,9 +31,22 @@ const MAX_BODY_BYTES = 64 * 1024;
  * Collect's own per-shop bucket, in requests per minute. Page views are machine-to-machine and numerous, so they
  * never share the public bucket (300/min per shop) that catalog, cart and checkout calls use: 3000 here, and
  * `TRACKING_COLLECT_RATE_LIMIT_PER_MINUTE` can change it. The bucket name is also the transport's route option.
+ *
+ * Two budgets, in this order (whole-branch review A4):
+ *
+ * 1. BEFORE authentication, the transport counts a per-PEER abuse brake (`rl:<shop>:tracking-collect:peer:<ip>`, the
+ *    connecting address) — a stranger who knows a public shop id can only spend their own address's allowance.
+ * 2. AFTER the HMAC and the signed-tenant check, the handler counts the shop-wide budget
+ *    (`rl:<shop>:tracking-collect`), so a forged request can never spend the budget real storefront traffic needs.
+ *
+ * The peer brake is deliberately looser than the shop budget ({@link PEER_LIMIT_FACTOR} times it): the legitimate
+ * caller is the storefront server, usually ONE address sending the shop's whole traffic, which must hit the shop
+ * budget (and its clear 429) before it ever hits the brake.
  */
 export const COLLECT_BUCKET = "tracking-collect";
 export const DEFAULT_COLLECT_LIMIT_PER_MINUTE = 3000;
+export const PEER_LIMIT_FACTOR = 2;
+const SHOP_WINDOW_MS = 60_000;
 /** One visitor address (the storefront-resolved client IP in the SIGNED body) may send this many events a minute. */
 const VISITOR_IP_LIMIT_PER_MINUTE = 120;
 const VISITOR_IP_WINDOW_MS = 60_000;
@@ -92,8 +105,9 @@ export interface PublicTrackingRouteDeps {
   readonly idGenerator: IdGenerator;
   readonly clock: Clock;
   /**
-   * The platform limiter, for the per-visitor-address backstop (it runs only after the signature and the tenant are
-   * verified, so a stranger cannot spend a visitor's budget). Absent ⇒ no backstop; the per-shop bucket still applies.
+   * The platform limiter, for the per-visitor-address backstop and the shop-wide budget (both run only after the
+   * signature and the tenant are verified, so a stranger can spend neither). Absent ⇒ neither is counted; the
+   * transport's pre-authentication per-peer brake still applies.
    */
   readonly rateLimiter?: RateLimiter;
   /** This shop's collect budget per minute; absent ⇒ {@link DEFAULT_COLLECT_LIMIT_PER_MINUTE}. */
@@ -167,6 +181,32 @@ function headerOf(
 ): string | undefined {
   const value = headers?.[name];
   return Array.isArray(value) ? value[0] : value;
+}
+
+/**
+ * The shop-wide collect budget, spent only by a request whose signature and signed tenant are already verified. Like
+ * the visitor backstop it fails OPEN: a limiter that is down never costs an authentic event (the pre-authentication
+ * peer brake in the transport already degrades to an in-process limiter), and the log names no tenant or address.
+ */
+async function refuseShopBurst(
+  limiter: RateLimiter | undefined,
+  tenantId: string,
+  limitPerMinute: number,
+): Promise<TransportResponse | null> {
+  if (limiter === undefined) return null;
+  try {
+    const decision = await limiter.consume(
+      `rl:${tenantId}:${COLLECT_BUCKET}`,
+      limitPerMinute,
+      SHOP_WINDOW_MS,
+    );
+    return decision.allowed ? null : rateLimited(decision.retryAfterMs, "Rate limit exceeded");
+  } catch (cause) {
+    logger.warn("tracking edge: shop rate limiter unavailable; failing open", {
+      error: cause instanceof Error ? cause.name : "unknown",
+    });
+    return null;
+  }
 }
 
 /**
@@ -316,9 +356,11 @@ export function publicTrackingRoutes(deps: PublicTrackingRouteDeps): readonly Ro
       version: 1,
       permission: "tracking:collect",
       public: true,
+      // Only the per-peer brake runs before the handler; the shop-wide budget is spent after the signature.
       rateLimit: {
         bucket: COLLECT_BUCKET,
-        limit: deps.rateLimitPerMinute ?? DEFAULT_COLLECT_LIMIT_PER_MINUTE,
+        limit: (deps.rateLimitPerMinute ?? DEFAULT_COLLECT_LIMIT_PER_MINUTE) * PEER_LIMIT_FACTOR,
+        scope: "peer",
       },
       summary:
         "Public: accept a canonical tracking event from the storefront server (HMAC-signed with TRACKING_EDGE_SECRET)",
@@ -384,8 +426,16 @@ export function publicTrackingRoutes(deps: PublicTrackingRouteDeps): readonly Ro
         }
 
         const tenantId = body.tenantId;
-        const refused = await refuseVisitorBurst(deps.rateLimiter, tenantId, body.client.ip);
-        if (refused !== null) return refused;
+        // The visitor backstop first, then the shop-wide budget: a visitor over its own allowance is refused
+        // WITHOUT spending the shop's budget, which would otherwise let one noisy address drain it.
+        const refusedVisitor = await refuseVisitorBurst(deps.rateLimiter, tenantId, body.client.ip);
+        if (refusedVisitor !== null) return refusedVisitor;
+        const refusedShop = await refuseShopBurst(
+          deps.rateLimiter,
+          tenantId,
+          deps.rateLimitPerMinute ?? DEFAULT_COLLECT_LIMIT_PER_MINUTE,
+        );
+        if (refusedShop !== null) return refusedShop;
         const cookieJar: Readonly<Record<string, string | undefined>> = {
           _fbp: body.client.cookies.fbp,
           _fbc: body.client.cookies.fbc,

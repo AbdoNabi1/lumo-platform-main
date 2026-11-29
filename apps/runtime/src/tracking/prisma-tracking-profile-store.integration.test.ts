@@ -11,6 +11,7 @@ import { createHash } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { PrismaEventNetworkRedaction } from "./prisma-event-network-redaction";
 import { PrismaTrackingProfileStore } from "./prisma-tracking-profile-store";
+import { createTrackingCookieKeeper } from "./tracking-cookie-keeper";
 
 /**
  * Tracking P1-D4 / D10 against a real PostgreSQL. Needs a database migrated through
@@ -243,6 +244,114 @@ describe.runIf(Boolean(databaseUrl))("tracking.tracking_profiles (integration)",
       expect(tombstone?.clickIds).toEqual({});
     } finally {
       await cleanup(prisma, [tenantId]);
+      await prisma.$disconnect();
+    }
+  }, 60_000);
+
+  it("two successive merges repoint the older tombstones to the final survivor in the same transaction (B3)", async () => {
+    const prisma = createTestPrismaClient(databaseUrl);
+    const suffix = crypto.randomUUID();
+    const a = `tenant-itest-profile-chain-a-${suffix}`;
+    const b = `tenant-itest-profile-chain-b-${suffix}`;
+    try {
+      const store = new PrismaTrackingProfileStore(prisma, idGenerator);
+      const keeper = createTrackingCookieKeeper(store, { now: () => NOW });
+      const read = async (tenantId: string, visitorId: string): Promise<TrackingProfile> => {
+        const found = await store.findByVisitorId(tenantId, visitorId);
+        if (found === null) throw new Error(`expected ${visitorId}`);
+        return found;
+      };
+      // three devices of one person, the OLDEST first (it will be the final survivor), in two tenants
+      for (const tenantId of [a, b]) {
+        for (const visitorId of ["v-oldest", "v-middle", "v-newest"]) {
+          await store.persist({
+            profile: profile(tenantId, visitorId, {
+              customerId: "c-1",
+              browser: visitorId === "v-oldest" ? { scid: "scid-1" } : {},
+            }),
+            aliases: [],
+            absorbed: [],
+          });
+        }
+      }
+
+      {
+        const tenantId = a;
+        // merge 1: the middle device survives and absorbs the newest
+        const newest = await read(tenantId, "v-newest");
+        expect(
+          await store.persist({
+            profile: await read(tenantId, "v-middle"),
+            aliases: [],
+            absorbed: [{ visitorId: "v-newest", version: newest.version }],
+          }),
+        ).toBe(true);
+        // merge 2: the oldest survives and absorbs the middle — which the newest's tombstone points at
+        const middle = await read(tenantId, "v-middle");
+        expect(
+          await store.persist({
+            profile: await read(tenantId, "v-oldest"),
+            aliases: ["v-brand-new"],
+            absorbed: [{ visitorId: "v-middle", version: middle.version }],
+          }),
+        ).toBe(true);
+      }
+
+      // every tombstone of tenant A names the live survivor directly: no chain, nothing orphaned
+      const rows = await runInTenantTransaction(prisma, a, (tx) =>
+        tx.trackingProfile.findMany({ where: { tenantId: a }, orderBy: { visitorId: "asc" } }),
+      );
+      expect(rows.map((row) => [row.visitorId, row.mergedInto])).toEqual([
+        ["v-brand-new", "v-oldest"],
+        ["v-middle", "v-oldest"],
+        ["v-newest", "v-oldest"], // was "v-middle" until the second merge repointed it
+        ["v-oldest", null],
+      ]);
+      // the repointed tombstone is still data-free; only its pointer moved
+      const repointed = rows.find((row) => row.visitorId === "v-newest");
+      expect([repointed?.customerId, repointed?.fbp, repointed?.scid, repointed?.lastIp]).toEqual([
+        null,
+        null,
+        null,
+        null,
+      ]);
+      for (const visitorId of ["v-oldest", "v-middle", "v-newest", "v-brand-new"]) {
+        expect((await store.findByVisitorId(a, visitorId))?.visitorId).toBe("v-oldest");
+        // Cookie Keeper restores from the survivor for every device, the first-folded one included
+        expect(await keeper({ tenantId: a, visitorId, present: new Set() })).toEqual([
+          { name: "_scid", value: "scid-1", maxAgeSeconds: 400 * 86_400 },
+        ]);
+      }
+
+      // tenant B was not merged: its three profiles are untouched and still live
+      const untouched = await runInTenantTransaction(prisma, b, (tx) =>
+        tx.trackingProfile.findMany({ where: { tenantId: b }, orderBy: { visitorId: "asc" } }),
+      );
+      expect(untouched.map((row) => [row.visitorId, row.mergedInto])).toEqual([
+        ["v-middle", null],
+        ["v-newest", null],
+        ["v-oldest", null],
+      ]);
+
+      // a merge that loses its race rolls the repoint back with it: nothing moves
+      const stale = await read(a, "v-oldest");
+      expect(
+        await store.persist({
+          profile: stale,
+          aliases: [],
+          absorbed: [{ visitorId: "v-newest", version: 999 }],
+        }),
+      ).toBe(false);
+      expect((await store.findByVisitorId(a, "v-newest"))?.visitorId).toBe("v-oldest");
+
+      // erasing the customer takes the survivor AND all three device cookies, the first-folded one included
+      expect(await store.eraseCustomer(a, "c-1")).toBe(4);
+      for (const visitorId of ["v-oldest", "v-middle", "v-newest", "v-brand-new"]) {
+        expect(await store.findByVisitorId(a, visitorId)).toBeNull();
+      }
+      expect(await store.findByVisitorId(b, "v-oldest")).not.toBeNull(); // another tenant's person
+    } finally {
+      await cleanup(prisma, [a, b]);
       await prisma.$disconnect();
     }
   }, 60_000);

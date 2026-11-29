@@ -293,7 +293,8 @@ const schema = z
      * setup): a store that has connected nothing has an EMPTY registry, which is a valid state - its events update
      * the visitor profile and nothing else (no record, no delivery, no retry), and the first connection save is picked
      * up by the registry watcher. Set `off` to stop the consumer (the collector still publishes; the outbox marks
-     * those rows delivered unprocessed).
+     * those rows delivered unprocessed). The privacy retention (profiles, snapshots, IP/UA redaction) keeps
+     * running with it `off`: data written while it was on still ages out.
      */
     TRACKING_INGEST_ENABLED: z
       .string()
@@ -623,7 +624,9 @@ function dropUnusablePreviousKeys(config: RuntimeConfig): RuntimeConfig {
  * able to take the process down. A secret that is empty or shorter than 32 characters, an empty path, or an
  * interval/limit that is not a whole number at or above its floor is treated as UNSET: the feature stays off (collect
  * answers 503 NOT_CONFIGURED, ad-platform token saves answer 503) or runs at its default, and ONE warning names the
- * variable and the rule, never the value. Variables that existed before this release keep their strict validation.
+ * variable and the rule, never the value. An all-whitespace secret counts as unusable too (it passes a length check
+ * but `KeyAliasRegistry` refuses it at construction); a usable secret is never trimmed. Variables that existed before
+ * this release keep their strict validation.
  */
 const OPTIONAL_TRACKING_SECRETS = [
   "TRACKING_EDGE_SECRET",
@@ -640,7 +643,19 @@ function sanitizeTrackingEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const clean: NodeJS.ProcessEnv = { ...env };
   for (const name of OPTIONAL_TRACKING_SECRETS) {
     const value = clean[name];
-    if (value === undefined || value.length >= MIN_TRACKING_SECRET_LENGTH) continue;
+    if (value === undefined) continue;
+    // All-whitespace is long enough for the schema but unusable: `KeyAliasRegistry.set` refuses a blank key
+    // reference and would throw inside `buildRuntimeCore`, and a blank edge secret can never verify a signature.
+    // It is dropped here, before parsing and construction. A usable value is NEVER trimmed or altered: its exact
+    // bytes are the key material.
+    if (value !== "" && value.trim() === "") {
+      logger.warn(
+        `${name} ignored: it must contain a non-blank value (it is only whitespace); the feature stays off until a valid value is set`,
+      );
+      delete clean[name];
+      continue;
+    }
+    if (value.length >= MIN_TRACKING_SECRET_LENGTH) continue;
     logger.warn(
       `${name} ignored: it must be at least ${MIN_TRACKING_SECRET_LENGTH} characters (it is ${
         value === "" ? "empty" : "shorter"

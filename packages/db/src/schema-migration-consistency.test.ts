@@ -1580,9 +1580,11 @@ describe("tracking.delivery_retries — migration matches the Prisma model", () 
     expect(retrySql).toContain(
       'CREATE POLICY tenant_isolation ON "tracking"."delivery_retries" FOR ALL',
     );
-    expect(retrySql).toContain(
-      'CREATE POLICY due_scan_read ON "tracking"."delivery_retries" FOR SELECT',
+    // the cross-tenant read is closed unless the transaction-local switch is on (review A1), pending rows only
+    expect(retrySql).toMatch(
+      /CREATE POLICY due_scan_read ON "tracking"\."delivery_retries" FOR SELECT\s+USING \(current_setting\('app\.tracking_retry_scan', true\) = 'on' AND status = 'pending'\);/,
     );
+    expect(retrySql).not.toMatch(/due_scan_read[^;]*USING \(true\)/);
     expect(retrySql).toContain(
       'CREATE UNIQUE INDEX "delivery_retries_tenant_id_event_id_destination_key" ON "tracking"."delivery_retries" ("tenant_id", "event_id", "destination")',
     );

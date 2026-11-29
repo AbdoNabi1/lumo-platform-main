@@ -37,10 +37,12 @@
  *
  * ## Tenancy
  *
- * The table is RLS-forced with a `tenant_isolation` policy and a read-only `due_scan_read` policy. The
- * cross-tenant part is the cheap read that finds which tenants have something due; every claim and every
- * write then runs in that tenant's own scope (`app.tenant_id` set for the transaction), so it keeps working
- * unchanged on the day the connection role stops bypassing RLS.
+ * The table is RLS-forced with a `tenant_isolation` policy and a read-only `due_scan_read` policy that is open
+ * ONLY while the transaction-local `app.tracking_retry_scan` switch is on (and only for pending rows). The
+ * cross-tenant part is the cheap read that finds which tenants have something due — it sets that switch for
+ * that one query; every claim and every write then runs in that tenant's own scope (`app.tenant_id` set for
+ * the transaction), so an ordinary tenant-scoped session never sees another tenant's rows, and the adapter
+ * keeps working unchanged on the day the connection role stops bypassing RLS.
  *
  * Rows hold ids, counters, timestamps and a short sanitized error — no payload, no identity.
  */
@@ -228,14 +230,23 @@ export class PrismaDeliveryRetryQueue implements DeliveryRetryQueuePort {
     const leaseIso = iso(new Date(input.now.getTime() + input.leaseMs));
     const startedAt = Date.now();
 
-    // Cross-tenant, read-only, no locks: which tenants have something due, oldest first.
-    const tenants = await this.db.$queryRaw<{ tenant_id: string }[]>`
-      SELECT tenant_id
-      FROM "tracking"."delivery_retries"
-      WHERE status = 'pending' AND next_retry_at <= ${nowIso}::timestamp
-      GROUP BY tenant_id
-      ORDER BY MIN(next_retry_at) ASC
-      LIMIT ${TENANT_SCAN_LIMIT}`;
+    // Cross-tenant, read-only, no locks: which tenants have something due, oldest first. ONE short transaction
+    // behind the explicit `app.tracking_retry_scan` switch (migration 20261205000000: the `due_scan_read` policy is
+    // open only while it is on, and only for pending rows). The switch is transaction-local, set for this query
+    // and nothing else, and the query selects tenant ids only.
+    const tenants = await this.db.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SELECT set_config('app.tracking_retry_scan', 'on', true)`;
+        return tx.$queryRaw<{ tenant_id: string }[]>`
+        SELECT tenant_id
+        FROM "tracking"."delivery_retries"
+        WHERE status = 'pending' AND next_retry_at <= ${nowIso}::timestamp
+        GROUP BY tenant_id
+        ORDER BY MIN(next_retry_at) ASC
+        LIMIT ${TENANT_SCAN_LIMIT}`;
+      },
+      { maxWait: TX_OPTIONS.maxWaitMs, timeout: TX_OPTIONS.timeoutMs },
+    );
 
     const claimed: ClaimedRetryEntry[] = [];
     for (const { tenant_id: tenantId } of tenants) {

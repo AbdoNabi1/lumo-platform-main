@@ -343,6 +343,70 @@ describe("PrismaTrackingProfileStore — persist", () => {
     });
   });
 
+  it("a merge repoints every tombstone that named an absorbed id to the new survivor, in the same transaction (B3)", async () => {
+    const { db, calls } = fakeDb();
+    await store(db).persist({
+      profile: profile({ version: 2 }),
+      aliases: ["v-alias"],
+      absorbed: [
+        { visitorId: "v-absorbed", version: 5 },
+        { visitorId: "v-absorbed-2", version: 1 },
+      ],
+    });
+
+    const updates = calls
+      .filter((c) => c.op === "updateMany")
+      .map((c) => c.args as { where: Record<string, unknown>; data: Record<string, unknown> });
+    const repoint = updates.find(
+      (u) => typeof u.where["mergedInto"] === "object" && u.where["mergedInto"] !== null,
+    );
+    expect(repoint?.where).toEqual({
+      tenantId: "t-1",
+      mergedInto: { in: ["v-absorbed", "v-absorbed-2"] },
+      visitorId: { notIn: ["v-1", "v-absorbed", "v-absorbed-2"] },
+    });
+    // only the pointer moves: no data column, no expiry, no version is rewritten
+    expect(repoint?.data).toEqual({ mergedInto: "v-1" });
+
+    // inside the one transaction: after the survivor and every absorbed row were written, before the aliases
+    const order = calls.map((c) => c.op);
+    const first = order.indexOf("updateMany");
+    expect(order[first - 1]).toBe("raw"); // the tenant scope is set before anything
+    expect(updates.indexOf(repoint!)).toBe(3); // survivor, absorbed, absorbed-2, THEN the repoint
+    expect(calls.filter((c) => c.op === "raw")).toHaveLength(1); // one transaction, one tenant scope
+  });
+
+  it("a merge that absorbs nothing issues no repoint", async () => {
+    const { db, calls } = fakeDb();
+    await store(db).persist({
+      profile: profile({ version: 2 }),
+      aliases: ["v-alias"],
+      absorbed: [],
+    });
+    const repoints = calls.filter(
+      (c) =>
+        c.op === "updateMany" &&
+        typeof (c.args as { where: Record<string, unknown> }).where["mergedInto"] === "object" &&
+        (c.args as { where: { mergedInto: unknown } }).where.mergedInto !== null &&
+        "in" in (c.args as { where: { mergedInto: object } }).where.mergedInto,
+    );
+    expect(repoints).toEqual([]);
+  });
+
+  it("a repoint that sits in a transaction that lost its race is rolled back with it (false, nothing more written)", async () => {
+    let updates = 0;
+    const { db, calls } = fakeDb({ updateMany: () => ({ count: (updates += 1) === 1 ? 1 : 0 }) });
+    expect(
+      await store(db).persist({
+        profile: profile({ version: 2 }),
+        aliases: [],
+        absorbed: [{ visitorId: "v-absorbed", version: 5 }],
+      }),
+    ).toBe(false);
+    // the absorbed write lost: the repoint (which comes after) was never issued
+    expect(calls.filter((c) => c.op === "updateMany")).toHaveLength(2);
+  });
+
   it("an absorbed profile that moved on makes the whole change a lost race", async () => {
     let updates = 0;
     const { db } = fakeDb({ updateMany: () => ({ count: (updates += 1) === 1 ? 1 : 0 }) });

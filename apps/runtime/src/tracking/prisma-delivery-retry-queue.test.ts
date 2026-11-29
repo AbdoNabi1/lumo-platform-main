@@ -51,8 +51,14 @@ function stubDb(options: StubOptions = {}) {
       return Promise.resolve(1);
     },
     $queryRaw: (strings: TemplateStringsArray, ...values: unknown[]) => {
-      log.push({ kind: "queryRaw", sql: sqlOf(strings), values });
-      return Promise.resolve(options.claimed ?? []);
+      const sql = sqlOf(strings);
+      log.push({ kind: "queryRaw", sql, values });
+      // the cross-tenant discovery (switch on) answers with the due tenants; a claim with its rows
+      return Promise.resolve(
+        sql.includes("GROUP BY tenant_id")
+          ? (options.dueTenants ?? []).map((tenant_id) => ({ tenant_id }))
+          : (options.claimed ?? []),
+      );
     },
     trackingEventRecord: {
       create: (args: unknown) => {
@@ -90,10 +96,6 @@ function stubDb(options: StubOptions = {}) {
     },
   };
   const db = {
-    $queryRaw: (strings: TemplateStringsArray, ...values: unknown[]) => {
-      log.push({ kind: "queryRaw", sql: sqlOf(strings), values });
-      return Promise.resolve((options.dueTenants ?? []).map((tenant_id) => ({ tenant_id })));
-    },
     $transaction: async (fn: (t: typeof tx) => Promise<unknown>) => {
       log.push({ kind: "tx-start", sql: "BEGIN", values: [] });
       return fn(tx);
@@ -175,11 +177,21 @@ describe("PrismaDeliveryRetryQueue statements (P1-D2)", () => {
     ]);
 
     const kinds = log.map((entry) => entry.kind);
-    // due-tenant scan (no transaction) → BEGIN → set_config → claim
-    expect(kinds).toEqual(["queryRaw", "tx-start", "executeRaw", "queryRaw"]);
-    expect(log[2]?.sql).toContain("set_config('app.tenant_id'");
-    expect(log[2]?.values).toEqual(["t-1"]);
-    const claim = log[3]?.sql ?? "";
+    // due-tenant scan (own transaction, scan switch on) → BEGIN → set_config(tenant) → claim
+    expect(kinds).toEqual([
+      "tx-start",
+      "executeRaw",
+      "queryRaw",
+      "tx-start",
+      "executeRaw",
+      "queryRaw",
+    ]);
+    expect(log[1]?.sql).toContain("set_config('app.tracking_retry_scan', 'on', true)");
+    expect(log[2]?.sql).toContain('FROM "tracking"."delivery_retries"');
+    expect(log[2]?.sql).toContain("GROUP BY tenant_id");
+    expect(log[4]?.sql).toContain("set_config('app.tenant_id'");
+    expect(log[4]?.values).toEqual(["t-1"]);
+    const claim = log[5]?.sql ?? "";
     expect(claim).toContain("FOR UPDATE SKIP LOCKED");
     expect(claim).toContain("SET next_retry_at =");
     expect(claim).toContain("lease_token =");
@@ -188,11 +200,32 @@ describe("PrismaDeliveryRetryQueue statements (P1-D2)", () => {
     expect(claim).toContain("RETURNING");
     expect(claim).toContain("r.lease_token");
     // the lease is the claim time + leaseMs, the due test is the claim time, the token is the claim's own
-    expect(log[3]?.values).toContain("2026-11-27T10:10:00.000Z");
-    expect(log[3]?.values).toContain("2026-11-27T10:00:00.000Z");
-    expect(log[3]?.values).toContain("t-1");
-    expect(log[3]?.values).toContain("token-1");
-    expect(log[3]?.values).toContain(10);
+    expect(log[5]?.values).toContain("2026-11-27T10:10:00.000Z");
+    expect(log[5]?.values).toContain("2026-11-27T10:00:00.000Z");
+    expect(log[5]?.values).toContain("t-1");
+    expect(log[5]?.values).toContain("token-1");
+    expect(log[5]?.values).toContain(10);
+  });
+
+  it("the cross-tenant discovery runs only inside a transaction that sets the scan switch first (A1)", async () => {
+    const { db, log } = stubDb({ dueTenants: ["t-1"] });
+    const queue = new PrismaDeliveryRetryQueue(db, ids);
+    await queue.claimDue({ limit: 10, now: T0, leaseMs: 600_000 });
+    const discovery = log.findIndex(
+      (entry) => entry.kind === "queryRaw" && entry.sql.includes("GROUP BY tenant_id"),
+    );
+    expect(discovery).toBeGreaterThan(1);
+    expect(log[discovery - 2]?.kind).toBe("tx-start");
+    expect(log[discovery - 1]?.sql).toContain("set_config('app.tracking_retry_scan', 'on', true)");
+    // transaction-local (third argument true), and never set outside a transaction or for a claim/write
+    for (const entry of log) {
+      if (entry.sql.includes("app.tracking_retry_scan")) {
+        expect(entry.sql).toContain("'on', true)");
+        expect(entry).toBe(log[discovery - 1]);
+      }
+    }
+    // the discovery selects tenant ids and nothing else
+    expect(log[discovery]?.sql).toMatch(/^SELECT tenant_id FROM/);
   });
 
   it("each tenant's claim gets its own random token", async () => {
@@ -229,7 +262,9 @@ describe("PrismaDeliveryRetryQueue statements (P1-D2)", () => {
     const queue = new PrismaDeliveryRetryQueue(db, ids);
     const claimed = await queue.claimDue({ limit: 2, now: T0, leaseMs: 1_000 });
     expect(claimed).toHaveLength(2);
-    expect(log.filter((entry) => entry.kind === "tx-start")).toHaveLength(1);
+    // one discovery transaction + ONE claim transaction: the other two due tenants are left for the next pass
+    expect(log.filter((entry) => entry.sql.includes("SKIP LOCKED"))).toHaveLength(1);
+    expect(log.filter((entry) => entry.kind === "tx-start")).toHaveLength(2);
   });
 });
 

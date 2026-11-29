@@ -38,6 +38,7 @@ afterEach(async () => {
 async function build(options: {
   readonly sharedLimit: number;
   readonly collectLimit: number;
+  readonly collectScope?: "tenant" | "peer";
   readonly limiter?: RateLimiter;
   readonly keys?: string[];
 }): Promise<FastifyInstance> {
@@ -79,7 +80,11 @@ async function build(options: {
       version: 1,
       permission: "tracking:collect",
       public: true,
-      rateLimit: { bucket: "tracking-collect", limit: options.collectLimit },
+      rateLimit: {
+        bucket: "tracking-collect",
+        limit: options.collectLimit,
+        ...(options.collectScope === undefined ? {} : { scope: options.collectScope }),
+      },
       summary: "Public: collect",
       schema: {},
       handle: async () => ({ status: 202, body: { ok: true } }),
@@ -93,8 +98,18 @@ async function build(options: {
 const tenant = { "x-tenant-id": "t-1" };
 const catalog = (app: FastifyInstance) =>
   app.inject({ method: "GET", url: "/api/v1/catalog", headers: tenant });
-const collect = (app: FastifyInstance, headers: Record<string, string> = tenant) =>
-  app.inject({ method: "POST", url: "/api/v1/collect", headers, payload: {} });
+const collect = (
+  app: FastifyInstance,
+  headers: Record<string, string> = tenant,
+  remoteAddress?: string,
+) =>
+  app.inject({
+    method: "POST",
+    url: "/api/v1/collect",
+    headers,
+    payload: {},
+    ...(remoteAddress === undefined ? {} : { remoteAddress }),
+  });
 
 describe("a public route with its own rate-limit bucket", () => {
   it("never consumes the shared public bucket: collect traffic over the shared limit leaves catalog at 200", async () => {
@@ -140,5 +155,38 @@ describe("a public route with its own rate-limit bucket", () => {
     expect((await collect(app)).statusCode).toBe(202);
     expect((await collect(app)).statusCode).toBe(202);
     expect((await collect(app)).statusCode).toBe(429);
+  });
+});
+
+describe('a public route whose own bucket is scoped to the peer ("peer")', () => {
+  it("counts per tenant AND connecting address, never the tenant-wide key, never the shared key", async () => {
+    const keys: string[] = [];
+    const app = await build({ sharedLimit: 100, collectLimit: 100, collectScope: "peer", keys });
+    await collect(app, tenant, "198.51.100.1");
+    await collect(app, tenant, "198.51.100.2");
+    await collect(app, { "x-tenant-id": "t-2" }, "198.51.100.1");
+    expect(keys).toEqual([
+      "rl:t-1:tracking-collect:peer:198.51.100.1",
+      "rl:t-1:tracking-collect:peer:198.51.100.2",
+      "rl:t-2:tracking-collect:peer:198.51.100.1",
+    ]);
+  });
+
+  it("one address spending its allowance is refused alone: another address and shopping keep working", async () => {
+    const app = await build({ sharedLimit: 100, collectLimit: 2, collectScope: "peer" });
+    expect((await collect(app, tenant, "198.51.100.1")).statusCode).toBe(202);
+    expect((await collect(app, tenant, "198.51.100.1")).statusCode).toBe(202);
+    const refused = await collect(app, tenant, "198.51.100.1");
+    expect(refused.statusCode).toBe(429);
+    expect(refused.json()).toMatchObject({ code: "RATE_LIMITED" });
+    expect((await collect(app, tenant, "198.51.100.2")).statusCode).toBe(202);
+    expect((await catalog(app)).statusCode).toBe(200);
+  });
+
+  it("the default scope is unchanged: the whole tenant shares one bucket whatever the address", async () => {
+    const app = await build({ sharedLimit: 100, collectLimit: 2 });
+    expect((await collect(app, tenant, "198.51.100.1")).statusCode).toBe(202);
+    expect((await collect(app, tenant, "198.51.100.2")).statusCode).toBe(202);
+    expect((await collect(app, tenant, "198.51.100.3")).statusCode).toBe(429);
   });
 });
