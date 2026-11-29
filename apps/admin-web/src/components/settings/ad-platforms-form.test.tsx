@@ -374,6 +374,54 @@ describe("AdPlatformsForm: saving", () => {
     expect(input(meta, copy.pixelId).value).toBe("abc");
   });
 
+  describe.each([
+    ["an invalid save", { status: "error", message: en.formErrors.invalid } as const],
+    ["a network-refused save", { status: "error", message: en.formErrors.unexpected } as const],
+  ])("after %s", (_name, refusal) => {
+    it("keeps an unticked switch unticked and posts it off on the retry", async () => {
+      expect.hasAssertions();
+      saveAction.mockResolvedValue(refusal);
+      renderForm();
+      const meta = card("Meta");
+      const toggle = within(meta).getByRole("switch", { name: copy.enabled });
+      expect(toggle).toBeChecked();
+      fireEvent.click(toggle);
+      expect(toggle).not.toBeChecked();
+
+      const first = await submitted(meta, 0);
+      expect(first.get("enabled")).toBeNull();
+      expect(await within(meta).findByRole("alert")).toHaveTextContent(refusal.message);
+
+      // The card still says Unsaved changes, and the switch it shows is the one that is sent.
+      expect(within(meta).getByText(copy.unsaved)).toBeInTheDocument();
+      expect(toggle).not.toBeChecked();
+      const second = await submitted(meta, 1);
+      expect(second.get("enabled")).toBeNull();
+      expect(toggle).not.toBeChecked();
+    });
+
+    it("keeps a ticked switch ticked and posts it on on the retry", async () => {
+      expect.hasAssertions();
+      saveAction.mockResolvedValue(refusal);
+      renderForm();
+      const ga4 = card("Google Analytics 4");
+      const toggle = within(ga4).getByRole("switch", { name: copy.enabled });
+      expect(toggle).not.toBeChecked();
+      fireEvent.click(toggle);
+      expect(toggle).toBeChecked();
+
+      const first = await submitted(ga4, 0);
+      expect(first.get("enabled")).toBe("on");
+      expect(await within(ga4).findByRole("alert")).toHaveTextContent(refusal.message);
+
+      expect(within(ga4).getByText(copy.unsaved)).toBeInTheDocument();
+      expect(toggle).toBeChecked();
+      const second = await submitted(ga4, 1);
+      expect(second.get("enabled")).toBe("on");
+      expect(toggle).toBeChecked();
+    });
+  });
+
   it("shows a conflict as 'someone else changed this'", async () => {
     expect.hasAssertions();
     saveAction.mockResolvedValue({ status: "error", message: copy.conflict, conflict: true });

@@ -7,6 +7,7 @@ import {
   useId,
   useRef,
   useState,
+  type FormEvent,
   type ReactNode,
 } from "react";
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Input } from "@platform/ui";
@@ -180,8 +181,17 @@ function AdPlatformCard({ view, t }: { readonly view: ConnectionViewDto; readonl
     startTransition(() => formAction(data));
   };
 
+  // Not `<form action={…}>`: React 19 resets a form once its action has answered, even with an error, and
+  // the reset puts the switch back to the value it first rendered with while the draft keeps the change.
+  // The next save would then post the opposite flag. A submit handler builds the data and keeps the DOM.
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    startTransition(() => formAction(data));
+  };
+
   return (
-    <form action={formAction} aria-labelledby={headingId} noValidate>
+    <form onSubmit={submit} aria-labelledby={headingId} noValidate>
       <input type="hidden" name="platform" value={saved.platform} />
       <input type="hidden" name="expectedVersion" value={saved.version} />
       <Card>
