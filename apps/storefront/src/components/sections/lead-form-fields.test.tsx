@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { LeadFormInput, LeadSubmissionResult } from "@/app/(store)/lead-actions";
+import { PreviewModeProvider } from "@/components/preview-mode";
 import { ar } from "@/messages/ar";
 import { en } from "@/messages/en";
 
@@ -20,11 +21,30 @@ function show(over: Partial<Props> = {}, locale: "ar" | "en" = "en") {
     copy: locale === "ar" ? ar.leadForm : en.leadForm,
     submitLabel: "Send",
     successMessage: "Thanks, we will call you",
+    previewUnavailable: (locale === "ar" ? ar : en).preview.unavailable,
     showEmail: true,
     showMessage: true,
     ...over,
   };
   return render(<LeadFormFields {...props} />);
+}
+
+/** The form inside the theme editor's view-only preview (the real provider, a non-null token). */
+function showInPreview(locale: "ar" | "en" = "en") {
+  return render(
+    <PreviewModeProvider token="preview-token">
+      <LeadFormFields
+        formId={FORM_ID}
+        locale={locale}
+        copy={locale === "ar" ? ar.leadForm : en.leadForm}
+        submitLabel="Send"
+        successMessage="Thanks"
+        previewUnavailable={(locale === "ar" ? ar : en).preview.unavailable}
+        showEmail
+        showMessage
+      />
+    </PreviewModeProvider>,
+  );
 }
 
 function fill(name = "Mona", phone = "01001234567") {
@@ -204,7 +224,7 @@ describe("LeadFormFields — submit", () => {
     const status = await screen.findByRole("status");
     expect(status).toHaveTextContent("Thanks, we will call you");
     expect(status).toHaveAttribute("tabindex", "-1");
-    expect(status).toHaveFocus();
+    await waitFor(() => expect(status).toHaveFocus());
     expect(screen.queryByRole("button")).toBeNull();
     expect(screen.queryByLabelText(en.leadForm.name)).toBeNull();
   });
@@ -315,5 +335,75 @@ describe("LeadFormFields — failures", () => {
     submit();
     await screen.findByRole("status");
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
+describe("LeadFormFields — view-only preview (Sol C2)", () => {
+  it("disables Send and explains why, in the visitor's language", () => {
+    showInPreview();
+    const send = screen.getByRole("button", { name: /Send/ });
+    expect(send).toBeDisabled();
+    expect(screen.getByText(en.preview.unavailable)).toBeInTheDocument();
+    expect(send).toHaveAccessibleDescription(en.preview.unavailable);
+  });
+
+  it("explains it in Arabic too", () => {
+    showInPreview("ar");
+    expect(screen.getByText(ar.preview.unavailable)).toBeInTheDocument();
+  });
+
+  it("never calls the action, even when the form is submitted directly", () => {
+    showInPreview();
+    fill();
+    submit();
+    submit();
+    expect(action.submitLead).not.toHaveBeenCalled();
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("outside a preview there is no explanation and Send works", async () => {
+    show();
+    expect(screen.queryByText(en.preview.unavailable)).toBeNull();
+    expect(screen.getByRole("button", { name: /Send/ })).toBeEnabled();
+    fill();
+    submit();
+    await screen.findByRole("status");
+    expect(action.submitLead).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("LeadFormFields — a rejected Server Action transport", () => {
+  it("shows the localized network error instead of throwing, and keeps the key for a retry", async () => {
+    action.submitLead
+      .mockRejectedValueOnce(new TypeError("fetch failed"))
+      .mockResolvedValueOnce({ ok: true } satisfies LeadSubmissionResult);
+    show();
+    fill();
+    submit();
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(en.leadForm.errors.network);
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Send/ })).toBeEnabled();
+    });
+    expect(screen.getByLabelText(en.leadForm.name)).toHaveValue("Mona");
+    const firstKey = lastInput().submissionKey;
+
+    submit();
+    await screen.findByRole("status");
+    expect(lastInput().submissionKey).toBe(firstKey);
+    expect(action.submitLead).toHaveBeenCalledTimes(2);
+  });
+
+  it("says it in Arabic", async () => {
+    action.submitLead.mockRejectedValueOnce(new Error("offline"));
+    show({ submitLabel: "Send" }, "ar");
+    fireEvent.change(screen.getByLabelText(ar.leadForm.name), { target: { value: "منى" } });
+    fireEvent.change(screen.getByLabelText(ar.leadForm.phone), {
+      target: { value: "01001234567" },
+    });
+    fireEvent.submit(screen.getByRole("button", { name: /Send/ }).closest("form")!);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(ar.leadForm.errors.network);
   });
 });

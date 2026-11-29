@@ -1,12 +1,25 @@
 "use client";
 
-import { useState, useSyncExternalStore } from "react";
+import { useRef, useState, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { Button } from "@platform/ui";
 import { hasNoticeCookie, noticeCookieAssignment } from "@/lib/cookie-notice-model";
 import type { Dictionary } from "@/messages/en";
 
 const noSubscription = () => () => undefined;
+
+/**
+ * Where keyboard focus goes when the notice that holds it disappears: the footer the notice follows in
+ * reading order, else the main content. Neither is focusable by default, so it is made programmatically
+ * focusable (`tabindex="-1"`, out of the tab order) only now, and a tabindex it already has is kept.
+ */
+function moveFocusToPage(): void {
+  const target =
+    document.querySelector<HTMLElement>("footer") ?? document.querySelector<HTMLElement>("main");
+  if (target === null) return;
+  if (!target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1");
+  target.focus();
+}
 
 /**
  * Tracking P2-D12: the cookie notice. It informs and nothing more: one OK button, no reject button (a
@@ -16,7 +29,9 @@ const noSubscription = () => () => undefined;
  *
  * It is a labelled region pinned to the bottom edge, in the page's reading order after the footer, so a
  * keyboard reaches it last and nothing is hidden behind it for long. Only logical (start/end) spacing is
- * used, so it is correct in both directions.
+ * used, so it is correct in both directions. When OK is pressed with keyboard focus inside the notice,
+ * focus moves to the footer (else the main content) as the notice goes, so it never drops to the body;
+ * nothing is focused on mount and nothing is trapped.
  */
 export function CookieNotice({
   t,
@@ -27,6 +42,7 @@ export function CookieNotice({
   readonly privacyHref: string | null;
 }) {
   const [dismissed, setDismissed] = useState(false);
+  const region = useRef<HTMLDivElement>(null);
   const acknowledged = useSyncExternalStore(
     noSubscription,
     () => hasNoticeCookie(document.cookie),
@@ -37,6 +53,7 @@ export function CookieNotice({
   const copy = t.cookieNotice;
   return (
     <div
+      ref={region}
       role="region"
       aria-label={copy.label}
       className="fixed inset-x-0 bottom-0 z-40 px-3 pb-3 sm:px-4 sm:pb-4"
@@ -58,8 +75,11 @@ export function CookieNotice({
           size="md"
           className="shrink-0 self-end sm:self-auto"
           onClick={() => {
+            // Read before the notice unmounts: afterwards the focus is already on the body.
+            const hadFocus = region.current?.contains(document.activeElement) === true;
             document.cookie = noticeCookieAssignment(process.env.NODE_ENV === "production");
             setDismissed(true);
+            if (hadFocus) moveFocusToPage();
           }}
         >
           {copy.ok}

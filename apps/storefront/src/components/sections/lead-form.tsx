@@ -38,6 +38,7 @@ export function LeadFormSection({
         copy={t.leadForm}
         submitLabel={pickText(s.submitLabel, locale) ?? t.leadForm.submitDefault}
         successMessage={pickText(s.successMessage, locale) ?? t.leadForm.successDefault}
+        previewUnavailable={t.preview.unavailable}
         showEmail={s.showEmail}
         showMessage={s.showMessage}
         labelledBy={hasHeading ? `${section.id}-heading` : undefined}

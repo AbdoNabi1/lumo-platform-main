@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type * as React from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { ar } from "@/messages/ar";
 import { en } from "@/messages/en";
@@ -146,5 +147,121 @@ describe("CookieNotice (cookie notice, Tracking P2-D12)", () => {
     expect(ar.cookieNotice.message).toContain("سلتك");
     expect(ar.cookieNotice.message).toContain("إعلاناتنا");
     expect(ar.cookieNotice.message.length).toBeLessThan(120);
+  });
+});
+
+describe("CookieNotice: keyboard focus when it goes away (Sol C4)", () => {
+  function page() {
+    return (
+      <>
+        <main>
+          <a href="/inside">inside</a>
+        </main>
+        <footer>
+          <a href="#policy">policy</a>
+        </footer>
+        <CookieNotice t={en} privacyHref={null} />
+      </>
+    );
+  }
+
+  /** What a browser does for a focused button: key down, key up, and the click that follows. */
+  function pressKey(button: HTMLElement, key: "Enter" | " "): void {
+    fireEvent.keyDown(button, { key });
+    fireEvent.keyUp(button, { key });
+    fireEvent.click(button);
+  }
+
+  it("pressing Enter on OK moves focus to the footer, which stays on the page", () => {
+    const { container } = render(page());
+    const ok = screen.getByRole("button", { name: "OK" });
+    ok.focus();
+    expect(ok).toHaveFocus();
+
+    pressKey(ok, "Enter");
+
+    expect(screen.queryByRole("region")).toBeNull();
+    const footer = container.querySelector("footer");
+    expect(footer).toHaveFocus();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(footer).toHaveAttribute("tabindex", "-1");
+  });
+
+  it("Space works the same way", () => {
+    const { container } = render(page());
+    const ok = screen.getByRole("button", { name: "OK" });
+    ok.focus();
+
+    pressKey(ok, " ");
+
+    expect(container.querySelector("footer")).toHaveFocus();
+  });
+
+  it("falls back to the main content when the page has no footer", () => {
+    const { container } = render(
+      <>
+        <main>
+          <a href="/inside">inside</a>
+        </main>
+        <CookieNotice t={en} privacyHref={null} />
+      </>,
+    );
+    const ok = screen.getByRole("button", { name: "OK" });
+    ok.focus();
+
+    pressKey(ok, "Enter");
+
+    expect(container.querySelector("main")).toHaveFocus();
+  });
+
+  it("keeps a tabindex the target already has", () => {
+    const { container } = render(
+      <>
+        <footer ref={(element) => element?.setAttribute("tabindex", "0")}>
+          <a href="#policy">policy</a>
+        </footer>
+        <CookieNotice t={en} privacyHref={null} />
+      </>,
+    );
+    const ok = screen.getByRole("button", { name: "OK" });
+    ok.focus();
+
+    pressKey(ok, "Enter");
+
+    expect(container.querySelector("footer")).toHaveFocus();
+    expect(container.querySelector("footer")).toHaveAttribute("tabindex", "0");
+  });
+
+  it("focus on the privacy link inside the notice also moves on when OK is pressed from there", () => {
+    const { container } = render(
+      <>
+        <footer>
+          <a href="/x">x</a>
+        </footer>
+        <CookieNotice t={en} privacyHref="/policies/privacy" />
+      </>,
+    );
+    screen.getByRole("link", { name: en.cookieNotice.privacyLink }).focus();
+
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+
+    expect(container.querySelector("footer")).toHaveFocus();
+  });
+
+  it("leaves focus alone when it was somewhere else (a mouse user, another control)", () => {
+    render(page());
+    const link = screen.getByRole("link", { name: "inside" });
+    link.focus();
+
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+
+    expect(screen.queryByRole("region")).toBeNull();
+    expect(link).toHaveFocus();
+  });
+
+  it("never takes focus on mount and sets no tabindex until it is dismissed", () => {
+    const { container } = render(page());
+    expect(document.activeElement).toBe(document.body);
+    expect(container.querySelector("[tabindex]")).toBeNull();
   });
 });

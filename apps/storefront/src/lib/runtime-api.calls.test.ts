@@ -214,6 +214,38 @@ describe("store facts", () => {
     expect(await api.getPublicStore()).toBeNull();
   });
 
+  it("fetchPublicStore reads an explicit shop, uncached, with a 1.5 s deadline", async () => {
+    fetchMock.mockResolvedValue(json({ name: "Shop", currency: "EGP", siteType: "lead_site" }));
+
+    expect(await api.fetchPublicStore("shop-7")).toEqual({
+      name: "Shop",
+      currency: "EGP",
+      siteType: "lead_site",
+    });
+
+    const call = lastCall();
+    expect(call.url.pathname).toBe("/api/v1/public/store");
+    expect(call.headers["x-tenant-id"]).toBe("shop-7");
+    expect(call.init.cache).toBe("no-store");
+    expect(call.init.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it("fetchPublicStore returns null for a failure, a bad site type, a bad body or a hang", async () => {
+    fetchMock.mockResolvedValueOnce(json({}, 500));
+    expect(await api.fetchPublicStore("shop-7")).toBeNull();
+    fetchMock.mockResolvedValueOnce(json({ name: "Shop", currency: "EGP", siteType: "x" }));
+    expect(await api.fetchPublicStore("shop-7")).toBeNull();
+    fetchMock.mockResolvedValueOnce(new Response("not json", { status: 200 }));
+    expect(await api.fetchPublicStore("shop-7")).toBeNull();
+    fetchMock.mockImplementationOnce(
+      (_url: string, init: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+        }),
+    );
+    expect(await api.fetchPublicStore("shop-7")).toBeNull();
+  }, 10_000);
+
   it("getShippableCountries maps a valid body and rejects a malformed one", async () => {
     fetchMock.mockResolvedValueOnce(
       json({ countries: ["EG", "SA"], restOfWorld: false, extra: 1 }),

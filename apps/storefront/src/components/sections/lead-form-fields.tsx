@@ -3,6 +3,7 @@
 import { useEffect, useId, useRef, useState, useTransition } from "react";
 import { Input, Label, Textarea } from "@platform/ui";
 import { submitLead, type LeadFormInput } from "@/app/(store)/lead-actions";
+import { usePreviewMode } from "@/components/preview-mode";
 import type { Locale } from "@/lib/i18n";
 import type { Dictionary } from "@/messages/en";
 import { BUTTON_CLASS } from "./section-styles";
@@ -24,7 +25,8 @@ const MAX_MESSAGE = 2000;
  * since the form appeared) go to `submitLead`, which treats a filled trap or a too-fast submit as
  * spam; the visitor sees the same success either way. `submissionKey` is one per attempt: a
  * failed submit keeps it so a retry (or a double click) can never save the lead twice, and it is
- * minted again after a success.
+ * minted again after a success. In the theme editor's view-only preview (Ruling 15) the form is
+ * shown but cannot be sent: Send is disabled with the same explanation the add-to-cart button gives.
  */
 export function LeadFormFields({
   formId,
@@ -32,6 +34,7 @@ export function LeadFormFields({
   copy,
   submitLabel,
   successMessage,
+  previewUnavailable,
   showEmail,
   showMessage,
   labelledBy,
@@ -42,12 +45,15 @@ export function LeadFormFields({
   /** Already resolved (merchant text in the visitor's language, else the dictionary default). */
   readonly submitLabel: string;
   readonly successMessage: string;
+  /** The localized "not available in preview" sentence (`t.preview.unavailable`). */
+  readonly previewUnavailable: string;
   readonly showEmail: boolean;
   readonly showMessage: boolean;
   /** The id of the section heading that names this form, when it has one. */
   readonly labelledBy?: string;
 }) {
   const uid = useId();
+  const preview = usePreviewMode();
   const [isPending, startTransition] = useTransition();
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
@@ -102,7 +108,7 @@ export function LeadFormFields({
 
   function onSubmit(event: React.FormEvent<HTMLFormElement>): void {
     event.preventDefault();
-    if (isPending) return;
+    if (isPending || preview.active) return;
     const input: LeadFormInput = {
       formId,
       name,
@@ -115,7 +121,15 @@ export function LeadFormFields({
     };
     setFailure(null);
     startTransition(async () => {
-      const result = await submitLead(input);
+      let result: Awaited<ReturnType<typeof submitLead>>;
+      try {
+        result = await submitLead(input);
+      } catch {
+        // The action never answered (offline, a dropped connection): the same "try again" as a 5xx.
+        // The submission key is kept, so the retry cannot save the lead twice.
+        setFailure({ reason: "network" });
+        return;
+      }
       if (result.ok) {
         setDone(true);
         setSubmissionKey(crypto.randomUUID());
@@ -234,10 +248,17 @@ export function LeadFormFields({
         </p>
       )}
 
+      {preview.active ? (
+        <p id={`${uid}-preview`} className="text-muted-foreground text-xs">
+          {previewUnavailable}
+        </p>
+      ) : null}
+
       <button
         type="submit"
-        disabled={isPending}
+        disabled={isPending || preview.active}
         aria-busy={isPending}
+        aria-describedby={preview.active ? `${uid}-preview` : undefined}
         className={`${BUTTON_CLASS.primary} self-start disabled:cursor-not-allowed disabled:opacity-60`}
       >
         <bdi dir="auto">{submitLabel}</bdi>

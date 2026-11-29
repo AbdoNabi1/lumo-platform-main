@@ -2,36 +2,31 @@ import { Sections } from "@/components/sections/sections";
 import { AvailabilityBook } from "@/lib/catalog";
 import { getHomepage } from "@/lib/homepage";
 import { dictionaryFor } from "@/lib/i18n";
-import {
-  getPreviewToken,
-  getRequestLocale,
-  getRequestPublicStore,
-  getRequestShell,
-} from "@/lib/request-locale";
+import { getPreviewToken, getRequestLocale, getRequestShell } from "@/lib/request-locale";
 import { currentShopId } from "@/lib/runtime-api";
 import { loadSectionData } from "@/lib/section-data";
+import { getRequestSiteType } from "@/lib/site-type";
 
 /**
  * Storefront home: the shop's homepage sections (spec 3.4). A shop that has saved none sees the
  * default layout (newest products, then all collections), which `getHomepage` supplies. The token
  * is passed on only when the Runtime itself called this shell a preview (`getHomepage` then reads
  * the draft, uncached). The availability book is loaded here, per request, outside any cache.
- * The shop's site type decides which sections show (a lead site: the lead form, no shelves); a
- * failed read of it is treated as a store.
+ * The shop's site type decides which sections show (a lead site: the lead form, no shelves). It is read
+ * beside the homepage document, from a per-shop cache with a 1.5 s bound on a cold read, and a failed or
+ * slow read is treated as a store: the homepage never waits on it.
  */
 export default async function Home() {
-  const [locale, shell, token, publicStore] = await Promise.all([
+  const [locale, shell, token] = await Promise.all([
     getRequestLocale(),
     getRequestShell(),
     getPreviewToken(),
-    getRequestPublicStore(),
   ]);
-  const siteType = publicStore?.siteType ?? "store";
   const t = dictionaryFor(locale);
   const storeName = shell.storeName.trim();
   const previewToken = token !== null && shell.mode === "preview" ? token : null;
 
-  const home = await getHomepage(previewToken);
+  const [home, siteType] = await Promise.all([getHomepage(previewToken), getRequestSiteType()]);
   const shopId = await currentShopId();
   const [data, availability] = await Promise.all([
     loadSectionData(shopId, home.sections),

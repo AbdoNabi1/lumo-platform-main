@@ -345,27 +345,53 @@ export interface PublicStore {
   readonly siteType: "store" | "lead_site";
 }
 
+/** One `GET /public/store` answer as a `PublicStore`, or `null` when it is not a usable one. */
+function parsePublicStore(
+  status: number,
+  body: (Omit<PublicStore, "siteType"> & { siteType?: unknown }) | null,
+): PublicStore | null {
+  if (status !== 200 || body === null || typeof body.name !== "string") return null;
+  if (typeof body.currency !== "string") return null;
+  const siteType = body.siteType === undefined ? "store" : body.siteType;
+  if (siteType !== "store" && siteType !== "lead_site") return null;
+  return { name: body.name, currency: body.currency, siteType };
+}
+
 /**
  * The shop's name, currency and site type (`GET /public/store`); `null` when the Runtime API cannot
  * answer or names a site type this storefront does not know. A body without `siteType` (an older
- * runtime) is a store.
+ * runtime) is a store. Read fresh each call (the cart's currency check relies on that).
  */
 export async function getPublicStore(): Promise<PublicStore | null> {
   const response = await fetchItem<Omit<PublicStore, "siteType"> & { siteType?: unknown }>(
     "/api/v1/public/store",
   );
-  const body = response.body;
-  if (
-    response.status !== 200 ||
-    body === null ||
-    typeof body.name !== "string" ||
-    typeof body.currency !== "string"
-  ) {
+  return parsePublicStore(response.status, response.body);
+}
+
+/** The homepage only wants a site type from `/public/store`: it gets 1.5 s, then it is a store. */
+const PUBLIC_STORE_TIMEOUT_MS = 1_500;
+
+/**
+ * One shop's public facts for an EXPLICIT shop: it never reads request headers, so it is safe inside
+ * `unstable_cache`. `no-store` at the fetch level and a hard 1.5 s deadline, so a hung Runtime cannot
+ * hold a page. `null` for any failure, non-200 or unusable body; the caller decides what that means.
+ */
+export async function fetchPublicStore(shopId: string): Promise<PublicStore | null> {
+  try {
+    const response = await fetch(`${RUNTIME_API_URL}/api/v1/public/store`, {
+      headers: { "x-tenant-id": shopId },
+      cache: "no-store",
+      signal: AbortSignal.timeout(PUBLIC_STORE_TIMEOUT_MS),
+    });
+    if (response.status !== 200) return null;
+    const body = (await response.json().catch(() => null)) as Parameters<
+      typeof parsePublicStore
+    >[1];
+    return parsePublicStore(response.status, body);
+  } catch {
     return null;
   }
-  const siteType = body.siteType === undefined ? "store" : body.siteType;
-  if (siteType !== "store" && siteType !== "lead_site") return null;
-  return { name: body.name, currency: body.currency, siteType };
 }
 
 /**
