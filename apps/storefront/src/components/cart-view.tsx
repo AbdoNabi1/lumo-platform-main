@@ -18,6 +18,7 @@ import {
   DEFAULT_PUBLIC_CHECKOUT_SETTINGS,
   type PublicCheckoutSettings,
 } from "@/lib/checkout-settings-model";
+import { notifyCartChanged } from "@/lib/cart-count";
 import { formatCurrency, formatNumber } from "@/lib/format";
 import type { ResolvedCartLine } from "@/lib/cart";
 import type { Locale } from "@/lib/i18n";
@@ -102,6 +103,7 @@ export function CartView({
     }
     setError(null);
     setLimitNotice(null);
+    notifyCartChanged();
   }
 
   function onQuantityChange(line: ResolvedCartLine, nextQuantity: number): void {

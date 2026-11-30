@@ -10,6 +10,8 @@ export const ar: Dictionary = {
     home: "الرئيسية",
     openMenu: "فتح القائمة",
     cart: "السلة",
+    cartOneItem: "السلة، عنصر واحد",
+    cartItems: "السلة، {count} عناصر",
     searchLabel: "البحث عن المنتجات",
     searchPlaceholder: "ابحث عن المنتجات…",
     searchSubmit: "بحث",

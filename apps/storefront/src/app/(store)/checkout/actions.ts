@@ -7,6 +7,7 @@ import {
   CHECKOUT_SESSION_COOKIE_OPTIONS,
   GUEST_SESSION_COOKIE,
 } from "@/lib/cart";
+import { setCartCountCookie } from "@/lib/cart-count-server";
 import { CUSTOMER_SESSION_COOKIE } from "@/lib/customer-session";
 import { readTrackingSnapshot } from "@/lib/tracking-snapshot";
 import {
@@ -507,6 +508,8 @@ export async function completeCheckout(checkoutSessionId: string): Promise<Check
     }
     return failure(response);
   }
+  // The order took the cart's lines: the header bubble goes back to nothing.
+  await setCartCountCookie(0);
   revalidatePath("/checkout");
   return { ok: true, checkoutSessionId };
 }

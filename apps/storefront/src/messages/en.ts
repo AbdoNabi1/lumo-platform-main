@@ -5,6 +5,9 @@ export const en = {
     home: "Home",
     openMenu: "Open navigation",
     cart: "Cart",
+    /** The cart link's name once the bubble shows a count ("Cart, 3 items"). */
+    cartOneItem: "Cart, 1 item",
+    cartItems: "Cart, {count} items",
     searchLabel: "Search products",
     searchPlaceholder: "Search products…",
     searchSubmit: "Search",
