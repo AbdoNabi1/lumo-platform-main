@@ -280,6 +280,20 @@ describe("completeCheckout", () => {
   });
 });
 
+describe("completeCheckout — a runtime that never answers (timeout → status 0)", () => {
+  it("maps to the 'network' reason, the one the checkout shows as its localized error", async () => {
+    expect.hasAssertions();
+    cookieStore.set("morbeh-storefront-guest-session", "session-a");
+    completeCheckoutApi.mockResolvedValue({ status: 0, body: null });
+
+    expect(await actions.completeCheckout("checkout-1")).toEqual({
+      ok: false,
+      reason: "network",
+    });
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+});
+
 describe("completeCheckout — attribution snapshot (Tracking P2-D8)", () => {
   const VISITOR = "0b9f4c1e-3d2a-4f55-8a77-1c2d3e4f5a6b";
 

@@ -658,6 +658,25 @@ describe("CheckoutView — after the order is placed, cash and a hosted checkout
   });
 });
 
+describe("CheckoutView — a completion that timed out never leaves Processing spinning", () => {
+  it("shows the localized network error and gives the button back, opening no payment", async () => {
+    expect.hasAssertions();
+    completeCheckout.mockResolvedValue({ ok: false, reason: "network" });
+    renderView();
+    fillEverything();
+
+    fireEvent.click(submit());
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(en.checkout.networkErrorBody);
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: en.checkout.processing })).toBeNull(),
+    );
+    expect(submit()).toBeEnabled();
+    expect(initiatePayment).not.toHaveBeenCalled();
+    expect(push).not.toHaveBeenCalled();
+  });
+});
+
 describe("CheckoutView — out of stock at placement (Plan 2B-3)", () => {
   it("shows the message with a way back to the cart, and does not open a payment", async () => {
     completeCheckout.mockResolvedValue({ ok: false, reason: "out-of-stock" });

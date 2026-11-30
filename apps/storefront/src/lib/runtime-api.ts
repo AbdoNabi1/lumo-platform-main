@@ -286,6 +286,20 @@ export function getCollectionsPage(
 }
 
 /**
+ * How long a storefront→runtime call may take before it is given up as a network failure (`status: 0`,
+ * which every caller already maps to its localized "couldn't reach the service" error). Without a
+ * limit a hung runtime left the shopper on "Processing…" for good. Reads give up first (a page can be
+ * retried by reloading); writes get longer because the runtime may be placing an order, and every
+ * mutation that matters is safe to retry (`Idempotency-Key`, a completed session returns early,
+ * `InitiatePayment` short-circuits).
+ */
+const READ_TIMEOUT_MS = 8_000;
+const WRITE_TIMEOUT_MS = 15_000;
+/** Completing an order and opening its payment: the slowest writes, named so the number is auditable. */
+const CHECKOUT_COMPLETE_TIMEOUT_MS = 15_000;
+const CHECKOUT_PAYMENT_TIMEOUT_MS = 15_000;
+
+/**
  * Fetches a single-item PUBLIC route. Unlike `fetchList` (which collapses every failure to
  * `null`), this returns the real HTTP status alongside the body — Cart's empty-state (404, no
  * cart yet) and error-state (network/5xx failure) render differently, so the caller needs to
@@ -299,6 +313,7 @@ async function fetchItem<T>(
     const response = await fetch(`${RUNTIME_API_URL}${path}`, {
       headers: { "x-tenant-id": await currentShopId(), ...extraHeaders },
       cache: "no-store",
+      signal: AbortSignal.timeout(READ_TIMEOUT_MS),
     });
     if (!response.ok) return { status: response.status, body: null };
     return { status: response.status, body: (await response.json()) as T };
@@ -317,6 +332,7 @@ async function postItem<T>(
   path: string,
   body: unknown,
   extraHeaders?: Readonly<Record<string, string>>,
+  timeoutMs: number = WRITE_TIMEOUT_MS,
 ): Promise<{ readonly status: number; readonly body: T | null }> {
   try {
     const response = await fetch(`${RUNTIME_API_URL}${path}`, {
@@ -328,6 +344,7 @@ async function postItem<T>(
       },
       body: JSON.stringify(body),
       cache: "no-store",
+      signal: AbortSignal.timeout(timeoutMs),
     });
     const parsed = (await response.json().catch(() => null)) as T | null;
     return { status: response.status, body: parsed };
@@ -1419,6 +1436,7 @@ export function completeCheckout(
     `/api/v1/public/checkouts/${encodeURIComponent(checkoutSessionId)}/complete`,
     { sessionRef, idempotencyKey, ...(tracking === undefined ? {} : { tracking }) },
     { "Idempotency-Key": idempotencyKey, ...customerSessionHeader(customerSessionId) },
+    CHECKOUT_COMPLETE_TIMEOUT_MS,
   );
 }
 
@@ -1468,5 +1486,7 @@ export function initiateCheckoutPayment(
   return postItem<InitiatedPaymentSummary>(
     `/api/v1/public/checkouts/${encodeURIComponent(checkoutSessionId)}/payment`,
     { sessionRef },
+    undefined,
+    CHECKOUT_PAYMENT_TIMEOUT_MS,
   );
 }
