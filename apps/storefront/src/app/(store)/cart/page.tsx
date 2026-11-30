@@ -38,12 +38,20 @@ export default async function CartPage() {
     );
   const sessionRef = jar.get(GUEST_SESSION_COOKIE)?.value;
 
-  const result = await resolveCurrentCart(sessionRef);
   // Wave 2a: the shop's add-to-cart limit caps the quantity stepper; read fresh, defaults if it fails.
+  // Read together with the cart (they do not depend on each other) instead of after it: a visitor
+  // with no session has no cart and needs no settings read; an empty or unreadable cart drops the
+  // settings it asked for in parallel.
+  const [result, loadedSettings] = await Promise.all([
+    resolveCurrentCart(sessionRef),
+    sessionRef === undefined || sessionRef.length === 0
+      ? Promise.resolve(DEFAULT_PUBLIC_CHECKOUT_SETTINGS)
+      : loadCheckoutSettings(),
+  ]);
   const settings =
     result.status === "error" || result.status === "empty"
       ? DEFAULT_PUBLIC_CHECKOUT_SETTINGS
-      : await loadCheckoutSettings();
+      : loadedSettings;
 
   // The header bubble's cookie follows what this page just read (a stale cookie self-heals); an
   // unreadable cart (`error`) says nothing, so the cookie is left alone.
