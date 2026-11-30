@@ -105,7 +105,11 @@ interface CaptureScope {
   capture: boolean;
 }
 
-async function route(request: NextRequest, scope: CaptureScope): Promise<NextResponse> {
+async function route(
+  request: NextRequest,
+  scope: CaptureScope,
+  waitUntil?: (promise: Promise<unknown>) => void,
+): Promise<NextResponse> {
   const headers = new Headers(request.headers);
   headers.delete(SHOP_ID_HEADER); // never trust a client-sent shop id
   headers.delete(PREVIEW_HEADER); // nor a client-sent preview token header
@@ -135,6 +139,8 @@ async function route(request: NextRequest, scope: CaptureScope): Promise<NextRes
     shopId = shop.shopId;
   }
   scope.shopId = shopId;
+  // A lock state past its 15 s is served as it is and refreshed after the response (`waitUntil`).
+  const accessOptions = waitUntil === undefined ? undefined : { waitUntil };
 
   // 2. Preview is view-only: every non-read request that carries ?preview= is refused (Ruling 15).
   const isRead = request.method === "GET" || request.method === "HEAD";
@@ -158,7 +164,7 @@ async function route(request: NextRequest, scope: CaptureScope): Promise<NextRes
   if (isPasswordPage(pathname)) {
     if (isRead) {
       try {
-        const state = await readAccess(shopId);
+        const state = await readAccess(shopId, accessOptions);
         if (!state.locked || (await hasUnlockCookie(request, shopId, state.accessVersion))) {
           const back = safeReturnTo(request.nextUrl.searchParams.get("return_to"));
           return gated(NextResponse.redirect(new URL(back, request.url), 302));
@@ -175,7 +181,7 @@ async function route(request: NextRequest, scope: CaptureScope): Promise<NextRes
   // 4. The lock gate.
   let state;
   try {
-    state = await readAccess(shopId);
+    state = await readAccess(shopId, accessOptions);
   } catch {
     return unavailable(); // fail closed
   }
@@ -213,7 +219,14 @@ export async function middleware(
   event?: NextFetchEvent,
 ): Promise<NextResponse> {
   const scope: CaptureScope = { shopId: DEFAULT_SHOP_ID, capture: false };
-  const response = withVisitorSession(request, await route(request, scope));
+  const response = withVisitorSession(
+    request,
+    await route(
+      request,
+      scope,
+      event === undefined ? undefined : (promise) => event.waitUntil(promise),
+    ),
+  );
   // Tracking P1-D5: the master cookie, click ids and the one background touch. No network call is awaited
   // here; the touch runs after the response through `waitUntil`.
   if (scope.capture) {

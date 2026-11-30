@@ -89,6 +89,8 @@ async function run(
     cookie?: string;
     host?: string;
     headers?: Record<string, string>;
+    /** The Next fetch event: `waitUntil` receives what the middleware keeps running after the response. */
+    event?: { waitUntil: (promise: Promise<unknown>) => void };
   } = {},
 ) {
   const { middleware } = await import("./middleware");
@@ -101,6 +103,7 @@ async function run(
       method: options.method ?? "GET",
       headers,
     }),
+    options.event as never,
   );
 }
 const cookieFor = (
@@ -423,6 +426,53 @@ describe("storefront middleware (spec 1.12)", () => {
       const res = await run("/");
       expect(res.status).toBe(503);
       expect(res.headers.get("cache-control")).toBe("private, no-store");
+    });
+
+    describe("a lock state older than 15 s is served at once and refreshed in the background", () => {
+      beforeEach(() => {
+        vi.useFakeTimers({ toFake: ["Date"] });
+        vi.setSystemTime(new Date("2026-11-02T10:00:00.000Z"));
+      });
+
+      it("the visitor does not wait for the refresh; the next one sees the new state", async () => {
+        expect.hasAssertions();
+        const waits: Promise<unknown>[] = [];
+        const event = { waitUntil: (promise: Promise<unknown>) => void waits.push(promise) };
+        access["shop-a"] = { locked: true, accessVersion: 1 };
+        expect((await run("/", { event })).status).toBe(302); // cold: waited for, gated
+        expect(accessCalls()).toHaveLength(1);
+        expect(waits).toHaveLength(0);
+
+        access["shop-a"] = { locked: false, accessVersion: 2 }; // the merchant unlocked it
+        vi.setSystemTime(new Date("2026-11-02T10:00:16.000Z"));
+        expect((await run("/", { event })).status).toBe(302); // the known state, served at once
+        expect(accessCalls()).toHaveLength(2); // ...and the refresh started
+        expect(waits).toHaveLength(1);
+        await Promise.all(waits);
+
+        const next = await run("/", { event });
+        expect(next.headers.get("location")).toBeNull(); // the refreshed state: open
+        expect(accessCalls()).toHaveLength(2); // fresh again, no third read
+      });
+
+      it("a store that is still locked stays locked while the refresh fails", async () => {
+        expect.hasAssertions();
+        const waits: Promise<unknown>[] = [];
+        const event = { waitUntil: (promise: Promise<unknown>) => void waits.push(promise) };
+        access["shop-a"] = { locked: true, accessVersion: 1 };
+        await run("/", { event });
+        access["shop-a"] = "fail";
+        vi.setSystemTime(new Date("2026-11-02T10:00:16.000Z"));
+        expect((await run("/", { event })).status).toBe(302);
+        await Promise.all(waits);
+        expect((await run("/", { event })).status).toBe(302);
+      });
+
+      it("a cold miss on a locked store still waits and fails closed when the Runtime is down", async () => {
+        expect.hasAssertions();
+        access["shop-a"] = "fail";
+        expect((await run("/", { event: { waitUntil: () => undefined } })).status).toBe(503);
+      });
     });
 
     it("a Runtime that fails AFTER a known state keeps the gate locked (stale for 5 min)", async () => {
