@@ -49,10 +49,26 @@ export default async function CheckoutPage({
   const sessionRef = jar.get(GUEST_SESSION_COOKIE)?.value;
   const checkoutSessionId = jar.get(CHECKOUT_SESSION_COOKIE)?.value;
 
-  const session =
+  // Every read below depends only on a cookie (or on nothing), so they run as ONE parallel round
+  // instead of five serial runtime round trips. This page is rendered again after most checkout
+  // actions, so the saving repeats. A rejected read fails the page exactly as it did in sequence.
+  const [session, customer, paymentMethods, shippableCountries, settings] = await Promise.all([
     sessionRef !== undefined && checkoutSessionId !== undefined
-      ? await getCheckoutSession(checkoutSessionId, sessionRef)
-      : null;
+      ? getCheckoutSession(checkoutSessionId, sessionRef)
+      : Promise.resolve(null),
+    // A signed-in customer's contact email is pre-filled and applied without re-entry. Resolved
+    // server-side from their opaque session cookie (a real round trip) — "error"/"signed-out" both
+    // simply mean "ask for an email", never a reason to block checkout.
+    resolveCurrentCustomer(jar.get(CUSTOMER_SESSION_COOKIE)?.value),
+    // What this merchant offers, in API order (no priority). Read on every render so a merchant who
+    // disables a method is reflected immediately; `null` (unreachable) fails closed at the payment step.
+    getPaymentMethods(),
+    // The countries the shop's shipping zones cover (Plan 3C); `null` (unreachable) fails closed in the form.
+    getShippableCountries(),
+    // Wave 2a: the shop's checkout switches, read fresh on every render (never the 60 s shell cache) and
+    // falling back to the defaults, which are today's form, when the read fails (see `loadCheckoutSettings`).
+    loadCheckoutSettings(),
+  ]);
   const found =
     session !== null && session.status >= 200 && session.status < 300 && session.body !== null;
   // Part 4 (task 10 review M4): this browser's checkout came from an invoice link, so a lost one was
@@ -62,20 +78,7 @@ export default async function CheckoutPage({
     checkoutSessionId !== undefined &&
     jar.get(INVOICE_CHECKOUT_COOKIE)?.value === checkoutSessionId;
 
-  // A signed-in customer's contact email is pre-filled and applied without re-entry. Resolved
-  // server-side from their opaque session cookie (a real round trip) — "error"/"signed-out" both
-  // simply mean "ask for an email", never a reason to block checkout.
-  const customer = await resolveCurrentCustomer(jar.get(CUSTOMER_SESSION_COOKIE)?.value);
   const accountEmail = customer.status === "signed-in" ? customer.customer.email : null;
-
-  // What this merchant offers, in API order (no priority). Read on every render so a merchant who
-  // disables a method is reflected immediately; `null` (unreachable) fails closed at the payment step.
-  const paymentMethods = await getPaymentMethods();
-  // The countries the shop's shipping zones cover (Plan 3C); `null` (unreachable) fails closed in the form.
-  const shippableCountries = await getShippableCountries();
-  // Wave 2a: the shop's checkout switches, read fresh on every render (never the 60 s shell cache) and
-  // falling back to the defaults, which are today's form, when the read fails (see `loadCheckoutSettings`).
-  const settings = await loadCheckoutSettings();
   // Require login: a guest is told so up front. "error" (the account service could not be reached)
   // is not "signed out": the form shows and the server, which enforces the rule itself, decides.
   const mustSignIn = settings.requireLogin && customer.status === "signed-out";

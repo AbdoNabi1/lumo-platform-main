@@ -140,3 +140,51 @@ describe("CheckoutPage in preview (Ruling 15)", () => {
     expect(getPaymentMethods).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("CheckoutPage reads (one parallel round, not five in a row)", () => {
+  it("starts the session, customer, payment-method, country and settings reads before any of them answers", async () => {
+    expect.hasAssertions();
+    const { getShippableCountries, getPublicCheckoutSettings } = await import("@/lib/runtime-api");
+    const gates: Array<() => void> = [];
+    const pending = <T,>(value: T) =>
+      new Promise<T>((resolve) => {
+        gates.push(() => resolve(value));
+      });
+    jar.set("customer", "customer-cookie");
+    vi.mocked(getCheckoutSession).mockImplementationOnce(() =>
+      pending({ status: 200, body: { id: "cs-1" } as never }),
+    );
+    vi.mocked(resolveCurrentCustomer).mockImplementationOnce(() =>
+      pending({ status: "signed-out" } as never),
+    );
+    vi.mocked(getPaymentMethods).mockImplementationOnce(() => pending([] as readonly string[]));
+    vi.mocked(getShippableCountries).mockImplementationOnce(() => pending(null));
+    vi.mocked(getPublicCheckoutSettings).mockImplementationOnce(() =>
+      pending({
+        nameMode: "required",
+        phoneMode: "required",
+        line2Mode: "optional",
+        marketingEmailPrompt: "hidden",
+        cartLineLimit: null,
+        requireLogin: false,
+        accountsMode: "optional",
+        showAccountLink: true,
+      } as never),
+    );
+
+    const rendered = CheckoutPage({ searchParams: Promise.resolve({}) });
+    // Let the page run up to its first real wait: with sequential awaits only ONE read would have started.
+    await vi.waitFor(() => expect(gates).toHaveLength(5));
+    for (const open of gates) open();
+    render(await rendered);
+    expect(screen.getByText("checkout-view")).toBeInTheDocument();
+  });
+
+  it("a rejected read still fails the page as before (no half-rendered checkout)", async () => {
+    expect.hasAssertions();
+    vi.mocked(getPaymentMethods).mockRejectedValueOnce(new Error("runtime down"));
+    await expect(CheckoutPage({ searchParams: Promise.resolve({}) })).rejects.toThrow(
+      "runtime down",
+    );
+  });
+});
