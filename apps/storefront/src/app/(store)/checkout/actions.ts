@@ -28,6 +28,7 @@ import {
   type CheckoutAddressInput,
   type ShippingQuoteSummary,
 } from "@/lib/runtime-api";
+import { currentCartCount } from "@/lib/cart-count-server";
 
 /**
  * Guest Checkout Server Actions (Phase 2 — Public checkout). Every action is a Next.js Server
@@ -47,7 +48,14 @@ export interface CheckoutFieldError {
 }
 
 export type CheckoutActionResult =
-  | { readonly ok: true; readonly checkoutSessionId: string }
+  | {
+      readonly ok: true;
+      readonly checkoutSessionId: string;
+      /** Only `completeCheckout` sets it: the total quantity of the caller's CURRENT cart read right
+       * after the order (0 when none is left; the shopper's own quantity after an invoice checkout,
+       * which never touches their cart), or `null` when it could not be read. The header bubble shows it. */
+      readonly cartCount?: number | null;
+    }
   | {
       readonly ok: false;
       /** Wave 2a: on `"validation"`, the fields the server named (name, phone, line2, quantity), when it did. */
@@ -511,10 +519,13 @@ export async function completeCheckout(checkoutSessionId: string): Promise<Check
   // Neither a `revalidatePath` nor a cookie write belongs here: both make Next render `/checkout`
   // again inside this action's response (a cookie mutation in an action counts as a revalidation),
   // which costs several runtime reads and flashes the "Pay now" retry panel (the session now has an
-  // order) while `initiatePayment` is still running. The header bubble is zeroed by the caller
-  // (`checkout-view`, client side) instead. The 409 branch above keeps its own revalidate: the
-  // totals really did change there.
-  return { ok: true, checkoutSessionId };
+  // order) while `initiatePayment` is still running. The header bubble is set by the caller
+  // (`checkout-view`, client side) instead, from `cartCount`: what the shopper's current cart holds
+  // NOW, not an assumption that the order emptied it - an invoice checkout never touched their
+  // cart, and a replayed completion must not zero an unrelated one. The 409 branch above keeps its
+  // own revalidate: the totals really did change there.
+  const cartCount = await currentCartCount(sessionRef);
+  return { ok: true, checkoutSessionId, cartCount };
 }
 
 /**

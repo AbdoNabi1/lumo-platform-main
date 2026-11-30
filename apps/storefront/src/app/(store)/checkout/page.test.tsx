@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { en } from "@/messages/en";
 
 const jar = new Map<string, string>();
@@ -35,6 +35,9 @@ vi.mock("@/lib/customer-session", () => ({
   resolveCurrentCustomer: vi.fn().mockResolvedValue({ status: "signed-out" }),
 }));
 vi.mock("@/components/checkout-view", () => ({ CheckoutView: () => <div>checkout-view</div> }));
+vi.mock("@/components/cart-count-notify", () => ({
+  CartCountNotify: () => <span data-testid="cart-count-notify" />,
+}));
 
 const { default: CheckoutPage } = await import("./page");
 const { getCheckoutSession, getPaymentMethods } = await import("@/lib/runtime-api");
@@ -186,5 +189,28 @@ describe("CheckoutPage reads (one parallel round, not five in a row)", () => {
     await expect(CheckoutPage({ searchParams: Promise.resolve({}) })).rejects.toThrow(
       "runtime down",
     );
+  });
+});
+
+describe("/checkout and the header bubble (a recovery claim refilled the cart)", () => {
+  it("tells the mounted header to re-read the count the claim action wrote, on a normal checkout and an invoice one", async () => {
+    expect.hasAssertions();
+    render(await CheckoutPage({ searchParams: Promise.resolve({}) }));
+    expect(screen.getByTestId("cart-count-notify")).toBeInTheDocument();
+    cleanup();
+    vi.mocked(getCheckoutSession).mockResolvedValueOnce({
+      status: 200,
+      body: { id: "cs-1", draftInvoice: { draftNumber: "D3" } } as never,
+    });
+    render(await CheckoutPage({ searchParams: Promise.resolve({}) }));
+    expect(screen.getByTestId("cart-count-notify")).toBeInTheDocument();
+  });
+
+  it("is not a cart read: the page never fetches the cart itself", async () => {
+    expect.hasAssertions();
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const source = readFileSync(join(process.cwd(), "src/app/(store)/checkout/page.tsx"), "utf8");
+    expect(source).not.toMatch(/getCurrentCart/);
   });
 });

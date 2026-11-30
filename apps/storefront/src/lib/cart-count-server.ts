@@ -1,5 +1,6 @@
 import { cookies } from "next/headers";
 import { CART_COUNT_COOKIE, CART_COUNT_COOKIE_OPTIONS, cartTotalQuantity } from "./cart-count";
+import { getCurrentCart } from "./runtime-api";
 
 /**
  * Leaves the header bubble's count in its cookie (see `cart-count.ts`). Lives here — not in a
@@ -15,4 +16,27 @@ export async function setCartCountCookie(count: number): Promise<void> {
 export async function syncCartCountFrom(cartBody: unknown): Promise<void> {
   const total = cartTotalQuantity(cartBody);
   if (total !== null) await setCartCountCookie(total);
+}
+
+/**
+ * The total quantity of the caller's CURRENT cart as the Runtime API sees it: 0 when there is none,
+ * `null` when it cannot be read (an error, a timeout, an unreadable body) - then callers leave the
+ * cookie alone rather than guess. This is the authoritative figure for the paths that change the
+ * cart without returning it (wishlist move, recovery claim, checkout completion).
+ */
+export async function currentCartCount(sessionRef: string): Promise<number | null> {
+  try {
+    const response = await getCurrentCart(sessionRef);
+    if (response.status < 200 || response.status >= 300 || response.body === null) return null;
+    return response.body.cart === null ? 0 : cartTotalQuantity(response.body.cart);
+  } catch {
+    return null;
+  }
+}
+
+/** Reads the current cart (see `currentCartCount`) and records its quantity in the cookie; returns it, or `null` when unreadable (cookie untouched). */
+export async function syncCartCountFromCurrentCart(sessionRef: string): Promise<number | null> {
+  const count = await currentCartCount(sessionRef);
+  if (count !== null) await setCartCountCookie(count);
+  return count;
 }

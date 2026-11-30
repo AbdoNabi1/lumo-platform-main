@@ -4,25 +4,28 @@ const addWishlistItem = vi.fn();
 const removeWishlistItem = vi.fn();
 const shareWishlistItem = vi.fn();
 const moveWishlistItemToCart = vi.fn();
+const getCurrentCart = vi.fn();
 
 vi.mock("@/lib/runtime-api", () => ({
   addWishlistItem: (...args: unknown[]) => addWishlistItem(...args),
   removeWishlistItem: (...args: unknown[]) => removeWishlistItem(...args),
   shareWishlistItem: (...args: unknown[]) => shareWishlistItem(...args),
   moveWishlistItemToCart: (...args: unknown[]) => moveWishlistItemToCart(...args),
+  getCurrentCart: (...args: unknown[]) => getCurrentCart(...args),
 }));
 
 const revalidatePath = vi.fn();
 vi.mock("next/cache", () => ({ revalidatePath: (...args: unknown[]) => revalidatePath(...args) }));
 
 let cookieStore = new Map<string, string>();
+const cookieSet = vi.fn();
 vi.mock("next/headers", () => ({
   cookies: async () => ({
     get: (name: string) => {
       const value = cookieStore.get(name);
       return value === undefined ? undefined : { value };
     },
-    set: () => undefined,
+    set: (name: string, value: string, options?: unknown) => cookieSet(name, value, options),
   }),
 }));
 
@@ -40,6 +43,8 @@ beforeEach(() => {
     shareWishlistItem,
     moveWishlistItemToCart,
     revalidatePath,
+    getCurrentCart,
+    cookieSet,
   ]) {
     spy.mockReset();
   }
@@ -170,5 +175,71 @@ describe("moveToCart", () => {
 
     expect(revalidatePath).toHaveBeenCalledWith("/account/wishlist");
     expect(revalidatePath).toHaveBeenCalledWith("/cart");
+  });
+
+  describe("the header bubble's count", () => {
+    function cartOf(...quantities: number[]): { status: number; body: unknown } {
+      return {
+        status: 200,
+        body: {
+          cart: {
+            id: "cart-1",
+            status: "active",
+            currency: "USD",
+            isGuest: true,
+            subtotalAmountMinor: 0,
+            items: quantities.map((quantity, index) => ({ productId: `p${index}`, quantity })),
+          },
+        },
+      };
+    }
+    function countWrites(): readonly (readonly unknown[])[] {
+      return cookieSet.mock.calls.filter(([name]) => name === "morbeh_cart_count");
+    }
+
+    it("writes the authoritative current cart's total quantity after a successful move (not the line count, not the wishlist)", async () => {
+      expect.hasAssertions();
+      signedIn();
+      cookieStore.set(GUEST_SESSION_COOKIE, "guest-1");
+      moveWishlistItemToCart.mockResolvedValue(OK);
+      getCurrentCart.mockResolvedValue(cartOf(3, 2));
+
+      expect(await actions.moveToCart("prod-1")).toEqual({ ok: true });
+
+      expect(getCurrentCart).toHaveBeenCalledWith("guest-1");
+      expect(countWrites()).toEqual([
+        [
+          "morbeh_cart_count",
+          "5",
+          expect.objectContaining({ path: "/", httpOnly: false, sameSite: "lax" }),
+        ],
+      ]);
+    });
+
+    it("still moves (and leaves the count alone) when the cart cannot be read afterwards", async () => {
+      expect.hasAssertions();
+      signedIn();
+      cookieStore.set(GUEST_SESSION_COOKIE, "guest-1");
+      moveWishlistItemToCart.mockResolvedValue(OK);
+      getCurrentCart.mockResolvedValue({ status: 500, body: null });
+
+      expect(await actions.moveToCart("prod-1")).toEqual({ ok: true });
+      expect(countWrites()).toHaveLength(0);
+    });
+
+    it("leaves the count unchanged — no read, no write — when the move fails", async () => {
+      expect.hasAssertions();
+      signedIn();
+      cookieStore.set(GUEST_SESSION_COOKIE, "guest-1");
+      moveWishlistItemToCart.mockResolvedValue({ status: 422, body: null });
+      expect(await actions.moveToCart("prod-1")).toEqual({ ok: false, reason: "cart" });
+      moveWishlistItemToCart.mockResolvedValue({ status: 500, body: null });
+      expect(await actions.moveToCart("prod-1")).toEqual({ ok: false, reason: "network" });
+      cookieStore.delete(GUEST_SESSION_COOKIE);
+      expect(await actions.moveToCart("prod-1")).toEqual({ ok: false, reason: "cart" });
+
+      expect(getCurrentCart).not.toHaveBeenCalled();
+      expect(cookieSet).not.toHaveBeenCalled();
+    });
   });
 });

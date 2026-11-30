@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const claimApi = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/runtime-api", () => ({ claimCheckoutLink: claimApi }));
+const getCurrentCart = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/runtime-api", () => ({ claimCheckoutLink: claimApi, getCurrentCart }));
 const revalidatePath = vi.hoisted(() => vi.fn());
 vi.mock("next/cache", () => ({ revalidatePath }));
 const redirect = vi.hoisted(() =>
@@ -29,6 +30,7 @@ beforeEach(() => {
   jar.clear();
   set.mockClear();
   claimApi.mockReset();
+  getCurrentCart.mockReset();
   redirect.mockClear();
   revalidatePath.mockClear();
 });
@@ -188,5 +190,107 @@ describe("claimCheckoutLink — invoice links (order operations Part 4)", () => 
     });
     await expect(claimCheckoutLink(TOKEN)).rejects.toThrow();
     expect(redirect).toHaveBeenLastCalledWith(`/c/${TOKEN}?error=notReady`);
+  });
+});
+
+describe("claimCheckoutLink — the header bubble's count", () => {
+  const countSets = (): readonly (readonly unknown[])[] =>
+    set.mock.calls.filter(([name]) => name === "morbeh_cart_count");
+  const cartOf = (...quantities: number[]): { status: number; body: unknown } => ({
+    status: 200,
+    body: {
+      cart: {
+        id: "cart-1",
+        status: "active",
+        currency: "USD",
+        isGuest: true,
+        subtotalAmountMinor: 0,
+        items: quantities.map((quantity, index) => ({ productId: `p${index}`, quantity })),
+      },
+    },
+  });
+
+  it("a recovery claim writes the refilled cart's total quantity before redirecting (retained quantities, not preview or dropped lines)", async () => {
+    expect.hasAssertions();
+    jar.set("morbeh-storefront-guest-session", "guest-1");
+    jar.set("morbeh_cart_count", "0");
+    claimApi.mockResolvedValue({
+      status: 200,
+      body: { checkoutSessionId: "cs-new", droppedItems: 0 },
+    });
+    getCurrentCart.mockResolvedValue(cartOf(3, 2));
+
+    await expect(claimCheckoutLink(TOKEN, "recovery")).rejects.toThrow("NEXT_REDIRECT /checkout");
+
+    expect(getCurrentCart).toHaveBeenCalledWith("guest-1");
+    expect(countSets()).toEqual([["morbeh_cart_count", "5", expect.anything()]]);
+    // The count is in place before the redirect leaves the action.
+    expect(set.mock.invocationCallOrder.at(-1)).toBeLessThan(
+      redirect.mock.invocationCallOrder[0] ?? 0,
+    );
+  });
+
+  it("counts only what survived when items were dropped", async () => {
+    expect.hasAssertions();
+    jar.set("morbeh-storefront-guest-session", "guest-1");
+    claimApi.mockResolvedValue({
+      status: 200,
+      body: { checkoutSessionId: "cs-new", droppedItems: 2 },
+    });
+    getCurrentCart.mockResolvedValue(cartOf(1));
+
+    await expect(claimCheckoutLink(TOKEN)).rejects.toThrow("NEXT_REDIRECT /checkout?dropped=1");
+    expect(countSets()).toEqual([["morbeh_cart_count", "1", expect.anything()]]);
+  });
+
+  it("an emptied cart (everything dropped) writes 0", async () => {
+    expect.hasAssertions();
+    jar.set("morbeh-storefront-guest-session", "guest-1");
+    claimApi.mockResolvedValue({
+      status: 200,
+      body: { checkoutSessionId: "cs-new", droppedItems: 3 },
+    });
+    getCurrentCart.mockResolvedValue({ status: 200, body: { cart: null } });
+
+    await expect(claimCheckoutLink(TOKEN)).rejects.toThrow("NEXT_REDIRECT /checkout?dropped=1");
+    expect(countSets()).toEqual([["morbeh_cart_count", "0", expect.anything()]]);
+  });
+
+  it("an unreadable cart leaves the cookie alone and still redirects", async () => {
+    expect.hasAssertions();
+    jar.set("morbeh-storefront-guest-session", "guest-1");
+    claimApi.mockResolvedValue({
+      status: 200,
+      body: { checkoutSessionId: "cs-new", droppedItems: 0 },
+    });
+    getCurrentCart.mockResolvedValue({ status: 500, body: null });
+
+    await expect(claimCheckoutLink(TOKEN)).rejects.toThrow("NEXT_REDIRECT /checkout");
+    expect(countSets()).toHaveLength(0);
+  });
+
+  it("an invoice claim never touches the shopper's cart count (no read, no write)", async () => {
+    expect.hasAssertions();
+    jar.set("morbeh-storefront-guest-session", "guest-1");
+    jar.set("morbeh_cart_count", "3");
+    claimApi.mockResolvedValue({
+      status: 200,
+      body: { checkoutSessionId: "cs-invoice", droppedItems: 0 },
+    });
+    getCurrentCart.mockResolvedValue(cartOf(9));
+
+    await expect(claimCheckoutLink(TOKEN, "invoice")).rejects.toThrow("NEXT_REDIRECT /checkout");
+    expect(getCurrentCart).not.toHaveBeenCalled();
+    expect(countSets()).toHaveLength(0);
+    expect(jar.get("morbeh_cart_count")).toBe("3");
+  });
+
+  it("a failed claim leaves the count alone", async () => {
+    expect.hasAssertions();
+    jar.set("morbeh-storefront-guest-session", "guest-1");
+    claimApi.mockResolvedValue({ status: 409, body: { code: "OUT_OF_STOCK" } });
+    await expect(claimCheckoutLink(TOKEN)).rejects.toThrow("NEXT_REDIRECT");
+    expect(getCurrentCart).not.toHaveBeenCalled();
+    expect(countSets()).toHaveLength(0);
   });
 });

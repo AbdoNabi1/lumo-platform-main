@@ -35,7 +35,7 @@ import {
   type Line2Mode,
   type PublicCheckoutSettings,
 } from "@/lib/checkout-settings-model";
-import { clearCartCountClient } from "@/lib/cart-count";
+import { setCartCountClient } from "@/lib/cart-count";
 import { formatCurrency } from "@/lib/format";
 import type { Locale } from "@/lib/i18n";
 import type {
@@ -749,9 +749,10 @@ function CheckoutForm({
       failFrom(completed);
       return;
     }
-    // The order took the cart's lines: the header bubble goes back to nothing. Written here, not by
-    // the Server Action, so completing never re-renders `/checkout` (no "Pay now" flash).
-    clearCartCountClient();
+    // The header bubble shows what the shopper's current cart holds now (0 after a cart checkout,
+    // their own quantity after an invoice one). Written here, not by the Server Action, so
+    // completing never re-renders `/checkout` (no "Pay now" flash); unreadable (`null`) changes nothing.
+    if (typeof completed.cartCount === "number") setCartCountClient(completed.cartCount);
     // 8. Strictly after completion: the API only opens a payment for a completed checkout.
     setError(null);
     await openPaymentFor(session.id, {

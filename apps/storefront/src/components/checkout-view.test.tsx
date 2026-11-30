@@ -467,9 +467,10 @@ describe("CheckoutView — Complete order runs everything in order", () => {
     expect(selectPayment).toHaveBeenCalledWith("checkout-1", "cod", "cod");
   });
 
-  it("zeroes the header bubble's cookie in the browser once the order is placed, and tells the bubble", async () => {
+  it("sets the header bubble's cookie to the authoritative current-cart count the action reports (0 after an ordinary cart checkout), and tells the bubble", async () => {
     expect.hasAssertions();
     document.cookie = "morbeh_cart_count=3; Path=/";
+    completeCheckout.mockResolvedValue({ ...OK, cartCount: 0 });
     const seen = vi.fn();
     window.addEventListener("morbeh:cart-count", seen);
     renderView();
@@ -481,6 +482,33 @@ describe("CheckoutView — Complete order runs everything in order", () => {
     expect(document.cookie).toContain("morbeh_cart_count=0");
     expect(seen).toHaveBeenCalled();
     window.removeEventListener("morbeh:cart-count", seen);
+  });
+
+  it("an invoice (or replayed) completion keeps the shopper's own cart count: the action reports 3, so the bubble shows 3, never 0", async () => {
+    expect.hasAssertions();
+    document.cookie = "morbeh_cart_count=3; Path=/";
+    completeCheckout.mockResolvedValue({ ...OK, cartCount: 3 });
+    renderView();
+    fillEverything();
+
+    fireEvent.click(submit());
+
+    await waitFor(() => expect(push).toHaveBeenCalled());
+    expect(document.cookie).toContain("morbeh_cart_count=3");
+    expect(document.cookie).not.toContain("morbeh_cart_count=0");
+  });
+
+  it("leaves the cookie alone when the action could not read the cart (null) or reports nothing", async () => {
+    expect.hasAssertions();
+    document.cookie = "morbeh_cart_count=3; Path=/";
+    completeCheckout.mockResolvedValue({ ...OK, cartCount: null });
+    renderView();
+    fillEverything();
+
+    fireEvent.click(submit());
+
+    await waitFor(() => expect(push).toHaveBeenCalled());
+    expect(document.cookie).toContain("morbeh_cart_count=3");
   });
 
   it("normalizes the phone before sending, and sends the shipping address as billing when it is the same", async () => {

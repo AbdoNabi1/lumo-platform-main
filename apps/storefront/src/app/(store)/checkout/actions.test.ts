@@ -260,7 +260,7 @@ describe("completeCheckout", () => {
 
     const result = await actions.completeCheckout("checkout-1");
 
-    expect(result).toEqual({ ok: true, checkoutSessionId: "checkout-1" });
+    expect(result).toEqual({ ok: true, checkoutSessionId: "checkout-1", cartCount: null });
     expect(completeCheckoutApi).toHaveBeenCalledWith("checkout-1", "session-a", expect.any(String));
     expect(cookieDelete).not.toHaveBeenCalled();
     expect(cookieStore.get("morbeh_checkout_session")).toBe("checkout-1");
@@ -273,7 +273,7 @@ describe("completeCheckout", () => {
 
     const result = await actions.completeCheckout("checkout-1");
 
-    expect(result).toEqual({ ok: true, checkoutSessionId: "checkout-1" });
+    expect(result).toEqual({ ok: true, checkoutSessionId: "checkout-1", cartCount: null });
     expect(revalidatePath).not.toHaveBeenCalled();
     expect(cookieSet).not.toHaveBeenCalled();
     expect(cookieDelete).not.toHaveBeenCalled();

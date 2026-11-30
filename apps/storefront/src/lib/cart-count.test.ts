@@ -10,6 +10,7 @@ import {
   notifyCartChanged,
   parseCartCount,
   readCartCount,
+  setCartCountClient,
 } from "./cart-count";
 import { GUEST_SESSION_COOKIE_OPTIONS } from "./cart";
 
@@ -108,5 +109,21 @@ describe("bubbleText / notifyCartChanged", () => {
     notifyCartChanged();
     window.removeEventListener(CART_COUNT_EVENT, seen);
     expect(seen).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("setCartCountClient", () => {
+  it("writes the given count to the cookie and tells the header, whatever was there before", () => {
+    expect.hasAssertions();
+    document.cookie = `${CART_COUNT_COOKIE}=9; Path=/`;
+    const seen = vi.fn();
+    window.addEventListener(CART_COUNT_EVENT, seen);
+    setCartCountClient(3);
+    expect(readCartCount(document.cookie)).toBe(3);
+    setCartCountClient(0);
+    expect(readCartCount(document.cookie)).toBe(0);
+    window.removeEventListener(CART_COUNT_EVENT, seen);
+    expect(seen).toHaveBeenCalledTimes(2);
+    document.cookie = `${CART_COUNT_COOKIE}=; Max-Age=0; Path=/`;
   });
 });

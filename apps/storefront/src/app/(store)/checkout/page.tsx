@@ -1,6 +1,7 @@
 import { cookies } from "next/headers";
 import Link from "next/link";
 import { AlertTriangleIcon, ArrowLeftIcon, ShoppingCartIcon } from "lucide-react";
+import { CartCountNotify } from "@/components/cart-count-notify";
 import { CheckoutView } from "@/components/checkout-view";
 import { LoginRequiredNotice } from "@/components/login-required-notice";
 import { StatePanel } from "@/components/state-panel";
@@ -85,6 +86,9 @@ export default async function CheckoutPage({
 
   return (
     <main className="mx-auto flex max-w-5xl flex-col gap-6 p-8">
+      {/* A recovery claim refilled the cart and wrote the count before redirecting here; the header
+          re-reads it now. Not a cart read: the page itself never fetches the cart. */}
+      <CartCountNotify />
       {/* Part 4: an invoice checkout is the merchant's draft order — the shopper's cart is not involved. */}
       {session?.body?.draftInvoice == null && !lostInvoice && (
         <Link

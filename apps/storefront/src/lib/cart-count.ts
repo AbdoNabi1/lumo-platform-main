@@ -87,12 +87,13 @@ export function notifyCartChanged(): void {
 }
 
 /**
- * Client: an order took the cart's lines, so the bubble goes back to nothing. Done in the browser
- * because the cookie is a display hint and a server-side write inside the completing Server Action
- * would make Next render `/checkout` again before the shopper reaches the thank-you page.
+ * Client: records the count a Server Action reported from the authoritative current cart (0 once an
+ * order took the cart's lines; the shopper's own quantity after an invoice checkout) and tells the
+ * bubble. Done in the browser because a server-side cookie write inside the completing Server
+ * Action would make Next render `/checkout` again before the shopper reaches the thank-you page.
  */
-export function clearCartCountClient(): void {
+export function setCartCountClient(count: number): void {
   if (typeof document === "undefined") return;
-  document.cookie = cartCountCookieAssignment(0, window.location.protocol === "https:");
+  document.cookie = cartCountCookieAssignment(count, window.location.protocol === "https:");
   notifyCartChanged();
 }

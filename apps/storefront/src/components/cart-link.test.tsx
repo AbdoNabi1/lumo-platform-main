@@ -101,17 +101,36 @@ describe("CartLink — the header cart bubble", () => {
     expect(screen.getByTestId("cart-count-badge")).toHaveTextContent("4");
   });
 
-  it("words the label in Arabic with the locale's digits", () => {
+  // The wording is count-neutral (no plural noun that is wrong for 2, 11 ...); only the digits follow
+  // the locale's number formatting, so the expected labels are spelled out here, not built from the dictionary.
+  it.each([
+    ["1", "السلة، عنصر واحد"],
+    ["2", "السلة، عدد العناصر: "],
+    ["3", "السلة، عدد العناصر: "],
+    ["11", "السلة، عدد العناصر: "],
+    ["150", "السلة، عدد العناصر: "],
+  ])("words the Arabic label for %s: %s<digits>", (count, wording) => {
     expect.hasAssertions();
-    setCount("3");
+    setCount(count);
     render(link({ locale: "ar" }));
-    const name = ar.nav.cartItems.replace("{count}", formatNumber("ar", 3));
-    expect(screen.getByRole("link", { name })).toBeInTheDocument();
-    expect(screen.getByTestId("cart-count-badge")).toHaveTextContent(formatNumber("ar", 3));
-    cleanup();
-    setCount("1");
+    const expected = count === "1" ? wording : `${wording}${formatNumber("ar", Number(count))}`;
+    expect(screen.getByRole("link", { name: expected })).toBeInTheDocument();
+  });
+
+  it("keeps the uncapped quantity in the Arabic label while the bubble caps at 99+", () => {
+    expect.hasAssertions();
+    setCount("150");
     render(link({ locale: "ar" }));
-    expect(screen.getByRole("link", { name: ar.nav.cartOneItem })).toBeInTheDocument();
+    expect(screen.getByTestId("cart-count-badge")).toHaveTextContent(`${formatNumber("ar", 99)}+`);
+    expect(
+      screen.getByRole("link", { name: `السلة، عدد العناصر: ${formatNumber("ar", 150)}` }),
+    ).toBeInTheDocument();
+  });
+
+  it("states the Arabic wording itself, independent of the dictionary entry the component reads", () => {
+    expect.hasAssertions();
+    expect(ar.nav.cartItems).toBe("السلة، عدد العناصر: {count}");
+    expect(ar.nav.cartOneItem).toBe("السلة، عنصر واحد");
   });
 
   it("sits absolutely at the inline end with logical properties, so it never shifts the layout", () => {
