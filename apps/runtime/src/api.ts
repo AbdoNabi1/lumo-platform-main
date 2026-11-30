@@ -775,7 +775,9 @@ export async function startApi(config: RuntimeConfig, core?: RuntimeCore): Promi
     // domain exposed all of this. See resolveApiExposure.
     ...resolveApiExposure(config, process.env["NODE_ENV"]),
   });
-  await app.listen({ port: config.PORT, host: "0.0.0.0" });
+  // Dual-stack: "::" also accepts IPv4 on Linux, and Railway private networking resolves
+  // runtime-api.railway.internal to IPv6 only on legacy environments ("0.0.0.0" would refuse it).
+  await app.listen({ port: config.PORT, host: "::" });
   logger.info("api listening", { port: config.PORT, env: config.APP_ENV });
 
   // O15: while a *_KEK_REF_PREVIOUS is set, re-wrap the stored credentials under the current key in the
