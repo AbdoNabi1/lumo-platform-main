@@ -348,13 +348,10 @@ describe("completeCheckout — attribution snapshot (Tracking P2-D8)", () => {
   });
 });
 
-describe("clearCheckoutSession", () => {
-  it("deletes the checkout-session cookie", async () => {
-    cookieStore.set("morbeh_checkout_session", "checkout-1");
-
-    await actions.clearCheckoutSession();
-
-    expect(cookieDelete).toHaveBeenCalledWith("morbeh_checkout_session");
+describe("no action clears the checkout-session cookie any more", () => {
+  it("clearCheckoutSession is gone: a cookie write in an action re-renders the page it was called from", () => {
+    expect.hasAssertions();
+    expect("clearCheckoutSession" in actions).toBe(false);
   });
 });
 

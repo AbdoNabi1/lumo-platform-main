@@ -385,7 +385,7 @@ function PlacedOrderPanel({
         },
         onConfirmation: () => {
           setError(null);
-          router.push("/checkout/confirmation");
+          router.push(`/checkout/confirmation/${session.id}`);
         },
       });
     });
@@ -760,7 +760,7 @@ function CheckoutForm({
         setRedirecting(true);
         window.location.assign(url);
       },
-      onConfirmation: () => router.push("/checkout/confirmation"),
+      onConfirmation: () => router.push(`/checkout/confirmation/${session.id}`),
     });
   }
 

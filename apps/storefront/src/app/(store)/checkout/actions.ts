@@ -467,9 +467,10 @@ export async function recalculate(checkoutSessionId: string): Promise<Recalculat
  * `Idempotency-Key` HTTP header `completeCheckoutApi` sends, enforced centrally by the transport;
  * see the C-2 note on `runtime-api.ts`'s `completeCheckout`.
  *
- * Leaves `CHECKOUT_SESSION_COOKIE` in place on success — `/checkout/confirmation` still needs it to
- * know which session to render. It clears the cookie itself once it has rendered (see that page's
- * own comment for why the responsibility sits there and not here).
+ * Leaves `CHECKOUT_SESSION_COOKIE` in place on success and nothing clears it: the thank-you page is
+ * addressed by the session id in its URL (`/checkout/confirmation/<id>`) plus the guest cookie, so it
+ * does not need the checkout cookie. The cookie has no `maxAge` and the next `startCheckout`
+ * overwrites it. (A cookie write in a Server Action re-renders the current route.)
  */
 export async function completeCheckout(checkoutSessionId: string): Promise<CheckoutActionResult> {
   const sessionRef = await existingSessionRef();
@@ -535,10 +536,4 @@ export async function initiatePayment(checkoutSessionId: string): Promise<Paymen
   const url = hostedCheckoutUrl(response.body.clientHandle);
   if (url === null) return { ok: false, reason: "handoff" };
   return { ok: true, next: "redirect", url };
-}
-
-/** Clears the checkout-session cookie — called once by `/checkout/confirmation` after it renders. */
-export async function clearCheckoutSession(): Promise<void> {
-  const jar = await cookies();
-  jar.delete(CHECKOUT_SESSION_COOKIE);
 }

@@ -239,7 +239,7 @@ describe("D33: with the default settings the form is exactly what was live befor
     await screen.findByRole("radio", { name: /Standard shipping/ }, { timeout: 3000 });
     calls.length = 0;
     fireEvent.click(submit());
-    await waitFor(() => expect(push).toHaveBeenCalledWith("/checkout/confirmation"));
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/checkout/confirmation/checkout-1"));
     expect(calls).toEqual([
       "setContactEmail",
       "setBillingAddress",

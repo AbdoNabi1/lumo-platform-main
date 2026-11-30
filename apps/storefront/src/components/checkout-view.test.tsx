@@ -450,7 +450,7 @@ describe("CheckoutView — Complete order runs everything in order", () => {
 
     fireEvent.click(submit());
 
-    await waitFor(() => expect(push).toHaveBeenCalledWith("/checkout/confirmation"));
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/checkout/confirmation/checkout-1"));
     const first = (name: string) => calls.indexOf(name);
     expect(first("setContactEmail")).toBeLessThan(first("setShippingAddress"));
     expect(first("setShippingAddress")).toBeLessThan(first("requestShippingQuote"));
@@ -636,6 +636,25 @@ describe("CheckoutView — after the order is placed, cash and a hosted checkout
     expect(completeCheckout).not.toHaveBeenCalled();
     expect(setContactEmail).not.toHaveBeenCalled();
     expect(initiatePayment).toHaveBeenCalledTimes(1);
+  });
+
+  it("Pay now on a placed cash-on-delivery order goes to that order's thank-you page", async () => {
+    expect.hasAssertions();
+    initiatePayment.mockResolvedValue({ ok: true, next: "confirmation" });
+    renderView({
+      session: session({
+        status: "completed",
+        orderRef: "order-1",
+        contactEmail: "guest@example.com",
+        shippingAddress: saved,
+        selectedShippingMethod: "rate-standard",
+      }),
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: en.checkout.paymentPayNow }));
+
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/checkout/confirmation/checkout-1"));
+    expect(completeCheckout).not.toHaveBeenCalled();
   });
 });
 
@@ -1511,7 +1530,7 @@ describe("CheckoutView — discount code field, chips and totals (Discounts Part
 
       fireEvent.click(submit());
 
-      await waitFor(() => expect(push).toHaveBeenCalledWith("/checkout/confirmation"), {
+      await waitFor(() => expect(push).toHaveBeenCalledWith("/checkout/confirmation/checkout-1"), {
         timeout: 5000,
       });
       expect(calls.slice(-4)).toEqual([
@@ -1529,7 +1548,7 @@ describe("CheckoutView — discount code field, chips and totals (Discounts Part
 
       fireEvent.click(submit());
 
-      await waitFor(() => expect(push).toHaveBeenCalledWith("/checkout/confirmation"), {
+      await waitFor(() => expect(push).toHaveBeenCalledWith("/checkout/confirmation/checkout-1"), {
         timeout: 5000,
       });
       expect(completeCheckout).toHaveBeenCalledWith("checkout-1");

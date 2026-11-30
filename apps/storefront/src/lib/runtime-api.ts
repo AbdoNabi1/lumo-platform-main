@@ -1153,6 +1153,8 @@ export interface CheckoutSessionSummary {
   /** The payment method the shopper selected ("cod", "stripe"…), or null before they choose. */
   readonly selectedPaymentMethod: string | null;
   readonly orderRef: string | null;
+  /** The placed order's number ("1001"), or null before an order exists (absent on an older API). */
+  readonly orderNumber?: string | null;
   /** Part 4: this checkout pays a merchant's draft order — its discount and shipping are fixed. */
   readonly draftInvoice?: { readonly draftNumber: string } | null;
   /** Discounts Part 3: the entered codes and what was taken off (absent on an older API). */
