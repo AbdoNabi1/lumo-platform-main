@@ -41,29 +41,55 @@ const line: ResolvedCartLine = {
   imageUrl: null,
 };
 
+function listen(): { readonly seen: () => number; readonly stop: () => void } {
+  const handler = vi.fn();
+  window.addEventListener(CART_COUNT_EVENT, handler);
+  return {
+    seen: () => handler.mock.calls.length,
+    stop: () => window.removeEventListener(CART_COUNT_EVENT, handler),
+  };
+}
+
 describe("CartView tells the header bubble after each successful change", () => {
-  it("quantity, remove and clear each announce; a failure does not", async () => {
+  it("announces after a successful quantity change", async () => {
     expect.hasAssertions();
-    const seen = vi.fn();
-    window.addEventListener(CART_COUNT_EVENT, seen);
-    render(<CartView cart={cart} lines={[line]} t={en} locale="en" />);
-
+    const events = listen();
     changeQuantity.mockResolvedValue({ ok: true });
+    render(<CartView cart={cart} lines={[line]} t={en} locale="en" />);
     fireEvent.click(screen.getByRole("button", { name: en.cart.increaseQuantity }));
-    await waitFor(() => expect(seen).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(events.seen()).toBe(1));
+    events.stop();
+  });
 
+  it("announces after a successful remove", async () => {
+    expect.hasAssertions();
+    const events = listen();
     removeItem.mockResolvedValue({ ok: true });
+    render(<CartView cart={cart} lines={[line]} t={en} locale="en" />);
     fireEvent.click(screen.getByRole("button", { name: new RegExp(en.cart.remove, "i") }));
-    await waitFor(() => expect(seen).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(events.seen()).toBe(1));
+    events.stop();
+  });
 
+  it("announces after a successful clear", async () => {
+    expect.hasAssertions();
+    const events = listen();
     clearCart.mockResolvedValue({ ok: true });
+    render(<CartView cart={cart} lines={[line]} t={en} locale="en" />);
     fireEvent.click(screen.getByRole("button", { name: en.cart.clearCart }));
-    await waitFor(() => expect(seen).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(events.seen()).toBe(1));
+    events.stop();
+  });
 
+  it("announces nothing when the change fails", async () => {
+    expect.hasAssertions();
+    const events = listen();
     changeQuantity.mockResolvedValue({ ok: false, reason: "network" });
+    render(<CartView cart={cart} lines={[line]} t={en} locale="en" />);
     fireEvent.click(screen.getByRole("button", { name: en.cart.increaseQuantity }));
-    await waitFor(() => expect(changeQuantity).toHaveBeenCalledTimes(2));
-    window.removeEventListener(CART_COUNT_EVENT, seen);
-    expect(seen).toHaveBeenCalledTimes(3);
+    await waitFor(() => expect(changeQuantity).toHaveBeenCalledTimes(1));
+    await screen.findByText(en.cart.networkErrorBody);
+    events.stop();
+    expect(events.seen()).toBe(0);
   });
 });
