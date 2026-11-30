@@ -890,6 +890,13 @@ export interface WiredAdmin {
      */
     readonly shippableCountries: (tenantId: string) => Promise<AdminResponse>;
     /**
+     * The thank-you page's order number: the number of ONE order, tenant scoped, and nothing else about
+     * it (not the Order). A closure, like `shippableCountries`, so the public side can ask this one
+     * question; `public-checkout-routes.ts` calls it only with the order of a session it has already
+     * proved the caller owns, never with an id the caller supplied. `null` when the order is not found.
+     */
+    readonly orderNumberOf: (tenantId: string, orderId: string) => Promise<string | null>;
+    /**
      * Reviews' guest read surface (T5.18 — product review display). Same reasoning as `cart`/
      * `checkout` above: every route in `reviews-routes.ts` goes through the guarded
      * `ReviewsAdminController`, which requires a `Principal` — a storefront shopper has none. The
@@ -1919,6 +1926,12 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
       cart: cart.cart,
       checkout: checkout.checkout,
       shippableCountries: (tenantId) => shipping.zones.shippableCountries({ tenantId }),
+      orderNumberOf: async (tenantId, orderId) => {
+        const response = await orders.orders.getOrder({ tenantId, orderId });
+        if (response.status !== 200) return null;
+        const number = (response.body as { orderNumber?: { value?: unknown } }).orderNumber?.value;
+        return typeof number === "string" ? number : null;
+      },
       reviews: reviews.reviews,
       security: security.security,
       customers: identity.customers,
