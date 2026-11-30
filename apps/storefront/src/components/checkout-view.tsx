@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Button, Card, CardContent, CardHeader, CardTitle, Input, Label } from "@platform/ui";
 import {
+  checkCompletion,
   completeCheckout,
   initiatePayment,
   recalculate,
@@ -19,6 +20,7 @@ import {
   type CheckoutFieldError,
 } from "@/app/(store)/checkout/actions";
 import { hasProvinces, PROVINCES } from "@platform/regions";
+import { attemptKey, clearAttemptKey, peekAttemptKey } from "@/lib/checkout-attempt-key";
 import {
   countryName,
   countryOptions,
@@ -231,8 +233,20 @@ async function openPaymentFor(
     readonly onConfirmation: () => void;
   },
 ): Promise<void> {
-  const opened = await initiatePayment(checkoutSessionId);
+  // One key for this checkout's payment, kept across retries (and a reload): when the first call's
+  // answer was lost the transport replays it - hosted URL included - and when it is still opening the
+  // intent the retry is refused as "processing" instead of creating a second payment.
+  const opened = await initiatePayment(checkoutSessionId, attemptKey("payment", checkoutSessionId));
   if (!opened.ok) {
+    // A definitive refusal is replayed under the same key forever, so it ends the attempt; an unknown
+    // outcome (no answer, still processing) and a missing handle keep it.
+    if (
+      opened.reason === "ownership" ||
+      opened.reason === "validation" ||
+      opened.reason === "unavailable"
+    ) {
+      clearAttemptKey("payment", checkoutSessionId);
+    }
     handlers.onError(opened.reason === "handoff" ? "handoff" : "paymentOpen");
     return;
   }
@@ -241,6 +255,32 @@ async function openPaymentFor(
     return;
   }
   handlers.onConfirmation();
+}
+
+/** How often, and for how long, the client asks whether a completion it could not see has finished. */
+const COMPLETION_POLL_INTERVAL_MS = 1_500;
+const COMPLETION_POLL_MAX_MS = 30_000;
+
+/**
+ * After an attempt the runtime said it is still working on (`"processing"`): keeps asking the owned
+ * checkout until its order appears (`completed`), the checkout stops being the shopper's (`gone`), or
+ * the limit passes (`pending` - the caller shows the network error and the retry reuses the key).
+ * Only reads: nothing here can place an order.
+ */
+async function waitForCompletion(
+  checkoutSessionId: string,
+): Promise<
+  | { readonly state: "completed"; readonly cartCount: number | null }
+  | { readonly state: "pending" | "gone" }
+> {
+  const deadline = Date.now() + COMPLETION_POLL_MAX_MS;
+  for (;;) {
+    const status = await checkCompletion(checkoutSessionId);
+    if (status.ok && status.completed) return { state: "completed", cartCount: status.cartCount };
+    if (!status.ok && status.reason === "ownership") return { state: "gone" };
+    if (Date.now() >= deadline) return { state: "pending" };
+    await new Promise<void>((resolve) => setTimeout(resolve, COMPLETION_POLL_INTERVAL_MS));
+  }
 }
 
 function ErrorBanner({
@@ -459,6 +499,15 @@ function CheckoutForm({
   const [error, setError] = useState<ErrorReason | null>(null);
   const [redirecting, setRedirecting] = useState(false);
   const bannerRef = useScrollToError(error);
+  // Set once completion succeeded in THIS mounted form. From then on the order exists: "Complete order"
+  // can only mean "open the payment" (a payment-only retry), never contact/address/tax/completion
+  // again - the server refuses every one of those on a completed session. A ref for the async flow,
+  // state for the button.
+  const [placed, setPlaced] = useState(false);
+  const placedRef = useRef(false);
+  // True while the outcome of the completion call is unknown (no answer, or the runtime said it is
+  // still processing): the retry skips straight to completion with the SAME key.
+  const completionUnknownRef = useRef(false);
 
   const [email, setEmail] = useState(session.contactEmail ?? accountEmail ?? "");
   const [shipping, setShippingState] = useState<AddressForm>(() =>
@@ -560,6 +609,7 @@ function CheckoutForm({
    * newer request is dropped.
    */
   async function syncAddress(seq: number): Promise<boolean> {
+    if (placedRef.current) return true; // the order exists: the address is final
     const form = shippingRef.current;
     if (!isShippingComplete(form, rules)) return true;
     const sig = signature(form);
@@ -654,6 +704,7 @@ function CheckoutForm({
   const noRates = !draftMode && addressComplete && quotesLoaded && quotes.length === 0;
 
   function onSelectShippingMethod(method: string): void {
+    if (placedRef.current) return;
     startTransition(async () => {
       const selected = await selectShipping(session.id, method);
       if (!selected.ok) {
@@ -667,12 +718,71 @@ function CheckoutForm({
     });
   }
 
-  /** Every step of "Complete order", in order, stopping at the first failure. */
-  async function placeOrder(emailValue: string): Promise<void> {
-    if (timerRef.current !== null) {
-      clearTimeout(timerRef.current);
-      timerRef.current = null;
+  /** Opens the payment of the placed order; the same handlers serve the first call and every retry. */
+  function openPayment(): Promise<void> {
+    return openPaymentFor(session.id, {
+      onError: (reason) => setError(reason),
+      onRedirect: (url) => {
+        setRedirecting(true);
+        window.location.assign(url);
+      },
+      onConfirmation: () => router.push(`/checkout/confirmation/${session.id}`),
+    });
+  }
+
+  /**
+   * The order exists (this call just placed it, or an earlier ambiguous one is now seen finished).
+   * From here the form is in its completed phase: Processing stays while the payment opens, and a
+   * failure leaves a payment-only retry (`onSubmit`), never the preparation steps again.
+   */
+  async function afterPlaced(cartCount: number | null | undefined): Promise<void> {
+    completionUnknownRef.current = false;
+    placedRef.current = true;
+    setPlaced(true);
+    // The header bubble shows what the shopper's current cart holds now (0 after a cart checkout,
+    // their own quantity after an invoice one). Written here, not by the Server Action, so
+    // completing never re-renders `/checkout` (no "Pay now" flash); unreadable (`null`) changes nothing.
+    if (typeof cartCount === "number") setCartCountClient(cartCount);
+    // Strictly after completion: the API only opens a payment for a completed checkout.
+    setError(null);
+    await openPayment();
+  }
+
+  /**
+   * Step 7. One key per attempt: the same one is sent again for every retry after an unknown outcome
+   * (no answer, or "still processing"), so a completion that is still running on the server is joined,
+   * never duplicated. Only a definitive refusal ends the attempt (the next one gets a new key).
+   */
+  async function completeWithKey(): Promise<CheckoutActionResult> {
+    const key = attemptKey("complete", session.id);
+    const outcome = await completeCheckout(session.id, key);
+    if (!outcome.ok && outcome.reason === "processing") {
+      completionUnknownRef.current = true;
+      // The runtime is still on this attempt: keep Processing and watch the owned checkout.
+      const waited = await waitForCompletion(session.id);
+      if (waited.state === "completed") {
+        return { ok: true, checkoutSessionId: session.id, cartCount: waited.cartCount };
+      }
+      return { ok: false, reason: waited.state === "gone" ? "ownership" : "network" };
     }
+    if (!outcome.ok) {
+      if (outcome.reason === "network") {
+        completionUnknownRef.current = true;
+      } else {
+        completionUnknownRef.current = false;
+        clearAttemptKey("complete", session.id);
+      }
+      return outcome;
+    }
+    return outcome;
+  }
+
+  /**
+   * Steps 1-6 of "Complete order", in order, stopping at the first failure. Everything here is a
+   * checkout-preparation write, so none of it runs again once the session is completed (or while a
+   * completion's outcome is unknown) - see `placeOrder`.
+   */
+  async function prepareOrder(emailValue: string): Promise<boolean> {
     // The discounts the shopper reviewed. Tax and recalculation below refresh them server-side and
     // store the new snapshot, so completion's own check would compare against the refreshed one.
     const seen = {
@@ -690,48 +800,30 @@ function CheckoutForm({
         answer === undefined
           ? await setContactEmail(session.id, emailValue)
           : await setContactEmail(session.id, emailValue, answer);
-      if (!contact.ok) {
-        fail(contact.reason);
-        return;
-      }
+      if (!contact.ok) return fail(contact.reason);
       contactSetRef.current = emailValue;
       if (answer !== undefined) contactMarketingRef.current = answer;
     }
     // 2. Shipping address, its quote and a method (all skipped when the page already did them).
-    if (!(await requestSync())) return;
-    if (!draftMode && selectedRef.current === null) {
-      fail("validation");
-      return;
-    }
+    if (!(await requestSync())) return false;
+    if (!draftMode && selectedRef.current === null) return fail("validation");
     // 3. Billing: the shipping address when "same".
     const billingForm = billingMode === "same" ? shippingRef.current : billing;
     const billed = await setBillingAddress(session.id, toInput(billingForm, line2Hidden));
-    if (!billed.ok) {
-      fail(billed.reason);
-      return;
-    }
+    if (!billed.ok) return fail(billed.reason);
     // 4. Payment: no stored instrument exists yet, so the ref is the provider key itself.
-    if (chosenPayment === null) return;
+    if (chosenPayment === null) return false;
     const payment = await selectPayment(session.id, chosenPayment, chosenPayment);
-    if (!payment.ok) {
-      fail(payment.reason);
-      return;
-    }
+    if (!payment.ok) return fail(payment.reason);
     // 5. Tax.
     const taxed = await requestTax(session.id);
-    if (!taxed.ok) {
-      fail(taxed.reason);
-      return;
-    }
+    if (!taxed.ok) return fail(taxed.reason);
     // 6. Fresh totals. Stop before completing when the discounts are no longer the ones the
     // shopper saw (a code expired, a limit was reached): `recalculate` revalidated `/checkout`, so
     // the new total is on screen. Only discounts are compared — tax may legitimately appear here.
     // Unreadable figures (`null`) go on; completion's DISCOUNTS_CHANGED 409 is the backstop.
     const recalculated = await recalculate(session.id);
-    if (!recalculated.ok) {
-      fail(recalculated.reason);
-      return;
-    }
+    if (!recalculated.ok) return fail(recalculated.reason);
     const fresh = recalculated.discounts;
     // An invoice checkout's discount is fixed by the merchant (the server refuses changes with
     // DRAFT_LOCKED), so there is nothing the shopper reviewed that could move.
@@ -740,34 +832,54 @@ function CheckoutForm({
       fresh !== null &&
       (fresh.order !== seen.order || fresh.shipping !== seen.shipping)
     ) {
-      fail("discounts-changed");
-      return;
+      return fail("discounts-changed");
+    }
+    return true;
+  }
+
+  /** Every step of "Complete order", in order, stopping at the first failure. */
+  async function placeOrder(emailValue: string): Promise<void> {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    // The outcome of an earlier completion of this checkout is unknown (it timed out, or the runtime
+    // was still on it): the order may already exist, so preparation must NOT run again - retry the
+    // completion itself, with the same key, and let the server replay it or say it is in flight.
+    if (!completionUnknownRef.current) {
+      // A key left by an earlier page load of this checkout means the same: ask the owned session
+      // once whether that attempt finished before touching anything.
+      if (peekAttemptKey("complete", session.id) !== null) {
+        const known = await checkCompletion(session.id);
+        if (known.ok && known.completed) {
+          await afterPlaced(known.cartCount);
+          return;
+        }
+      }
+      if (!(await prepareOrder(emailValue))) return;
     }
     // 7. Completion.
-    const completed: CheckoutActionResult = await completeCheckout(session.id);
+    const completed = await completeWithKey();
     if (!completed.ok) {
       failFrom(completed);
       return;
     }
-    // The header bubble shows what the shopper's current cart holds now (0 after a cart checkout,
-    // their own quantity after an invoice one). Written here, not by the Server Action, so
-    // completing never re-renders `/checkout` (no "Pay now" flash); unreadable (`null`) changes nothing.
-    if (typeof completed.cartCount === "number") setCartCountClient(completed.cartCount);
-    // 8. Strictly after completion: the API only opens a payment for a completed checkout.
-    setError(null);
-    await openPaymentFor(session.id, {
-      onError: (reason) => setError(reason),
-      onRedirect: (url) => {
-        setRedirecting(true);
-        window.location.assign(url);
-      },
-      onConfirmation: () => router.push(`/checkout/confirmation/${session.id}`),
-    });
+    // 8. Strictly after completion.
+    await afterPlaced(completed.cartCount);
   }
 
   function onSubmit(event: React.FormEvent): void {
     event.preventDefault();
-    if (isPending || paymentBlocked || noDestinations || noRates) return;
+    if (isPending) return;
+    if (placedRef.current) {
+      // The order is placed: only the payment is left, so only the payment is retried.
+      startTransition(async () => {
+        setError(null);
+        await openPayment();
+      });
+      return;
+    }
+    if (paymentBlocked || noDestinations || noRates) return;
     const emailValue = (accountEmail ?? email).trim();
     const phoneOk = phoneAccepted(shipping.phone, rules.phoneRequired);
     setPhoneInvalid(!phoneOk);
@@ -1044,14 +1156,16 @@ function CheckoutForm({
               type="submit"
               size="lg"
               className="w-full"
-              disabled={isPending || paymentBlocked || noDestinations || noRates}
+              disabled={isPending || (!placed && (paymentBlocked || noDestinations || noRates))}
               loading={isPending}
             >
               {isPending
                 ? t.checkout.processing
-                : offline
-                  ? t.checkout.completeOrder
-                  : t.checkout.paymentPayNow}
+                : placed
+                  ? t.checkout.paymentPayNow
+                  : offline
+                    ? t.checkout.completeOrder
+                    : t.checkout.paymentPayNow}
             </Button>
           )}
         </form>

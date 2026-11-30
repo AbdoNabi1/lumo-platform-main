@@ -289,9 +289,9 @@ export function getCollectionsPage(
  * How long a storefront→runtime call may take before it is given up as a network failure (`status: 0`,
  * which every caller already maps to its localized "couldn't reach the service" error). Without a
  * limit a hung runtime left the shopper on "Processing…" for good. Reads give up first (a page can be
- * retried by reloading); writes get longer because the runtime may be placing an order, and every
- * mutation that matters is safe to retry (`Idempotency-Key`, a completed session returns early,
- * `InitiatePayment` short-circuits).
+ * retried by reloading); writes get longer because the runtime may be placing an order, and a
+ * timed-out completion or payment is retried with the SAME `Idempotency-Key` (the client keeps one
+ * per attempt), so the transport replays or refuses it while the first is in flight.
  */
 const READ_TIMEOUT_MS = 8_000;
 const WRITE_TIMEOUT_MS = 15_000;
@@ -335,6 +335,7 @@ async function postItem<T>(
   timeoutMs: number = WRITE_TIMEOUT_MS,
 ): Promise<{ readonly status: number; readonly body: T | null }> {
   try {
+    const signal = AbortSignal.timeout(timeoutMs);
     const response = await fetch(`${RUNTIME_API_URL}${path}`, {
       method: "POST",
       headers: {
@@ -344,13 +345,31 @@ async function postItem<T>(
       },
       body: JSON.stringify(body),
       cache: "no-store",
-      signal: AbortSignal.timeout(timeoutMs),
+      signal,
     });
-    const parsed = (await response.json().catch(() => null)) as T | null;
+    let parsed: T | null = null;
+    try {
+      parsed = (await response.json()) as T;
+    } catch (error) {
+      // The same signal covers the body: a response that sent its headers and then stalled is NOT a
+      // success with an empty body - the outcome is unknown, so it is the network failure below.
+      if (signal.aborted || isAbortError(error)) throw error;
+      // An empty or non-JSON body (a 204, a proxy's HTML) is tolerated: the status still says what happened.
+      parsed = null;
+    }
     return { status: response.status, body: parsed };
   } catch {
     return { status: 0, body: null };
   }
+}
+
+function isAbortError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    ((error as { readonly name?: unknown }).name === "AbortError" ||
+      (error as { readonly name?: unknown }).name === "TimeoutError")
+  );
 }
 
 /** What the storefront may know about the shop without signing in (Plan 3C): its name, currency and site type. */
@@ -1476,17 +1495,24 @@ export interface InitiatedPaymentSummary {
 
 /**
  * Opens the payment for the caller's COMPLETED checkout (`POST .../payment`). The body is the
- * `sessionRef` alone — the route is `.strict()` and reads the shopper's selection off the session,
+ * `sessionRef` alone - the route is `.strict()` and reads the shopper's selection off the session,
  * so this function has no provider, amount or currency to send.
+ *
+ * `idempotencyKey` is the shopper's stable payment-attempt key (one per checkout session, kept by the
+ * client across retries): the transport claims it, so a retry after a lost response REPLAYS the
+ * original answer - including the `clientHandle` a bare repeat call never returns - and a retry
+ * while the first call is still opening the intent gets the in-flight conflict instead of a second
+ * payment.
  */
 export function initiateCheckoutPayment(
   checkoutSessionId: string,
   sessionRef: string,
+  idempotencyKey: string,
 ): Promise<{ readonly status: number; readonly body: InitiatedPaymentSummary | null }> {
   return postItem<InitiatedPaymentSummary>(
     `/api/v1/public/checkouts/${encodeURIComponent(checkoutSessionId)}/payment`,
     { sessionRef },
-    undefined,
+    { "Idempotency-Key": idempotencyKey },
     CHECKOUT_PAYMENT_TIMEOUT_MS,
   );
 }

@@ -512,14 +512,17 @@ describe("checkout", () => {
 
   it("initiateCheckoutPayment posts to /payment and reports an unreachable runtime", async () => {
     fetchMock.mockResolvedValueOnce(json({ paymentIntentId: "pi_1" }));
-    expect(await api.initiateCheckoutPayment("co-1", "s")).toEqual({
+    expect(await api.initiateCheckoutPayment("co-1", "s", "pay-key-1")).toEqual({
       status: 200,
       body: { paymentIntentId: "pi_1" },
     });
     expect(lastCall().url.pathname).toBe("/api/v1/public/checkouts/co-1/payment");
 
     fetchMock.mockRejectedValueOnce(new Error("down"));
-    expect(await api.initiateCheckoutPayment("co-1", "s")).toEqual({ status: 0, body: null });
+    expect(await api.initiateCheckoutPayment("co-1", "s", "pay-key-1")).toEqual({
+      status: 0,
+      body: null,
+    });
   });
 });
 

@@ -7,11 +7,13 @@ import {
   CHECKOUT_SESSION_COOKIE_OPTIONS,
   GUEST_SESSION_COOKIE,
 } from "@/lib/cart";
+import { isAttemptKey } from "@/lib/checkout-attempt-key";
 import { CUSTOMER_SESSION_COOKIE } from "@/lib/customer-session";
 import { readTrackingSnapshot } from "@/lib/tracking-snapshot";
 import {
   applyCheckoutDiscountCode,
   completeCheckout as completeCheckoutApi,
+  getCheckoutSession,
   getCurrentCart,
   initiateCheckoutPayment,
   loadCheckoutItems,
@@ -82,6 +84,24 @@ export type CheckoutActionResult =
     };
 
 /**
+ * What `completeCheckout` answers: the usual outcomes, plus `"processing"` - the runtime is still
+ * working on THIS attempt's key (the transport's in-flight conflict). That is not a refusal and not
+ * a failure: the order may be placed any moment, so the caller keeps "Processing" and checks the
+ * session (`checkCompletion`) instead of starting another attempt.
+ */
+export type CompleteCheckoutResult =
+  CheckoutActionResult | { readonly ok: false; readonly reason: "processing" };
+
+/**
+ * Where an owned checkout stands after an ambiguous completion: `completed` once the order exists
+ * (with the shopper's current cart count, like `completeCheckout` reports), otherwise still open.
+ */
+export type CompletionStatusResult =
+  | { readonly ok: true; readonly completed: false }
+  | { readonly ok: true; readonly completed: true; readonly cartCount: number | null }
+  | { readonly ok: false; readonly reason: "ownership" | "validation" | "unavailable" | "network" };
+
+/**
  * What happens after `applyDiscountCode`. `"rejected"` carries the runtime's stable reason token
  * (`minimum_not_met`, `expired`, …) for the caller to word; the other reasons are as in
  * `CheckoutActionResult`.
@@ -134,7 +154,9 @@ export type PaymentInitiationResult =
   | { readonly ok: true; readonly next: "redirect"; readonly url: string }
   | {
       readonly ok: false;
-      readonly reason: "ownership" | "validation" | "unavailable" | "network" | "handoff";
+      /** `"processing"`: the first call with this attempt key is still opening the payment. */
+      readonly reason:
+        "ownership" | "validation" | "unavailable" | "network" | "handoff" | "processing";
     };
 
 /**
@@ -160,6 +182,26 @@ function mapFailureStatus(status: number): "ownership" | "validation" | "unavail
   if (status === 422) return "validation";
   if (status === 409) return "unavailable";
   return "network";
+}
+
+/**
+ * The transport's answer to a second request whose `Idempotency-Key` is still being worked on
+ * (`packages/http/src/server.ts`: 409 `CONFLICT`, "A request with this Idempotency-Key is already in
+ * flight"). Not an out-of-stock, a discount change or a locked draft: the first request is simply not
+ * finished yet.
+ */
+function isIdempotencyInFlight(response: {
+  readonly status: number;
+  readonly body: unknown;
+}): boolean {
+  if (response.status !== 409 || typeof response.body !== "object" || response.body === null) {
+    return false;
+  }
+  const { code, message } = response.body as {
+    readonly code?: unknown;
+    readonly message?: unknown;
+  };
+  return code === "CONFLICT" && typeof message === "string" && message.includes("Idempotency-Key");
 }
 
 function isOutOfStock(body: unknown): boolean {
@@ -470,21 +512,29 @@ export async function recalculate(checkoutSessionId: string): Promise<Recalculat
 }
 
 /**
- * Completes the checkout session. The idempotency key is generated here, server-side, on every
- * call (a retry from the client gets a NEW key) — the real replay protection is the
- * `Idempotency-Key` HTTP header `completeCheckoutApi` sends, enforced centrally by the transport;
- * see the C-2 note on `runtime-api.ts`'s `completeCheckout`.
+ * Completes the checkout session. `attemptKey` is the client's ONE key for this completion attempt
+ * (see `lib/checkout-attempt-key.ts`): validated here and sent as BOTH the `Idempotency-Key` header
+ * and the body key, and the client sends the SAME one again for every retry after an ambiguous
+ * outcome (timeout, in-flight answer). The transport (`packages/http/src/server.ts`) then replays the
+ * finished answer or says "in flight" (`"processing"`), so a timed-out request that is still running
+ * can never be joined by a second, independent order. Only a definitive refusal that needs the
+ * checkout changed ends the attempt - the client then starts a new key. Ownership is still enforced
+ * by the guest session on every call that is executed; the key proves nothing by itself.
  *
  * Leaves `CHECKOUT_SESSION_COOKIE` in place on success and nothing clears it: the thank-you page is
  * addressed by the session id in its URL (`/checkout/confirmation/<id>`) plus the guest cookie, so it
  * does not need the checkout cookie. The cookie has no `maxAge` and the next `startCheckout`
  * overwrites it. (A cookie write in a Server Action re-renders the current route.)
  */
-export async function completeCheckout(checkoutSessionId: string): Promise<CheckoutActionResult> {
+export async function completeCheckout(
+  checkoutSessionId: string,
+  attemptKey: string,
+): Promise<CompleteCheckoutResult> {
   const sessionRef = await existingSessionRef();
   if (sessionRef === undefined) return { ok: false, reason: "ownership" };
+  if (!isAttemptKey(attemptKey)) return { ok: false, reason: "validation" };
 
-  const idempotencyKey = crypto.randomUUID();
+  const idempotencyKey = attemptKey;
   const customerSession = await customerSessionId();
   // Tracking P2-D8: the attribution snapshot comes from the server-side cookie jar and request headers ONLY — this
   // action takes no tracking argument, so nothing a client sends can name the visitor or their click ids. A request
@@ -503,6 +553,8 @@ export async function completeCheckout(checkoutSessionId: string): Promise<Check
         ? await completeCheckoutApi(checkoutSessionId, sessionRef, idempotencyKey)
         : await completeCheckoutApi(checkoutSessionId, sessionRef, idempotencyKey, customerSession);
   if (response.status < 200 || response.status >= 300) {
+    // The first request with this key has not finished: wait for it, never start a second order.
+    if (isIdempotencyInFlight(response)) return { ok: false, reason: "processing" };
     // Plan 2B-3: the API refuses a completion whose stock is not there with a 409 whose message
     // starts `OUT_OF_STOCK:` — a different outcome from "the session can no longer be modified".
     if (response.status === 409 && isOutOfStock(response.body)) {
@@ -529,16 +581,47 @@ export async function completeCheckout(checkoutSessionId: string): Promise<Check
 }
 
 /**
+ * Reads the owned checkout after a completion whose outcome the client does not know (a timeout, or
+ * the "still processing" answer): `completed` once the session holds its order. A read only - it
+ * mutates nothing, so polling it can never place or repeat anything. Ownership is the guest session,
+ * as for every read of a checkout.
+ */
+export async function checkCompletion(checkoutSessionId: string): Promise<CompletionStatusResult> {
+  const sessionRef = await existingSessionRef();
+  if (sessionRef === undefined) return { ok: false, reason: "ownership" };
+
+  const response = await getCheckoutSession(checkoutSessionId, sessionRef);
+  if (response.status < 200 || response.status >= 300 || response.body === null) {
+    return { ok: false, reason: mapFailureStatus(response.status) };
+  }
+  if (response.body.orderRef === null || response.body.orderRef === undefined) {
+    return { ok: true, completed: false };
+  }
+  return { ok: true, completed: true, cartCount: await currentCartCount(sessionRef) };
+}
+
+/**
  * Opens the payment for the checkout `completeCheckout` just completed — it MUST run after it (the
  * API refuses an uncompleted session: `InitiatePayment` requires `orderRef`). Sends no provider:
  * the API reads the selection the shopper made off the session. Never re-completes the order, so a
  * failed initiation is retried by calling only this.
+ *
+ * `attemptKey` is the client's stable key for this checkout's payment (separate from the completion
+ * key) and goes out as the `Idempotency-Key` header: a retry after a lost response REPLAYS the first
+ * answer - the hosted `clientHandle` included, which a bare repeat call never returns - and a retry
+ * while the first call is still opening the intent gets `"processing"`. Retrying never creates a
+ * second payment.
  */
-export async function initiatePayment(checkoutSessionId: string): Promise<PaymentInitiationResult> {
+export async function initiatePayment(
+  checkoutSessionId: string,
+  attemptKey: string,
+): Promise<PaymentInitiationResult> {
   const sessionRef = await existingSessionRef();
   if (sessionRef === undefined) return { ok: false, reason: "ownership" };
+  if (!isAttemptKey(attemptKey)) return { ok: false, reason: "validation" };
 
-  const response = await initiateCheckoutPayment(checkoutSessionId, sessionRef);
+  const response = await initiateCheckoutPayment(checkoutSessionId, sessionRef, attemptKey);
+  if (isIdempotencyInFlight(response)) return { ok: false, reason: "processing" };
   if (response.status < 200 || response.status >= 300 || response.body === null) {
     return { ok: false, reason: mapFailureStatus(response.status) };
   }

@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+const KEY = "0b0e6c5e-5d5b-4a58-8f3f-5a1c2f9d7e11";
+
 const completeCheckoutApi = vi.fn();
 const getCurrentCart = vi.fn();
 
@@ -64,7 +66,7 @@ describe("completeCheckout and the header bubble — the authoritative current c
     completeCheckoutApi.mockResolvedValue({ status: 200, body: { orderRef: "order-1" } });
     getCurrentCart.mockResolvedValue({ status: 200, body: { cart: null } });
 
-    expect(await actions.completeCheckout("checkout-1")).toEqual({
+    expect(await actions.completeCheckout("checkout-1", KEY)).toEqual({
       ok: true,
       checkoutSessionId: "checkout-1",
       cartCount: 0,
@@ -83,7 +85,7 @@ describe("completeCheckout and the header bubble — the authoritative current c
     });
     getCurrentCart.mockResolvedValue(currentCart(2, 1));
 
-    const result = await actions.completeCheckout("checkout-invoice");
+    const result = await actions.completeCheckout("checkout-invoice", KEY);
 
     expect(result).toEqual({ ok: true, checkoutSessionId: "checkout-invoice", cartCount: 3 });
     expect(countWrites()).toHaveLength(0);
@@ -95,7 +97,7 @@ describe("completeCheckout and the header bubble — the authoritative current c
     completeCheckoutApi.mockResolvedValue({ status: 200, body: { orderRef: "order-1" } });
     getCurrentCart.mockResolvedValue(currentCart(4));
 
-    expect(await actions.completeCheckout("checkout-1")).toMatchObject({
+    expect(await actions.completeCheckout("checkout-1", KEY)).toMatchObject({
       ok: true,
       cartCount: 4,
     });
@@ -105,19 +107,19 @@ describe("completeCheckout and the header bubble — the authoritative current c
     expect.hasAssertions();
     completeCheckoutApi.mockResolvedValue({ status: 200, body: { orderRef: "order-1" } });
     getCurrentCart.mockResolvedValue({ status: 500, body: null });
-    expect(await actions.completeCheckout("checkout-1")).toMatchObject({
+    expect(await actions.completeCheckout("checkout-1", KEY)).toMatchObject({
       ok: true,
       cartCount: null,
     });
 
     getCurrentCart.mockRejectedValue(new Error("boom"));
-    expect(await actions.completeCheckout("checkout-1")).toMatchObject({
+    expect(await actions.completeCheckout("checkout-1", KEY)).toMatchObject({
       ok: true,
       cartCount: null,
     });
 
     getCurrentCart.mockResolvedValue({ status: 200, body: { cart: { id: "c", items: "x" } } });
-    expect(await actions.completeCheckout("checkout-1")).toMatchObject({
+    expect(await actions.completeCheckout("checkout-1", KEY)).toMatchObject({
       ok: true,
       cartCount: null,
     });
@@ -127,12 +129,12 @@ describe("completeCheckout and the header bubble — the authoritative current c
   it("leaves the count alone when completion fails (the cart is still there) and does not even read the cart", async () => {
     expect.hasAssertions();
     completeCheckoutApi.mockResolvedValue({ status: 409, body: { code: "OUT_OF_STOCK" } });
-    expect(await actions.completeCheckout("checkout-1")).toEqual({
+    expect(await actions.completeCheckout("checkout-1", KEY)).toEqual({
       ok: false,
       reason: "out-of-stock",
     });
     completeCheckoutApi.mockResolvedValue({ status: 500, body: null });
-    await actions.completeCheckout("checkout-1");
+    await actions.completeCheckout("checkout-1", KEY);
     expect(countWrites()).toHaveLength(0);
     expect(getCurrentCart).not.toHaveBeenCalled();
   });
