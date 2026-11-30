@@ -5,7 +5,7 @@ import type {
   ShippingQuoteSummary,
 } from "@/lib/runtime-api";
 
-const KEY = "0b0e6c5e-5d5b-4a58-8f3f-5a1c2f9d7e11";
+const KEY = "00000000-0000-4000-8000-000000000001";
 const PAY_KEY = "7d1d8c3a-2b7e-4c1f-9a43-1e0f6b2c8d55";
 
 const getCheckoutSession = vi.fn();

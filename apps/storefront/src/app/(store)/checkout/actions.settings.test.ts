@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const KEY = "0b0e6c5e-5d5b-4a58-8f3f-5a1c2f9d7e11";
+const KEY = "00000000-0000-4000-8000-000000000001";
 
 const getCurrentCart = vi.fn();
 const startCheckoutApi = vi.fn();
