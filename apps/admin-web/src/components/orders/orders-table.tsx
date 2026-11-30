@@ -66,10 +66,26 @@ function OrderTagsCell({
   );
 }
 
-/** The shop's own label for a shipping method; a method it has no label for shows as it was recorded. */
-function deliveryLabel(method: string | null, t: Dictionary): string {
+const UUID_LIKE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * What the Delivery column shows, by the same rule as the order page's payment card: the rate's NAME
+ * as the shopper saw it, else the shop's label for an old method key ("Standard shipping"), else a
+ * key as it was recorded. A shipping-rate ID (a UUID, all an order placed before the name was
+ * recorded holds) is never shown; it reads as a plain "Shipping".
+ */
+function deliveryLabel(
+  method: string | null,
+  recordedName: string | null | undefined,
+  t: Dictionary,
+): string {
+  if (recordedName !== null && recordedName !== undefined && recordedName.trim() !== "") {
+    return recordedName;
+  }
   if (method === null) return "—";
-  return (t.shippingMethodLabel as Record<string, string>)[method] ?? method;
+  const labelled = (t.shippingMethodLabel as Record<string, string>)[method];
+  if (labelled !== undefined) return labelled;
+  return UUID_LIKE.test(method) ? t.ordersPage.shippingFallback : method;
 }
 
 function SelectAllCheckbox({
@@ -287,7 +303,7 @@ function OrdersTableRows({
                   {itemCountLabel(order.itemCount, locale, t)}
                 </TableCell>
                 <TableCell className={`text-muted-foreground ${FROM_MD}`}>
-                  {deliveryLabel(order.shippingMethod, t)}
+                  {deliveryLabel(order.shippingMethod, order.shippingName, t)}
                 </TableCell>
                 <TableCell className={FROM_MD}>
                   <OrderTagsCell tags={order.tags ?? []} t={t} locale={locale} />

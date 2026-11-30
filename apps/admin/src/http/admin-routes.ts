@@ -238,6 +238,12 @@ export interface OrderListItemDto {
   readonly itemCount: number;
   /** Plan 3B: the shipping method the shopper selected; null on orders placed before it was captured. */
   readonly shippingMethod: string | null;
+  /**
+   * Plan 3C: the chosen shipping rate's name as the shopper saw it ("Express 1-2 days"); null on an
+   * order placed before the name was recorded. `shippingMethod` is the rate's id there, which is not
+   * something to show.
+   */
+  readonly shippingName: string | null;
   /** Plan 3B: Shopify's payment status, derived from the order's history. */
   readonly paymentStatus: OrderPaymentStatus;
   /** Plan 3B: Shopify's fulfillment status, derived from the Fulfillment context. */
@@ -269,6 +275,7 @@ function toOrderListItemDto(
     customerName: customerNameOf(order, customerNames),
     itemCount: order.items.reduce((sum, item) => sum + item.quantity, 0),
     shippingMethod: order.totals?.shippingMethod ?? null,
+    shippingName: order.totals?.shippingName ?? null,
     paymentStatus: derivePaymentStatus(order.history),
     fulfillmentStatus,
     archivedAt: annotations?.archivedAt?.toISOString() ?? null,

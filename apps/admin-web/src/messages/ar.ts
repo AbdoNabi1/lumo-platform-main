@@ -126,6 +126,7 @@ export const ar: Dictionary = {
     unauthorized: "مفيش عندك صلاحية لعرض الأرقام دي.",
   },
   ordersPage: {
+    shippingFallback: "الشحن",
     title: "الطلبات",
     subtitle: "اطّلع على كل طلب في متجرك، وابحث فيه وأدره.",
     searchPlaceholder: "ابحث برقم الطلب أو العميل",

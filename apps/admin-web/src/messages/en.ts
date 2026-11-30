@@ -121,6 +121,8 @@ export const en = {
     unauthorized: "You don't have access to these figures.",
   },
   ordersPage: {
+    /** The Delivery column for an order that recorded only a shipping-rate id, never the id itself. */
+    shippingFallback: "Shipping",
     title: "Orders",
     subtitle: "View, search, and manage every order placed in your store.",
     searchPlaceholder: "Search order number or customer",
