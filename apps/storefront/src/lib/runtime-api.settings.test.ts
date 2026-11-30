@@ -63,6 +63,34 @@ describe("the public checkout settings read", () => {
   });
 });
 
+describe("the public tracking settings read (cookie notice, Tracking P2-D12)", () => {
+  it("GETs /public/tracking/settings for the given shop, uncached, with a timeout", async () => {
+    fetchMock.mockResolvedValue(json({ cookieNoticeEnabled: false }));
+    expect(await api.fetchPublicTrackingSettings("shop-9")).toEqual({ cookieNoticeEnabled: false });
+    const { url, init, headers } = lastCall();
+    expect(url.pathname).toBe("/api/v1/public/tracking/settings");
+    expect(headers["x-tenant-id"]).toBe("shop-9");
+    expect(init.method ?? "GET").toBe("GET");
+    expect(init.cache).toBe("no-store");
+    expect(init.signal).toBeInstanceOf(AbortSignal);
+  });
+
+  it("is null for a non-200, a network error, a non-JSON body and a body that is not the contract", async () => {
+    fetchMock.mockResolvedValueOnce(json({ code: "BOOM" }, 500));
+    expect(await api.fetchPublicTrackingSettings("s")).toBeNull();
+    fetchMock.mockResolvedValueOnce(json({ code: "FORBIDDEN" }, 403));
+    expect(await api.fetchPublicTrackingSettings("s")).toBeNull();
+    fetchMock.mockRejectedValueOnce(new Error("down"));
+    expect(await api.fetchPublicTrackingSettings("s")).toBeNull();
+    fetchMock.mockResolvedValueOnce(new Response("<html>", { status: 200 }));
+    expect(await api.fetchPublicTrackingSettings("s")).toBeNull();
+    fetchMock.mockResolvedValueOnce(json({ cookieNoticeEnabled: "yes" }));
+    expect(await api.fetchPublicTrackingSettings("s")).toBeNull();
+    fetchMock.mockResolvedValueOnce(json({ cookieNoticeEnabled: true, consentPolicy: "opt_in" }));
+    expect(await api.fetchPublicTrackingSettings("s")).toBeNull();
+  });
+});
+
 describe("checkout create and complete carry the customer's session", () => {
   it("startCheckout sends x-customer-session when a customer is signed in, and nothing extra for a guest", async () => {
     await api.startCheckout("guest-1", "cart-1", "EGP", "sess-1");

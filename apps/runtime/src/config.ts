@@ -279,26 +279,63 @@ const schema = z
     SHIPPING_CREDENTIALS_KEK_REF_PREVIOUS: z.string().min(32).optional(),
     ADMIN_API_PUBLIC_URL: z.string().url().optional(),
 
+    // ── Ad platform credentials (Lead Site Part D1). A merchant's Meta / TikTok / Snap / GA4 server token is
+    // sealed with `@platform/secrets`' envelope encryption (alias `ad-platform-credentials`) before it reaches
+    // Postgres; this is the key-encryption key reference it is sealed under. Absent ⇒ saving a token answers
+    // 503 and nothing is stored (never a stub next to a real database). With the local `NodeCrypto` backend the
+    // ref IS the key material (an AES key is derived from it), so treat it like STRIPE_SECRET_KEY and use a
+    // value different from PAYMENT_CREDENTIALS_KEK_REF; with a KMS backend it is that KMS's key reference.
+    AD_PLATFORM_CREDENTIALS_KEK_REF: z.string().min(32).optional(),
+
     // ── Tracking ingest (P1.3 / C-07) ──
     /**
-     * Mounts the `tracking.event.captured.v1` consumer in the worker. Default `off`: the collector
-     * publishes regardless, and a runtime whose tracking registry has not been seeded would refuse
-     * every event at `loadTrackingRegistry` rather than start. Turn on once the registry is seeded.
+     * Mounts the `tracking.event.captured.v1` consumer in the worker. Default `on` (Tracking P2-D2, zero merchant
+     * setup): a store that has connected nothing has an EMPTY registry, which is a valid state - its events update
+     * the visitor profile and nothing else (no record, no delivery, no retry), and the first connection save is picked
+     * up by the registry watcher. Set `off` to stop the consumer (the collector still publishes; the outbox marks
+     * those rows delivered unprocessed). The privacy retention (profiles, snapshots, IP/UA redaction) keeps
+     * running with it `off`: data written while it was on still ages out.
      */
     TRACKING_INGEST_ENABLED: z
       .string()
-      .default("off")
+      .default("on")
       .transform((v) => v.toLowerCase() === "on" || v.toLowerCase() === "true"),
     /**
      * Registry key of the routing rule set the ingest pipeline resolves against. Configuration,
-     * never a compiled-in default (`IngestRuntimeDeps.ruleSetKey`) — a wrong key refuses every event
-     * with `rule_set_unavailable` rather than silently routing to nothing. The default matches
-     * `DEFAULT_RULE_SET_KEY` in `tracking/tracking-registry-seed.ts`, so a seeded registry works
-     * without extra configuration.
+     * never a compiled-in default (`IngestRuntimeDeps.ruleSetKey`). A store whose registry has destinations but not
+     * this rule set (a wrong key) forwards nothing and logs a warning per event (P2-D2: never a retry or a dead
+     * letter). The default matches `DEFAULT_RULE_SET_KEY` in `tracking/tracking-registry-seed.ts` and what the ad
+     * platform connections write.
      */
     TRACKING_RULE_SET_KEY: z.string().default("tracking.routing.default"),
     /** Registry hot-reload poll interval (`TrackingRegistryWatcher`). */
     TRACKING_REGISTRY_POLL_MS: z.coerce.number().int().positive().default(30_000),
+    /**
+     * Tracking P1-D3: the secret the storefront SERVER signs `POST /public/tracking/collect` with
+     * (HMAC-SHA256 over timestamp + body). The SAME value must be set on the storefront. Absent ⇒ the
+     * route answers 503 NOT_CONFIGURED and nothing is collected (fail safe, never a crash).
+     */
+    TRACKING_EDGE_SECRET: z.string().min(32).optional(),
+    /**
+     * Tracking P1-D8: path of a MaxMind-format country database (`.mmdb`: GeoLite2-Country, DB-IP Lite) the operator
+     * put on disk, for `countryDetected` on collected events. Unset ⇒ geo is off (no failure); a missing or corrupt
+     * file ⇒ geo is off and one warning is logged. Never downloaded at runtime; no licence key in the repository.
+     */
+    TRACKING_GEO_DB_PATH: z.string().min(1).optional(),
+    /** Milliseconds between delivery-retry sweeps in the worker (durable per-destination retry, P1-D2). */
+    TRACKING_RETRY_SWEEP_INTERVAL_MS: z.coerce.number().int().min(1_000).default(60_000),
+    /**
+     * Milliseconds between tracking privacy-retention passes in the worker (P1-D10): anonymous visitor profiles are
+     * deleted 400 days after last seen, and IP/user agent are removed from event records older than 90 days.
+     * Default 6 h; each pass is idempotent and bounded.
+     */
+    TRACKING_RETENTION_INTERVAL_MS: z.coerce.number().int().min(60_000).default(21_600_000),
+    /**
+     * Requests per minute, per shop, that `POST /public/tracking/collect` may make. Its own bucket: page views must
+     * never use up the shared public one (`RATE_LIMIT_PER_MINUTE`) that catalog, cart and checkout calls draw on.
+     * Optional; an unusable value falls back to the default with a warning (see `sanitizeTrackingEnv`).
+     */
+    TRACKING_COLLECT_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(1).default(3_000),
 
     // ── H-3 (G-SEC-2) cloud KMS / HSM / Vault + threat-intel provider selection ──
     /** Which KMS/crypto provider backs Security's key operations (default `local` = node:crypto). */
@@ -462,17 +499,9 @@ const schema = z
           "EVENT_TRANSPORT=postgres requires OUTBOX_RELAY_ENABLED=true: under this transport the outbox relay is the only thing that delivers events.",
       });
     }
-    // The collector publishes beacons straight to the broker (`tracking.event.captured.v1`), never
-    // through the outbox, so without a broker the ingest consumer would be registered and receive
-    // nothing, forever. Refuse the combination rather than report a healthy consumer that is deaf.
-    if (cfg.EVENT_TRANSPORT === "postgres" && cfg.TRACKING_INGEST_ENABLED) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["TRACKING_INGEST_ENABLED"],
-        message:
-          "TRACKING_INGEST_ENABLED=true requires EVENT_TRANSPORT=kafka: the collector publishes tracking events to the broker directly, not through the outbox, so the Postgres transport can never deliver them.",
-      });
-    }
+    // (Tracking ingest under EVENT_TRANSPORT=postgres is supported since Tracking P1/T1: the runtime
+    // API's `POST /public/tracking/collect` appends `tracking.event.captured.v1` to the outbox, so
+    // the relay can deliver it. The former refusal of that combination is gone on purpose.)
     // H-01: `buildSecurityHttpGuard` (apps/runtime/src/security/wire-security-runtime.ts) is not called
     // by any entrypoint — api.ts still authorizes every request through AdminGuard + Keto. Accepting this
     // flag would tell an operator that zero-trust enforcement ("authn → threat → risk → device → policy →
@@ -589,8 +618,72 @@ function dropUnusablePreviousKeys(config: RuntimeConfig): RuntimeConfig {
   return result;
 }
 
+/**
+ * Release hardening, the same lesson as O15 (production incident 2026-11-27: a mis-set key made a config guard throw
+ * at boot and the API returned 502): the variables that only switch an OPTIONAL tracking feature on must never be
+ * able to take the process down. A secret that is empty or shorter than 32 characters, an empty path, or an
+ * interval/limit that is not a whole number at or above its floor is treated as UNSET: the feature stays off (collect
+ * answers 503 NOT_CONFIGURED, ad-platform token saves answer 503) or runs at its default, and ONE warning names the
+ * variable and the rule, never the value. An all-whitespace secret counts as unusable too (it passes a length check
+ * but `KeyAliasRegistry` refuses it at construction); a usable secret is never trimmed. Variables that existed before
+ * this release keep their strict validation.
+ */
+const OPTIONAL_TRACKING_SECRETS = [
+  "TRACKING_EDGE_SECRET",
+  "AD_PLATFORM_CREDENTIALS_KEK_REF",
+] as const;
+const MIN_TRACKING_SECRET_LENGTH = 32;
+const OPTIONAL_TRACKING_INTEGERS = [
+  { name: "TRACKING_RETRY_SWEEP_INTERVAL_MS", min: 1_000, fallback: 60_000 },
+  { name: "TRACKING_RETENTION_INTERVAL_MS", min: 60_000, fallback: 21_600_000 },
+  { name: "TRACKING_COLLECT_RATE_LIMIT_PER_MINUTE", min: 1, fallback: 3_000 },
+] as const;
+
+function sanitizeTrackingEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const clean: NodeJS.ProcessEnv = { ...env };
+  for (const name of OPTIONAL_TRACKING_SECRETS) {
+    const value = clean[name];
+    if (value === undefined) continue;
+    // All-whitespace is long enough for the schema but unusable: `KeyAliasRegistry.set` refuses a blank key
+    // reference and would throw inside `buildRuntimeCore`, and a blank edge secret can never verify a signature.
+    // It is dropped here, before parsing and construction. A usable value is NEVER trimmed or altered: its exact
+    // bytes are the key material.
+    if (value !== "" && value.trim() === "") {
+      logger.warn(
+        `${name} ignored: it must contain a non-blank value (it is only whitespace); the feature stays off until a valid value is set`,
+      );
+      delete clean[name];
+      continue;
+    }
+    if (value.length >= MIN_TRACKING_SECRET_LENGTH) continue;
+    logger.warn(
+      `${name} ignored: it must be at least ${MIN_TRACKING_SECRET_LENGTH} characters (it is ${
+        value === "" ? "empty" : "shorter"
+      }); the feature stays off until a valid value is set`,
+    );
+    delete clean[name];
+  }
+  if (clean["TRACKING_GEO_DB_PATH"] === "") {
+    logger.warn(
+      "TRACKING_GEO_DB_PATH ignored: it must be a file path (it is empty); country detection stays off",
+    );
+    delete clean["TRACKING_GEO_DB_PATH"];
+  }
+  for (const { name, min, fallback } of OPTIONAL_TRACKING_INTEGERS) {
+    const value = clean[name];
+    if (value === undefined) continue;
+    const number = value.trim() === "" ? Number.NaN : Number(value);
+    if (Number.isInteger(number) && number >= min) continue;
+    logger.warn(
+      `${name} ignored: it must be a whole number of at least ${min}; using the default ${fallback}`,
+    );
+    delete clean[name];
+  }
+  return clean;
+}
+
 export function loadRuntimeConfig(env: NodeJS.ProcessEnv = process.env): RuntimeConfig {
-  const parsed = schema.safeParse(env);
+  const parsed = schema.safeParse(sanitizeTrackingEnv(env));
   if (!parsed.success) {
     const issues = parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
     throw new Error(`Invalid runtime configuration: ${issues}`);

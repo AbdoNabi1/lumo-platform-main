@@ -111,6 +111,35 @@ export function foldRecord(base: RecordRow, revisions: readonly RevisionRow[]): 
   };
 }
 
+/**
+ * The base row for a record, exactly as `append` writes it. Exported so the durable queue's transactional append
+ * (`PrismaDeliveryRetryQueue.appendWithIntents`, which writes this row and the intent rows together) stores the
+ * very same columns — one mapping, not two that can drift.
+ */
+export function eventRecordRow(record: EventRecord, id: string) {
+  return {
+    id,
+    tenantId: record.tenantId,
+    eventId: record.eventId,
+    dedupId: record.dedupId,
+    eventName: record.eventName,
+    capturedAt: new Date(record.capturedAt),
+    envelope: record.envelope,
+    consent: record.consentSnapshot,
+    identity: record.identitySnapshot,
+    // Omitted (not `null`) when absent: Prisma refuses a bare `null` for a JSON column, and an omitted one is NULL.
+    ...(record.attributionSnapshot === undefined
+      ? {}
+      : { attribution: record.attributionSnapshot }),
+    versions: record.versions,
+    hashStatus: record.hashStatus ?? null,
+    identityConfidence: record.identityConfidence ?? null,
+    stageHistory: record.stageHistory,
+    destinationHistory: record.destinationHistory,
+    state: record.state,
+  };
+}
+
 type TrackingDb = Database & {
   trackingEventRecord: {
     create(args: unknown): Promise<unknown>;
@@ -142,24 +171,7 @@ export class PrismaEventRecordStore implements EventRecordWriterPort {
   /** Writes the immutable base row. Fails on a duplicate `eventId` rather than overwriting it. */
   async append(record: EventRecord): Promise<void> {
     await this.db.trackingEventRecord.create({
-      data: {
-        id: this.idGenerator.generate(),
-        tenantId: record.tenantId,
-        eventId: record.eventId,
-        dedupId: record.dedupId,
-        eventName: record.eventName,
-        capturedAt: new Date(record.capturedAt),
-        envelope: record.envelope,
-        consent: record.consentSnapshot,
-        identity: record.identitySnapshot,
-        attribution: record.attributionSnapshot ?? null,
-        versions: record.versions,
-        hashStatus: record.hashStatus ?? null,
-        identityConfidence: record.identityConfidence ?? null,
-        stageHistory: record.stageHistory,
-        destinationHistory: record.destinationHistory,
-        state: record.state,
-      },
+      data: eventRecordRow(record, this.idGenerator.generate()),
     });
   }
 

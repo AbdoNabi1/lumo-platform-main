@@ -11,7 +11,10 @@ export interface SettingsNavItem {
   readonly available: boolean;
 }
 
-/** Shopify's 19 settings entries, in Shopify's order (Plan and Billing share Morbeh's one page). */
+/**
+ * Shopify's 19 settings entries, in Shopify's order (Plan and Billing share Morbeh's one page),
+ * plus Morbeh's own "Ad platforms" right after Customer events (where Shopify keeps pixels).
+ */
 export const SETTINGS_NAV_ITEMS: readonly SettingsNavItem[] = [
   {
     id: "general",
@@ -73,6 +76,12 @@ export const SETTINGS_NAV_ITEMS: readonly SettingsNavItem[] = [
     available: false,
   },
   {
+    id: "ad-platforms",
+    label: (t) => t.settingsNav.adPlatforms,
+    href: "/settings/ad-platforms",
+    available: true,
+  },
+  {
     id: "notifications",
     label: (t) => t.settingsNav.notifications,
     href: "/settings/notifications",
@@ -89,7 +98,7 @@ export const SETTINGS_NAV_ITEMS: readonly SettingsNavItem[] = [
     id: "customer-privacy",
     label: (t) => t.settingsNav.customerPrivacy,
     href: "/settings/customer-privacy",
-    available: false,
+    available: true,
   },
   {
     id: "policies",

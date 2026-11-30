@@ -41,6 +41,13 @@ export const en = {
     expired: "Preview link expired",
     unavailable: "Not available in preview",
   },
+  /** Tracking P2-D12: the cookie notice. Informational only: one button, no choice offered. */
+  cookieNotice: {
+    label: "Cookie notice",
+    message: "We use cookies to keep your cart and to measure our ads.",
+    ok: "OK",
+    privacyLink: "Privacy policy",
+  },
   password: {
     title: "Password",
     defaultMessage: "Opening soon",
@@ -74,6 +81,24 @@ export const en = {
     announcement: "Announcement",
     opensInNewTab: "Opens in a new tab",
     whatsappDefault: "Message us on WhatsApp",
+  },
+  /** Lead form section (Lead Site Part C, Task 6). */
+  leadForm: {
+    name: "Name",
+    phone: "Phone number",
+    email: "Email (optional)",
+    message: "Your message (optional)",
+    /** The label of the hidden trap field; only a bot reads it. */
+    honeypotLabel: "Website",
+    /** The button label when the merchant left it empty. */
+    submitDefault: "Send",
+    successDefault: "Thanks! We got your details and will be in touch soon",
+    validation: "Check these details: {fields}",
+    errors: {
+      rateLimited: "You've sent a lot in a short time. Try again in a little while",
+      unavailable: "The form isn't available right now",
+      network: "Connection problem. Try again",
+    },
   },
   product: {
     unavailable: "This product isn't available right now.",

@@ -73,6 +73,36 @@ export interface RouteDefinition<TBody = unknown, TParams = unknown, TQuery = un
    */
   readonly public?: boolean;
   /**
+   * A PUBLIC route's own rate-limit bucket, one window of `HttpServerDeps.rateLimit.windowMs`, counted BEFORE the
+   * route's handler runs. When set, the route's calls are counted ONLY there and never in the shared public bucket
+   * (`rl:<tenant>:public:<ip>`) that catalog, cart and checkout reads draw on, so a high-volume machine-to-machine
+   * route (tracking collect, one call per page view) can never throttle shopping, and exceeding `limit` answers 429
+   * for this route alone. Ignored on a non-public route. Absent => the shared bucket, unchanged for every route
+   * defined before this field existed.
+   *
+   * `scope` says whose budget it is. `"tenant"` (the default) is one budget for the whole tenant
+   * (`rl:<tenant>:<bucket>`). That is only right where spending it before authentication is harmless: a route that
+   * authenticates INSIDE its handler (collect verifies an HMAC) must not let an unauthenticated caller who knows the
+   * public tenant id spend the whole shop's budget, so it asks for `"peer"` — one budget per (tenant, connecting
+   * address) (`rl:<tenant>:<bucket>:peer:<ip>`), a pre-authentication abuse brake — and counts the shop-wide budget
+   * itself after authentication.
+   *
+   * `"handler"` counts NOTHING in the transport (no pre-handler consume, no shared public bucket): the route's own
+   * handler owns all accounting for this bucket. It exists for a route that must authenticate first and may only
+   * count refused callers — behind a shared proxy the connecting address is common to the attacker and the real
+   * caller, so any pre-authentication count under that address would let the attacker refuse the real caller. The
+   * handler reads the connecting address from `context.ip` (never a forwarded header: the transport does not trust
+   * any).
+   */
+  readonly rateLimit?: {
+    /** Bucket name, unique per limit class (e.g. `tracking-collect`); never contains the tenant or the caller. */
+    readonly bucket: string;
+    /** Requests allowed per window: per tenant, or per connecting address when `scope` is `"peer"`. Advisory for `"handler"`. */
+    readonly limit: number;
+    /** Whose budget; absent => `"tenant"`. */
+    readonly scope?: "tenant" | "peer" | "handler";
+  };
+  /**
    * T10.6: opt-in for a route a SUSPENDED tenant must still be able to call (paying an overdue
    * invoice). Absent ⇒ refused while suspended, unless it is an authenticated `GET` — see
    * `suspendedTenantMayCall`. A cancelled tenant is refused regardless.

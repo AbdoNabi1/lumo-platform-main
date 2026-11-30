@@ -10,6 +10,7 @@ import {
   getReturnPath,
 } from "@/lib/request-locale";
 import { getAccountLinkVisible } from "@/lib/checkout-settings";
+import { shouldShowCookieNotice } from "@/lib/cookie-notice";
 import { safeReturnTo } from "@/lib/return-to";
 
 /** Spec 1.12 "Route structure": every store page renders inside the shop's shell. */
@@ -40,6 +41,8 @@ export default async function StoreLayout({ children }: { readonly children: Rea
   const previewToken = token !== null && shell.mode === "preview" ? token : null;
   // Wave 2a: the header's account icon follows the shop's checkout settings (display only).
   const showAccountLink = await getAccountLinkVisible();
+  // Tracking P2-D12: the cookie notice (informational; a failed read hides it). Never in a preview.
+  const showCookieNotice = previewToken === null && (await shouldShowCookieNotice());
   return (
     <StoreChrome
       shell={shell}
@@ -47,6 +50,7 @@ export default async function StoreLayout({ children }: { readonly children: Rea
       previewToken={previewToken}
       previewExpired={token !== null && shell.previewExpired}
       showAccountLink={showAccountLink}
+      showCookieNotice={showCookieNotice}
     >
       {children}
     </StoreChrome>

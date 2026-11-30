@@ -69,6 +69,14 @@ export interface IngestCounters {
   readonly received: number;
   readonly accepted: number;
   readonly refused: number;
+  /** Events of a store with nothing to send to (P2-D2): profile updated, nothing recorded, nothing delivered. */
+  readonly unrouted: number;
+  /**
+   * Events whose record was already appended (a redelivery after a crash or a lost ack). Acknowledged only after the
+   * durable queue showed every unsettled destination as a pending intent row for the sweeper — never because the
+   * record merely exists. Nothing is sent again here.
+   */
+  readonly duplicates: number;
   readonly deadLettered: number;
   readonly deliveredTargets: number;
 }
@@ -80,6 +88,8 @@ export class TrackingIngestHandler implements EventHandler<TrackingCapturedPaylo
   private received = 0;
   private accepted = 0;
   private refused = 0;
+  private unrouted = 0;
+  private duplicates = 0;
   private deadLettered = 0;
   private deliveredTargets = 0;
 
@@ -115,6 +125,8 @@ export class TrackingIngestHandler implements EventHandler<TrackingCapturedPaylo
       received: this.received,
       accepted: this.accepted,
       refused: this.refused,
+      unrouted: this.unrouted,
+      duplicates: this.duplicates,
       deadLettered: this.deadLettered,
       deliveredTargets: this.deliveredTargets,
     };
@@ -145,12 +157,29 @@ export class TrackingIngestHandler implements EventHandler<TrackingCapturedPaylo
       return;
     }
 
-    // Pinned once, here, for the whole event.
-    const outcome = await ingestTrackingEvent(await this.deps.ingest(tenantId), {
+    // Pinned once, here, for the whole event. An error from ingest is thrown on to the consumer runtime's retry: it is
+    // never read as "already done" (B1) — a record that exists is not a delivery that happened.
+    const outcome: IngestOutcome = await ingestTrackingEvent(await this.deps.ingest(tenantId), {
       envelope: event.payload.envelope,
     });
 
     if (outcome.status === "accepted") {
+      if (outcome.delivery.duplicate !== undefined) {
+        // P2-D5 / B1: the first attempt already appended this event's record together with one durable intent row per
+        // destination, so whatever it did not finish is a due row the sweeper resumes. That is what was checked before
+        // this ack — the record alone would not be enough.
+        this.duplicates += 1;
+        this.deps.logger.info(
+          "tracking event already recorded; unfinished destinations resume from the queue",
+          {
+            messageId: event.messageId,
+            tenantId,
+            eventId: outcome.delivery.record.eventId,
+            backfilled: outcome.delivery.duplicate.backfilled,
+          },
+        );
+        return;
+      }
       this.accepted += 1;
       this.deliveredTargets += outcome.delivery.results.filter(
         (result) => result.result.outcome.status === "delivered",
@@ -163,6 +192,23 @@ export class TrackingIngestHandler implements EventHandler<TrackingCapturedPaylo
         excluded: outcome.routing.excluded.length,
         renderFailures: outcome.delivery.renderFailures.length,
       });
+      return;
+    }
+
+    if (outcome.status === "unrouted") {
+      // P2-D2: a store with nothing connected. Success: acked, no record, no retry, no dead letter. Silent for the
+      // normal case (no destination at all — it would be one line per event for every unconnected store); a store that
+      // HAS destinations but no rule set is a configuration fault worth a line.
+      this.unrouted += 1;
+      if (outcome.reason === "no_rule_set") {
+        this.deps.logger.warn(
+          "tracking ingest: destinations exist but the routing rule set is missing",
+          {
+            messageId: event.messageId,
+            tenantId,
+          },
+        );
+      }
       return;
     }
 

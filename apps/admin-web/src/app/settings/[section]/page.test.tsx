@@ -46,7 +46,7 @@ describe("/settings/[section] coming-soon page", () => {
     ).toEqual(["/settings/markets"]);
   });
 
-  it.each(["markets", "apps", "customer-events", "custom-data", "customer-privacy"])(
+  it.each(["markets", "apps", "customer-events", "custom-data"])(
     "accepts the unavailable section %s",
     async (section) => {
       expect.hasAssertions();
@@ -66,7 +66,8 @@ describe("/settings/[section] coming-soon page", () => {
     "checkout",
     "customer-accounts",
     "notifications",
-  ])("calls notFound for %s (not one of the five unavailable ids)", async (section) => {
+    "customer-privacy",
+  ])("calls notFound for %s (not one of the four unavailable ids)", async (section) => {
     expect.hasAssertions();
     await expect(SectionPage({ params: Promise.resolve({ section }) })).rejects.toThrow(
       "NEXT_NOT_FOUND",

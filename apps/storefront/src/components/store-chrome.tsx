@@ -1,8 +1,10 @@
 import type { ReactNode } from "react";
 import { cn } from "@platform/ui";
+import { policyPath } from "@platform/storefront-content";
 import { dictionaryFor, type Locale } from "@/lib/i18n";
 import type { StorefrontShell } from "@/lib/online-store";
 import { storefrontSecrets } from "@/lib/storefront-env";
+import { CookieNotice } from "./cookie-notice";
 import { PreviewBanner } from "./preview-banner";
 import { PreviewLinkKeeper } from "./preview-link-keeper";
 import { PreviewModeProvider } from "./preview-mode";
@@ -22,6 +24,7 @@ export function StoreChrome({
   previewToken,
   previewExpired,
   showAccountLink = true,
+  showCookieNotice = false,
   children,
 }: {
   readonly shell: StorefrontShell;
@@ -30,6 +33,8 @@ export function StoreChrome({
   readonly previewExpired: boolean;
   /** Wave 2a: the header's account icon (checkout settings: link shown AND accounts on). */
   readonly showAccountLink?: boolean;
+  /** Tracking P2-D12: the shop has the cookie notice on and this browser has not pressed OK. Never in a preview. */
+  readonly showCookieNotice?: boolean;
   readonly children: ReactNode;
 }) {
   const t = dictionaryFor(locale);
@@ -75,6 +80,12 @@ export function StoreChrome({
         <div className="flex-1">{children}</div>
         <SiteFooter t={t} locale={locale} shell={shell} previewToken={previewToken} />
       </div>
+      {showCookieNotice && previewToken === null ? (
+        <CookieNotice
+          t={t}
+          privacyHref={shell.footer.policies.includes("privacy") ? policyPath("privacy") : null}
+        />
+      ) : null}
       {previewToken === null ? null : <PreviewLinkKeeper token={previewToken} />}
       {adminOrigin === null ? null : <SectionFocusListener adminOrigin={adminOrigin} />}
     </PreviewModeProvider>
