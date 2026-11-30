@@ -2,7 +2,11 @@ import type { EventContext, OutboxWriter } from "@platform/messaging";
 import { buildPaginatedPage, decodeCursor } from "@platform/repository";
 import type { Paginated } from "@platform/types";
 import type { Order } from "../domain/order";
-import type { OrderListQuery, OrderRepository } from "../domain/order-repository";
+import type {
+  CheckoutOrderLookup,
+  OrderListQuery,
+  OrderRepository,
+} from "../domain/order-repository";
 import { matchesOrderSearch } from "../domain/order-search";
 import { derivePaymentStatus, isOpenOrder } from "../domain/order-statuses";
 import { tagKeyOf, type OrderTag } from "../domain/order-tags";
@@ -33,7 +37,7 @@ function bucketOf<V>(store: Map<string, Map<string, V>>, tenantId: string): Map<
  * BESIDE the aggregate (like the `archived_at` column beside the Prisma row) and `save()` never touches
  * it; `InMemoryOrderAnnotationRepository` writes it through {@link writeArchivedAt}.
  */
-export class InMemoryOrderRepository implements OrderRepository {
+export class InMemoryOrderRepository implements OrderRepository, CheckoutOrderLookup {
   private readonly store = new Map<string, Map<string, Order>>();
   private readonly archived = new Map<string, Map<string, Date>>();
   private readonly notes = new Map<string, Map<string, string>>();
@@ -129,6 +133,13 @@ export class InMemoryOrderRepository implements OrderRepository {
 
   async findById(id: string, tenantId: string): Promise<Order | null> {
     return this.store.get(tenantId)?.get(id) ?? null;
+  }
+
+  findLiveByCheckoutRef(checkoutRef: string, tenantId: string): Promise<Order | null> {
+    const matches = this.ordersOf(tenantId)
+      .filter((order) => order.checkoutRef === checkoutRef && order.status !== "cancelled")
+      .sort((a, b) => (a.id.toString() < b.id.toString() ? -1 : 1));
+    return Promise.resolve(matches[0] ?? null);
   }
 
   /** Most-recently-placed-first cursor page, mirroring `PrismaOrderRepository.list` predicate for predicate. */

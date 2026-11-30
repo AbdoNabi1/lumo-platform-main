@@ -22,6 +22,7 @@ import {
   SetDraftCheckout,
   UpdateDraftOrder,
 } from "./application/draft-orders.use-cases";
+import { FindOrderByCheckoutRef } from "./application/find-order-by-checkout-ref.use-case";
 import { GetOrder } from "./application/get-order.use-case";
 import { GetSalesSummary } from "./application/get-sales-summary.use-case";
 import { ListOrders } from "./application/list-orders.use-case";
@@ -52,7 +53,7 @@ import { RefundOrder } from "./application/refund-order.use-case";
 import type { SalesSummaryQuery } from "./application/sales-summary";
 import type { DraftNumberAllocator, DraftOrderRepository } from "./domain/draft-order-repository";
 import type { OrderAnnotationRepository } from "./domain/order-annotations";
-import type { OrderRepository } from "./domain/order-repository";
+import type { CheckoutOrderLookup, OrderRepository } from "./domain/order-repository";
 import type { OrderTimelineRepository } from "./domain/order-timeline";
 import type {
   InventoryPort,
@@ -148,7 +149,7 @@ export interface WiredOrders {
 
 /** Builds the `OrderController` from an already-wired repo + unit of work — shared by both the in-memory and Prisma branches so the use-case wiring is written exactly once. */
 function buildController(
-  orders: OrderRepository,
+  orders: OrderRepository & CheckoutOrderLookup,
   unitOfWork: TransactionalUnitOfWork<unknown>,
   orderNumbers: OrderNumberAllocator,
   sales: SalesSummaryQuery,
@@ -252,6 +253,7 @@ function buildController(
       clock: deps.clock,
     }),
     getOrder: new GetOrder({ orders }),
+    findOrderByCheckoutRef: new FindOrderByCheckoutRef({ orders }),
     listOrders: new ListOrders({ orders }),
     getSalesSummary: new GetSalesSummary({ sales }),
     archiveOrders: new ArchiveOrders(annotationDeps),

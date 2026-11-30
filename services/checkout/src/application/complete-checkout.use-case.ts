@@ -17,6 +17,7 @@ import { refreshDiscountsAndTax } from "./discount-code.use-cases";
 import type {
   DiscountUsagePort,
   DraftOrderCompletionPort,
+  ExistingOrderLookupPort,
   InventoryValidationPort,
   OrderCancellationPort,
   OrderPlacedPort,
@@ -49,6 +50,13 @@ export interface CompleteCheckoutDeps {
   readonly idGenerator: IdGenerator;
   readonly clock: Clock;
   readonly orderCreation: OrderCreationPort;
+  /**
+   * Defence in depth: when present, the session's live order (if any) is looked up BEFORE one is created
+   * and reused instead of creating a second. Orders commit in their own transaction, so a session save
+   * that fails after the order exists (an optimistic-lock conflict) leaves an order the session does
+   * not know about; the retry that follows finds it here. Absent => no lookup, as before.
+   */
+  readonly existingOrder?: ExistingOrderLookupPort;
   /**
    * Plan 2B-3: when present, the session's items are checked against stock BEFORE the order is
    * created, and an insufficient result refuses the completion. Optional so callers that never
@@ -153,84 +161,117 @@ export class CompleteCheckout implements UseCase<
           );
         }
 
-        // Wave 2a: the shop may have changed what an address needs since the shopper typed theirs. A
-        // draft order's checkout (the merchant's own terms) and a merchant completing it are not held
-        // to it; a shopper's checkout is, with the same 422 fields the address step gives.
-        if (
-          this.deps.settings !== undefined &&
-          session.draftTerms === undefined &&
-          input.actorRef === undefined &&
-          session.shippingAddress !== undefined
-        ) {
-          const rules = addressRulesFor(await this.deps.settings.find(input.tenantId, tx));
-          const issues = addressRuleIssues(rules, session.shippingAddress);
-          if (issues.length > 0) return err(new ValidationError("Invalid address", issues));
-        }
+        // One checkout session, one order: Orders commit in their own transaction, so an earlier
+        // execution may have placed the order and then failed to record it on the session (its save
+        // lost an optimistic-lock race). Reuse that order; never place a second. A failing lookup
+        // throws: an order is never created blindly. The reused order was validated and priced when
+        // it was placed, so the checks below (settings, discounts, stock) do not run again - the stock
+        // it already holds would count against itself.
+        const existing =
+          this.deps.existingOrder === undefined
+            ? null
+            : await this.deps.existingOrder.findForCheckout({
+                tenantId: input.tenantId,
+                checkoutSessionId: session.id.toString(),
+              });
 
-        // Phase 2: a code can run out, expire or stop qualifying between the last recalculation and
-        // this click. Work the discounts out once more; if they moved, show the shopper the new total
-        // instead of placing an order at a price they never saw. `DISCOUNTS_CHANGED:` is the prefix
-        // the storefront reads, like `OUT_OF_STOCK:`.
-        if (this.deps.promotionValidation !== undefined) {
-          const taxBefore = session.taxMinor;
+        let draft;
+        let orderRef: string;
+        let orderCustomerRef: string | undefined;
+        if (existing !== null) {
           try {
-            const { discountsChanged } = await refreshDiscountsAndTax(
-              session,
-              {
-                promotionValidation: this.deps.promotionValidation,
-                taxCalculation: this.deps.taxCalculation,
-              },
-              input.tenantId,
-            );
-            if (discountsChanged || session.taxMinor !== taxBefore) {
-              session.recalculateTotals(this.deps.idGenerator.generate(), this.deps.clock.now());
-              await this.deps.sessions.save(session, input.tenantId, tx);
-              return err(
-                new BusinessRuleError(
-                  "DISCOUNTS_CHANGED: the discounts changed; review the new total",
-                ),
-              );
-            }
+            draft = session.generateOrderDraft();
           } catch (error) {
             if (isDomainError(error)) return err(error);
             throw error;
           }
-        }
-
-        let draft;
-        try {
-          draft = session.generateOrderDraft();
-        } catch (error) {
-          if (isDomainError(error)) return err(error);
-          throw error;
-        }
-
-        // Plan 2B-3: refuse before the order exists, so a shopper never owns an order for stock that
-        // is not there. The `OUT_OF_STOCK:` prefix is the contract the storefront reads. A session
-        // that already completed returned above, so a retried complete never re-validates.
-        if (this.deps.inventoryValidation !== undefined) {
-          const stock = await this.deps.inventoryValidation.validate(session.items, input.tenantId);
-          if (!stock.valid) {
-            return err(
-              new BusinessRuleError(`OUT_OF_STOCK: ${stock.reason ?? "insufficient stock"}`),
-            );
+          orderRef = existing.orderRef;
+          orderCustomerRef = existing.customerRef;
+        } else {
+          // Wave 2a: the shop may have changed what an address needs since the shopper typed theirs. A
+          // draft order's checkout (the merchant's own terms) and a merchant completing it are not held
+          // to it; a shopper's checkout is, with the same 422 fields the address step gives.
+          if (
+            this.deps.settings !== undefined &&
+            session.draftTerms === undefined &&
+            input.actorRef === undefined &&
+            session.shippingAddress !== undefined
+          ) {
+            const rules = addressRulesFor(await this.deps.settings.find(input.tenantId, tx));
+            const issues = addressRuleIssues(rules, session.shippingAddress);
+            if (issues.length > 0) return err(new ValidationError("Invalid address", issues));
           }
-        }
 
-        const { orderRef, customerRef: orderCustomerRef } = await this.deps.orderCreation.create({
-          tenantId: input.tenantId,
-          checkoutSessionId: session.id.toString(),
-          customerRef: draft.customerRef,
-          contactEmail: draft.contactEmail,
-          currency: session.currency,
-          items: draft.items,
-          billingAddress: draft.billingAddress,
-          shippingAddress: draft.shippingAddress,
-          totals: draft.totals,
-          ...(draft.shippingMethod === undefined ? {} : { shippingMethod: draft.shippingMethod }),
-          ...(draft.discounts.length === 0 ? {} : { discounts: draft.discounts }),
-          idempotencyKey: input.idempotencyKey,
-        });
+          // Phase 2: a code can run out, expire or stop qualifying between the last recalculation and
+          // this click. Work the discounts out once more; if they moved, show the shopper the new total
+          // instead of placing an order at a price they never saw. `DISCOUNTS_CHANGED:` is the prefix
+          // the storefront reads, like `OUT_OF_STOCK:`.
+          if (this.deps.promotionValidation !== undefined) {
+            const taxBefore = session.taxMinor;
+            try {
+              const { discountsChanged } = await refreshDiscountsAndTax(
+                session,
+                {
+                  promotionValidation: this.deps.promotionValidation,
+                  taxCalculation: this.deps.taxCalculation,
+                },
+                input.tenantId,
+              );
+              if (discountsChanged || session.taxMinor !== taxBefore) {
+                session.recalculateTotals(this.deps.idGenerator.generate(), this.deps.clock.now());
+                await this.deps.sessions.save(session, input.tenantId, tx);
+                return err(
+                  new BusinessRuleError(
+                    "DISCOUNTS_CHANGED: the discounts changed; review the new total",
+                  ),
+                );
+              }
+            } catch (error) {
+              if (isDomainError(error)) return err(error);
+              throw error;
+            }
+          }
+
+          try {
+            draft = session.generateOrderDraft();
+          } catch (error) {
+            if (isDomainError(error)) return err(error);
+            throw error;
+          }
+
+          // Plan 2B-3: refuse before the order exists, so a shopper never owns an order for stock that
+          // is not there. The `OUT_OF_STOCK:` prefix is the contract the storefront reads. A session
+          // that already completed returned above, so a retried complete never re-validates.
+          if (this.deps.inventoryValidation !== undefined) {
+            const stock = await this.deps.inventoryValidation.validate(
+              session.items,
+              input.tenantId,
+            );
+            if (!stock.valid) {
+              return err(
+                new BusinessRuleError(`OUT_OF_STOCK: ${stock.reason ?? "insufficient stock"}`),
+              );
+            }
+          }
+
+          const created = await this.deps.orderCreation.create({
+            tenantId: input.tenantId,
+            checkoutSessionId: session.id.toString(),
+            customerRef: draft.customerRef,
+            contactEmail: draft.contactEmail,
+            currency: session.currency,
+            items: draft.items,
+            billingAddress: draft.billingAddress,
+            shippingAddress: draft.shippingAddress,
+            totals: draft.totals,
+            ...(draft.shippingMethod === undefined ? {} : { shippingMethod: draft.shippingMethod }),
+            ...(draft.discounts.length === 0 ? {} : { discounts: draft.discounts }),
+            idempotencyKey: input.idempotencyKey,
+          });
+
+          orderRef = created.orderRef;
+          orderCustomerRef = created.customerRef;
+        }
 
         // Plan 3C (G-114): hold the stock for the order. If another shopper took it in the meantime,
         // undo the order — release whatever was held, cancel it — and refuse like the validation gate

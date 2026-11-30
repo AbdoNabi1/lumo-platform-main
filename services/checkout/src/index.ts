@@ -18,6 +18,7 @@ export type {
   DiscountEvaluationInput,
   DiscountUsagePort,
   DraftOrderCompletionPort,
+  ExistingOrderLookupPort,
   InventoryValidationPort,
   OrderCancellationPort,
   OrderPlacedPort,

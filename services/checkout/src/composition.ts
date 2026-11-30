@@ -71,6 +71,7 @@ import type {
   DiscountUsagePort,
   DraftOrderCompletionPort,
   InventoryValidationPort,
+  ExistingOrderLookupPort,
   OrderCancellationPort,
   OrderPlacedPort,
   OrderStockReservationPort,
@@ -136,6 +137,8 @@ export interface CheckoutWiringDeps {
    * persists anything). The real adapter over Orders' `CreateOrderFromCheckout` is a separate task.
    */
   readonly orderCreation?: OrderCreationPort;
+  /** Looks up the session's live order before one is created, so a retry reuses it (never a second). Absent => no lookup. */
+  readonly existingOrderLookup?: ExistingOrderLookupPort;
   /** Wave 2a: records the marketing box the shopper ticked (Identity owns the consent). Absent => not recorded. */
   readonly marketingConsent?: ShopperMarketingConsentPort;
   /** Wave 2b: announces a placed order (customer confirmation, staff new order). Absent => nobody is mailed. */
@@ -206,6 +209,9 @@ function buildController(
       idGenerator: deps.idGenerator,
       clock: deps.clock,
       orderCreation,
+      ...(deps.existingOrderLookup === undefined
+        ? {}
+        : { existingOrder: deps.existingOrderLookup }),
       // Only the caller's own adapter gates completion (Plan 2B-3). The offline in-memory stub used
       // by `ValidateCheckout` when nothing is supplied stays out of it, so in-memory callers keep
       // completing exactly as before.

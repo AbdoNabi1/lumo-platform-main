@@ -72,6 +72,12 @@ type OrderCreationInput = Parameters<OrderCreationPort["create"]>[0];
  *    nothing to short-circuit on and both call `create()`. No lock, unique constraint, or
  *    idempotency record stands between them.
  *
+ * Partly mitigated since PR #29 review-2: `CompleteCheckout` now asks `CheckoutExistingOrderAdapter`
+ * (Orders' `FindOrderByCheckoutRef`) for the session's live order before calling `create()`, and reuses it,
+ * so the sequential failure path above (order committed, session save lost an optimistic-lock race, the
+ * retry runs) no longer mints a second order. The CONCURRENT double-submit hole stays open: two
+ * executions that both look up before either creates still both create (no lock or unique index).
+ *
  * Closing either needs a real transaction-boundary redesign (a shared transaction across the two
  * contexts, or an idempotency record keyed on `checkoutRef`/`idempotencyKey` with a unique
  * constraint behind it) — a design decision with several valid shapes, deliberately not made
