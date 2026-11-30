@@ -293,7 +293,11 @@ export class CompleteCheckout implements UseCase<
       await this.recordMarketingConsent(after.marketing, input.tenantId);
     }
     if (result.ok && after.placed !== undefined) {
-      await this.announceOrderPlaced(after.placed, input.tenantId);
+      // Started after the commit and deliberately NOT awaited: the mails (customer confirmation plus
+      // every staff recipient, each a provider round trip of up to 10-20 s on a slow provider) must
+      // not hold the shopper on "Processing". announceOrderPlaced catches and logs everything itself;
+      // the trailing catch only guards the logger so no rejection can ever go unhandled.
+      void this.announceOrderPlaced(after.placed, input.tenantId).catch(() => undefined);
     }
     if (result.ok && after.draftOrderRef !== undefined) {
       await this.reportDraftCompletion(after.draftOrderRef, result.value.orderRef, input);
@@ -305,6 +309,7 @@ export class CompleteCheckout implements UseCase<
    * Wave 2b: the order exists and its checkout committed, so it can be announced (customer confirmation,
    * staff new-order). After the commit and best effort: a failure is logged without any address and
    * never undoes or fails the order. A retried completion returns early above and never re-announces.
+   * The caller starts it and does not await it (the shopper must not wait on a mail provider).
    */
   private async announceOrderPlaced(
     placed: { readonly orderRef: string; readonly customerRef: string | undefined },

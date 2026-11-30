@@ -15,7 +15,12 @@ import type {
   OrderStockReservationPort,
 } from "./ports";
 
-/** Wave 2b: the placed order is announced once, after the commit, best effort. */
+/**
+ * Wave 2b: the placed order is announced once, after the commit, best effort. The mails are started
+ * after the commit and are NOT awaited by complete (a slow provider must not hold the shopper on
+ * "Processing"), so each assertion about the announcement first lets the started work settle.
+ */
+const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
 
 class FakeSessions implements CheckoutSessionRepository {
   readonly store = new Map<string, CheckoutSession>();
@@ -114,6 +119,7 @@ describe("CompleteCheckout announces the placed order (Wave 2b)", () => {
     expect.hasAssertions();
     const t = setup({ customerRef: "customer-1" });
     expect((await t.complete()).ok).toBe(true);
+    await settle();
     expect(t.announced).toEqual([
       { tenantId: "t1", orderRef: "order-1", customerRef: "customer-1" },
     ]);
@@ -124,6 +130,7 @@ describe("CompleteCheckout announces the placed order (Wave 2b)", () => {
     expect.hasAssertions();
     const t = setup({ resolvedCustomer: "guest-9" });
     await t.complete();
+    await settle();
     expect(t.announced).toEqual([{ tenantId: "t1", orderRef: "order-1", customerRef: "guest-9" }]);
   });
 
@@ -131,7 +138,9 @@ describe("CompleteCheckout announces the placed order (Wave 2b)", () => {
     expect.hasAssertions();
     const t = setup({ customerRef: "customer-1" });
     await t.complete();
+    await settle();
     const again = await t.complete();
+    await settle();
     expect(again.ok).toBe(true);
     expect(t.announced).toHaveLength(1);
   });
@@ -140,6 +149,7 @@ describe("CompleteCheckout announces the placed order (Wave 2b)", () => {
     expect.hasAssertions();
     const t = setup({ customerRef: "customer-1", stock: "gone" });
     const result = await t.complete();
+    await settle();
     expect(result.ok).toBe(false);
     expect(t.cancelled).toEqual(["order-1"]);
     expect(t.announced).toEqual([]);
@@ -155,6 +165,7 @@ describe("CompleteCheckout announces the placed order (Wave 2b)", () => {
       },
     });
     const result = await t.complete();
+    await settle();
     expect(result.ok && result.value).toEqual({
       checkoutSessionId: "cs-1",
       state: "completed",
@@ -172,6 +183,51 @@ describe("CompleteCheckout announces the placed order (Wave 2b)", () => {
     expect.hasAssertions();
     const t = setup({ customerRef: "customer-1", withPort: false });
     expect((await t.complete()).ok).toBe(true);
+    await settle();
     expect(t.announced).toEqual([]);
+  });
+
+  it("complete resolves while a slow provider is still pending; the mail is still sent afterwards", async () => {
+    expect.hasAssertions();
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let sent = 0;
+    const t = setup({
+      customerRef: "customer-1",
+      announce: async () => {
+        await gate; // the provider has not answered yet
+        sent += 1;
+      },
+    });
+    const result = await t.complete(); // resolves although the provider is still pending
+    expect(result.ok).toBe(true);
+    await settle();
+    expect(t.announced).toHaveLength(1); // the mail was started...
+    expect(sent).toBe(0); // ...and is still in flight when complete returned
+    release();
+    await settle();
+    expect(sent).toBe(1); // ...and it is still sent afterwards
+  });
+
+  it("a provider that throws never fails complete and never leaves an unhandled rejection", async () => {
+    expect.hasAssertions();
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    const t = setup({
+      customerRef: "customer-1",
+      announce: () => {
+        throw new Error("synchronous provider failure");
+      },
+    });
+    const result = await t.complete();
+    await settle();
+    process.off("unhandledRejection", unhandled);
+    expect(result.ok).toBe(true);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(unhandled).not.toHaveBeenCalled();
+    warn.mockRestore();
   });
 });
