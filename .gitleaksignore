@@ -27,3 +27,7 @@ a5e7cf6f33d62008c6b48b1458c87d8190b0f68a:docs/superpowers/plans/2026-11-23-lead-
 b6fac767ddbecade1056cf7ef648a5fd83f57269:apps/storefront/src/app/(store)/checkout/actions.cart-count.test.ts:generic-api-key:3
 b6fac767ddbecade1056cf7ef648a5fd83f57269:apps/storefront/src/app/(store)/checkout/actions.settings.test.ts:generic-api-key:3
 b6fac767ddbecade1056cf7ef648a5fd83f57269:apps/storefront/src/app/(store)/checkout/actions.test.ts:generic-api-key:8
+# b6fac767: placeholder payment-attempt key (UUID) in the remaining checkout action test fixtures (not a credential); now a low-entropy value.
+b6fac767ddbecade1056cf7ef648a5fd83f57269:apps/storefront/src/app/(store)/checkout/actions.test.ts:generic-api-key:9
+b6fac767ddbecade1056cf7ef648a5fd83f57269:apps/storefront/src/app/(store)/checkout/actions.retry.test.ts:generic-api-key:24
+b6fac767ddbecade1056cf7ef648a5fd83f57269:apps/storefront/src/app/(store)/checkout/actions.retry.test.ts:generic-api-key:25

@@ -22,7 +22,7 @@ const realTimeout = AbortSignal.timeout.bind(AbortSignal);
 const actions = await import("./actions");
 
 const KEY = "00000000-0000-4000-8000-000000000001";
-const PAY_KEY = "7d1d8c3a-2b7e-4c1f-9a43-1e0f6b2c8d55";
+const PAY_KEY = "00000000-0000-4000-8000-000000000002";
 
 function deferred(): { promise: Promise<void>; open: () => void } {
   let open: () => void = () => undefined;
@@ -189,7 +189,7 @@ describe("completeCheckout against a server that is still working after the clie
   it("a NEW key (the old, mistaken behaviour) would have created a second order - the fake server shows the difference", async () => {
     expect.hasAssertions();
     await actions.completeCheckout("cs-1", KEY);
-    await actions.completeCheckout("cs-1", "9c1f4e2b-6a37-4d0e-b5c8-3a2d1e7f9b00");
+    await actions.completeCheckout("cs-1", "00000000-0000-4000-8000-000000000003");
     expect(server.orderCreations).toBe(2);
   });
 

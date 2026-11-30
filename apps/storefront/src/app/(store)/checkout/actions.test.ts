@@ -6,7 +6,7 @@ import type {
 } from "@/lib/runtime-api";
 
 const KEY = "00000000-0000-4000-8000-000000000001";
-const PAY_KEY = "7d1d8c3a-2b7e-4c1f-9a43-1e0f6b2c8d55";
+const PAY_KEY = "00000000-0000-4000-8000-000000000002";
 
 const getCheckoutSession = vi.fn();
 const getCurrentCart = vi.fn();
