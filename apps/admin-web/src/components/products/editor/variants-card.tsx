@@ -26,6 +26,7 @@ import { removeProductVariantAction, updateVariantDetailsAction } from "@/app/pr
 import type { FormState } from "@/lib/api/mutation";
 import type { ProductDetailDto, ProductVariantDto } from "@/lib/api/products";
 import type { WeightUnit } from "@/lib/api/store-settings";
+import { normalizeDigits } from "@/lib/digits";
 import { formatNumber } from "@/lib/format";
 import type { Locale } from "@/lib/i18n";
 import { fromMinorUnits } from "@/lib/products/money";
@@ -258,10 +259,9 @@ export function VariantsCard({
                         ) : (
                           <>
                             <Input
-                              type="number"
-                              min={0}
-                              step={1}
+                              type="text"
                               inputMode="numeric"
+                              autoComplete="off"
                               name={`row-${index}-available`}
                               form={PRODUCT_FORM_ID}
                               aria-label={`${editor.available}: ${title}`}
@@ -272,7 +272,7 @@ export function VariantsCard({
                                 (existing === undefined ? "" : String(level?.available ?? 0))
                               }
                               onChange={(event) =>
-                                typeAvailable(locationKey, key, event.target.value)
+                                typeAvailable(locationKey, key, normalizeDigits(event.target.value))
                               }
                             />
                             {availableError !== undefined && (

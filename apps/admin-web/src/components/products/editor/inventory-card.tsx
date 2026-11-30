@@ -3,6 +3,7 @@
 import { useId, useState, type ReactNode } from "react";
 import { Card, CardContent, CardHeader, CardTitle, Input } from "@platform/ui";
 import type { ProductVariantDto } from "@/lib/api/products";
+import { normalizeDigits } from "@/lib/digits";
 import type { StockView } from "@/lib/products/stock";
 import type { Dictionary } from "@/messages/en";
 import { Chip, ChipPanel, ChipRow, Switch } from "./controls";
@@ -190,17 +191,16 @@ export function InventoryCard({
                   <Input
                     name={fieldName}
                     form={PRODUCT_FORM_ID}
-                    type="number"
-                    min={0}
-                    step={1}
+                    type="text"
                     inputMode="numeric"
+                    autoComplete="off"
                     aria-label={row.id !== null ? `${editor.quantity}: ${row.name}` : undefined}
                     aria-labelledby={row.id === null ? headingId : undefined}
                     aria-invalid={error !== undefined ? true : undefined}
                     aria-describedby={error !== undefined ? errorId : undefined}
                     value={quantities[row.id ?? ""] ?? ""}
                     onChange={(event) => {
-                      const next = event.target.value;
+                      const next = normalizeDigits(event.target.value);
                       setQuantities((current) => ({ ...current, [row.id ?? ""]: next }));
                     }}
                   />

@@ -133,7 +133,7 @@ describe("ProductEditor", () => {
     render(<ProductEditor mode="edit" product={single} {...base} />);
 
     expect(screen.getByRole("switch", { name: t.inventoryTracked })).toBeInTheDocument();
-    expect(screen.getByLabelText(`${t.quantity}: Shop`)).toHaveValue(5);
+    expect(screen.getByLabelText(`${t.quantity}: Shop`)).toHaveValue("5");
     expect(screen.getAllByText(t.inventoryCard)).toHaveLength(1);
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
   });
@@ -295,7 +295,7 @@ describe("ProductEditor", () => {
       />,
     );
     expect(screen.getByText(t.shopLocation)).toBeInTheDocument();
-    expect(screen.getByLabelText(t.quantity)).toHaveValue(null);
+    expect(screen.getByLabelText(t.quantity)).toHaveValue("");
     expect(screen.getByText(t.optionsAfterCreate)).toBeInTheDocument();
   });
 

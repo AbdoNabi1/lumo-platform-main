@@ -48,6 +48,7 @@ import {
   handleFromTitle,
   randomToken,
 } from "@/lib/products/handles";
+import { normalizeDigits, parseWholeQuantity } from "@/lib/digits";
 import { toMinorUnits } from "@/lib/products/money";
 import { toGrams } from "@/lib/products/weight";
 import type { WeightUnit } from "@/lib/api/store-settings";
@@ -156,13 +157,16 @@ function sameOptions(
   );
 }
 
-/** Blank → null (no change); a whole number ≥ 0; otherwise `undefined` (invalid). */
+/**
+ * Blank → null (no change); a whole number ≥ 0, Arabic-Indic and Eastern Arabic digits included
+ * (the input already normalizes them; this is the second line of defence); otherwise `undefined`
+ * (invalid).
+ */
 function optionalWholeNumber(formData: FormData, name: string): number | null | undefined {
-  const raw = stringField(formData, name).trim();
+  const raw = normalizeDigits(stringField(formData, name));
   if (raw.length === 0) return null;
-  if (!/^\d+$/.test(raw)) return undefined;
-  const value = Number(raw);
-  return Number.isSafeInteger(value) ? value : undefined;
+  const value = parseWholeQuantity(raw);
+  return value === "invalid" ? undefined : value;
 }
 
 /** The id the API echoes for a created record (`{ variantId }`, `{ warehouseId }`), if readable. */
