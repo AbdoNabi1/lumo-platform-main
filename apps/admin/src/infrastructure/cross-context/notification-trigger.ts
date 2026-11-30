@@ -32,22 +32,27 @@ export async function guardedTrigger(
   trigger: string,
   fields: { readonly tenantId: string; readonly orderRef?: string },
   work: () => Promise<{ readonly ok: boolean; readonly error?: { readonly code: string } } | void>,
+  options: { readonly countsOnly?: boolean } = {},
 ): Promise<void> {
+  // `countsOnly` (the order-placed announcement, which runs detached from the shopper's request): the
+  // log line is the trigger's fixed name and a count - no tenant, no order, no error name or code.
   try {
     const outcome = await work();
     if (outcome !== undefined && outcome.ok === false) {
-      logger.warn("notification trigger refused", {
-        trigger,
-        ...fields,
-        reason: outcome.error?.code ?? "REFUSED",
-      });
+      logger.warn(
+        "notification trigger refused",
+        options.countsOnly === true
+          ? { trigger, refused: 1 }
+          : { trigger, ...fields, reason: outcome.error?.code ?? "REFUSED" },
+      );
     }
   } catch (error) {
-    logger.warn("notification trigger failed", {
-      trigger,
-      ...fields,
-      reason: error instanceof Error ? error.name : "UNKNOWN",
-    });
+    logger.warn(
+      "notification trigger failed",
+      options.countsOnly === true
+        ? { trigger, failed: 1 }
+        : { trigger, ...fields, reason: error instanceof Error ? error.name : "UNKNOWN" },
+    );
   }
 }
 

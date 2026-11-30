@@ -4,6 +4,7 @@ import { useState, useTransition } from "react";
 import Link from "next/link";
 import { Button } from "@platform/ui";
 import { addToCart } from "@/app/(store)/cart/actions";
+import { notifyCartChanged } from "@/lib/cart-count";
 import type { Dictionary } from "@/messages/en";
 import { usePreviewMode } from "./preview-mode";
 
@@ -44,6 +45,7 @@ export function AddToCartButton({
           ? await addToCart(productId, 1, variantId, true)
           : await addToCart(productId, 1, variantId);
       if (response.ok) {
+        notifyCartChanged();
         setResult("ok");
         return;
       }

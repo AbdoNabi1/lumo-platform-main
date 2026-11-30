@@ -23,6 +23,8 @@ export interface OrderListItemDto {
   readonly itemCount: number;
   /** Plan 3B: the shipping method the shopper selected ("standard", …); null on older orders. */
   readonly shippingMethod: string | null;
+  /** Plan 3C: the rate's name as the shopper saw it; null/absent on older orders and from an older API. */
+  readonly shippingName?: string | null;
   readonly paymentStatus: OrderPaymentStatus;
   readonly fulfillmentStatus: OrderFulfillmentStatus;
   /** Order operations Part 1: when the order was archived; null/absent when not (an older API omits it). */

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { formatCurrency } from "@/lib/format";
+import { attemptKey, clearAttemptKey, peekAttemptKey } from "@/lib/checkout-attempt-key";
 import { en } from "@/messages/en";
 import { ar } from "@/messages/ar";
 import { COUNTRY_CODES } from "@platform/regions";
@@ -8,6 +9,8 @@ import { countryName, type ShippableCountries } from "@/lib/checkout-address";
 import type { CheckoutSessionSummary } from "@/lib/runtime-api";
 import type {
   CheckoutActionResult,
+  CompleteCheckoutResult,
+  CompletionStatusResult,
   DiscountCodeActionResult,
   PaymentInitiationResult,
   RecalculateActionResult,
@@ -27,8 +30,9 @@ const selectPayment =
   vi.fn<(id: string, ref: string, provider: string) => Promise<CheckoutActionResult>>();
 const recalculate = vi.fn<(id: string) => Promise<RecalculateActionResult>>();
 const requestTax = vi.fn<(id: string) => Promise<CheckoutActionResult>>();
-const completeCheckout = vi.fn<(id: string) => Promise<CheckoutActionResult>>();
-const initiatePayment = vi.fn<(id: string) => Promise<PaymentInitiationResult>>();
+const completeCheckout = vi.fn<(id: string, key: string) => Promise<CompleteCheckoutResult>>();
+const checkCompletion = vi.fn<(id: string) => Promise<CompletionStatusResult>>();
+const initiatePayment = vi.fn<(id: string, key: string) => Promise<PaymentInitiationResult>>();
 const applyDiscountCode = vi.fn<(id: string, code: string) => Promise<DiscountCodeActionResult>>();
 const removeDiscountCode = vi.fn<(id: string, code: string) => Promise<CheckoutActionResult>>();
 
@@ -41,8 +45,9 @@ vi.mock("@/app/(store)/checkout/actions", () => ({
   selectPayment: (id: string, ref: string, provider: string) => selectPayment(id, ref, provider),
   recalculate: (id: string) => recalculate(id),
   requestTax: (id: string) => requestTax(id),
-  completeCheckout: (id: string) => completeCheckout(id),
-  initiatePayment: (id: string) => initiatePayment(id),
+  completeCheckout: (id: string, key: string) => completeCheckout(id, key),
+  checkCompletion: (id: string) => checkCompletion(id),
+  initiatePayment: (id: string, key: string) => initiatePayment(id, key),
   applyDiscountCode: (id: string, code: string) => applyDiscountCode(id, code),
   removeDiscountCode: (id: string, code: string) => removeDiscountCode(id, code),
 }));
@@ -77,6 +82,10 @@ const EXPRESS = /Express shipping/;
 beforeEach(() => {
   vi.clearAllMocks();
   calls.length = 0;
+  // Attempt keys outlive a test in sessionStorage and in memory: every test starts a fresh attempt.
+  clearAttemptKey("complete", "checkout-1");
+  clearAttemptKey("payment", "checkout-1");
+  checkCompletion.mockResolvedValue({ ok: true, completed: false });
   window.HTMLElement.prototype.scrollIntoView = scrollIntoView;
   Object.defineProperty(window, "location", { value: { assign }, writable: true });
   for (const [name, mock] of Object.entries({
@@ -450,7 +459,7 @@ describe("CheckoutView — Complete order runs everything in order", () => {
 
     fireEvent.click(submit());
 
-    await waitFor(() => expect(push).toHaveBeenCalledWith("/checkout/confirmation"));
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/checkout/confirmation/checkout-1"));
     const first = (name: string) => calls.indexOf(name);
     expect(first("setContactEmail")).toBeLessThan(first("setShippingAddress"));
     expect(first("setShippingAddress")).toBeLessThan(first("requestShippingQuote"));
@@ -465,6 +474,50 @@ describe("CheckoutView — Complete order runs everything in order", () => {
     ]);
     expect(setContactEmail).toHaveBeenCalledWith("checkout-1", "guest@example.com");
     expect(selectPayment).toHaveBeenCalledWith("checkout-1", "cod", "cod");
+  });
+
+  it("sets the header bubble's cookie to the authoritative current-cart count the action reports (0 after an ordinary cart checkout), and tells the bubble", async () => {
+    expect.hasAssertions();
+    document.cookie = "morbeh_cart_count=3; Path=/";
+    completeCheckout.mockResolvedValue({ ...OK, cartCount: 0 });
+    const seen = vi.fn();
+    window.addEventListener("morbeh:cart-count", seen);
+    renderView();
+    fillEverything();
+
+    fireEvent.click(submit());
+
+    await waitFor(() => expect(push).toHaveBeenCalled());
+    expect(document.cookie).toContain("morbeh_cart_count=0");
+    expect(seen).toHaveBeenCalled();
+    window.removeEventListener("morbeh:cart-count", seen);
+  });
+
+  it("an invoice (or replayed) completion keeps the shopper's own cart count: the action reports 3, so the bubble shows 3, never 0", async () => {
+    expect.hasAssertions();
+    document.cookie = "morbeh_cart_count=3; Path=/";
+    completeCheckout.mockResolvedValue({ ...OK, cartCount: 3 });
+    renderView();
+    fillEverything();
+
+    fireEvent.click(submit());
+
+    await waitFor(() => expect(push).toHaveBeenCalled());
+    expect(document.cookie).toContain("morbeh_cart_count=3");
+    expect(document.cookie).not.toContain("morbeh_cart_count=0");
+  });
+
+  it("leaves the cookie alone when the action could not read the cart (null) or reports nothing", async () => {
+    expect.hasAssertions();
+    document.cookie = "morbeh_cart_count=3; Path=/";
+    completeCheckout.mockResolvedValue({ ...OK, cartCount: null });
+    renderView();
+    fillEverything();
+
+    fireEvent.click(submit());
+
+    await waitFor(() => expect(push).toHaveBeenCalled());
+    expect(document.cookie).toContain("morbeh_cart_count=3");
   });
 
   it("normalizes the phone before sending, and sends the shipping address as billing when it is the same", async () => {
@@ -620,6 +673,44 @@ describe("CheckoutView — after the order is placed, cash and a hosted checkout
     expect(completeCheckout).not.toHaveBeenCalled();
     expect(setContactEmail).not.toHaveBeenCalled();
     expect(initiatePayment).toHaveBeenCalledTimes(1);
+  });
+
+  it("Pay now on a placed cash-on-delivery order goes to that order's thank-you page", async () => {
+    expect.hasAssertions();
+    initiatePayment.mockResolvedValue({ ok: true, next: "confirmation" });
+    renderView({
+      session: session({
+        status: "completed",
+        orderRef: "order-1",
+        contactEmail: "guest@example.com",
+        shippingAddress: saved,
+        selectedShippingMethod: "rate-standard",
+      }),
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: en.checkout.paymentPayNow }));
+
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/checkout/confirmation/checkout-1"));
+    expect(completeCheckout).not.toHaveBeenCalled();
+  });
+});
+
+describe("CheckoutView — a completion that timed out never leaves Processing spinning", () => {
+  it("shows the localized network error and gives the button back, opening no payment", async () => {
+    expect.hasAssertions();
+    completeCheckout.mockResolvedValue({ ok: false, reason: "network" });
+    renderView();
+    fillEverything();
+
+    fireEvent.click(submit());
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(en.checkout.networkErrorBody);
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: en.checkout.processing })).toBeNull(),
+    );
+    expect(submit()).toBeEnabled();
+    expect(initiatePayment).not.toHaveBeenCalled();
+    expect(push).not.toHaveBeenCalled();
   });
 });
 
@@ -1495,7 +1586,7 @@ describe("CheckoutView — discount code field, chips and totals (Discounts Part
 
       fireEvent.click(submit());
 
-      await waitFor(() => expect(push).toHaveBeenCalledWith("/checkout/confirmation"), {
+      await waitFor(() => expect(push).toHaveBeenCalledWith("/checkout/confirmation/checkout-1"), {
         timeout: 5000,
       });
       expect(calls.slice(-4)).toEqual([
@@ -1513,10 +1604,10 @@ describe("CheckoutView — discount code field, chips and totals (Discounts Part
 
       fireEvent.click(submit());
 
-      await waitFor(() => expect(push).toHaveBeenCalledWith("/checkout/confirmation"), {
+      await waitFor(() => expect(push).toHaveBeenCalledWith("/checkout/confirmation/checkout-1"), {
         timeout: 5000,
       });
-      expect(completeCheckout).toHaveBeenCalledWith("checkout-1");
+      expect(completeCheckout).toHaveBeenCalledWith("checkout-1", expect.any(String));
     });
   });
 
@@ -1662,5 +1753,475 @@ describe("CheckoutView — messages", () => {
     expect(ar.checkout.noShippingRates).toBe("الشحن مش متاح للعنوان ده.");
     expect(ar.checkout.summary.free).toBe("مجاني");
     expect(ar.checkout.summary.includingTaxes).toContain("{tax}");
+  });
+});
+
+/** A promise the test settles by hand: the "server" answering late. */
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve: (value: T) => void = () => undefined;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
+const countOf = (name: string) => calls.filter((call) => call === name).length;
+
+/** Every call that writes to (or re-quotes) the checkout before completion: none may run while a completion is unresolved. */
+const PREPARATION_CALLS: ReadonlySet<string> = new Set([
+  "setContactEmail",
+  "setShippingAddress",
+  "requestShippingQuote",
+  "selectShipping",
+  "setBillingAddress",
+  "selectPayment",
+  "requestTax",
+  "recalculate",
+]);
+const preparationWrites = () => calls.filter((call) => PREPARATION_CALLS.has(call));
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** Clicks the submit button once the previous run has finished and given it back. */
+async function clickSubmitWhenReady(): Promise<void> {
+  await waitFor(() => expect(submit()).toBeEnabled());
+  fireEvent.click(submit());
+}
+
+describe("CheckoutView — one completion key per attempt, safe retries after a timeout", () => {
+  it("a completion that timed out is retried with the SAME key and without repeating the preparation", async () => {
+    expect.hasAssertions();
+    completeCheckout
+      .mockResolvedValueOnce({ ok: false, reason: "network" })
+      .mockResolvedValueOnce({ ...OK, cartCount: 0 });
+    renderView();
+    fillEverything();
+
+    fireEvent.click(submit());
+    expect(await screen.findByRole("alert")).toHaveTextContent(en.checkout.networkErrorBody);
+    const billedBefore = countOf("setBillingAddress");
+    const taxedBefore = countOf("requestTax");
+
+    await clickSubmitWhenReady();
+
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/checkout/confirmation/checkout-1"));
+    expect(completeCheckout).toHaveBeenCalledTimes(2);
+    const [first, second] = completeCheckout.mock.calls;
+    expect(first?.[1]).toBe(second?.[1]);
+    expect(first?.[1]).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+    );
+    // No contact/address/billing/payment/tax/recalculate write was repeated for the retry.
+    expect(countOf("setBillingAddress")).toBe(billedBefore);
+    expect(countOf("requestTax")).toBe(taxedBefore);
+    expect(initiatePayment).toHaveBeenCalledTimes(1);
+  });
+
+  it("deferred server: the first action times out, the retry (same key) meets the in-flight order, exactly one order is created, then payment resumes", async () => {
+    expect.hasAssertions();
+    // A tiny fake runtime with the real transport's rule: one claim per key; a second request with
+    // the key while the first runs is answered 'in flight'; a finished key replays its answer.
+    const server = {
+      orders: 0,
+      inFlight: new Set<string>(),
+      finished: new Set<string>(),
+      orderPlaced: false,
+    };
+    const finishServer = (key: string): void => {
+      server.inFlight.delete(key);
+      server.finished.add(key);
+      server.orderPlaced = true;
+    };
+    const keys: string[] = [];
+    completeCheckout.mockImplementation(async (_id, key) => {
+      keys.push(key);
+      calls.push("completeCheckout");
+      if (server.finished.has(key)) return { ...OK, cartCount: 0 }; // replay
+      if (server.inFlight.has(key)) return { ok: false, reason: "processing" };
+      server.inFlight.add(key);
+      server.orders += 1; // the order-creation call of the first request
+      return { ok: false, reason: "network" }; // the client gave up; the server is still working
+    });
+    let polls = 0;
+    checkCompletion.mockImplementation(async () => {
+      polls += 1;
+      if (polls === 2) {
+        // The first request finishes between the first and the second look.
+        const [key] = keys;
+        if (key !== undefined) finishServer(key);
+      }
+      return server.orderPlaced
+        ? { ok: true, completed: true, cartCount: 0 }
+        : { ok: true, completed: false };
+    });
+    renderView();
+    fillEverything();
+
+    fireEvent.click(submit());
+    expect(await screen.findByRole("alert")).toHaveTextContent(en.checkout.networkErrorBody);
+    expect(initiatePayment).not.toHaveBeenCalled();
+
+    await clickSubmitWhenReady(); // retry before the server finished
+
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/checkout/confirmation/checkout-1"), {
+      timeout: 8000,
+    });
+    expect(keys).toHaveLength(2);
+    expect(new Set(keys).size).toBe(1); // identical key on both attempts
+    expect(server.orders).toBe(1); // exactly one order was created
+    expect(polls).toBeGreaterThanOrEqual(2);
+    expect(countOf("setBillingAddress")).toBe(1); // no preparation replayed
+    expect(initiatePayment).toHaveBeenCalledTimes(1); // and the payment resumed after the order
+  }, 15_000);
+
+  it("'still processing' keeps Processing and polls; after the limit it shows the network error and the retry reuses the key", async () => {
+    expect.hasAssertions();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      completeCheckout.mockResolvedValue({ ok: false, reason: "processing" });
+      renderView();
+      fillEverything();
+
+      fireEvent.click(submit());
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      // Still waiting: Processing, no error, no payment.
+      expect(screen.getByRole("button", { name: en.checkout.processing })).toBeDisabled();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(checkCompletion.mock.calls.length).toBeGreaterThan(3);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(25_000);
+      });
+      expect(await screen.findByRole("alert")).toHaveTextContent(en.checkout.networkErrorBody);
+      expect(initiatePayment).not.toHaveBeenCalled();
+
+      completeCheckout.mockResolvedValue({ ...OK, cartCount: 0 });
+      await clickSubmitWhenReady();
+      await waitFor(() => expect(push).toHaveBeenCalled());
+      const keys = completeCheckout.mock.calls.map(([, key]) => key);
+      expect(keys).toHaveLength(2);
+      expect(keys[0]).toBe(keys[1]);
+      expect(countOf("setBillingAddress")).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  }, 20_000);
+
+  it("a poll that finds the order carries on to the payment", async () => {
+    expect.hasAssertions();
+    completeCheckout.mockResolvedValue({ ok: false, reason: "processing" });
+    checkCompletion.mockResolvedValue({ ok: true, completed: true, cartCount: 0 });
+    renderView();
+    fillEverything();
+
+    fireEvent.click(submit());
+
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/checkout/confirmation/checkout-1"));
+    expect(initiatePayment).toHaveBeenCalledTimes(1);
+    expect(completeCheckout).toHaveBeenCalledTimes(1);
+  });
+
+  it("a definitive refusal ends the attempt: the next completion gets a NEW key", async () => {
+    expect.hasAssertions();
+    completeCheckout
+      .mockResolvedValueOnce({ ok: false, reason: "out-of-stock" })
+      .mockResolvedValueOnce({ ...OK, cartCount: 0 });
+    renderView();
+    fillEverything();
+
+    fireEvent.click(submit());
+    expect(await screen.findByRole("alert")).toHaveTextContent(en.checkout.outOfStock);
+    expect(peekAttemptKey("complete", "checkout-1")).toBeNull();
+
+    await clickSubmitWhenReady();
+    await waitFor(() => expect(push).toHaveBeenCalled());
+    const [first, second] = completeCheckout.mock.calls;
+    expect(first?.[1]).not.toBe(second?.[1]);
+    // A refusal needs the checkout changed, so the preparation runs again (the totals may differ).
+    expect(countOf("setBillingAddress")).toBe(2);
+  });
+
+  it("after a reload, a stored key means 'unresolved': the SAME key is sent to completion first, which replays the order - nothing is prepared", async () => {
+    expect.hasAssertions();
+    const stored = attemptKey("complete", "checkout-1"); // left by the page load that timed out
+    completeCheckout.mockResolvedValue({ ...OK, cartCount: 2 });
+    renderView();
+    fillEverything();
+
+    fireEvent.click(submit());
+
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/checkout/confirmation/checkout-1"));
+    expect(completeCheckout).toHaveBeenCalledTimes(1);
+    expect(completeCheckout).toHaveBeenCalledWith("checkout-1", stored);
+    expect(preparationWrites()).toEqual([]);
+    expect(initiatePayment).toHaveBeenCalledTimes(1);
+  });
+
+  it("after a reload with the order not yet placed, the completion reuses the stored key", async () => {
+    expect.hasAssertions();
+    const stored = attemptKey("complete", "checkout-1");
+    renderView();
+    fillEverything();
+
+    fireEvent.click(submit());
+
+    await waitFor(() => expect(push).toHaveBeenCalled());
+    expect(completeCheckout).toHaveBeenCalledWith("checkout-1", stored);
+  });
+});
+
+/** A saved, complete shipping address: what a reload finds once an attempt got as far as completion. */
+const SAVED_ADDRESS = {
+  name: "Mona Ali",
+  phone: "01012345678",
+  line1: "1 Main St",
+  city: "Cairo",
+  postalCode: "",
+  country: "EG",
+  province: "EG-C",
+};
+
+describe("CheckoutView — an unresolved completion never lets a preparation write run (review-2 finding 1)", () => {
+  it.each([
+    ["the status read fails", { ok: false, reason: "network" } as CompletionStatusResult],
+    ["the status read says open", { ok: true, completed: false } as CompletionStatusResult],
+  ])(
+    "reload with a stored key, %s, and the original completion finishes before the retry: same-key completion replays, ZERO preparation writes",
+    async (_name, status) => {
+      expect.hasAssertions();
+      const stored = attemptKey("complete", "checkout-1");
+      checkCompletion.mockResolvedValue(status);
+      // The original request finished (its order exists): the same key replays the answer.
+      completeCheckout.mockResolvedValue({ ...OK, cartCount: 0 });
+      renderView();
+      fillEverything();
+
+      fireEvent.click(submit());
+
+      await waitFor(() => expect(push).toHaveBeenCalledWith("/checkout/confirmation/checkout-1"));
+      expect(completeCheckout).toHaveBeenCalledTimes(1);
+      expect(completeCheckout).toHaveBeenCalledWith("checkout-1", stored);
+      expect(preparationWrites()).toEqual([]);
+      expect(initiatePayment).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("reload while the server is still on the original attempt: 'processing', a failing read is retried, then payment - still no preparation write", async () => {
+    expect.hasAssertions();
+    const stored = attemptKey("complete", "checkout-1");
+    completeCheckout.mockResolvedValue({ ok: false, reason: "processing" });
+    checkCompletion
+      .mockResolvedValueOnce({ ok: false, reason: "network" })
+      .mockResolvedValue({ ok: true, completed: true, cartCount: 0 });
+    renderView();
+    fillEverything();
+
+    fireEvent.click(submit());
+
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/checkout/confirmation/checkout-1"), {
+      timeout: 8000,
+    });
+    expect(completeCheckout).toHaveBeenCalledTimes(1);
+    expect(completeCheckout).toHaveBeenCalledWith("checkout-1", stored);
+    expect(checkCompletion.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(preparationWrites()).toEqual([]);
+    expect(initiatePayment).toHaveBeenCalledTimes(1);
+  }, 15_000);
+
+  it("a definitive refusal of the stored key's completion clears the key, unlocks the form, and the next attempt prepares with a NEW key", async () => {
+    expect.hasAssertions();
+    const stored = attemptKey("complete", "checkout-1");
+    completeCheckout
+      .mockResolvedValueOnce({ ok: false, reason: "out-of-stock" })
+      .mockResolvedValueOnce({ ...OK, cartCount: 0 });
+    renderView();
+    fillEverything();
+    expect(screen.getByLabelText(en.checkout.address.line1)).toBeDisabled(); // locked on mount
+
+    fireEvent.click(submit());
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(en.checkout.outOfStock);
+    expect(peekAttemptKey("complete", "checkout-1")).toBeNull();
+    expect(preparationWrites()).toEqual([]);
+    await waitFor(() => expect(screen.getByLabelText(en.checkout.address.line1)).toBeEnabled());
+
+    await clickSubmitWhenReady();
+    await waitFor(() => expect(push).toHaveBeenCalled());
+    const [first, second] = completeCheckout.mock.calls;
+    expect(first?.[1]).toBe(stored);
+    expect(second?.[1]).not.toBe(stored);
+    expect(countOf("setBillingAddress")).toBe(1); // the new attempt prepared as usual
+  });
+
+  it("while unresolved after a reload: the address fields and the code field are locked, and no blur, quote, contact or code write runs", async () => {
+    expect.hasAssertions();
+    attemptKey("complete", "checkout-1");
+    renderView({
+      session: session({
+        shippingAddress: SAVED_ADDRESS,
+        contactEmail: null,
+        discount: { codes: [{ code: "SAVE10", applicable: true, reason: null }], applied: [] },
+      } as Partial<CheckoutSessionSummary>),
+      accountEmail: "member@example.com",
+    });
+
+    const line1 = screen.getByLabelText(en.checkout.address.line1);
+    expect(line1).toBeDisabled();
+    fireEvent.change(line1, { target: { value: "2 Other St" } });
+    fireEvent.blur(line1);
+    const summary = within(screen.getByRole("complementary"));
+    const codeInput = summary.getByLabelText(en.checkout.discount.label);
+    fireEvent.change(codeInput, { target: { value: "MORE" } });
+    expect(summary.getByRole("button", { name: en.checkout.discount.apply })).toBeDisabled();
+    fireEvent.keyDown(codeInput, { key: "Enter" });
+    expect(summary.getByRole("button", { name: "Remove code SAVE10" })).toBeDisabled();
+    await act(async () => {
+      await sleep(900); // past the address sync delay
+    });
+
+    expect(preparationWrites()).toEqual([]);
+    expect(applyDiscountCode).not.toHaveBeenCalled();
+    expect(removeDiscountCode).not.toHaveBeenCalled();
+  });
+
+  it("while a completion is in flight in this form, an address edit is not saved (it would invalidate the original's session save)", async () => {
+    expect.hasAssertions();
+    const completion = deferred<CompleteCheckoutResult>();
+    completeCheckout.mockImplementationOnce(async () => {
+      calls.push("completeCheckout");
+      return completion.promise;
+    });
+    renderView();
+    fillEverything();
+
+    fireEvent.click(submit());
+    await waitFor(() => expect(completeCheckout).toHaveBeenCalledTimes(1));
+    const savesBefore = countOf("setShippingAddress");
+    const line1 = screen.getByLabelText(en.checkout.address.line1);
+    expect(line1).toBeDisabled();
+    fireEvent.change(line1, { target: { value: "2 Other St" } });
+    fireEvent.blur(line1);
+    await act(async () => {
+      await sleep(900);
+    });
+
+    expect(countOf("setShippingAddress")).toBe(savesBefore);
+    await act(async () => {
+      completion.resolve({ ...OK, cartCount: 0 });
+    });
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/checkout/confirmation/checkout-1"));
+    expect(countOf("setShippingAddress")).toBe(savesBefore);
+  });
+
+  it("after an unknown outcome in the same form the controls stay locked: no address save, no shipping selection, until a refusal", async () => {
+    expect.hasAssertions();
+    completeCheckout
+      .mockResolvedValueOnce({ ok: false, reason: "network" })
+      .mockResolvedValueOnce({ ok: false, reason: "out-of-stock" });
+    renderView();
+    fillEverything();
+
+    fireEvent.click(submit());
+    expect(await screen.findByRole("alert")).toHaveTextContent(en.checkout.networkErrorBody);
+    const writesBefore = preparationWrites().length;
+    const line1 = screen.getByLabelText(en.checkout.address.line1);
+    expect(line1).toBeDisabled();
+    expect(screen.getByRole("radio", { name: EXPRESS })).toBeDisabled();
+    fireEvent.change(line1, { target: { value: "2 Other St" } });
+    fireEvent.blur(line1);
+    fireEvent.click(screen.getByRole("radio", { name: EXPRESS }));
+    await act(async () => {
+      await sleep(900);
+    });
+    expect(preparationWrites()).toHaveLength(writesBefore);
+
+    await clickSubmitWhenReady(); // same key; refused definitively
+    await waitFor(() => expect(screen.getByLabelText(en.checkout.address.line1)).toBeEnabled());
+    expect(preparationWrites()).toHaveLength(writesBefore);
+  });
+});
+
+describe("CheckoutView — the completed phase and a payment-only retry (one mounted form)", () => {
+  it("keeps Processing while the payment opens (no Pay now flash), then offers a payment-only retry that never repeats the order", async () => {
+    expect.hasAssertions();
+    const firstPayment = deferred<PaymentInitiationResult>();
+    initiatePayment
+      .mockImplementationOnce(async () => {
+        calls.push("initiatePayment");
+        return firstPayment.promise;
+      })
+      .mockImplementationOnce(async () => {
+        calls.push("initiatePayment");
+        return { ok: true, next: "confirmation" };
+      });
+    renderView();
+    fillEverything();
+
+    fireEvent.click(submit());
+    await waitFor(() => expect(initiatePayment).toHaveBeenCalledTimes(1));
+    // The order is placed and the payment is opening: still Processing, no Pay now.
+    expect(screen.getByRole("button", { name: en.checkout.processing })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: en.checkout.paymentPayNow })).toBeNull();
+
+    await act(async () => {
+      firstPayment.resolve({ ok: false, reason: "network" });
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent(en.checkout.paymentOpenError);
+    const payNow = await screen.findByRole("button", { name: en.checkout.paymentPayNow });
+    await waitFor(() => expect(payNow).toBeEnabled());
+    const before = [...calls];
+
+    fireEvent.click(payNow);
+
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/checkout/confirmation/checkout-1"));
+    // Only the payment ran again: no contact/address/billing/tax/recalculate/completion.
+    expect(calls.slice(before.length)).toEqual(["initiatePayment"]);
+    expect(completeCheckout).toHaveBeenCalledTimes(1);
+    expect(countOf("setBillingAddress")).toBe(1);
+  });
+
+  it("the payment retry sends the same payment key (a lost response is replayed, not a second payment)", async () => {
+    expect.hasAssertions();
+    initiatePayment
+      .mockResolvedValueOnce({ ok: false, reason: "network" })
+      .mockResolvedValueOnce({ ok: true, next: "redirect", url: "https://pay.example/h/1" });
+    renderView();
+    fillEverything();
+
+    fireEvent.click(submit());
+    expect(await screen.findByRole("alert")).toHaveTextContent(en.checkout.paymentOpenError);
+    const payNow = await screen.findByRole("button", { name: en.checkout.paymentPayNow });
+    await waitFor(() => expect(payNow).toBeEnabled());
+    fireEvent.click(payNow);
+
+    await waitFor(() => expect(assign).toHaveBeenCalledWith("https://pay.example/h/1"));
+    const [first, second] = initiatePayment.mock.calls;
+    expect(first?.[1]).toBe(second?.[1]);
+    expect(first?.[1]).not.toBe(completeCheckout.mock.calls[0]?.[1]); // its own key, not the order's
+  });
+
+  it("a payment still being opened ('processing') keeps the key for the retry; a definitive refusal ends it", async () => {
+    expect.hasAssertions();
+    initiatePayment
+      .mockResolvedValueOnce({ ok: false, reason: "processing" })
+      .mockResolvedValueOnce({ ok: false, reason: "unavailable" })
+      .mockResolvedValueOnce({ ok: true, next: "confirmation" });
+    renderView();
+    fillEverything();
+
+    fireEvent.click(submit());
+    await screen.findByRole("alert");
+    const payNow = () => screen.findByRole("button", { name: en.checkout.paymentPayNow });
+    await waitFor(async () => expect(await payNow()).toBeEnabled());
+    fireEvent.click(await payNow());
+    await waitFor(() => expect(initiatePayment).toHaveBeenCalledTimes(2));
+    await waitFor(async () => expect(await payNow()).toBeEnabled());
+    fireEvent.click(await payNow());
+
+    await waitFor(() => expect(push).toHaveBeenCalled());
+    const keys = initiatePayment.mock.calls.map(([, key]) => key);
+    expect(keys[0]).toBe(keys[1]); // 'processing' kept it
+    expect(keys[2]).not.toBe(keys[1]); // the refusal ended it
   });
 });

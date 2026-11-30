@@ -232,6 +232,55 @@ describe("OrdersTable — like Shopify's orders list (Plan 3B)", () => {
 
       expect(screen.getByText("same-day")).toBeInTheDocument();
     });
+
+    const RATE_ID = "01a1352f-4b7e-4c2a-9d1e-aaaaaaaaaaaa";
+
+    it("shows the rate's recorded NAME, never its id (the owner saw the UUID here)", () => {
+      expect.hasAssertions();
+      renderTable([order({ shippingMethod: RATE_ID, shippingName: "Express 1-2 days" })]);
+
+      expect(screen.getByText("Express 1-2 days")).toBeInTheDocument();
+      expect(screen.queryByText(RATE_ID)).toBeNull();
+    });
+
+    it("prefers the recorded name over the label of an old method key", () => {
+      expect.hasAssertions();
+      renderTable([order({ shippingMethod: "standard", shippingName: "Nile courier" })]);
+
+      expect(screen.getByText("Nile courier")).toBeInTheDocument();
+      expect(screen.queryByText("Standard shipping")).toBeNull();
+    });
+
+    it("an order with only a rate id reads as a plain 'Shipping', in both languages, never the id", () => {
+      expect.hasAssertions();
+      const { unmount } = render(
+        <OrdersTable
+          orders={[order({ shippingMethod: RATE_ID, shippingName: null })]}
+          t={en}
+          locale="en"
+          now={NOW}
+          permissions={OPERATOR}
+        />,
+      );
+      const row = rowOf("View order 1001");
+      expect(within(row).getByText(en.ordersPage.shippingFallback)).toBeInTheDocument();
+      expect(row.textContent).not.toContain(RATE_ID);
+      unmount();
+
+      renderTable([order({ shippingMethod: RATE_ID })], "ar");
+      expect(
+        within(rowOf(ar.ordersPage.viewOrder.replace("{orderNumber}", "1001"))).getByText(
+          ar.ordersPage.shippingFallback,
+        ),
+      ).toBeInTheDocument();
+    });
+
+    it("an older API that sends no name at all still shows the label of the method key", () => {
+      expect.hasAssertions();
+      renderTable([order({ shippingMethod: "express" })]);
+
+      expect(screen.getByText("Express shipping")).toBeInTheDocument();
+    });
   });
 
   it("on a phone shows only Order, Customer, Total and Payment status", () => {

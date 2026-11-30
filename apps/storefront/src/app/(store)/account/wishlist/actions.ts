@@ -3,6 +3,7 @@
 import { cookies } from "next/headers";
 import { revalidatePath } from "next/cache";
 import { GUEST_SESSION_COOKIE } from "@/lib/cart";
+import { syncCartCountFromCurrentCart } from "@/lib/cart-count-server";
 import { CUSTOMER_SESSION_COOKIE } from "@/lib/customer-session";
 import {
   addWishlistItem,
@@ -110,6 +111,9 @@ export async function moveToCart(productRef: string): Promise<WishlistActionResu
   );
   if (response.status < 200 || response.status >= 300) return mapFailure(response.status);
 
+  // The move API answers with the wishlist, not the cart, so the header's count is reconciled from
+  // the authoritative current cart here; a failed move returned above and leaves the count alone.
+  await syncCartCountFromCurrentCart(sessionRef);
   revalidatePath("/account/wishlist");
   revalidatePath("/cart");
   return { ok: true };

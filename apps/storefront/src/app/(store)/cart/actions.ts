@@ -4,6 +4,7 @@ import { cookies } from "next/headers";
 import { revalidatePath } from "next/cache";
 import { AvailabilityBook } from "@/lib/catalog";
 import { GUEST_SESSION_COOKIE, GUEST_SESSION_COOKIE_OPTIONS } from "@/lib/cart";
+import { setCartCountCookie, syncCartCountFrom } from "@/lib/cart-count-server";
 import { currentOrNewSessionRef } from "@/lib/guest-session";
 import {
   addCartItem,
@@ -21,6 +22,10 @@ import {
  * written. A Client Component calls these directly; it never sees or supplies a `sessionRef` —
  * ownership is derived here, from the HttpOnly cookie, and passed to the Runtime API, exactly as
  * Task 6 requires ("the server derives ownership from the session cookie").
+ *
+ * After every successful mutation the action also leaves the cart's total quantity in the
+ * `morbeh_cart_count` cookie (`lib/cart-count.ts`) so the header's cart bubble can show it without the
+ * cached shell ever reading the cart.
  */
 
 export type CartActionResult =
@@ -145,6 +150,7 @@ export async function addToCart(
   if (added.status === 422) return { ok: false, reason: "unavailable" };
   if (added.status < 200 || added.status >= 300) return { ok: false, reason: "network" };
 
+  await syncCartCountFrom(added.body);
   revalidatePath("/cart");
   return { ok: true };
 }
@@ -164,6 +170,7 @@ export async function changeQuantity(
   if (message !== null) return { ok: false, reason: "limit", message };
   if (result.status < 200 || result.status >= 300) return { ok: false, reason: "network" };
 
+  await syncCartCountFrom(result.body);
   revalidatePath("/cart");
   return { ok: true };
 }
@@ -180,6 +187,7 @@ export async function removeItem(
   if (result.status === 404) return { ok: false, reason: "ownership" };
   if (result.status < 200 || result.status >= 300) return { ok: false, reason: "network" };
 
+  await syncCartCountFrom(result.body);
   revalidatePath("/cart");
   return { ok: true };
 }
@@ -192,6 +200,8 @@ export async function clearCart(cartId: string): Promise<CartActionResult> {
   if (result.status === 404) return { ok: false, reason: "ownership" };
   if (result.status < 200 || result.status >= 300) return { ok: false, reason: "network" };
 
+  // A cleared cart is empty whatever the body says.
+  await setCartCountCookie(0);
   revalidatePath("/cart");
   return { ok: true };
 }

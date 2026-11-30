@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { clearAttemptKey } from "@/lib/checkout-attempt-key";
 import { en } from "@/messages/en";
 import { ar } from "@/messages/ar";
 import type { ShippableCountries } from "@/lib/checkout-address";
@@ -7,6 +8,8 @@ import type { PublicCheckoutSettings } from "@/lib/checkout-settings-model";
 import type { CheckoutSessionSummary } from "@/lib/runtime-api";
 import type {
   CheckoutActionResult,
+  CompleteCheckoutResult,
+  CompletionStatusResult,
   PaymentInitiationResult,
   RecalculateActionResult,
   ShippingQuoteActionResult,
@@ -28,8 +31,9 @@ const selectPayment =
   vi.fn<(id: string, ref: string, provider: string) => Promise<CheckoutActionResult>>();
 const recalculate = vi.fn<(id: string) => Promise<RecalculateActionResult>>();
 const requestTax = vi.fn<(id: string) => Promise<CheckoutActionResult>>();
-const completeCheckout = vi.fn<(id: string) => Promise<CheckoutActionResult>>();
-const initiatePayment = vi.fn<(id: string) => Promise<PaymentInitiationResult>>();
+const completeCheckout = vi.fn<(id: string, key: string) => Promise<CompleteCheckoutResult>>();
+const checkCompletion = vi.fn<(id: string) => Promise<CompletionStatusResult>>();
+const initiatePayment = vi.fn<(id: string, key: string) => Promise<PaymentInitiationResult>>();
 
 vi.mock("@/app/(store)/checkout/actions", () => ({
   setContactEmail: (...args: unknown[]) => setContactEmail(...args),
@@ -40,8 +44,9 @@ vi.mock("@/app/(store)/checkout/actions", () => ({
   selectPayment: (id: string, ref: string, provider: string) => selectPayment(id, ref, provider),
   recalculate: (id: string) => recalculate(id),
   requestTax: (id: string) => requestTax(id),
-  completeCheckout: (id: string) => completeCheckout(id),
-  initiatePayment: (id: string) => initiatePayment(id),
+  completeCheckout: (id: string, key: string) => completeCheckout(id, key),
+  checkCompletion: (id: string) => checkCompletion(id),
+  initiatePayment: (id: string, key: string) => initiatePayment(id, key),
   applyDiscountCode: vi.fn(),
   removeDiscountCode: vi.fn(),
 }));
@@ -59,6 +64,10 @@ const SHIPS_TO: ShippableCountries = { countries: ["EG", "SA", "AE", "US"], rest
 beforeEach(() => {
   vi.clearAllMocks();
   calls.length = 0;
+  // Attempt keys outlive a test in sessionStorage and in memory: every test starts a fresh attempt.
+  clearAttemptKey("complete", "checkout-1");
+  clearAttemptKey("payment", "checkout-1");
+  checkCompletion.mockResolvedValue({ ok: true, completed: false });
   window.HTMLElement.prototype.scrollIntoView = vi.fn();
   for (const [name, mock] of Object.entries({
     setContactEmail,
@@ -239,7 +248,7 @@ describe("D33: with the default settings the form is exactly what was live befor
     await screen.findByRole("radio", { name: /Standard shipping/ }, { timeout: 3000 });
     calls.length = 0;
     fireEvent.click(submit());
-    await waitFor(() => expect(push).toHaveBeenCalledWith("/checkout/confirmation"));
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/checkout/confirmation/checkout-1"));
     expect(calls).toEqual([
       "setContactEmail",
       "setBillingAddress",

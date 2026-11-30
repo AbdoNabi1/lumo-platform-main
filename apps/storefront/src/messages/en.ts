@@ -5,6 +5,9 @@ export const en = {
     home: "Home",
     openMenu: "Open navigation",
     cart: "Cart",
+    /** The cart link's name once the bubble shows a count ("Cart, 3 items"). */
+    cartOneItem: "Cart, 1 item",
+    cartItems: "Cart, {count} items",
     searchLabel: "Search products",
     searchPlaceholder: "Search products…",
     searchSubmit: "Search",
@@ -349,13 +352,23 @@ export const en = {
     discountsChanged:
       "Your discounts changed — please review the new total before placing your order.",
     networkErrorBody: "Couldn't reach the checkout service. Try again.",
+    /** The thank-you page (`/checkout/confirmation/<checkoutSessionId>`), laid out like Shopify's. */
     confirmation: {
       title: "Thanks for your order",
-      body: "Your order has been placed.",
-      orderReference: "Order reference",
+      /** `{name}` is the first name on the order's address. */
+      thankYou: "Thank you, {name}!",
+      thankYouNoName: "Thank you!",
+      orderNumber: "Order #{number}",
+      confirmed: "Your order is confirmed",
+      contactInformation: "Contact information",
+      shippingAddress: "Shipping address",
+      /** A payment method this page has no wording for (never a raw provider id). */
+      paymentOther: "Online payment",
+      /** Cash on delivery: what is due when the order arrives. */
+      codNotice: "Pay {total} in cash when your order arrives",
+      viewAccount: "View your account",
       total: "Total",
       backToShop: "Back to shop",
-      codNotice: "You'll pay {total} in cash when your order arrives.",
       continueShopping: "Continue shopping",
       missingTitle: "Nothing to confirm",
       missingBody: "We couldn't find an order to confirm here.",

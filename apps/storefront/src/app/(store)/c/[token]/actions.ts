@@ -8,6 +8,7 @@ import {
   CHECKOUT_SESSION_COOKIE_OPTIONS,
   INVOICE_CHECKOUT_COOKIE,
 } from "@/lib/cart";
+import { syncCartCountFromCurrentCart } from "@/lib/cart-count-server";
 import { currentOrNewSessionRef } from "@/lib/guest-session";
 import { claimCheckoutLink as claimCheckoutLinkApi } from "@/lib/runtime-api";
 
@@ -76,7 +77,11 @@ export async function claimCheckoutLink(
       const id = result.body.checkoutSessionId;
       jar.set(INVOICE_CHECKOUT_COOKIE, id, CHECKOUT_SESSION_COOKIE_OPTIONS);
     }
-    // The claim also replaced this browser's cart server-side.
+    // A recovery claim also replaced this browser's cart server-side: record the quantity the
+    // refilled cart really holds (dropped lines are already gone), so the header is right on
+    // arrival (`/checkout` notifies it). An invoice claim never touches the shopper's cart, so
+    // their count stays exactly as it was.
+    if (purpose !== "invoice") await syncCartCountFromCurrentCart(sessionRef);
     revalidatePath("/cart");
     revalidatePath("/checkout");
     redirect(result.body.droppedItems > 0 ? "/checkout?dropped=1" : "/checkout");

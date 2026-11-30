@@ -287,6 +287,7 @@ describe("GET /orders (list)", () => {
         customerName: null,
         itemCount: 1,
         shippingMethod: null,
+        shippingName: null,
         paymentStatus: "pending",
         fulfillmentStatus: "unfulfilled",
         archivedAt: null,

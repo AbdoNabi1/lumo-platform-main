@@ -1,6 +1,7 @@
 import Link from "next/link";
-import { SearchIcon, ShoppingCartIcon, UserIcon } from "lucide-react";
+import { SearchIcon, UserIcon } from "lucide-react";
 import { Button, Input, Label, ThemeToggle } from "@platform/ui";
+import { CartLink } from "@/components/cart-link";
 import { LocaleSwitch } from "@/components/locale-switch";
 import { MobileMenu } from "@/components/mobile-menu";
 import { SiteNav } from "@/components/site-nav";
@@ -114,11 +115,16 @@ export function SiteHeader({
           </div>
         </form>
         <div className="flex shrink-0 items-center gap-1">
-          <Button asChild variant="ghost" size="icon" aria-label={t.nav.cart}>
-            <Link href={withPreview("/cart", previewToken)}>
-              <ShoppingCartIcon aria-hidden="true" className="size-4" />
-            </Link>
-          </Button>
+          {/*
+           * The cart count is a client island reading the `morbeh_cart_count` cookie in the browser
+           * (`CartLink`): this header is part of the cached shell and must never read a cart itself.
+           */}
+          <CartLink
+            href={withPreview("/cart", previewToken)}
+            t={t}
+            locale={locale}
+            preview={previewToken !== null}
+          />
           {/*
            * Always points at `/account` regardless of sign-in state (T5.17). The header renders in a
            * Server Component on every page, and branching the icon on session state would mean an

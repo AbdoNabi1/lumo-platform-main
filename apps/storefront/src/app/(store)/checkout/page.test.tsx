@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import { en } from "@/messages/en";
 
 const jar = new Map<string, string>();
@@ -35,6 +35,9 @@ vi.mock("@/lib/customer-session", () => ({
   resolveCurrentCustomer: vi.fn().mockResolvedValue({ status: "signed-out" }),
 }));
 vi.mock("@/components/checkout-view", () => ({ CheckoutView: () => <div>checkout-view</div> }));
+vi.mock("@/components/cart-count-notify", () => ({
+  CartCountNotify: () => <span data-testid="cart-count-notify" />,
+}));
 
 const { default: CheckoutPage } = await import("./page");
 const { getCheckoutSession, getPaymentMethods } = await import("@/lib/runtime-api");
@@ -138,5 +141,76 @@ describe("CheckoutPage in preview (Ruling 15)", () => {
       en.checkout.ownershipErrorTitle,
     );
     expect(getPaymentMethods).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("CheckoutPage reads (one parallel round, not five in a row)", () => {
+  it("starts the session, customer, payment-method, country and settings reads before any of them answers", async () => {
+    expect.hasAssertions();
+    const { getShippableCountries, getPublicCheckoutSettings } = await import("@/lib/runtime-api");
+    const gates: Array<() => void> = [];
+    const pending = <T,>(value: T) =>
+      new Promise<T>((resolve) => {
+        gates.push(() => resolve(value));
+      });
+    jar.set("customer", "customer-cookie");
+    vi.mocked(getCheckoutSession).mockImplementationOnce(() =>
+      pending({ status: 200, body: { id: "cs-1" } as never }),
+    );
+    vi.mocked(resolveCurrentCustomer).mockImplementationOnce(() =>
+      pending({ status: "signed-out" } as never),
+    );
+    vi.mocked(getPaymentMethods).mockImplementationOnce(() => pending([] as readonly string[]));
+    vi.mocked(getShippableCountries).mockImplementationOnce(() => pending(null));
+    vi.mocked(getPublicCheckoutSettings).mockImplementationOnce(() =>
+      pending({
+        nameMode: "required",
+        phoneMode: "required",
+        line2Mode: "optional",
+        marketingEmailPrompt: "hidden",
+        cartLineLimit: null,
+        requireLogin: false,
+        accountsMode: "optional",
+        showAccountLink: true,
+      } as never),
+    );
+
+    const rendered = CheckoutPage({ searchParams: Promise.resolve({}) });
+    // Let the page run up to its first real wait: with sequential awaits only ONE read would have started.
+    await vi.waitFor(() => expect(gates).toHaveLength(5));
+    for (const open of gates) open();
+    render(await rendered);
+    expect(screen.getByText("checkout-view")).toBeInTheDocument();
+  });
+
+  it("a rejected read still fails the page as before (no half-rendered checkout)", async () => {
+    expect.hasAssertions();
+    vi.mocked(getPaymentMethods).mockRejectedValueOnce(new Error("runtime down"));
+    await expect(CheckoutPage({ searchParams: Promise.resolve({}) })).rejects.toThrow(
+      "runtime down",
+    );
+  });
+});
+
+describe("/checkout and the header bubble (a recovery claim refilled the cart)", () => {
+  it("tells the mounted header to re-read the count the claim action wrote, on a normal checkout and an invoice one", async () => {
+    expect.hasAssertions();
+    render(await CheckoutPage({ searchParams: Promise.resolve({}) }));
+    expect(screen.getByTestId("cart-count-notify")).toBeInTheDocument();
+    cleanup();
+    vi.mocked(getCheckoutSession).mockResolvedValueOnce({
+      status: 200,
+      body: { id: "cs-1", draftInvoice: { draftNumber: "D3" } } as never,
+    });
+    render(await CheckoutPage({ searchParams: Promise.resolve({}) }));
+    expect(screen.getByTestId("cart-count-notify")).toBeInTheDocument();
+  });
+
+  it("is not a cart read: the page never fetches the cart itself", async () => {
+    expect.hasAssertions();
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const source = readFileSync(join(process.cwd(), "src/app/(store)/checkout/page.tsx"), "utf8");
+    expect(source).not.toMatch(/getCurrentCart/);
   });
 });

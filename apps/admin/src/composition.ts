@@ -13,6 +13,7 @@ import {
   type CheckoutController,
   type CheckoutSession,
   type InventoryValidationPort,
+  type ExistingOrderLookupPort,
   type OrderCancellationPort as CheckoutOrderCancellationPort,
   type OrderStockReservationPort as CheckoutStockReservationPort,
   type OrderCreationPort,
@@ -175,6 +176,7 @@ import {
 import { onlineStoreLinkTargets } from "./infrastructure/cross-context/online-store-link-targets.adapter";
 import { tenancyShopFacts } from "./infrastructure/cross-context/leads-shop-facts.adapter";
 import { OrdersInventoryAdapter } from "./infrastructure/cross-context/orders-inventory.adapter";
+import { CheckoutExistingOrderAdapter } from "./infrastructure/cross-context/checkout-existing-order.adapter";
 import { OrderCreationAdapter } from "./infrastructure/cross-context/order-creation.adapter";
 import { ShopperMarketingConsentAdapter } from "./infrastructure/cross-context/shopper-marketing-consent.adapter";
 import { StoreSignupEmailAdapter } from "./infrastructure/store-signup-email-adapter";
@@ -590,6 +592,12 @@ export interface AdminWiringDeps {
    * 5 orchestration ports above do.
    */
   readonly orderCreation?: OrderCreationPort;
+  /**
+   * Defence in depth for one-order-per-checkout: looks up the session's live order before one is created.
+   * Absent ⇒ the real adapter over Orders whenever the order creation is the real one (a caller that
+   * substitutes a stub `orderCreation` has no real order to find and keeps no lookup).
+   */
+  readonly existingOrderLookup?: ExistingOrderLookupPort;
   /** Wave 2a: overrides the Identity-backed recording of the shopper's marketing opt-in (tests). */
   readonly marketingConsent?: ShopperMarketingConsentPort;
   /** WP-13: overrides for the checkout-to-Payments seams (tests). Absent ⇒ the real adapters over Payments. */
@@ -889,6 +897,13 @@ export interface WiredAdmin {
      * one question and nothing else about the shop's shipping setup.
      */
     readonly shippableCountries: (tenantId: string) => Promise<AdminResponse>;
+    /**
+     * The thank-you page's order number: the number of ONE order, tenant scoped, and nothing else about
+     * it (not the Order). A closure, like `shippableCountries`, so the public side can ask this one
+     * question; `public-checkout-routes.ts` calls it only with the order of a session it has already
+     * proved the caller owns, never with an id the caller supplied. `null` when the order is not found.
+     */
+    readonly orderNumberOf: (tenantId: string, orderId: string) => Promise<string | null>;
     /**
      * Reviews' guest read surface (T5.18 — product review display). Same reasoning as `cart`/
      * `checkout` above: every route in `reviews-routes.ts` goes through the guarded
@@ -1338,6 +1353,12 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
     draftCompletion: deps.draftCompletion ?? new DraftOrderCompletionAdapter(orders.orders),
     orderCreation:
       deps.orderCreation ?? new OrderCreationAdapter(orders.orders, identity.customers),
+    ...(deps.orderCreation === undefined || deps.existingOrderLookup !== undefined
+      ? {
+          existingOrderLookup:
+            deps.existingOrderLookup ?? new CheckoutExistingOrderAdapter(orders.orders),
+        }
+      : {}),
     // Wave 2a: a ticked marketing box becomes a `shopper/checkout` consent record in Identity.
     marketingConsent:
       deps.marketingConsent ?? new ShopperMarketingConsentAdapter(identity.customers),
@@ -1919,6 +1940,12 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
       cart: cart.cart,
       checkout: checkout.checkout,
       shippableCountries: (tenantId) => shipping.zones.shippableCountries({ tenantId }),
+      orderNumberOf: async (tenantId, orderId) => {
+        const response = await orders.orders.getOrder({ tenantId, orderId });
+        if (response.status !== 200) return null;
+        const number = (response.body as { orderNumber?: { value?: unknown } }).orderNumber?.value;
+        return typeof number === "string" ? number : null;
+      },
       reviews: reviews.reviews,
       security: security.security,
       customers: identity.customers,

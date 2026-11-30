@@ -988,3 +988,129 @@ describe("public checkout routes — DTO boundary", () => {
     expect(response.status).toBe(404);
   });
 });
+
+describe("the order number on the public session (thank-you page)", () => {
+  it("is null while no order exists, and the number of the placed order once complete()/get() run", async () => {
+    expect.hasAssertions();
+    const rawAdmin = buildAdmin();
+    const { admin, checkoutId, sessionRef } = await readyGuestCheckout(
+      rawAdmin,
+      "session-number",
+      "number@example.com",
+    );
+    const before = unwrap<PublicCheckoutSessionDto>(
+      await admin.get(checkoutId, sessionRef),
+      "get before",
+    );
+    expect(before.orderRef).toBeNull();
+    expect(before.orderNumber).toBeNull();
+
+    const completed = unwrap<PublicCheckoutSessionDto>(
+      await admin.complete(checkoutId, { sessionRef, idempotencyKey: "idem-number" }),
+      "complete",
+    );
+    const order = await orderOf(rawAdmin, completed.orderRef as string);
+    expect(order.orderNumber.value).toMatch(/^\d+$/);
+    expect(completed.orderNumber).toBe(order.orderNumber.value);
+
+    // A reload (the thank-you page's own read) gets the same number.
+    const reloaded = unwrap<PublicCheckoutSessionDto>(
+      await admin.get(checkoutId, sessionRef),
+      "get after",
+    );
+    expect(reloaded.orderNumber).toBe(order.orderNumber.value);
+  });
+
+  it("another shopper's session gets the uniform 404 and no number or order id leaks", async () => {
+    expect.hasAssertions();
+    const rawAdmin = buildAdmin();
+    const { admin, checkoutId, sessionRef } = await readyGuestCheckout(
+      rawAdmin,
+      "session-owner",
+      "owner@example.com",
+    );
+    const completed = unwrap<PublicCheckoutSessionDto>(
+      await admin.complete(checkoutId, { sessionRef, idempotencyKey: "idem-owner" }),
+      "complete",
+    );
+    const orderNumber = completed.orderNumber as string;
+
+    const foreign = await admin.get(checkoutId, "session-other");
+    const unknown = await admin.get("no-such-session", "session-other");
+    expect(foreign.status).toBe(404);
+    expect(JSON.stringify(foreign.body)).toBe(JSON.stringify(unknown.body));
+    expect(JSON.stringify(foreign.body)).not.toContain(orderNumber);
+    expect(JSON.stringify(foreign.body)).not.toContain(completed.orderRef as string);
+  });
+
+  it("another tenant's request for the same ids gets the 404 too (the read is tenant scoped)", async () => {
+    expect.hasAssertions();
+    const rawAdmin = buildAdmin();
+    const { admin, checkoutId, sessionRef } = await readyGuestCheckout(
+      rawAdmin,
+      "session-tenant",
+      "tenant@example.com",
+    );
+    unwrap(
+      await admin.complete(checkoutId, { sessionRef, idempotencyKey: "idem-tenant" }),
+      "complete",
+    );
+
+    const response = (await byPathAndMethod(
+      admin.routes,
+      "GET",
+      "/public/checkouts/:checkoutSessionId",
+    ).handle({
+      body: undefined,
+      params: { checkoutSessionId: checkoutId },
+      query: {},
+      context: { ...publicContext(sessionRef), tenantId: "tenant-other" },
+    } as never)) as Response;
+
+    expect(response.status).toBe(404);
+  });
+
+  it("the closure is tenant scoped and returns null for an order the tenant does not have", async () => {
+    expect.hasAssertions();
+    const rawAdmin = buildAdmin();
+    const { admin, checkoutId, sessionRef } = await readyGuestCheckout(
+      rawAdmin,
+      "session-closure",
+      "closure@example.com",
+    );
+    const completed = unwrap<PublicCheckoutSessionDto>(
+      await admin.complete(checkoutId, { sessionRef, idempotencyKey: "idem-closure" }),
+      "complete",
+    );
+    const orderId = completed.orderRef as string;
+    expect(await rawAdmin.publicReads.orderNumberOf("tenant-local", orderId)).toBe(
+      completed.orderNumber,
+    );
+    expect(await rawAdmin.publicReads.orderNumberOf("tenant-other", orderId)).toBeNull();
+    expect(await rawAdmin.publicReads.orderNumberOf("tenant-local", "no-such-order")).toBeNull();
+  });
+
+  it("a WiredAdmin without the closure (a partial unit-test wiring) yields null, never a failure", async () => {
+    expect.hasAssertions();
+    const rawAdmin = buildAdmin();
+    const { admin, checkoutId, sessionRef } = await readyGuestCheckout(
+      rawAdmin,
+      "session-partial",
+      "partial@example.com",
+    );
+    unwrap(
+      await admin.complete(checkoutId, { sessionRef, idempotencyKey: "idem-partial" }),
+      "complete",
+    );
+
+    const partial = {
+      ...rawAdmin,
+      publicReads: { ...rawAdmin.publicReads, orderNumberOf: undefined },
+    } as unknown as WiredAdmin;
+    const response = await routesFor(partial).get(checkoutId, sessionRef);
+
+    expect(response.status).toBe(200);
+    expect((response.body as PublicCheckoutSessionDto).orderRef).not.toBeNull();
+    expect((response.body as PublicCheckoutSessionDto).orderNumber).toBeNull();
+  });
+});

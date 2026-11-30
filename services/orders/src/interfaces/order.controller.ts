@@ -18,6 +18,10 @@ import type {
   UpdateDraftOrder,
   UpdateDraftOrderInput,
 } from "../application/draft-orders.use-cases";
+import type {
+  FindOrderByCheckoutRef,
+  FindOrderByCheckoutRefInput,
+} from "../application/find-order-by-checkout-ref.use-case";
 import type { GetOrder, GetOrderInput } from "../application/get-order.use-case";
 import type { GetSalesSummary } from "../application/get-sales-summary.use-case";
 import type { SalesSummaryInput } from "../application/sales-summary";
@@ -72,6 +76,7 @@ export interface OrderControllerDeps {
   readonly requestFulfillment: RequestFulfillment;
   readonly recordCheckoutPayment: RecordCheckoutPayment;
   readonly getOrder: GetOrder;
+  readonly findOrderByCheckoutRef: FindOrderByCheckoutRef;
   readonly listOrders: ListOrders;
   readonly getSalesSummary: GetSalesSummary;
   readonly archiveOrders: ArchiveOrders;
@@ -138,6 +143,14 @@ export class OrderController {
 
   async getOrder(input: GetOrderInput): Promise<ControllerResponse> {
     return present(await this.deps.getOrder.execute(input), 200);
+  }
+
+  /**
+   * The live (not cancelled) order placed for a checkout session: 200 with it, 404 when there is none.
+   * Checkout asks before creating an order, so a retry reuses the one that exists.
+   */
+  async findByCheckoutRef(input: FindOrderByCheckoutRefInput): Promise<ControllerResponse> {
+    return present(await this.deps.findOrderByCheckoutRef.execute(input), 200);
   }
 
   async listOrders(input: ListOrdersInput): Promise<ControllerResponse> {

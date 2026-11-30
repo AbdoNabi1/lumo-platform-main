@@ -10,6 +10,7 @@ import {
   shareWishlistProduct,
   type WishlistActionResult,
 } from "@/app/(store)/account/wishlist/actions";
+import { notifyCartChanged } from "@/lib/cart-count";
 import type { ResolvedWishlistLine } from "@/lib/wishlist";
 import type { Dictionary } from "@/messages/en";
 
@@ -46,6 +47,7 @@ export function WishlistView({
     key: string,
     action: () => Promise<WishlistActionResult & { readonly shareToken?: string }>,
     productRef: string,
+    changesCart = false,
   ): void {
     setBusy(key);
     setError(null);
@@ -59,6 +61,8 @@ export function WishlistView({
       if (result.shareToken !== undefined) {
         setTokens((current) => ({ ...current, [productRef]: result.shareToken as string }));
       }
+      // The Server Action just wrote the new count; the header re-reads it.
+      if (changesCart) notifyCartChanged();
       router.refresh();
     });
   }
@@ -101,6 +105,7 @@ export function WishlistView({
                         `move:${line.productRef}`,
                         () => moveToCart(line.productRef),
                         line.productRef,
+                        true,
                       )
                     }
                   >

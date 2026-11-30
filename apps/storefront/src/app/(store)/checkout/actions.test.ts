@@ -5,6 +5,10 @@ import type {
   ShippingQuoteSummary,
 } from "@/lib/runtime-api";
 
+const KEY = "00000000-0000-4000-8000-000000000001";
+const PAY_KEY = "00000000-0000-4000-8000-000000000002";
+
+const getCheckoutSession = vi.fn();
 const getCurrentCart = vi.fn();
 const startCheckoutApi = vi.fn();
 const loadCheckoutItems = vi.fn();
@@ -22,6 +26,7 @@ const applyCheckoutDiscountCode = vi.fn();
 const removeCheckoutDiscountCode = vi.fn();
 
 vi.mock("@/lib/runtime-api", () => ({
+  getCheckoutSession: (...args: unknown[]) => getCheckoutSession(...args),
   getCurrentCart: (...args: unknown[]) => getCurrentCart(...args),
   startCheckout: (...args: unknown[]) => startCheckoutApi(...args),
   loadCheckoutItems: (...args: unknown[]) => loadCheckoutItems(...args),
@@ -204,8 +209,8 @@ describe("every mutating action requires an existing guest session — none mint
     ["requestTax", () => actions.requestTax("checkout-1")],
     ["selectPayment", () => actions.selectPayment("checkout-1", "pm_1", "stripe")],
     ["recalculate", () => actions.recalculate("checkout-1")],
-    ["completeCheckout", () => actions.completeCheckout("checkout-1")],
-    ["initiatePayment", () => actions.initiatePayment("checkout-1")],
+    ["completeCheckout", () => actions.completeCheckout("checkout-1", KEY)],
+    ["initiatePayment", () => actions.initiatePayment("checkout-1", PAY_KEY)],
   ] as const)("%s returns an ownership error with no guest session cookie", async (_name, call) => {
     const result = await call();
 
@@ -253,17 +258,44 @@ describe("requestShippingQuote — carries quotes on success", () => {
 });
 
 describe("completeCheckout", () => {
-  it("generates a fresh idempotency key server-side and never clears the checkout-session cookie itself", async () => {
+  it("sends the client's attempt key as the idempotency key and never clears the checkout-session cookie itself", async () => {
     cookieStore.set("morbeh-storefront-guest-session", "session-a");
     cookieStore.set("morbeh_checkout_session", "checkout-1");
     completeCheckoutApi.mockResolvedValue({ status: 200, body: session({ orderRef: "order-1" }) });
 
-    const result = await actions.completeCheckout("checkout-1");
+    const result = await actions.completeCheckout("checkout-1", KEY);
 
-    expect(result).toEqual({ ok: true, checkoutSessionId: "checkout-1" });
-    expect(completeCheckoutApi).toHaveBeenCalledWith("checkout-1", "session-a", expect.any(String));
+    expect(result).toEqual({ ok: true, checkoutSessionId: "checkout-1", cartCount: null });
+    expect(completeCheckoutApi).toHaveBeenCalledWith("checkout-1", "session-a", KEY);
     expect(cookieDelete).not.toHaveBeenCalled();
     expect(cookieStore.get("morbeh_checkout_session")).toBe("checkout-1");
+  });
+
+  it("a successful completion neither revalidates /checkout nor writes any cookie (either one re-renders the page and flashes 'Pay now')", async () => {
+    expect.hasAssertions();
+    cookieStore.set("morbeh-storefront-guest-session", "session-a");
+    completeCheckoutApi.mockResolvedValue({ status: 200, body: session({ orderRef: "order-1" }) });
+
+    const result = await actions.completeCheckout("checkout-1", KEY);
+
+    expect(result).toEqual({ ok: true, checkoutSessionId: "checkout-1", cartCount: null });
+    expect(revalidatePath).not.toHaveBeenCalled();
+    expect(cookieSet).not.toHaveBeenCalled();
+    expect(cookieDelete).not.toHaveBeenCalled();
+  });
+});
+
+describe("completeCheckout — a runtime that never answers (timeout → status 0)", () => {
+  it("maps to the 'network' reason, the one the checkout shows as its localized error", async () => {
+    expect.hasAssertions();
+    cookieStore.set("morbeh-storefront-guest-session", "session-a");
+    completeCheckoutApi.mockResolvedValue({ status: 0, body: null });
+
+    expect(await actions.completeCheckout("checkout-1", KEY)).toEqual({
+      ok: false,
+      reason: "network",
+    });
+    expect(revalidatePath).not.toHaveBeenCalled();
   });
 });
 
@@ -282,27 +314,21 @@ describe("completeCheckout — attribution snapshot (Tracking P2-D8)", () => {
     requestHeaders.set("x-forwarded-for", "203.0.113.9");
     requestHeaders.set("user-agent", "Mozilla/5.0");
 
-    await actions.completeCheckout("checkout-1");
+    await actions.completeCheckout("checkout-1", KEY);
 
-    expect(completeCheckoutApi).toHaveBeenCalledWith(
-      "checkout-1",
-      "session-a",
-      expect.any(String),
-      undefined,
-      {
-        visitorId: VISITOR,
-        ip: "203.0.113.9",
-        userAgent: "Mozilla/5.0",
-        cookies: { fbp: "fb.1.1.2" },
-      },
-    );
+    expect(completeCheckoutApi).toHaveBeenCalledWith("checkout-1", "session-a", KEY, undefined, {
+      visitorId: VISITOR,
+      ip: "203.0.113.9",
+      userAgent: "Mozilla/5.0",
+      cookies: { fbp: "fb.1.1.2" },
+    });
   });
 
   it("keeps the signed-in customer's session id in the 4th position", async () => {
     cookieStore.set("_mb_id", VISITOR);
     cookieStore.set("morbeh-storefront-customer-session", "cust-1");
 
-    await actions.completeCheckout("checkout-1");
+    await actions.completeCheckout("checkout-1", KEY);
 
     const call = completeCheckoutApi.mock.calls.at(-1) as unknown[];
     expect(call[3]).toBe("cust-1");
@@ -315,6 +341,7 @@ describe("completeCheckout — attribution snapshot (Tracking P2-D8)", () => {
 
     await (actions.completeCheckout as (...args: unknown[]) => Promise<unknown>)(
       "checkout-1",
+      KEY,
       hostile,
       { tracking: hostile },
     );
@@ -326,22 +353,15 @@ describe("completeCheckout — attribution snapshot (Tracking P2-D8)", () => {
   });
 
   it("a request that carried nothing completes with the old three-argument call", async () => {
-    await actions.completeCheckout("checkout-1");
-    expect(completeCheckoutApi).toHaveBeenLastCalledWith(
-      "checkout-1",
-      "session-a",
-      expect.any(String),
-    );
+    await actions.completeCheckout("checkout-1", KEY);
+    expect(completeCheckoutApi).toHaveBeenLastCalledWith("checkout-1", "session-a", KEY);
   });
 });
 
-describe("clearCheckoutSession", () => {
-  it("deletes the checkout-session cookie", async () => {
-    cookieStore.set("morbeh_checkout_session", "checkout-1");
-
-    await actions.clearCheckoutSession();
-
-    expect(cookieDelete).toHaveBeenCalledWith("morbeh_checkout_session");
+describe("no action clears the checkout-session cookie any more", () => {
+  it("clearCheckoutSession is gone: a cookie write in an action re-renders the page it was called from", () => {
+    expect.hasAssertions();
+    expect("clearCheckoutSession" in actions).toBe(false);
   });
 });
 
@@ -359,20 +379,25 @@ describe("initiatePayment (WP-13 T13.6) — the COD / hosted-checkout divergence
     };
   }
 
-  beforeEach(() => cookieStore.set("morbeh-storefront-guest-session", "session-a"));
+  beforeEach(() => {
+    cookieStore.set("morbeh-storefront-guest-session", "session-a");
+  });
 
   it("sends only the server-held sessionRef — never a provider or an amount", async () => {
     initiateCheckoutPayment.mockResolvedValue(opened("cod"));
 
-    await actions.initiatePayment("checkout-1");
+    await actions.initiatePayment("checkout-1", PAY_KEY);
 
-    expect(initiateCheckoutPayment).toHaveBeenCalledWith("checkout-1", "session-a");
+    expect(initiateCheckoutPayment).toHaveBeenCalledWith("checkout-1", "session-a", PAY_KEY);
   });
 
   it("cash on delivery has no hosted page: it goes to confirmation", async () => {
     initiateCheckoutPayment.mockResolvedValue(opened("cod"));
 
-    expect(await actions.initiatePayment("checkout-1")).toEqual({ ok: true, next: "confirmation" });
+    expect(await actions.initiatePayment("checkout-1", PAY_KEY)).toEqual({
+      ok: true,
+      next: "confirmation",
+    });
   });
 
   it("a hosted-checkout method with an https handle redirects to exactly that handle", async () => {
@@ -380,7 +405,7 @@ describe("initiatePayment (WP-13 T13.6) — the COD / hosted-checkout divergence
       opened("paymob", "https://accept.paymob.example/pay?token=t1"),
     );
 
-    expect(await actions.initiatePayment("checkout-1")).toEqual({
+    expect(await actions.initiatePayment("checkout-1", PAY_KEY)).toEqual({
       ok: true,
       next: "redirect",
       url: "https://accept.paymob.example/pay?token=t1",
@@ -401,13 +426,19 @@ describe("initiatePayment (WP-13 T13.6) — the COD / hosted-checkout divergence
   ])("fails closed when a redirect was required but there is %s", async (_label, response) => {
     initiateCheckoutPayment.mockResolvedValue(response);
 
-    expect(await actions.initiatePayment("checkout-1")).toEqual({ ok: false, reason: "handoff" });
+    expect(await actions.initiatePayment("checkout-1", PAY_KEY)).toEqual({
+      ok: false,
+      reason: "handoff",
+    });
   });
 
   it("does not treat an unknown provider as offline — it needs a handle like any hosted method", async () => {
     initiateCheckoutPayment.mockResolvedValue(opened("mystery-pay"));
 
-    expect(await actions.initiatePayment("checkout-1")).toEqual({ ok: false, reason: "handoff" });
+    expect(await actions.initiatePayment("checkout-1", PAY_KEY)).toEqual({
+      ok: false,
+      reason: "handoff",
+    });
   });
 
   it.each([
@@ -419,7 +450,150 @@ describe("initiatePayment (WP-13 T13.6) — the COD / hosted-checkout divergence
   ] as const)("maps a %s from the Runtime API to %s", async (status, reason) => {
     initiateCheckoutPayment.mockResolvedValue({ status, body: null });
 
-    expect(await actions.initiatePayment("checkout-1")).toEqual({ ok: false, reason });
+    expect(await actions.initiatePayment("checkout-1", PAY_KEY)).toEqual({ ok: false, reason });
+  });
+});
+
+describe("completeCheckout — the attempt key and the in-flight answer", () => {
+  beforeEach(() => {
+    cookieStore.set("morbeh-storefront-guest-session", "session-a");
+  });
+
+  it("rejects a key that is not a UUID before any runtime call", async () => {
+    expect.hasAssertions();
+    for (const bad of ["", "not-a-uuid", "0b0e6c5e-5d5b-4a58-8f3f", `${KEY} `, "'; drop table"]) {
+      expect(await actions.completeCheckout("checkout-1", bad)).toEqual({
+        ok: false,
+        reason: "validation",
+      });
+    }
+    expect(completeCheckoutApi).not.toHaveBeenCalled();
+  });
+
+  it("maps the transport's in-flight conflict to 'processing' - not unavailable, not a refusal", async () => {
+    expect.hasAssertions();
+    completeCheckoutApi.mockResolvedValue({
+      status: 409,
+      body: {
+        code: "CONFLICT",
+        message: "A request with this Idempotency-Key is already in flight",
+        retryable: true,
+        fields: [],
+      },
+    });
+
+    expect(await actions.completeCheckout("checkout-1", KEY)).toEqual({
+      ok: false,
+      reason: "processing",
+    });
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("a 409 CONFLICT about anything else stays 'unavailable'", async () => {
+    expect.hasAssertions();
+    completeCheckoutApi.mockResolvedValue({
+      status: 409,
+      body: { code: "CONFLICT", message: "The session can no longer be modified" },
+    });
+
+    expect(await actions.completeCheckout("checkout-1", KEY)).toEqual({
+      ok: false,
+      reason: "unavailable",
+    });
+  });
+
+  it("a timeout (status 0) and a 5xx are 'network': the outcome is unknown, the key stays valid", async () => {
+    expect.hasAssertions();
+    for (const status of [0, 502]) {
+      completeCheckoutApi.mockResolvedValue({ status, body: null });
+      expect(await actions.completeCheckout("checkout-1", KEY)).toEqual({
+        ok: false,
+        reason: "network",
+      });
+    }
+  });
+});
+
+describe("checkCompletion — the read a retry makes before anything else", () => {
+  it("reports an open checkout, a completed one with the cart count, and the failures", async () => {
+    expect.hasAssertions();
+    cookieStore.set("morbeh-storefront-guest-session", "session-a");
+    getCheckoutSession.mockResolvedValueOnce({ status: 200, body: session() });
+    expect(await actions.checkCompletion("checkout-1")).toEqual({ ok: true, completed: false });
+
+    getCheckoutSession.mockResolvedValueOnce({
+      status: 200,
+      body: session({ orderRef: "order-1" }),
+    });
+    getCurrentCart.mockResolvedValue({ status: 200, body: { cart: null } });
+    expect(await actions.checkCompletion("checkout-1")).toEqual({
+      ok: true,
+      completed: true,
+      cartCount: 0,
+    });
+
+    getCheckoutSession.mockResolvedValueOnce({ status: 404, body: null });
+    expect(await actions.checkCompletion("checkout-1")).toEqual({ ok: false, reason: "ownership" });
+    getCheckoutSession.mockResolvedValueOnce({ status: 0, body: null });
+    expect(await actions.checkCompletion("checkout-1")).toEqual({ ok: false, reason: "network" });
+    expect(getCheckoutSession).toHaveBeenCalledWith("checkout-1", "session-a");
+  });
+
+  it("needs the guest session like every other action, and mutates nothing", async () => {
+    expect.hasAssertions();
+    expect(await actions.checkCompletion("checkout-1")).toEqual({ ok: false, reason: "ownership" });
+    expect(getCheckoutSession).not.toHaveBeenCalled();
+    expect(completeCheckoutApi).not.toHaveBeenCalled();
+    expect(initiateCheckoutPayment).not.toHaveBeenCalled();
+  });
+});
+
+describe("initiatePayment — the attempt key", () => {
+  beforeEach(() => {
+    cookieStore.set("morbeh-storefront-guest-session", "session-a");
+  });
+
+  it("rejects a key that is not a UUID before any runtime call", async () => {
+    expect.hasAssertions();
+    expect(await actions.initiatePayment("checkout-1", "nope")).toEqual({
+      ok: false,
+      reason: "validation",
+    });
+    expect(initiateCheckoutPayment).not.toHaveBeenCalled();
+  });
+
+  it("maps the in-flight conflict to 'processing' so the retry waits instead of creating a payment", async () => {
+    expect.hasAssertions();
+    initiateCheckoutPayment.mockResolvedValue({
+      status: 409,
+      body: {
+        code: "CONFLICT",
+        message: "A request with this Idempotency-Key is already in flight",
+      },
+    });
+    expect(await actions.initiatePayment("checkout-1", PAY_KEY)).toEqual({
+      ok: false,
+      reason: "processing",
+    });
+  });
+
+  it("a replayed answer carries the hosted handle, so the URL is usable again", async () => {
+    expect.hasAssertions();
+    initiateCheckoutPayment.mockResolvedValue({
+      status: 200,
+      body: {
+        checkoutSessionId: "checkout-1",
+        provider: "stripe",
+        paymentIntentId: "pi-1",
+        status: "requires_action",
+        clientHandle: "https://pay.example/h/1",
+      },
+    });
+    expect(await actions.initiatePayment("checkout-1", PAY_KEY)).toEqual({
+      ok: true,
+      next: "redirect",
+      url: "https://pay.example/h/1",
+    });
   });
 });
 
@@ -434,7 +608,7 @@ describe("completeCheckout — out of stock (Plan 2B-3)", () => {
       },
     });
 
-    const result = await actions.completeCheckout("checkout-1");
+    const result = await actions.completeCheckout("checkout-1", KEY);
 
     expect(result).toEqual({ ok: false, reason: "out-of-stock" });
     expect(revalidatePath).not.toHaveBeenCalled();
@@ -450,7 +624,7 @@ describe("completeCheckout — out of stock (Plan 2B-3)", () => {
       },
     });
 
-    const result = await actions.completeCheckout("checkout-1");
+    const result = await actions.completeCheckout("checkout-1", KEY);
 
     expect(result).toEqual({ ok: false, reason: "unavailable" });
   });
@@ -459,7 +633,7 @@ describe("completeCheckout — out of stock (Plan 2B-3)", () => {
     cookieStore.set("morbeh-storefront-guest-session", "session-a");
     completeCheckoutApi.mockResolvedValue({ status: 409, body: null });
 
-    const result = await actions.completeCheckout("checkout-1");
+    const result = await actions.completeCheckout("checkout-1", KEY);
 
     expect(result).toEqual({ ok: false, reason: "unavailable" });
   });
@@ -471,7 +645,7 @@ describe("completeCheckout — out of stock (Plan 2B-3)", () => {
       body: { code: "OUT_OF_STOCK", message: "stock" },
     });
 
-    expect(await actions.completeCheckout("checkout-1")).toEqual({
+    expect(await actions.completeCheckout("checkout-1", KEY)).toEqual({
       ok: false,
       reason: "out-of-stock",
     });
@@ -493,7 +667,7 @@ describe("an invoice checkout's merchant-fixed terms (order operations Part 4)",
   it("maps it on completion too", async () => {
     cookieStore.set("morbeh-storefront-guest-session", "session-a");
     completeCheckoutApi.mockResolvedValue(locked);
-    expect(await actions.completeCheckout("checkout-1")).toEqual({
+    expect(await actions.completeCheckout("checkout-1", KEY)).toEqual({
       ok: false,
       reason: "draft-locked",
     });
@@ -520,7 +694,7 @@ describe("completeCheckout — discounts changed", () => {
       },
     });
 
-    const result = await actions.completeCheckout("checkout-1");
+    const result = await actions.completeCheckout("checkout-1", KEY);
 
     expect(result).toEqual({ ok: false, reason: "discounts-changed" });
     expect(revalidatePath).toHaveBeenCalledWith("/checkout");

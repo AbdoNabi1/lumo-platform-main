@@ -224,6 +224,29 @@ export interface OrderCreationPort {
 }
 
 /**
+ * Defence in depth for "one checkout session, one order". `OrderCreationPort.create` commits the
+ * order in Orders' OWN transaction, before the session records its `orderRef`. If the session's save
+ * then fails (an optimistic-lock conflict from a write that landed meanwhile), the order exists with
+ * no reference on the session, and the retry that follows would create a second one. Before creating,
+ * `CompleteCheckout` asks this port whether the session already has a live order, and reuses it.
+ *
+ * Read-only and tenant-scoped (ADR-0014: explicit `tenantId`). A CANCELLED order does not count: the
+ * stock-shortage undo cancels the order it just placed and leaves the session open on purpose, so the
+ * shopper can complete again and get a new order. A lookup that throws is a failure, never "none":
+ * the caller must not create an order it could not rule out a duplicate for.
+ */
+export interface ExistingOrderLookupPort {
+  findForCheckout(input: {
+    readonly tenantId: string;
+    readonly checkoutSessionId: string;
+  }): Promise<{
+    readonly orderRef: string;
+    /** The Identity customer the order was placed for, when the implementation knows it. */
+    readonly customerRef?: string;
+  } | null>;
+}
+
+/**
  * Wave 2a: records that the shopper ticked "email me news and offers" at checkout. Identity owns the
  * consent; Checkout only says WHO agreed (the order's customer) and in WHICH checkout.
  */

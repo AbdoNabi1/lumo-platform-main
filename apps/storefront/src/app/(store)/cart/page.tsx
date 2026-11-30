@@ -1,6 +1,7 @@
 import { cookies } from "next/headers";
 import Link from "next/link";
 import { AlertTriangleIcon, ArrowLeftIcon, ShoppingCartIcon } from "lucide-react";
+import { CartCountSync } from "@/components/cart-count-sync";
 import { CartView } from "@/components/cart-view";
 import { StatePanel } from "@/components/state-panel";
 import { GUEST_SESSION_COOKIE, resolveCurrentCart } from "@/lib/cart";
@@ -44,8 +45,18 @@ export default async function CartPage() {
       ? DEFAULT_PUBLIC_CHECKOUT_SETTINGS
       : await loadCheckoutSettings();
 
+  // The header bubble's cookie follows what this page just read (a stale cookie self-heals); an
+  // unreadable cart (`error`) says nothing, so the cookie is left alone.
+  const total =
+    result.status === "empty"
+      ? 0
+      : result.status === "ok"
+        ? result.lines.reduce((sum, line) => sum + line.quantity, 0)
+        : null;
+
   return (
     <main className="mx-auto flex max-w-2xl flex-col gap-6 p-8">
+      {total === null ? null : <CartCountSync count={total} />}
       <Link href="/" className="text-muted-foreground inline-flex items-center gap-1.5 text-sm">
         <ArrowLeftIcon aria-hidden="true" className="size-4 rtl:rotate-180" />
         {t.cart.backToShop}

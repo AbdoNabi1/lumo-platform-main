@@ -5,7 +5,11 @@ import type { Paginated } from "@platform/types";
 import { ConcurrencyError, UnexpectedError } from "@platform/utils";
 import { Prisma } from "@prisma/client";
 import type { Order } from "../domain/order";
-import type { OrderListQuery, OrderRepository } from "../domain/order-repository";
+import type {
+  CheckoutOrderLookup,
+  OrderListQuery,
+  OrderRepository,
+} from "../domain/order-repository";
 import {
   orderListWhere,
   orderPageSize,
@@ -45,7 +49,7 @@ function jsonOrDbNull(value: unknown): Prisma.InputJsonValue | typeof Prisma.DbN
  * no silent overwrite. Order status is never stored — the append-only `order_events` rows are
  * the record and rehydration derives it (G-12).
  */
-export class PrismaOrderRepository implements OrderRepository {
+export class PrismaOrderRepository implements OrderRepository, CheckoutOrderLookup {
   private readonly deps: PrismaOrderRepositoryDeps;
 
   constructor(deps: PrismaOrderRepositoryDeps) {
@@ -137,6 +141,28 @@ export class PrismaOrderRepository implements OrderRepository {
       row.events,
       address,
     );
+  }
+
+  /**
+   * The oldest order of the tenant placed for this checkout session that is not cancelled (status is
+   * derived from the events, so it is read after hydrating; a session has one or two rows at most).
+   * `checkout_ref` has no unique constraint and no index: this reads the tenant's rows by that column
+   * (RLS plus the explicit `tenantId` below), and is a guard against a duplicate, not a lock.
+   */
+  async findLiveByCheckoutRef(
+    checkoutRef: string,
+    tenantId: string,
+    tx?: unknown,
+  ): Promise<Order | null> {
+    return this.scoped(tenantId, tx, async (client) => {
+      const rows = await client.order.findMany({
+        where: { tenantId, checkoutRef },
+        include: { items: true, events: { orderBy: { occurredAt: "asc" } } },
+        orderBy: { id: "asc" },
+      });
+      const orders = await this.hydrate(client, tenantId, rows);
+      return orders.find((order) => order.status !== "cancelled") ?? null;
+    });
   }
 
   /**
@@ -295,6 +321,15 @@ export class PrismaOrderRepository implements OrderRepository {
       orderBy: { id: "desc" },
       take,
     });
+    return this.hydrate(client, tenantId, rows);
+  }
+
+  /** Rebuilds the aggregates of already-read order rows (one batched read of their shipping addresses). */
+  private async hydrate(
+    client: Database | TransactionClient,
+    tenantId: string,
+    rows: readonly OrderRowWithRelations[],
+  ): Promise<Order[]> {
     if (rows.length === 0) {
       return [];
     }
@@ -344,6 +379,10 @@ export class PrismaOrderRepository implements OrderRepository {
     return tx as TransactionClient;
   }
 }
+
+type OrderRowWithRelations = Prisma.OrderGetPayload<{
+  include: { items: true; events: true };
+}>;
 
 interface OrderRowBillingAddress {
   readonly line1: string;

@@ -190,6 +190,12 @@ export interface PublicCheckoutSessionDto {
   /** The caller's own receipt address (WP-1) — visible only to the session's owner, same as the addresses. */
   readonly contactEmail: string | null;
   readonly orderRef: string | null;
+  /**
+   * The placed order's number as the shopper sees it ("1001", shown as "#1001"), or null before an
+   * order exists. Filled in ONLY by the routes that already proved ownership (GET and complete), via
+   * the narrow `publicReads.orderNumberOf` closure — never the order itself.
+   */
+  readonly orderNumber: string | null;
   /** Part 4: set when this checkout pays a merchant's draft order ("Invoice #D3"); its discount and shipping are fixed. */
   readonly draftInvoice: { readonly draftNumber: string } | null;
   /** Phase 2: the codes the shopper entered and what was taken off — titles and amounts only. */
@@ -222,7 +228,10 @@ function toAddressDto(address: CheckoutAddress): PublicAddressDto {
 }
 
 /** Projects a `CheckoutSession` aggregate to its public, fully-primitive wire shape — no `sessionRef`, no `props`/`_id`/`_domainEvents`/`_version`. */
-function toPublicCheckoutSessionDto(session: CheckoutSession): PublicCheckoutSessionDto {
+function toPublicCheckoutSessionDto(
+  session: CheckoutSession,
+  orderNumber: string | null = null,
+): PublicCheckoutSessionDto {
   return {
     id: session.id.toString(),
     status: session.state.value,
@@ -258,6 +267,7 @@ function toPublicCheckoutSessionDto(session: CheckoutSession): PublicCheckoutSes
     selectedPaymentMethod: session.paymentSelection?.provider ?? null,
     contactEmail: session.contactEmail?.value ?? null,
     orderRef: session.orderRef,
+    orderNumber,
     draftInvoice:
       session.draftTerms === undefined ? null : { draftNumber: session.draftTerms.draftNumber },
     // Phase 2: the codes the shopper entered with whether each applies, and what was taken off —
@@ -310,6 +320,28 @@ export function withDraftLockedCode(response: AdminResponse): AdminResponse {
 }
 
 /** Projects a single-session (non-paginated) controller response through `toDto`, same non-2xx passthrough rule as `public-cart-routes.ts`'s `mapItem`. */
+/**
+ * The order number of a completed session, read through the narrow `publicReads.orderNumberOf`
+ * closure (tenant scoped; it returns the number and nothing else about the order). Only called with
+ * a session the route already proved the caller owns. `null` when there is no order yet, when the
+ * closure is not wired (a partial `WiredAdmin` in a unit test, like `readCheckoutSettings`), or when
+ * the read fails: the thank-you page then simply leaves the number out.
+ */
+async function orderNumberOfSession(
+  admin: WiredAdmin,
+  tenantId: string,
+  session: CheckoutSession,
+): Promise<string | null> {
+  if (session.orderRef === null) return null;
+  const read = (admin.publicReads as Partial<WiredAdmin["publicReads"]> | undefined)?.orderNumberOf;
+  if (read === undefined) return null;
+  try {
+    return await read(tenantId, session.orderRef);
+  } catch {
+    return null;
+  }
+}
+
 function mapSession(
   response: AdminResponse,
   toDto: (session: CheckoutSession) => PublicCheckoutSessionDto,
@@ -456,7 +488,13 @@ export function publicCheckoutRoutes(
           context.tenantId,
         );
         if (!(owned instanceof CheckoutSession)) return owned;
-        return { status: 200, body: toPublicCheckoutSessionDto(owned) };
+        return {
+          status: 200,
+          body: toPublicCheckoutSessionDto(
+            owned,
+            await orderNumberOfSession(admin, context.tenantId, owned),
+          ),
+        };
       },
     }),
     defineRoute({
@@ -855,10 +893,19 @@ export function publicCheckoutRoutes(
           idempotencyKey: body.idempotencyKey,
         });
         if (result.status < 200 || result.status >= 300) return result;
-        return mapSession(
-          await admin.publicReads.checkout.get({ ...params, tenantId: context.tenantId }),
-          toPublicCheckoutSessionDto,
-        );
+        const completed = await admin.publicReads.checkout.get({
+          ...params,
+          tenantId: context.tenantId,
+        });
+        if (completed.status < 200 || completed.status >= 300) return completed;
+        const completedSession = completed.body as CheckoutSession;
+        return {
+          status: completed.status,
+          body: toPublicCheckoutSessionDto(
+            completedSession,
+            await orderNumberOfSession(admin, context.tenantId, completedSession),
+          ),
+        };
       },
     }),
     defineRoute({

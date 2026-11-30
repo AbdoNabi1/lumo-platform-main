@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+const KEY = "00000000-0000-4000-8000-000000000001";
+
 const getCurrentCart = vi.fn();
 const startCheckoutApi = vi.fn();
 const loadCheckoutItems = vi.fn();
@@ -62,19 +64,14 @@ describe("the customer's session reaches checkout create and complete (require l
   it("a guest sends no customer session at all (the call is exactly today's)", async () => {
     await actions.startCheckout("cart-1");
     expect(startCheckoutApi).toHaveBeenCalledWith("guest-1", "cart-1", "EGP");
-    await actions.completeCheckout("cs-1");
-    expect(completeCheckoutApi).toHaveBeenCalledWith("cs-1", "guest-1", expect.any(String));
+    await actions.completeCheckout("cs-1", KEY);
+    expect(completeCheckoutApi).toHaveBeenCalledWith("cs-1", "guest-1", KEY);
   });
 
   it("completeCheckout forwards it too", async () => {
     cookieStore.set(CUSTOMER_SESSION_COOKIE, "sess-1");
-    await actions.completeCheckout("cs-1");
-    expect(completeCheckoutApi).toHaveBeenCalledWith(
-      "cs-1",
-      "guest-1",
-      expect.any(String),
-      "sess-1",
-    );
+    await actions.completeCheckout("cs-1", KEY);
+    expect(completeCheckoutApi).toHaveBeenCalledWith("cs-1", "guest-1", KEY, "sess-1");
   });
 
   it("an empty customer cookie counts as a guest", async () => {
@@ -88,12 +85,15 @@ describe("the customer's session reaches checkout create and complete (require l
     expect(await actions.startCheckout("cart-1")).toEqual({ ok: false, reason: "login-required" });
     expect(loadCheckoutItems).not.toHaveBeenCalled();
     completeCheckoutApi.mockResolvedValue(LOGIN_REQUIRED);
-    expect(await actions.completeCheckout("cs-1")).toEqual({ ok: false, reason: "login-required" });
+    expect(await actions.completeCheckout("cs-1", KEY)).toEqual({
+      ok: false,
+      reason: "login-required",
+    });
   });
 
   it("any other 403 stays a plain failure", async () => {
     completeCheckoutApi.mockResolvedValue({ status: 403, body: { code: "FORBIDDEN" } });
-    expect(await actions.completeCheckout("cs-1")).toEqual({ ok: false, reason: "network" });
+    expect(await actions.completeCheckout("cs-1", KEY)).toEqual({ ok: false, reason: "network" });
   });
 });
 
@@ -135,7 +135,7 @@ describe("a 422 names the fields it refused", () => {
     completeCheckoutApi.mockResolvedValue(
       refused([{ field: "phone", message: "Phone is required" }]),
     );
-    expect(await actions.completeCheckout("cs-1")).toEqual({
+    expect(await actions.completeCheckout("cs-1", KEY)).toEqual({
       ok: false,
       reason: "validation",
       fields: [{ field: "phone", message: "Phone is required" }],

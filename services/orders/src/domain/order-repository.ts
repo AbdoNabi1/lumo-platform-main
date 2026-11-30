@@ -29,6 +29,20 @@ export interface OrderListQuery extends CursorPage {
   readonly tags?: readonly string[];
 }
 
+/**
+ * Read port: the order placed for a checkout session. Separate from {@link OrderRepository} so only the
+ * implementations that serve the checkout flow carry it. Tenant-scoped, like every read.
+ */
+export interface CheckoutOrderLookup {
+  /**
+   * The oldest order of this tenant whose `checkoutRef` is the session and that is NOT cancelled, or
+   * `null`. A cancelled order does not count: Checkout cancels the order it just placed when the stock
+   * cannot be held and leaves the session open, so the shopper completing again legitimately gets a new
+   * one. `orders.orders.checkout_ref` carries no unique constraint, so this is a guard, not a lock.
+   */
+  findLiveByCheckoutRef(checkoutRef: string, tenantId: string, tx?: unknown): Promise<Order | null>;
+}
+
 /** Persistence port for {@link Order}. Implemented in infrastructure. The optional `tx` scopes the call to the caller's transaction (ADR-0003). ADR-0014 (WP-10, T10.3): `tenantId` is an explicit per-call parameter. */
 export interface OrderRepository {
   save(order: Order, tenantId: string, tx?: unknown): Promise<void>;

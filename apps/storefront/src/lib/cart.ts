@@ -37,8 +37,8 @@ export const GUEST_SESSION_COOKIE_OPTIONS = {
 
 /**
  * Holds the active checkout session id (Phase 2 — Public checkout), set by `startCheckout` and
- * read back by `/checkout` (and briefly by `/checkout/confirmation`, which clears it once the
- * confirmation has rendered — see that page's own comment). Defined here, beside
+ * read back by `/checkout` (and by the old `/checkout/confirmation` URL, which redirects to the
+ * thank-you page for it). Nothing clears it: the next `startCheckout` overwrites it. Defined here, beside
  * `GUEST_SESSION_COOKIE`, so both guest-flow cookies live in one place. Same `httpOnly`/`secure`
  * reasoning as `GUEST_SESSION_COOKIE_OPTIONS` — no `maxAge`: a checkout is a short, single-sitting
  * flow, not something that should still be resumable a browser restart later.

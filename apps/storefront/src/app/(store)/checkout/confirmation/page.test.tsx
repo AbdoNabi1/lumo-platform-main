@@ -2,101 +2,116 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { en } from "@/messages/en";
 import { ar } from "@/messages/ar";
-import type { CheckoutSessionSummary } from "@/lib/runtime-api";
 
+/**
+ * The old `/checkout/confirmation` URL is a thin shim now: with a checkout cookie that names a
+ * session with an order it redirects to the thank-you page for that id, otherwise it says there is
+ * nothing to confirm. It reads cookies and writes none (the jar has no set/delete on purpose).
+ */
 const jar = new Map<string, string>();
 vi.mock("next/headers", () => ({
-  cookies: () => Promise.resolve({ get: (name: string) => ({ value: jar.get(name) }) }),
+  cookies: () =>
+    Promise.resolve({
+      get: (name: string) => (jar.has(name) ? { value: jar.get(name) } : undefined),
+    }),
 }));
+
+const redirect = vi.hoisted(() =>
+  vi.fn((url: string) => {
+    throw new Error(`NEXT_REDIRECT ${url}`);
+  }),
+);
+vi.mock("next/navigation", () => ({ redirect }));
+
+const request = vi.hoisted(() => ({ token: null as string | null }));
+vi.mock("@/lib/request-locale", () => ({
+  getRequestLocale: async () => (jar.get("morbeh-storefront-locale") === "ar" ? "ar" : "en"),
+  getPreviewToken: async () => request.token,
+}));
+vi.mock("@/app/(store)/checkout/actions", () => {
+  throw new Error("the confirmation shim must not import the checkout Server Actions");
+});
 
 const getCheckoutSession = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/runtime-api", () => ({ getCheckoutSession }));
-vi.mock("@/lib/request-locale", () => ({
-  getRequestLocale: async () => (jar.get("morbeh-storefront-locale") === "ar" ? "ar" : "en"),
-}));
-vi.mock("@/components/clear-checkout-session-cookie", () => ({
-  ClearCheckoutSessionCookie: () => null,
-}));
 
 const { default: CheckoutConfirmationPage } = await import("./page");
 
-function session(overrides: Partial<CheckoutSessionSummary> = {}): CheckoutSessionSummary {
-  return {
-    id: "checkout-1",
-    status: "completed",
-    currency: "EGP",
-    items: [],
-    totals: { subtotalMinor: 24000, shippingMinor: 500, taxMinor: 2400, grandTotalMinor: 26900 },
-    shippingAddress: null,
-    billingAddress: null,
-    contactEmail: "guest@example.com",
-    selectedShippingMethod: "standard",
-    selectedPaymentMethod: "cod",
-    orderRef: "order-1",
-    ...overrides,
-  };
-}
-
-async function renderPage(summary: CheckoutSessionSummary | null, locale?: string) {
+beforeEach(() => {
+  request.token = null;
   jar.clear();
   jar.set("morbeh-storefront-guest-session", "guest-1");
-  jar.set("morbeh_checkout_session", "checkout-1");
-  if (locale !== undefined) jar.set("morbeh-storefront-locale", locale);
-  getCheckoutSession.mockResolvedValue(
-    summary === null ? { status: 404, body: null } : { status: 200, body: summary },
-  );
-  render(await CheckoutConfirmationPage());
-}
-
-beforeEach(() => {
+  jar.set("morbeh_checkout_session", "3f2b8c1e-6a4d-4e1b-9c7a-2d5e8f0a1b34");
   getCheckoutSession.mockReset();
+  redirect.mockClear();
 });
 
-describe("checkout confirmation (Plan 3A)", () => {
-  it("tells a cash-on-delivery shopper what they will pay on arrival", async () => {
-    await renderPage(session());
+describe("/checkout/confirmation (the old URL)", () => {
+  it("redirects to the thank-you page of the session the checkout cookie names, once it has an order", async () => {
+    expect.hasAssertions();
+    getCheckoutSession.mockResolvedValue({ status: 200, body: { orderRef: "order-1" } });
 
-    expect(screen.getByText(/in cash when your order arrives/)).toHaveTextContent(
-      /^You'll pay .*269.* in cash when your order arrives\.$/,
+    await expect(CheckoutConfirmationPage()).rejects.toThrow(
+      "NEXT_REDIRECT /checkout/confirmation/3f2b8c1e-6a4d-4e1b-9c7a-2d5e8f0a1b34",
+    );
+    expect(getCheckoutSession).toHaveBeenCalledWith(
+      "3f2b8c1e-6a4d-4e1b-9c7a-2d5e8f0a1b34",
+      "guest-1",
     );
   });
 
-  it("says nothing about cash for a card payment", async () => {
-    await renderPage(session({ selectedPaymentMethod: "stripe" }));
+  it("says there is nothing to confirm when the session has no order", async () => {
+    expect.hasAssertions();
+    getCheckoutSession.mockResolvedValue({ status: 200, body: { orderRef: null } });
 
-    expect(screen.queryByText(/in cash when your order arrives/)).toBeNull();
-  });
-
-  it("says nothing about cash when the payment method is unknown", async () => {
-    await renderPage(session({ selectedPaymentMethod: null }));
-
-    expect(screen.queryByText(/in cash when your order arrives/)).toBeNull();
-  });
-
-  it("does not show a cash amount when the totals are missing", async () => {
-    await renderPage(session({ totals: null }));
-
-    expect(screen.queryByText(/in cash when your order arrives/)).toBeNull();
-  });
-
-  it("offers Continue shopping as a button to the home page", async () => {
-    await renderPage(session());
-
-    const link = screen.getByRole("link", { name: en.checkout.confirmation.continueShopping });
-    expect(link).toHaveAttribute("href", "/");
-  });
-
-  it("still shows the nothing-to-confirm panel when there is no order", async () => {
-    await renderPage(session({ orderRef: null }));
+    render(await CheckoutConfirmationPage());
 
     expect(screen.getByText(en.checkout.confirmation.missingTitle)).toBeInTheDocument();
-    expect(screen.queryByText(en.checkout.confirmation.continueShopping)).toBeNull();
+    expect(redirect).not.toHaveBeenCalled();
   });
-});
 
-describe("checkout confirmation messages", () => {
-  it("has the cash notice and the button label in Arabic, with the amount placeholder", () => {
-    expect(ar.checkout.confirmation.codNotice).toContain("{total}");
-    expect(ar.checkout.confirmation.continueShopping).toBe("متابعة التسوق");
+  it("says there is nothing to confirm when the runtime does not know the session (404)", async () => {
+    expect.hasAssertions();
+    getCheckoutSession.mockResolvedValue({ status: 404, body: null });
+
+    render(await CheckoutConfirmationPage());
+
+    expect(screen.getByText(en.checkout.confirmation.missingTitle)).toBeInTheDocument();
+    expect(redirect).not.toHaveBeenCalled();
+  });
+
+  it("with no checkout cookie it asks nothing and shows the panel, with a way back to the shop", async () => {
+    expect.hasAssertions();
+    jar.delete("morbeh_checkout_session");
+
+    render(await CheckoutConfirmationPage());
+
+    expect(getCheckoutSession).not.toHaveBeenCalled();
+    expect(screen.getByText(en.checkout.confirmation.missingTitle)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: en.checkout.confirmation.backToShop })).toHaveAttribute(
+      "href",
+      "/",
+    );
+  });
+
+  it("speaks Arabic in the panel", async () => {
+    expect.hasAssertions();
+    jar.set("morbeh-storefront-locale", "ar");
+    jar.delete("morbeh_checkout_session");
+
+    render(await CheckoutConfirmationPage());
+
+    expect(screen.getByText(ar.checkout.confirmation.missingTitle)).toBeInTheDocument();
+  });
+
+  it("preview: 'Not available in preview', nothing is read and nothing redirects", async () => {
+    expect.hasAssertions();
+    request.token = "tok";
+
+    render(await CheckoutConfirmationPage());
+
+    expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(en.preview.unavailable);
+    expect(getCheckoutSession).not.toHaveBeenCalled();
+    expect(redirect).not.toHaveBeenCalled();
   });
 });
