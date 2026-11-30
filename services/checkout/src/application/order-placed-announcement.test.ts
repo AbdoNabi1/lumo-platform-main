@@ -155,13 +155,13 @@ describe("CompleteCheckout announces the placed order (Wave 2b)", () => {
     expect(t.announced).toEqual([]);
   });
 
-  it("an announcement that fails never fails the order; the warning carries no address", async () => {
+  it("an announcement that fails never fails the order; the warning is a fixed event with counts only", async () => {
     expect.hasAssertions();
     const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
     const t = setup({
       customerRef: "customer-1",
       announce: async () => {
-        throw new Error("notifications are down");
+        throw new Error("smtp auth failed for shopper@example.test password=hunter2 order-1 t1");
       },
     });
     const result = await t.complete();
@@ -171,11 +171,48 @@ describe("CompleteCheckout announces the placed order (Wave 2b)", () => {
       state: "completed",
       orderRef: "order-1",
     });
-    expect(warn).toHaveBeenCalledWith("could not announce the placed order", {
-      tenantId: "t1",
-      orderRef: "order-1",
-      error: "notifications are down",
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith("order placed announcement failed", { failed: 1 });
+    // Nothing the exception said, and no identifier, may reach the log.
+    const logged = JSON.stringify(warn.mock.calls);
+    for (const secret of ["smtp", "shopper@example.test", "hunter2", "order-1", "t1", "cs-1"]) {
+      expect(logged).not.toContain(secret);
+    }
+    warn.mockRestore();
+  });
+
+  it("a non-Error rejection is logged the same way, with no trace of its value", async () => {
+    expect.hasAssertions();
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+    const t = setup({
+      customerRef: "customer-1",
+      announce: () => Promise.reject("token=abc123 for shopper@example.test"),
     });
+    expect((await t.complete()).ok).toBe(true);
+    await settle();
+    expect(warn).toHaveBeenCalledWith("order placed announcement failed", { failed: 1 });
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("abc123");
+    warn.mockRestore();
+  });
+
+  it("a logger that throws still cannot fail complete or leave an unhandled rejection", async () => {
+    expect.hasAssertions();
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => {
+      throw new Error("log sink down");
+    });
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    const t = setup({
+      customerRef: "customer-1",
+      announce: async () => {
+        throw new Error("boom");
+      },
+    });
+    const result = await t.complete();
+    await settle();
+    process.off("unhandledRejection", unhandled);
+    expect(result.ok).toBe(true);
+    expect(unhandled).not.toHaveBeenCalled();
     warn.mockRestore();
   });
 

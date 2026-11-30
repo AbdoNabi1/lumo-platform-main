@@ -3,6 +3,9 @@ import type { Order, OrderController } from "@platform/orders";
 import { orderMailVariables } from "./notification-mail-data";
 import { guardedTrigger, type MailNotifier } from "./notification-trigger";
 
+/** Runs detached from the shopper's request: its failures are logged as a fixed name and a count only. */
+const COUNTS_ONLY = { countsOnly: true } as const;
+
 /**
  * Wave 2b: Checkout's `OrderPlacedPort` over the templated notifier. When an order is placed, ONE
  * `order_confirmation` goes to the customer and ONE `staff_new_order` to each staff recipient the store
@@ -28,35 +31,49 @@ export class OrderPlacedNotificationAdapter implements OrderPlacedPort {
   }): Promise<void> {
     const { tenantId, orderRef } = input;
     let order: Order | null = null;
-    await guardedTrigger("order_placed:read", { tenantId, orderRef }, async () => {
-      const response = await this.orders.getOrder({ tenantId, orderId: orderRef });
-      if (response.status !== 200) return { ok: false, error: { code: "ORDER_NOT_FOUND" } };
-      order = response.body as Order;
-    });
+    await guardedTrigger(
+      "order_placed:read",
+      { tenantId, orderRef },
+      async () => {
+        const response = await this.orders.getOrder({ tenantId, orderId: orderRef });
+        if (response.status !== 200) return { ok: false, error: { code: "ORDER_NOT_FOUND" } };
+        order = response.body as Order;
+      },
+      COUNTS_ONLY,
+    );
     if (order === null) return;
     const placed: Order = order;
     const variables = orderMailVariables(placed);
     const sourceRef = `orders:${variables["order_number"] ?? orderRef}`;
 
-    await guardedTrigger("order_confirmation", { tenantId, orderRef }, () =>
-      this.notifier.execute({
-        tenantId,
-        template: "order_confirmation",
-        eventKey: orderRef,
-        sourceRef,
-        recipientRef: placed.customerRef,
-        variables,
-      }),
+    await guardedTrigger(
+      "order_confirmation",
+      { tenantId, orderRef },
+      () =>
+        this.notifier.execute({
+          tenantId,
+          template: "order_confirmation",
+          eventKey: orderRef,
+          sourceRef,
+          recipientRef: placed.customerRef,
+          variables,
+        }),
+      COUNTS_ONLY,
     );
-    await guardedTrigger("staff_new_order", { tenantId, orderRef }, async () => {
-      const results = await this.notifier.executeForStaff({
-        tenantId,
-        template: "staff_new_order",
-        eventKey: orderRef,
-        sourceRef,
-        variables,
-      });
-      return results.find((result) => !result.ok);
-    });
+    await guardedTrigger(
+      "staff_new_order",
+      { tenantId, orderRef },
+      async () => {
+        const results = await this.notifier.executeForStaff({
+          tenantId,
+          template: "staff_new_order",
+          eventKey: orderRef,
+          sourceRef,
+          variables,
+        });
+        return results.find((result) => !result.ok);
+      },
+      COUNTS_ONLY,
+    );
   }
 }

@@ -307,7 +307,7 @@ export class CompleteCheckout implements UseCase<
 
   /**
    * Wave 2b: the order exists and its checkout committed, so it can be announced (customer confirmation,
-   * staff new-order). After the commit and best effort: a failure is logged without any address and
+   * staff new-order). After the commit and best effort: a failure is logged as a count only and
    * never undoes or fails the order. A retried completion returns early above and never re-announces.
    * The caller starts it and does not await it (the shopper must not wait on a mail provider).
    */
@@ -318,12 +318,10 @@ export class CompleteCheckout implements UseCase<
     if (this.deps.orderPlaced === undefined) return;
     try {
       await this.deps.orderPlaced.orderPlaced({ tenantId, ...placed });
-    } catch (error) {
-      logger.warn("could not announce the placed order", {
-        tenantId,
-        orderRef: placed.orderRef,
-        error: error instanceof Error ? error.message : String(error),
-      });
+    } catch {
+      // A fixed event name and a count: never the exception text (a provider's message can carry a
+      // recipient or a credential), the tenant or the order. Provider detail belongs to the mail layer.
+      logger.warn("order placed announcement failed", { failed: 1 });
     }
   }
 
