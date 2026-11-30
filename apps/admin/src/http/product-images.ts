@@ -231,3 +231,23 @@ export function withLineImages(
     },
   }));
 }
+
+/**
+ * `withLineImages` for the GET routes of a list only; every other route passes through untouched and
+ * keeps its `imageUrl: null` placeholder. A cart or checkout mutation costs a product read and a picture
+ * read (about nine database round trips) to fill in pictures that the storefront throws away: it
+ * re-reads the cart or the session with a GET to render and only counts quantities or totals from the
+ * mutation answer. The shape of the body does not change, only `imageUrl` stays `null` there.
+ */
+export function withLineImagesOnReads(
+  admin: Pick<WiredAdmin, "mediaImages" | "publicReads">,
+  routes: readonly RouteDefinition[],
+): readonly RouteDefinition[] {
+  const decorated = new Map(
+    withLineImages(
+      admin,
+      routes.filter((route) => route.method === "GET"),
+    ).map((route) => [`${route.method} ${route.path}`, route] as const),
+  );
+  return routes.map((route) => decorated.get(`${route.method} ${route.path}`) ?? route);
+}

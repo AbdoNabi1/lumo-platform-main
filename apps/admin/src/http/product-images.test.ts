@@ -11,6 +11,7 @@ import {
   resolveLineImages,
   variantImageIdOf,
   withLineImages,
+  withLineImagesOnReads,
 } from "./product-images";
 
 const image = (id: string): ResolvedImage => ({
@@ -221,5 +222,55 @@ describe("a failing picture lookup never fails the page (Plan 2C-3)", () => {
       context: { tenantId: "t1" },
     } as never);
     expect(response).toEqual({ status: 200, body: cart });
+  });
+});
+
+describe("withLineImagesOnReads — pictures on reads only", () => {
+  const route = (method: "GET" | "POST", path: string, body: unknown) => ({
+    method,
+    path,
+    version: 1 as const,
+    permission: "cart:read",
+    summary: "x",
+    schema: {},
+    handle: async () => ({ status: 200, body }),
+  });
+  const cartBody = () => ({
+    id: "c1",
+    items: [{ productId: "p1", variantId: null, imageUrl: null }],
+  });
+  const input = { body: undefined, params: {}, query: {}, context: { tenantId: "t1" } } as never;
+
+  it("fills pictures on a GET route and leaves a POST route's body and cost alone", async () => {
+    expect.hasAssertions();
+    const { admin, calls } = fakeAdmin(["m1"], [fakeProduct("p1", ["m1"])]);
+    const routes = withLineImagesOnReads(admin, [
+      route("GET", "/public/carts/:cartId", cartBody()),
+      route("POST", "/public/carts/:cartId/items", cartBody()),
+    ]);
+
+    const read = await routes[0]!.handle(input);
+    expect(read.body).toEqual({
+      id: "c1",
+      items: [{ productId: "p1", variantId: null, imageUrl: "https://cdn.example.test/m1.png" }],
+    });
+    expect(calls.products).toHaveLength(1);
+    expect(calls.images).toHaveLength(1);
+
+    const write = await routes[1]!.handle(input);
+    expect(write.body).toEqual(cartBody());
+    expect(calls.products).toHaveLength(1);
+    expect(calls.images).toHaveLength(1);
+  });
+
+  it("keeps the route list's order, paths and methods", () => {
+    expect.hasAssertions();
+    const { admin } = fakeAdmin([]);
+    const routes = withLineImagesOnReads(admin, [
+      route("POST", "/a", {}),
+      route("GET", "/b", {}),
+      route("POST", "/c", {}),
+    ]);
+    expect(routes.map((r) => `${r.method} ${r.path}`)).toEqual(["POST /a", "GET /b", "POST /c"]);
   });
 });
