@@ -7,7 +7,6 @@ import {
   CHECKOUT_SESSION_COOKIE_OPTIONS,
   GUEST_SESSION_COOKIE,
 } from "@/lib/cart";
-import { setCartCountCookie } from "@/lib/cart-count-server";
 import { CUSTOMER_SESSION_COOKIE } from "@/lib/customer-session";
 import { readTrackingSnapshot } from "@/lib/tracking-snapshot";
 import {
@@ -508,9 +507,12 @@ export async function completeCheckout(checkoutSessionId: string): Promise<Check
     }
     return failure(response);
   }
-  // The order took the cart's lines: the header bubble goes back to nothing.
-  await setCartCountCookie(0);
-  revalidatePath("/checkout");
+  // Neither a `revalidatePath` nor a cookie write belongs here: both make Next render `/checkout`
+  // again inside this action's response (a cookie mutation in an action counts as a revalidation),
+  // which costs several runtime reads and flashes the "Pay now" retry panel (the session now has an
+  // order) while `initiatePayment` is still running. The header bubble is zeroed by the caller
+  // (`checkout-view`, client side) instead. The 409 branch above keeps its own revalidate: the
+  // totals really did change there.
   return { ok: true, checkoutSessionId };
 }
 

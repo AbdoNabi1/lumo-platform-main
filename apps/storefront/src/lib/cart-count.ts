@@ -85,3 +85,14 @@ export function notifyCartChanged(): void {
   if (typeof window === "undefined") return;
   window.dispatchEvent(new Event(CART_COUNT_EVENT));
 }
+
+/**
+ * Client: an order took the cart's lines, so the bubble goes back to nothing. Done in the browser
+ * because the cookie is a display hint and a server-side write inside the completing Server Action
+ * would make Next render `/checkout` again before the shopper reaches the thank-you page.
+ */
+export function clearCartCountClient(): void {
+  if (typeof document === "undefined") return;
+  document.cookie = cartCountCookieAssignment(0, window.location.protocol === "https:");
+  notifyCartChanged();
+}

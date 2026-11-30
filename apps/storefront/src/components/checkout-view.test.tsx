@@ -467,6 +467,22 @@ describe("CheckoutView — Complete order runs everything in order", () => {
     expect(selectPayment).toHaveBeenCalledWith("checkout-1", "cod", "cod");
   });
 
+  it("zeroes the header bubble's cookie in the browser once the order is placed, and tells the bubble", async () => {
+    expect.hasAssertions();
+    document.cookie = "morbeh_cart_count=3; Path=/";
+    const seen = vi.fn();
+    window.addEventListener("morbeh:cart-count", seen);
+    renderView();
+    fillEverything();
+
+    fireEvent.click(submit());
+
+    await waitFor(() => expect(push).toHaveBeenCalled());
+    expect(document.cookie).toContain("morbeh_cart_count=0");
+    expect(seen).toHaveBeenCalled();
+    window.removeEventListener("morbeh:cart-count", seen);
+  });
+
   it("normalizes the phone before sending, and sends the shipping address as billing when it is the same", async () => {
     renderView();
     fillEverything();

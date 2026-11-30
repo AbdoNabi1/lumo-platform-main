@@ -265,6 +265,19 @@ describe("completeCheckout", () => {
     expect(cookieDelete).not.toHaveBeenCalled();
     expect(cookieStore.get("morbeh_checkout_session")).toBe("checkout-1");
   });
+
+  it("a successful completion neither revalidates /checkout nor writes any cookie (either one re-renders the page and flashes 'Pay now')", async () => {
+    expect.hasAssertions();
+    cookieStore.set("morbeh-storefront-guest-session", "session-a");
+    completeCheckoutApi.mockResolvedValue({ status: 200, body: session({ orderRef: "order-1" }) });
+
+    const result = await actions.completeCheckout("checkout-1");
+
+    expect(result).toEqual({ ok: true, checkoutSessionId: "checkout-1" });
+    expect(revalidatePath).not.toHaveBeenCalled();
+    expect(cookieSet).not.toHaveBeenCalled();
+    expect(cookieDelete).not.toHaveBeenCalled();
+  });
 });
 
 describe("completeCheckout — attribution snapshot (Tracking P2-D8)", () => {

@@ -38,7 +38,7 @@ beforeEach(() => {
 });
 
 describe("completeCheckout and the header bubble", () => {
-  it("sets the count to 0 once the order is placed", async () => {
+  it("does not write the count cookie itself: a cookie write re-renders /checkout inside the action, so the client zeroes it", async () => {
     expect.hasAssertions();
     completeCheckoutApi.mockResolvedValue({ status: 200, body: { orderRef: "order-1" } });
 
@@ -47,9 +47,8 @@ describe("completeCheckout and the header bubble", () => {
       checkoutSessionId: "checkout-1",
     });
 
-    expect(countWrites()).toHaveLength(1);
-    expect(countWrites()[0]?.[1]).toBe("0");
-    expect(countWrites()[0]?.[2]).toMatchObject({ path: "/", httpOnly: false, sameSite: "lax" });
+    expect(countWrites()).toHaveLength(0);
+    expect(cookieSet).not.toHaveBeenCalled();
   });
 
   it("leaves the count alone when completion fails (the cart is still there)", async () => {
