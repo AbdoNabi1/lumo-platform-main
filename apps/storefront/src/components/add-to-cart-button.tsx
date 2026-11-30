@@ -4,7 +4,7 @@ import { useState, useTransition } from "react";
 import Link from "next/link";
 import { Button } from "@platform/ui";
 import { addToCart } from "@/app/(store)/cart/actions";
-import { notifyCartChanged } from "@/lib/cart-count";
+import { notifyCartChanged, setCartCountClient } from "@/lib/cart-count";
 import type { Dictionary } from "@/messages/en";
 import { usePreviewMode } from "./preview-mode";
 
@@ -45,7 +45,10 @@ export function AddToCartButton({
           ? await addToCart(productId, 1, variantId, true)
           : await addToCart(productId, 1, variantId);
       if (response.ok) {
-        notifyCartChanged();
+        // The action does not touch the count cookie (a server cookie write would render this page
+        // again): record the count it returned here, the same way completing a checkout does.
+        if (typeof response.cartCount === "number") setCartCountClient(response.cartCount);
+        else notifyCartChanged();
         setResult("ok");
         return;
       }

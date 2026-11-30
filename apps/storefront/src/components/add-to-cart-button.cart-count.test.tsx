@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { en } from "@/messages/en";
-import { CART_COUNT_EVENT } from "@/lib/cart-count";
+import { CART_COUNT_EVENT, readCartCount } from "@/lib/cart-count";
 import type { CartActionResult } from "@/app/(store)/cart/actions";
 import { AddToCartButton } from "./add-to-cart-button";
 
@@ -24,6 +24,42 @@ describe("AddToCartButton tells the header bubble", () => {
 
     await waitFor(() => expect(seen).toHaveBeenCalledTimes(1));
     window.removeEventListener(CART_COUNT_EVENT, seen);
+  });
+
+  it("records the count the action returned in the cookie, then announces it (no server write)", async () => {
+    expect.hasAssertions();
+    document.cookie = "morbeh_cart_count=; Max-Age=0; Path=/";
+    addToCart.mockResolvedValue({ ok: true, cartCount: 5 });
+    const seen = vi.fn();
+    let cookieAtEvent = "";
+    const onChange = (): void => {
+      cookieAtEvent = document.cookie;
+      seen();
+    };
+    window.addEventListener(CART_COUNT_EVENT, onChange);
+    render(<AddToCartButton productId="prod-1" outOfStock={false} t={en} />);
+
+    fireEvent.click(screen.getByRole("button", { name: en.product.addToCart }));
+
+    await waitFor(() => expect(seen).toHaveBeenCalledTimes(1));
+    window.removeEventListener(CART_COUNT_EVENT, onChange);
+    expect(cookieAtEvent).toContain("morbeh_cart_count=5");
+    expect(readCartCount(document.cookie)).toBe(5);
+  });
+
+  it("leaves the cookie alone but still announces when the action could not read a count", async () => {
+    expect.hasAssertions();
+    document.cookie = "morbeh_cart_count=2; Path=/";
+    addToCart.mockResolvedValue({ ok: true, cartCount: null });
+    const seen = vi.fn();
+    window.addEventListener(CART_COUNT_EVENT, seen);
+    render(<AddToCartButton productId="prod-1" outOfStock={false} t={en} />);
+
+    fireEvent.click(screen.getByRole("button", { name: en.product.addToCart }));
+
+    await waitFor(() => expect(seen).toHaveBeenCalledTimes(1));
+    window.removeEventListener(CART_COUNT_EVENT, seen);
+    expect(readCartCount(document.cookie)).toBe(2);
   });
 
   it("announces nothing when the add fails", async () => {

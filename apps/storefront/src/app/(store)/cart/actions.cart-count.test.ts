@@ -56,30 +56,29 @@ beforeEach(() => {
   });
 });
 
-describe("cart actions leave the header bubble's count in a cookie", () => {
-  it("add: sets the cart's total QUANTITY (not its line count) with script-readable attributes", async () => {
+describe("add returns the header bubble's count; the browser records it", () => {
+  it("add: answers the cart's total QUANTITY (not its line count) and writes no cookie itself", async () => {
     expect.hasAssertions();
     addCartItem.mockResolvedValue({ status: 200, body: cartWith(3, 2) });
 
-    expect(await actions.addToCart("p-0", 1, undefined, true)).toEqual({ ok: true });
+    expect(await actions.addToCart("p-0", 1, undefined, true)).toEqual({ ok: true, cartCount: 5 });
 
-    expect(countWrites()).toEqual(["5"]);
-    const options = cookieSet.mock.calls.find(([name]) => name === COUNT)?.[2];
-    expect(options).toMatchObject({ path: "/", httpOnly: false, sameSite: "lax", maxAge: 2592000 });
+    expect(countWrites()).toEqual([]);
   });
 
-  it("add: also sets it on the first add, when the cart and session are created", async () => {
+  it("add: the first add (cart and session created) answers the count too", async () => {
     expect.hasAssertions();
     cookieStore = new Map();
-    getCurrentCart.mockResolvedValue({ status: 200, body: { cart: undefined } });
     createCart.mockResolvedValue({ status: 201, body: { id: "cart-1" } });
     addCartItem.mockResolvedValue({ status: 200, body: cartWith(1) });
 
-    await actions.addToCart("p-0", 1, undefined, true);
+    expect(await actions.addToCart("p-0", 1, undefined, true)).toEqual({ ok: true, cartCount: 1 });
 
-    expect(countWrites()).toEqual(["1"]);
+    expect(countWrites()).toEqual([]);
   });
+});
 
+describe("cart actions on /cart leave the header bubble's count in a cookie", () => {
   it("update quantity: sets the new total", async () => {
     expect.hasAssertions();
     changeCartItemQuantity.mockResolvedValue({ status: 200, body: cartWith(4) });
@@ -112,7 +111,10 @@ describe("cart actions leave the header bubble's count in a cookie", () => {
     expect.hasAssertions();
     addCartItem.mockResolvedValue({ status: 200, body: {} });
     changeCartItemQuantity.mockResolvedValue({ status: 200, body: null });
-    await actions.addToCart("p-0", 1, undefined, true);
+    expect(await actions.addToCart("p-0", 1, undefined, true)).toEqual({
+      ok: true,
+      cartCount: null,
+    });
     await actions.changeQuantity("cart-1", "p-0", 2);
     expect(countWrites()).toEqual([]);
   });
