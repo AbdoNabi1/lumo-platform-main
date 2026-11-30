@@ -34,7 +34,13 @@ export function CheckoutDiscountCode({
   t,
   onError,
   onSuccess,
+  locked = false,
 }: {
+  /**
+   * True while a completion of this checkout may still be running (or its outcome is unknown): a code
+   * written now would change the checkout under it, so neither applying nor removing is possible.
+   */
+  readonly locked?: boolean;
   readonly checkoutSessionId: string;
   readonly codes: readonly CheckoutDiscountCodeSummary[];
   readonly t: Dictionary;
@@ -49,7 +55,7 @@ export function CheckoutDiscountCode({
   // Separate, so "Applying…" never shows while a chip is being removed.
   const [isApplying, startApply] = useTransition();
   const [isRemoving, startRemove] = useTransition();
-  const isPending = isApplying || isRemoving;
+  const isPending = isApplying || isRemoving || locked;
   const copy = t.checkout.discount;
 
   function onApply(): void {
@@ -70,6 +76,7 @@ export function CheckoutDiscountCode({
   }
 
   function onRemove(removed: string): void {
+    if (locked) return;
     startRemove(async () => {
       const result = await removeDiscountCode(checkoutSessionId, removed);
       if (result.ok) {

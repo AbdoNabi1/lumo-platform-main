@@ -1767,6 +1767,20 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
 
 const countOf = (name: string) => calls.filter((call) => call === name).length;
 
+/** Every call that writes to (or re-quotes) the checkout before completion: none may run while a completion is unresolved. */
+const PREPARATION_CALLS: ReadonlySet<string> = new Set([
+  "setContactEmail",
+  "setShippingAddress",
+  "requestShippingQuote",
+  "selectShipping",
+  "setBillingAddress",
+  "selectPayment",
+  "requestTax",
+  "recalculate",
+]);
+const preparationWrites = () => calls.filter((call) => PREPARATION_CALLS.has(call));
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
 /** Clicks the submit button once the previous run has finished and given it back. */
 async function clickSubmitWhenReady(): Promise<void> {
   await waitFor(() => expect(submit()).toBeEnabled());
@@ -1928,20 +1942,19 @@ describe("CheckoutView — one completion key per attempt, safe retries after a 
     expect(countOf("setBillingAddress")).toBe(2);
   });
 
-  it("after a reload, a stored key means: ask the owned session first - a finished order is not prepared or completed again", async () => {
+  it("after a reload, a stored key means 'unresolved': the SAME key is sent to completion first, which replays the order - nothing is prepared", async () => {
     expect.hasAssertions();
-    attemptKey("complete", "checkout-1"); // left by the page load that timed out
-    checkCompletion.mockResolvedValue({ ok: true, completed: true, cartCount: 2 });
+    const stored = attemptKey("complete", "checkout-1"); // left by the page load that timed out
+    completeCheckout.mockResolvedValue({ ...OK, cartCount: 2 });
     renderView();
     fillEverything();
-    const before = countOf("setBillingAddress");
 
     fireEvent.click(submit());
 
     await waitFor(() => expect(push).toHaveBeenCalledWith("/checkout/confirmation/checkout-1"));
-    expect(completeCheckout).not.toHaveBeenCalled();
-    expect(countOf("setBillingAddress")).toBe(before);
-    expect(countOf("requestTax")).toBe(0);
+    expect(completeCheckout).toHaveBeenCalledTimes(1);
+    expect(completeCheckout).toHaveBeenCalledWith("checkout-1", stored);
+    expect(preparationWrites()).toEqual([]);
     expect(initiatePayment).toHaveBeenCalledTimes(1);
   });
 
@@ -1955,6 +1968,177 @@ describe("CheckoutView — one completion key per attempt, safe retries after a 
 
     await waitFor(() => expect(push).toHaveBeenCalled());
     expect(completeCheckout).toHaveBeenCalledWith("checkout-1", stored);
+  });
+});
+
+/** A saved, complete shipping address: what a reload finds once an attempt got as far as completion. */
+const SAVED_ADDRESS = {
+  name: "Mona Ali",
+  phone: "01012345678",
+  line1: "1 Main St",
+  city: "Cairo",
+  postalCode: "",
+  country: "EG",
+  province: "EG-C",
+};
+
+describe("CheckoutView — an unresolved completion never lets a preparation write run (review-2 finding 1)", () => {
+  it.each([
+    ["the status read fails", { ok: false, reason: "network" } as CompletionStatusResult],
+    ["the status read says open", { ok: true, completed: false } as CompletionStatusResult],
+  ])(
+    "reload with a stored key, %s, and the original completion finishes before the retry: same-key completion replays, ZERO preparation writes",
+    async (_name, status) => {
+      expect.hasAssertions();
+      const stored = attemptKey("complete", "checkout-1");
+      checkCompletion.mockResolvedValue(status);
+      // The original request finished (its order exists): the same key replays the answer.
+      completeCheckout.mockResolvedValue({ ...OK, cartCount: 0 });
+      renderView();
+      fillEverything();
+
+      fireEvent.click(submit());
+
+      await waitFor(() => expect(push).toHaveBeenCalledWith("/checkout/confirmation/checkout-1"));
+      expect(completeCheckout).toHaveBeenCalledTimes(1);
+      expect(completeCheckout).toHaveBeenCalledWith("checkout-1", stored);
+      expect(preparationWrites()).toEqual([]);
+      expect(initiatePayment).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("reload while the server is still on the original attempt: 'processing', a failing read is retried, then payment - still no preparation write", async () => {
+    expect.hasAssertions();
+    const stored = attemptKey("complete", "checkout-1");
+    completeCheckout.mockResolvedValue({ ok: false, reason: "processing" });
+    checkCompletion
+      .mockResolvedValueOnce({ ok: false, reason: "network" })
+      .mockResolvedValue({ ok: true, completed: true, cartCount: 0 });
+    renderView();
+    fillEverything();
+
+    fireEvent.click(submit());
+
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/checkout/confirmation/checkout-1"), {
+      timeout: 8000,
+    });
+    expect(completeCheckout).toHaveBeenCalledTimes(1);
+    expect(completeCheckout).toHaveBeenCalledWith("checkout-1", stored);
+    expect(checkCompletion.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(preparationWrites()).toEqual([]);
+    expect(initiatePayment).toHaveBeenCalledTimes(1);
+  }, 15_000);
+
+  it("a definitive refusal of the stored key's completion clears the key, unlocks the form, and the next attempt prepares with a NEW key", async () => {
+    expect.hasAssertions();
+    const stored = attemptKey("complete", "checkout-1");
+    completeCheckout
+      .mockResolvedValueOnce({ ok: false, reason: "out-of-stock" })
+      .mockResolvedValueOnce({ ...OK, cartCount: 0 });
+    renderView();
+    fillEverything();
+    expect(screen.getByLabelText(en.checkout.address.line1)).toBeDisabled(); // locked on mount
+
+    fireEvent.click(submit());
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(en.checkout.outOfStock);
+    expect(peekAttemptKey("complete", "checkout-1")).toBeNull();
+    expect(preparationWrites()).toEqual([]);
+    await waitFor(() => expect(screen.getByLabelText(en.checkout.address.line1)).toBeEnabled());
+
+    await clickSubmitWhenReady();
+    await waitFor(() => expect(push).toHaveBeenCalled());
+    const [first, second] = completeCheckout.mock.calls;
+    expect(first?.[1]).toBe(stored);
+    expect(second?.[1]).not.toBe(stored);
+    expect(countOf("setBillingAddress")).toBe(1); // the new attempt prepared as usual
+  });
+
+  it("while unresolved after a reload: the address fields and the code field are locked, and no blur, quote, contact or code write runs", async () => {
+    expect.hasAssertions();
+    attemptKey("complete", "checkout-1");
+    renderView({
+      session: session({
+        shippingAddress: SAVED_ADDRESS,
+        contactEmail: null,
+        discount: { codes: [{ code: "SAVE10", applicable: true, reason: null }], applied: [] },
+      } as Partial<CheckoutSessionSummary>),
+      accountEmail: "member@example.com",
+    });
+
+    const line1 = screen.getByLabelText(en.checkout.address.line1);
+    expect(line1).toBeDisabled();
+    fireEvent.change(line1, { target: { value: "2 Other St" } });
+    fireEvent.blur(line1);
+    const summary = within(screen.getByRole("complementary"));
+    const codeInput = summary.getByLabelText(en.checkout.discount.label);
+    fireEvent.change(codeInput, { target: { value: "MORE" } });
+    expect(summary.getByRole("button", { name: en.checkout.discount.apply })).toBeDisabled();
+    fireEvent.keyDown(codeInput, { key: "Enter" });
+    expect(summary.getByRole("button", { name: "Remove code SAVE10" })).toBeDisabled();
+    await act(async () => {
+      await sleep(900); // past the address sync delay
+    });
+
+    expect(preparationWrites()).toEqual([]);
+    expect(applyDiscountCode).not.toHaveBeenCalled();
+    expect(removeDiscountCode).not.toHaveBeenCalled();
+  });
+
+  it("while a completion is in flight in this form, an address edit is not saved (it would invalidate the original's session save)", async () => {
+    expect.hasAssertions();
+    const completion = deferred<CompleteCheckoutResult>();
+    completeCheckout.mockImplementationOnce(async () => {
+      calls.push("completeCheckout");
+      return completion.promise;
+    });
+    renderView();
+    fillEverything();
+
+    fireEvent.click(submit());
+    await waitFor(() => expect(completeCheckout).toHaveBeenCalledTimes(1));
+    const savesBefore = countOf("setShippingAddress");
+    const line1 = screen.getByLabelText(en.checkout.address.line1);
+    expect(line1).toBeDisabled();
+    fireEvent.change(line1, { target: { value: "2 Other St" } });
+    fireEvent.blur(line1);
+    await act(async () => {
+      await sleep(900);
+    });
+
+    expect(countOf("setShippingAddress")).toBe(savesBefore);
+    await act(async () => {
+      completion.resolve({ ...OK, cartCount: 0 });
+    });
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/checkout/confirmation/checkout-1"));
+    expect(countOf("setShippingAddress")).toBe(savesBefore);
+  });
+
+  it("after an unknown outcome in the same form the controls stay locked: no address save, no shipping selection, until a refusal", async () => {
+    expect.hasAssertions();
+    completeCheckout
+      .mockResolvedValueOnce({ ok: false, reason: "network" })
+      .mockResolvedValueOnce({ ok: false, reason: "out-of-stock" });
+    renderView();
+    fillEverything();
+
+    fireEvent.click(submit());
+    expect(await screen.findByRole("alert")).toHaveTextContent(en.checkout.networkErrorBody);
+    const writesBefore = preparationWrites().length;
+    const line1 = screen.getByLabelText(en.checkout.address.line1);
+    expect(line1).toBeDisabled();
+    expect(screen.getByRole("radio", { name: EXPRESS })).toBeDisabled();
+    fireEvent.change(line1, { target: { value: "2 Other St" } });
+    fireEvent.blur(line1);
+    fireEvent.click(screen.getByRole("radio", { name: EXPRESS }));
+    await act(async () => {
+      await sleep(900);
+    });
+    expect(preparationWrites()).toHaveLength(writesBefore);
+
+    await clickSubmitWhenReady(); // same key; refused definitively
+    await waitFor(() => expect(screen.getByLabelText(en.checkout.address.line1)).toBeEnabled());
+    expect(preparationWrites()).toHaveLength(writesBefore);
   });
 });
 

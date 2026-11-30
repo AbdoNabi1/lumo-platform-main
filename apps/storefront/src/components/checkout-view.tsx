@@ -506,8 +506,14 @@ function CheckoutForm({
   const [placed, setPlaced] = useState(false);
   const placedRef = useRef(false);
   // True while the outcome of the completion call is unknown (no answer, or the runtime said it is
-  // still processing): the retry skips straight to completion with the SAME key.
+  // still processing): the retry skips straight to completion with the SAME key. A completion key
+  // that is stored for this checkout (an earlier page load sent it) means the same thing, whether
+  // or not this mount saw the attempt: see `completionUnresolved`.
   const completionUnknownRef = useRef(false);
+  // The shopper-facing side of the same facts: the controls that write to the checkout are locked
+  // while a completion may still be running (`submitting`), or while its outcome is unresolved.
+  const [unresolved, setUnresolved] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
 
   const [email, setEmail] = useState(session.contactEmail ?? accountEmail ?? "");
   const [shipping, setShippingState] = useState<AddressForm>(() =>
@@ -550,6 +556,34 @@ function CheckoutForm({
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const accountEmailApplied = useRef(false);
   const initialQuotesRequested = useRef(false);
+
+  function markUnresolved(value: boolean): void {
+    completionUnknownRef.current = value;
+    setUnresolved(value);
+  }
+
+  /**
+   * True from the moment this checkout's completion key exists until the completion is resolved
+   * (the order is placed, or a definitive refusal ended the attempt). The stored key is the source
+   * of truth: it survives a reload, so a new page load starts out unresolved. While it holds, NO
+   * write to the checkout may run (address sync, shipping selection, contact, discount codes, any
+   * preparation step): such a write bumps the session's version under a completion that may still
+   * be running, whose save would then fail and let a retry create a second order. A status read
+   * (`checkCompletion`) is never proof that the completion stopped, so it never lifts this.
+   */
+  function completionUnresolved(): boolean {
+    if (placedRef.current) return false;
+    return completionUnknownRef.current || peekAttemptKey("complete", session.id) !== null;
+  }
+
+  // A key left by an earlier page load: this load starts unresolved (and says so).
+  useEffect(() => {
+    if (peekAttemptKey("complete", session.id) !== null) {
+      completionUnknownRef.current = true;
+      setUnresolved(true);
+      setError("network");
+    }
+  }, [session.id]);
 
   function updateShipping(next: AddressForm): void {
     shippingRef.current = next;
@@ -610,6 +644,8 @@ function CheckoutForm({
    */
   async function syncAddress(seq: number): Promise<boolean> {
     if (placedRef.current) return true; // the order exists: the address is final
+    // A completion may still be running: saving now would bump the session under it.
+    if (completionUnresolved()) return true;
     const form = shippingRef.current;
     if (!isShippingComplete(form, rules)) return true;
     const sig = signature(form);
@@ -660,6 +696,8 @@ function CheckoutForm({
   useEffect(() => {
     loadQuotesRef.current = () =>
       enqueue(async () => {
+        // Listing the methods can select one and recalculate: not while a completion is unresolved.
+        if (completionUnresolved()) return true;
         const quoted = await requestShippingQuote(session.id);
         if (!quoted.ok) return fail(quoted.reason);
         setQuotes(quoted.quotes);
@@ -678,6 +716,8 @@ function CheckoutForm({
     if (accountEmail === null || session.contactEmail !== null || accountEmailApplied.current) {
       return;
     }
+    // A completion may still be running: the contact write waits for its resolution.
+    if (completionUnknownRef.current || peekAttemptKey("complete", session.id) !== null) return;
     accountEmailApplied.current = true;
     contactSetRef.current = accountEmail;
     startTransition(async () => {
@@ -702,9 +742,12 @@ function CheckoutForm({
   // An invoice's shipping is the merchant's: the shop's zones and rates do not gate it.
   const noDestinations = !draftMode && countries.length === 0;
   const noRates = !draftMode && addressComplete && quotesLoaded && quotes.length === 0;
+  // The fields and the code box are read-only while a completion may be running, is unresolved, or
+  // the order is placed (the checkout is final then).
+  const formLocked = unresolved || submitting || placed;
 
   function onSelectShippingMethod(method: string): void {
-    if (placedRef.current) return;
+    if (placedRef.current || completionUnresolved()) return;
     startTransition(async () => {
       const selected = await selectShipping(session.id, method);
       if (!selected.ok) {
@@ -736,7 +779,9 @@ function CheckoutForm({
    * failure leaves a payment-only retry (`onSubmit`), never the preparation steps again.
    */
   async function afterPlaced(cartCount: number | null | undefined): Promise<void> {
-    completionUnknownRef.current = false;
+    // Resolved: the order exists. The key has done its work (a payment retry never completes again).
+    markUnresolved(false);
+    clearAttemptKey("complete", session.id);
     placedRef.current = true;
     setPlaced(true);
     // The header bubble shows what the shopper's current cart holds now (0 after a cart checkout,
@@ -757,19 +802,26 @@ function CheckoutForm({
     const key = attemptKey("complete", session.id);
     const outcome = await completeCheckout(session.id, key);
     if (!outcome.ok && outcome.reason === "processing") {
-      completionUnknownRef.current = true;
-      // The runtime is still on this attempt: keep Processing and watch the owned checkout.
+      markUnresolved(true);
+      // The runtime is still on this attempt: keep Processing and watch the owned checkout. Only the
+      // order appearing resolves it; a failed or open read changes nothing (the key is kept).
       const waited = await waitForCompletion(session.id);
       if (waited.state === "completed") {
         return { ok: true, checkoutSessionId: session.id, cartCount: waited.cartCount };
       }
-      return { ok: false, reason: waited.state === "gone" ? "ownership" : "network" };
+      if (waited.state === "gone") {
+        // The checkout is no longer this shopper's: nothing left to resolve.
+        markUnresolved(false);
+        clearAttemptKey("complete", session.id);
+        return { ok: false, reason: "ownership" };
+      }
+      return { ok: false, reason: "network" };
     }
     if (!outcome.ok) {
       if (outcome.reason === "network") {
-        completionUnknownRef.current = true;
+        markUnresolved(true);
       } else {
-        completionUnknownRef.current = false;
+        markUnresolved(false);
         clearAttemptKey("complete", session.id);
       }
       return outcome;
@@ -843,29 +895,40 @@ function CheckoutForm({
       clearTimeout(timerRef.current);
       timerRef.current = null;
     }
-    // The outcome of an earlier completion of this checkout is unknown (it timed out, or the runtime
-    // was still on it): the order may already exist, so preparation must NOT run again - retry the
-    // completion itself, with the same key, and let the server replay it or say it is in flight.
-    if (!completionUnknownRef.current) {
-      // A key left by an earlier page load of this checkout means the same: ask the owned session
-      // once whether that attempt finished before touching anything.
-      if (peekAttemptKey("complete", session.id) !== null) {
-        const known = await checkCompletion(session.id);
-        if (known.ok && known.completed) {
-          await afterPlaced(known.cartCount);
-          return;
-        }
+    try {
+      // The outcome of an earlier completion of this checkout is unknown (it timed out, the runtime
+      // was still on it, or an earlier page load sent it - its key is stored): that attempt may still
+      // be running or may already have made the order, so preparation must NOT run - every
+      // preparation write bumps the session's version under it and can make its save fail, after
+      // which a retry would place a second order. Only the completion itself is retried, with the
+      // SAME key: the server replays it, says it is in flight, or refuses it definitively. A status
+      // read (`checkCompletion`) is never consulted for this decision: it cannot prove the original
+      // has stopped.
+      if (!completionUnresolved()) {
+        if (!(await prepareOrder(emailValue))) return;
       }
-      if (!(await prepareOrder(emailValue))) return;
+      // 7. Completion.
+      const completed = await completeWithKey();
+      if (!completed.ok) {
+        failFrom(completed);
+        return;
+      }
+      // 8. Strictly after completion.
+      await afterPlaced(completed.cartCount);
+    } finally {
+      setSubmitting(false);
     }
-    // 7. Completion.
-    const completed = await completeWithKey();
-    if (!completed.ok) {
-      failFrom(completed);
-      return;
-    }
-    // 8. Strictly after completion.
-    await afterPlaced(completed.cartCount);
+  }
+
+  /**
+   * Starts \"Complete order\". The lock is raised synchronously (outside the transition, whose own state
+   * updates are held until the whole async action ends) so the fields are read-only from the click on.
+   */
+  function startPlacing(emailValue: string): void {
+    setSubmitting(true);
+    startTransition(async () => {
+      await placeOrder(emailValue);
+    });
   }
 
   function onSubmit(event: React.FormEvent): void {
@@ -880,6 +943,12 @@ function CheckoutForm({
       return;
     }
     if (paymentBlocked || noDestinations || noRates) return;
+    // An unresolved completion is resumed as it is: the saved checkout is what it will place, the
+    // typed values are not written (the fields are locked), so there is nothing to validate here.
+    if (completionUnresolved()) {
+      startPlacing("");
+      return;
+    }
     const emailValue = (accountEmail ?? email).trim();
     const phoneOk = phoneAccepted(shipping.phone, rules.phoneRequired);
     setPhoneInvalid(!phoneOk);
@@ -893,9 +962,7 @@ function CheckoutForm({
       const billingPhoneOk = billing.phone.trim() === "" || isValidPhone(billing.phone);
       if (!complete || !billingPhoneOk) return;
     }
-    startTransition(async () => {
-      await placeOrder(emailValue);
-    });
+    startPlacing(emailValue);
   }
 
   return (
@@ -935,6 +1002,7 @@ function CheckoutForm({
               locale={locale}
               onError={setError}
               onDiscountChange={clearError}
+              codesLocked={formLocked}
             />
           </div>
         </details>
@@ -950,204 +1018,209 @@ function CheckoutForm({
             />
           )}
 
-          <Section title={t.checkout.sections.contact}>
-            {accountEmail !== null ? (
-              <p className="text-sm">
-                {t.checkout.signedInAs} {accountEmail}
-              </p>
-            ) : (
-              <div className="flex flex-col gap-1">
-                <Label htmlFor="contact-email">{t.checkout.contact.label}</Label>
-                <Input
-                  id="contact-email"
-                  type="email"
-                  autoComplete="email"
-                  required
-                  value={email}
-                  onChange={(event) => setEmail(event.target.value)}
-                />
-                <p className="text-muted-foreground text-xs">{t.checkout.contact.hint}</p>
-              </div>
-            )}
-            {marketingShown && (
-              <label className="flex items-center gap-2 text-sm">
-                <input
-                  type="checkbox"
-                  checked={marketing}
-                  onChange={(event) => setMarketing(event.target.checked)}
-                />
-                <span>{t.checkout.marketing.label}</span>
-              </label>
-            )}
-          </Section>
-
-          <Section title={t.checkout.sections.delivery}>
-            {noDestinations && (
-              <div
-                role="alert"
-                className="border-destructive/40 bg-destructive/10 text-destructive rounded-md border px-3 py-2 text-sm"
-              >
-                {t.checkout.noShippingDestinations}
-              </div>
-            )}
-            <div
-              onBlur={scheduleSync}
-              onChange={(event) => {
-                if (event.target instanceof HTMLSelectElement) scheduleSync();
-              }}
-            >
-              <AddressFields
-                idPrefix="shipping"
-                value={shipping}
-                onChange={(next) => {
-                  const previous = shippingRef.current;
-                  updateShipping(next);
-                  setPhoneInvalid(false);
-                  // An edit answers the 422 about that input.
-                  setFieldErrors((errors) => keepUnchanged(errors, previous, next));
-                }}
-                nameRequired={rules.nameRequired}
-                nameOptionalLabel={!rules.nameRequired}
-                phoneRequired={rules.phoneRequired}
-                line2Mode={rules.line2}
-                errors={fieldErrors}
-                phoneInvalid={phoneInvalid || fieldErrors.phone !== undefined}
-                countries={countries}
-                t={t}
-                locale={locale}
-              />
-            </div>
-          </Section>
-
-          <Section title={t.checkout.sections.shippingMethod}>
-            {draftMode ? (
-              <>
-                <p className="bg-muted/50 flex items-center justify-between gap-3 rounded-md px-3 py-3 text-sm">
-                  <span dir="auto">
-                    <bdi>{draftShippingLabel(session, t)}</bdi>
-                  </span>
-                  <span className="font-medium tabular-nums">
-                    {priceLabel(session.totals?.shippingMinor ?? 0, session.currency, locale, t)}
-                  </span>
+          {/* Locked while a completion may still be running or is unresolved: a write now would bump
+              the session under it (review-2 finding 1). Native `disabled` on the fieldset covers every
+              input inside; the submit button stays outside so the attempt can always be resumed. */}
+          <fieldset disabled={formLocked} className="m-0 flex min-w-0 flex-col gap-8 border-0 p-0">
+            <Section title={t.checkout.sections.contact}>
+              {accountEmail !== null ? (
+                <p className="text-sm">
+                  {t.checkout.signedInAs} {accountEmail}
                 </p>
-                <p className="text-muted-foreground text-xs">{t.checkout.fixedShippingHint}</p>
-              </>
-            ) : noRates ? (
-              <div
-                role="alert"
-                className="border-destructive/40 bg-destructive/10 text-destructive rounded-md border px-3 py-2 text-sm"
-              >
-                {t.checkout.noShippingRates}
-              </div>
-            ) : !addressComplete || quotes.length === 0 ? (
-              <p className="text-muted-foreground bg-muted/50 rounded-md px-3 py-3 text-sm">
-                {t.checkout.shippingMethodHint}
-              </p>
-            ) : (
-              <fieldset className="flex flex-col gap-2">
-                <legend className="sr-only">{t.checkout.sections.shippingMethod}</legend>
-                {quotes.map((quote) => (
-                  <ChoiceCard key={quote.method} checked={selectedMethod === quote.method}>
-                    <input
-                      type="radio"
-                      name="shipping-method"
-                      value={quote.method}
-                      disabled={isPending}
-                      checked={selectedMethod === quote.method}
-                      onChange={() => onSelectShippingMethod(quote.method)}
-                    />
-                    <span className="flex flex-1 flex-col gap-0.5">
-                      <span>{quote.name}</span>
-                      {quote.description != null && quote.description !== "" && (
-                        <span className="text-muted-foreground text-xs">{quote.description}</span>
-                      )}
-                    </span>
-                    <span className="font-medium">
-                      {priceLabel(quote.rateAmountMinor, session.currency, locale, t)}
-                    </span>
-                  </ChoiceCard>
-                ))}
-              </fieldset>
-            )}
-          </Section>
+              ) : (
+                <div className="flex flex-col gap-1">
+                  <Label htmlFor="contact-email">{t.checkout.contact.label}</Label>
+                  <Input
+                    id="contact-email"
+                    type="email"
+                    autoComplete="email"
+                    required
+                    value={email}
+                    onChange={(event) => setEmail(event.target.value)}
+                  />
+                  <p className="text-muted-foreground text-xs">{t.checkout.contact.hint}</p>
+                </div>
+              )}
+              {marketingShown && (
+                <label className="flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    checked={marketing}
+                    onChange={(event) => setMarketing(event.target.checked)}
+                  />
+                  <span>{t.checkout.marketing.label}</span>
+                </label>
+              )}
+            </Section>
 
-          <Section title={t.checkout.sections.payment}>
-            <p className="text-muted-foreground text-sm">{t.checkout.paymentSecure}</p>
-            {paymentBlocked ? (
+            <Section title={t.checkout.sections.delivery}>
+              {noDestinations && (
+                <div
+                  role="alert"
+                  className="border-destructive/40 bg-destructive/10 text-destructive rounded-md border px-3 py-2 text-sm"
+                >
+                  {t.checkout.noShippingDestinations}
+                </div>
+              )}
               <div
-                role="alert"
-                className="border-destructive/40 bg-destructive/10 text-destructive rounded-md border px-3 py-2 text-sm"
+                onBlur={scheduleSync}
+                onChange={(event) => {
+                  if (event.target instanceof HTMLSelectElement) scheduleSync();
+                }}
               >
-                {paymentMethods === null
-                  ? t.checkout.paymentMethodsUnavailable
-                  : t.checkout.paymentNoMethods}
+                <AddressFields
+                  idPrefix="shipping"
+                  value={shipping}
+                  onChange={(next) => {
+                    const previous = shippingRef.current;
+                    updateShipping(next);
+                    setPhoneInvalid(false);
+                    // An edit answers the 422 about that input.
+                    setFieldErrors((errors) => keepUnchanged(errors, previous, next));
+                  }}
+                  nameRequired={rules.nameRequired}
+                  nameOptionalLabel={!rules.nameRequired}
+                  phoneRequired={rules.phoneRequired}
+                  line2Mode={rules.line2}
+                  errors={fieldErrors}
+                  phoneInvalid={phoneInvalid || fieldErrors.phone !== undefined}
+                  countries={countries}
+                  t={t}
+                  locale={locale}
+                />
               </div>
-            ) : (
-              <fieldset className="flex flex-col gap-2">
-                <legend className="sr-only">{t.checkout.paymentMethodsLegend}</legend>
-                {offered.map((method) => (
-                  <ChoiceCard key={method} checked={chosenPayment === method}>
-                    <input
-                      type="radio"
-                      name="payment-method"
-                      value={method}
-                      disabled={isPending}
-                      checked={chosenPayment === method}
-                      onChange={() => setPaymentChoice(method)}
-                    />
-                    <span className="flex flex-1 flex-col gap-0.5">
-                      <span>{methodLabel(method, t)}</span>
-                      {chosenPayment === method && paymentDescription(method, t) !== null && (
-                        <span className="text-muted-foreground text-xs">
-                          {paymentDescription(method, t)}
-                        </span>
-                      )}
-                    </span>
-                  </ChoiceCard>
-                ))}
-              </fieldset>
-            )}
-          </Section>
+            </Section>
 
-          <Section title={t.checkout.sections.billing}>
-            <fieldset className="flex flex-col gap-2">
-              <legend className="sr-only">{t.checkout.sections.billing}</legend>
-              <ChoiceCard checked={billingMode === "same"}>
-                <input
-                  type="radio"
-                  name="billing-mode"
-                  checked={billingMode === "same"}
-                  onChange={() => setBillingMode("same")}
+            <Section title={t.checkout.sections.shippingMethod}>
+              {draftMode ? (
+                <>
+                  <p className="bg-muted/50 flex items-center justify-between gap-3 rounded-md px-3 py-3 text-sm">
+                    <span dir="auto">
+                      <bdi>{draftShippingLabel(session, t)}</bdi>
+                    </span>
+                    <span className="font-medium tabular-nums">
+                      {priceLabel(session.totals?.shippingMinor ?? 0, session.currency, locale, t)}
+                    </span>
+                  </p>
+                  <p className="text-muted-foreground text-xs">{t.checkout.fixedShippingHint}</p>
+                </>
+              ) : noRates ? (
+                <div
+                  role="alert"
+                  className="border-destructive/40 bg-destructive/10 text-destructive rounded-md border px-3 py-2 text-sm"
+                >
+                  {t.checkout.noShippingRates}
+                </div>
+              ) : !addressComplete || quotes.length === 0 ? (
+                <p className="text-muted-foreground bg-muted/50 rounded-md px-3 py-3 text-sm">
+                  {t.checkout.shippingMethodHint}
+                </p>
+              ) : (
+                <fieldset className="flex flex-col gap-2">
+                  <legend className="sr-only">{t.checkout.sections.shippingMethod}</legend>
+                  {quotes.map((quote) => (
+                    <ChoiceCard key={quote.method} checked={selectedMethod === quote.method}>
+                      <input
+                        type="radio"
+                        name="shipping-method"
+                        value={quote.method}
+                        disabled={isPending}
+                        checked={selectedMethod === quote.method}
+                        onChange={() => onSelectShippingMethod(quote.method)}
+                      />
+                      <span className="flex flex-1 flex-col gap-0.5">
+                        <span>{quote.name}</span>
+                        {quote.description != null && quote.description !== "" && (
+                          <span className="text-muted-foreground text-xs">{quote.description}</span>
+                        )}
+                      </span>
+                      <span className="font-medium">
+                        {priceLabel(quote.rateAmountMinor, session.currency, locale, t)}
+                      </span>
+                    </ChoiceCard>
+                  ))}
+                </fieldset>
+              )}
+            </Section>
+
+            <Section title={t.checkout.sections.payment}>
+              <p className="text-muted-foreground text-sm">{t.checkout.paymentSecure}</p>
+              {paymentBlocked ? (
+                <div
+                  role="alert"
+                  className="border-destructive/40 bg-destructive/10 text-destructive rounded-md border px-3 py-2 text-sm"
+                >
+                  {paymentMethods === null
+                    ? t.checkout.paymentMethodsUnavailable
+                    : t.checkout.paymentNoMethods}
+                </div>
+              ) : (
+                <fieldset className="flex flex-col gap-2">
+                  <legend className="sr-only">{t.checkout.paymentMethodsLegend}</legend>
+                  {offered.map((method) => (
+                    <ChoiceCard key={method} checked={chosenPayment === method}>
+                      <input
+                        type="radio"
+                        name="payment-method"
+                        value={method}
+                        disabled={isPending}
+                        checked={chosenPayment === method}
+                        onChange={() => setPaymentChoice(method)}
+                      />
+                      <span className="flex flex-1 flex-col gap-0.5">
+                        <span>{methodLabel(method, t)}</span>
+                        {chosenPayment === method && paymentDescription(method, t) !== null && (
+                          <span className="text-muted-foreground text-xs">
+                            {paymentDescription(method, t)}
+                          </span>
+                        )}
+                      </span>
+                    </ChoiceCard>
+                  ))}
+                </fieldset>
+              )}
+            </Section>
+
+            <Section title={t.checkout.sections.billing}>
+              <fieldset className="flex flex-col gap-2">
+                <legend className="sr-only">{t.checkout.sections.billing}</legend>
+                <ChoiceCard checked={billingMode === "same"}>
+                  <input
+                    type="radio"
+                    name="billing-mode"
+                    checked={billingMode === "same"}
+                    onChange={() => setBillingMode("same")}
+                  />
+                  <span>{t.checkout.sameAsShipping}</span>
+                </ChoiceCard>
+                <ChoiceCard checked={billingMode === "different"}>
+                  <input
+                    type="radio"
+                    name="billing-mode"
+                    checked={billingMode === "different"}
+                    onChange={() => setBillingMode("different")}
+                  />
+                  <span>{t.checkout.differentBilling}</span>
+                </ChoiceCard>
+              </fieldset>
+              {billingMode === "different" && (
+                <AddressFields
+                  idPrefix="billing"
+                  value={billing}
+                  onChange={setBilling}
+                  nameRequired={false}
+                  nameOptionalLabel={false}
+                  phoneRequired={false}
+                  line2Mode={line2Hidden ? "hidden" : "optional"}
+                  errors={NO_FIELD_ERRORS}
+                  phoneInvalid={false}
+                  countries={billingCountries}
+                  t={t}
+                  locale={locale}
                 />
-                <span>{t.checkout.sameAsShipping}</span>
-              </ChoiceCard>
-              <ChoiceCard checked={billingMode === "different"}>
-                <input
-                  type="radio"
-                  name="billing-mode"
-                  checked={billingMode === "different"}
-                  onChange={() => setBillingMode("different")}
-                />
-                <span>{t.checkout.differentBilling}</span>
-              </ChoiceCard>
-            </fieldset>
-            {billingMode === "different" && (
-              <AddressFields
-                idPrefix="billing"
-                value={billing}
-                onChange={setBilling}
-                nameRequired={false}
-                nameOptionalLabel={false}
-                phoneRequired={false}
-                line2Mode={line2Hidden ? "hidden" : "optional"}
-                errors={NO_FIELD_ERRORS}
-                phoneInvalid={false}
-                countries={billingCountries}
-                t={t}
-                locale={locale}
-              />
-            )}
-          </Section>
+              )}
+            </Section>
+          </fieldset>
 
           {redirecting ? (
             <p className="text-muted-foreground text-sm">{t.checkout.paymentRedirecting}</p>
@@ -1182,6 +1255,7 @@ function CheckoutForm({
             locale={locale}
             onError={setError}
             onDiscountChange={clearError}
+            codesLocked={formLocked}
           />
         </aside>
       </div>
@@ -1488,7 +1562,10 @@ function SummaryBody({
   locale,
   onError,
   onDiscountChange,
+  codesLocked,
 }: {
+  /** Codes are written to the checkout: not while a completion may be running or is unresolved. */
+  readonly codesLocked: boolean;
   readonly session: CheckoutSessionSummary;
   readonly quotes: readonly ShippingQuoteSummary[];
   readonly selected: string | null;
@@ -1537,6 +1614,7 @@ function SummaryBody({
           t={t}
           onError={onError}
           onSuccess={onDiscountChange}
+          locked={codesLocked}
         />
       )}
       <dl className="border-border flex flex-col gap-1.5 border-t pt-3 text-sm">
