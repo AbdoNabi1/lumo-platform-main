@@ -321,19 +321,23 @@ async function existingSessionRef(): Promise<string | undefined> {
 
 /**
  * Runs a mutating checkout call: resolves the guest session, returns `"ownership"` if there is
- * none, otherwise runs `call` and maps its status to a `CheckoutActionResult`, revalidating
- * `/checkout` on success.
+ * none, otherwise runs `call` and maps its status to a `CheckoutActionResult`. On success it
+ * revalidates `/checkout` (Next then renders the page again inside this response, which costs
+ * several runtime reads), unless `revalidate` is `false`: the preparation steps whose result the page
+ * does not show (contact, billing address, payment choice, tax) leave the render to the step that
+ * changes the totals the shopper sees (`recalculate`, the shipping address and method, a discount code).
  */
 async function withSession(
   checkoutSessionId: string,
   call: (sessionRef: string) => Promise<{ readonly status: number; readonly body: unknown }>,
+  options: { readonly revalidate?: boolean } = {},
 ): Promise<CheckoutActionResult> {
   const sessionRef = await existingSessionRef();
   if (sessionRef === undefined) return { ok: false, reason: "ownership" };
 
   const response = await call(sessionRef);
   if (response.status < 200 || response.status >= 300) return failure(response);
-  revalidatePath("/checkout");
+  if (options.revalidate !== false) revalidatePath("/checkout");
   return { ok: true, checkoutSessionId };
 }
 
@@ -431,10 +435,13 @@ export async function setContactEmail(
   marketingOptIn?: boolean,
 ): Promise<CheckoutActionResult> {
   // Wave 2a: the answer is sent only when the shop showed the box (the caller passes it then).
-  return withSession(checkoutSessionId, (sessionRef) =>
-    marketingOptIn === undefined
-      ? setCheckoutContact(checkoutSessionId, sessionRef, email)
-      : setCheckoutContact(checkoutSessionId, sessionRef, email, marketingOptIn),
+  return withSession(
+    checkoutSessionId,
+    (sessionRef) =>
+      marketingOptIn === undefined
+        ? setCheckoutContact(checkoutSessionId, sessionRef, email)
+        : setCheckoutContact(checkoutSessionId, sessionRef, email, marketingOptIn),
+    { revalidate: false },
   );
 }
 
@@ -451,8 +458,10 @@ export async function setBillingAddress(
   checkoutSessionId: string,
   address: CheckoutAddressInput,
 ): Promise<CheckoutActionResult> {
-  return withSession(checkoutSessionId, (sessionRef) =>
-    setCheckoutBillingAddress(checkoutSessionId, sessionRef, address),
+  return withSession(
+    checkoutSessionId,
+    (sessionRef) => setCheckoutBillingAddress(checkoutSessionId, sessionRef, address),
+    { revalidate: false },
   );
 }
 
@@ -479,8 +488,10 @@ export async function selectShipping(
 }
 
 export async function requestTax(checkoutSessionId: string): Promise<CheckoutActionResult> {
-  return withSession(checkoutSessionId, (sessionRef) =>
-    requestCheckoutTax(checkoutSessionId, sessionRef),
+  return withSession(
+    checkoutSessionId,
+    (sessionRef) => requestCheckoutTax(checkoutSessionId, sessionRef),
+    { revalidate: false },
   );
 }
 
@@ -489,8 +500,11 @@ export async function selectPayment(
   paymentMethodRef: string,
   provider: string,
 ): Promise<CheckoutActionResult> {
-  return withSession(checkoutSessionId, (sessionRef) =>
-    selectCheckoutPayment(checkoutSessionId, sessionRef, paymentMethodRef, provider),
+  return withSession(
+    checkoutSessionId,
+    (sessionRef) =>
+      selectCheckoutPayment(checkoutSessionId, sessionRef, paymentMethodRef, provider),
+    { revalidate: false },
   );
 }
 
