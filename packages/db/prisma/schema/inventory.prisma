@@ -63,3 +63,30 @@ model Warehouse {
   @@map("warehouses")
   @@schema("inventory")
 }
+
+/// Append-only staff stock history (plan W3a D4): receive / adjust / transfer legs. Never updated or deleted by the app.
+/// Written in the SAME transaction as the stock change. `itemId`/`productRef`/`variantRef`/`warehouseId` are bare ids
+/// (never FKs). `variantRef` is the variant the edit targeted, even through a legacy product-level row. History starts
+/// at deploy; the CHECK constraints (kind, reason, delta <> 0, levels, note length) live in the migration.
+model InventoryAdjustment {
+  id            String   @id @db.Uuid
+  tenantId      String   @map("tenant_id")
+  itemId        String   @map("item_id") @db.Uuid // bare ref to inventory_items.id, never an FK
+  productRef    String   @map("product_ref")
+  variantRef    String?  @map("variant_ref")
+  warehouseId   String   @map("warehouse_id")
+  kind          String // receive | adjust | transfer_out | transfer_in (CHECK in the migration)
+  reason        String   @default("correction") // the 7 StockAdjustmentReason values (CHECK in the migration)
+  delta         Int
+  onHandAfter   Int      @map("on_hand_after")
+  reservedAfter Int      @map("reserved_after")
+  actorId       String?  @map("actor_id")
+  note          String?
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  @@index([tenantId, createdAt(sort: Desc), id(sort: Desc)], map: "inventory_adjustments_tenant_created_idx")
+  @@index([tenantId, productRef, variantRef, createdAt(sort: Desc), id(sort: Desc)], map: "inventory_adjustments_tenant_variant_idx")
+  @@index([tenantId, itemId, createdAt(sort: Desc), id(sort: Desc)], map: "inventory_adjustments_tenant_item_idx")
+  @@map("inventory_adjustments")
+  @@schema("inventory")
+}
