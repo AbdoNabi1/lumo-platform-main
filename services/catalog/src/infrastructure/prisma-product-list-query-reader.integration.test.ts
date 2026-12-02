@@ -80,6 +80,8 @@ describe.runIf(Boolean(databaseUrl))("PrismaProductRepository.listFiltered (inte
         publishState: options.status ?? "published",
         brandId: options.brandId ?? null,
         productType: options.productType ?? null,
+        categoryRefs: [],
+        mediaRefs: [],
         tags: [...(options.tags ?? [])],
         deletedAt: options.deleted === true ? new Date() : null,
       },

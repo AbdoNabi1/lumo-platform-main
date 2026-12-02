@@ -76,6 +76,7 @@ describe.runIf(Boolean(databaseUrl))("PrismaProductRepository.listVariants (inte
         name,
         slug: `slug-${productId}`,
         publishState: "published",
+        categoryRefs: [],
         mediaRefs: ["asset-itest"],
         deletedAt: options.deleted === true ? new Date() : null,
       },
