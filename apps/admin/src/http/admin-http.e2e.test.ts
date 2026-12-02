@@ -513,6 +513,12 @@ describe("GET /products (list) and /products/:productId (detail)", () => {
       priceAmountMinor: 1999,
       currency: "USD",
       featuredImage: null,
+      brandId: null,
+      productType: null,
+      tags: [],
+      // the default fakes grant inventory:read: one tracked variant, nothing received yet
+      trackedVariantCount: 1,
+      stockAvailable: 0,
     });
 
     const getRes = await app.inject({

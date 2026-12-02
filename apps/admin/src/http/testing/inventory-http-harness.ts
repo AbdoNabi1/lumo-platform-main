@@ -1,5 +1,10 @@
 import { RoleTableAccessControl } from "@platform/auth";
-import type { AuthenticatedIdentity, Cache, IdempotencyKeyStore } from "@platform/contracts";
+import type {
+  AccessControl,
+  AuthenticatedIdentity,
+  Cache,
+  IdempotencyKeyStore,
+} from "@platform/contracts";
 import type { EventSerializer } from "@platform/domain-events";
 import type { ObjectStoragePort } from "@platform/media";
 import type { FastifyInstance } from "fastify";
@@ -27,6 +32,8 @@ export interface HarnessOptions {
   /** Supplied by the test (an app file may not import `@platform/domain-events/testing`). */
   readonly serializer: EventSerializer;
   readonly actorLabelReader?: ActorLabelReader;
+  /** Defaults to the real `RoleTableAccessControl`. */
+  readonly accessControl?: AccessControl;
   /** Present ⇒ real image upload works and resolved image urls are produced. */
   readonly objectStorage?: ObjectStoragePort;
   readonly publicMediaBaseUrl?: string;
@@ -43,8 +50,10 @@ export function createInventoryHttpHarness(options: HarnessOptions) {
   const claims = new Set<string>();
   const responseStore = new Map<string, unknown>();
   let counter = 0;
+  let idSequence = 0;
   let app: FastifyInstance | undefined;
   const clock = options.clock ?? (() => NOW);
+  const auditTrail = new InMemoryAuditTrail();
 
   const tokens: Readonly<Record<string, AuthenticatedIdentity>> = {
     "admin-token": { id: STAFF_IDS.admin, kind: "staff", roles: ["admin"] },
@@ -79,11 +88,15 @@ export function createInventoryHttpHarness(options: HarnessOptions) {
     };
     app = await createAdminHttpApi({
       serializer: options.serializer,
-      idGenerator: { generate: () => crypto.randomUUID() },
+      // time-ordered like production's UUIDv7 (D-022): creation order == id order, so sort/keyset tests are meaningful
+      idGenerator: {
+        generate: () =>
+          `00000000-0000-4000-8000-${(idSequence += 1).toString(16).padStart(12, "0")}`,
+      },
       clock: { now: clock },
-      auditTrail: new InMemoryAuditTrail(),
+      auditTrail,
       authenticator: { verify: (token) => Promise.resolve(tokens[token] ?? null) },
-      accessControl: new RoleTableAccessControl(),
+      accessControl: options.accessControl ?? new RoleTableAccessControl(),
       rateLimiter: {
         consume: () => Promise.resolve({ allowed: true, remaining: 99, retryAfterMs: 0 }),
       },
@@ -134,6 +147,7 @@ export function createInventoryHttpHarness(options: HarnessOptions) {
     tenant: string,
     variantCount = 1,
     tracksInventory = true,
+    extra: { readonly productType?: string; readonly tags?: readonly string[] } = {},
   ): Promise<Fixture> {
     counter += 1;
     const created = await post(
@@ -142,6 +156,8 @@ export function createInventoryHttpHarness(options: HarnessOptions) {
         sku: `H-${counter}`,
         name: `Harness ${counter}`,
         slug: `harness-${counter}`,
+        ...(extra.productType === undefined ? {} : { productType: extra.productType }),
+        ...(extra.tags === undefined ? {} : { tags: [...extra.tags] }),
         variants: Array.from({ length: variantCount }, (_, i) => ({
           sku: `H-${counter}-V${i + 1}`,
           priceAmountMinor: 1000,
@@ -197,6 +213,7 @@ export function createInventoryHttpHarness(options: HarnessOptions) {
 
   return {
     claims,
+    auditTrail,
     start,
     async stop(): Promise<void> {
       await app?.close();

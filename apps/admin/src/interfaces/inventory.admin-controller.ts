@@ -1,8 +1,17 @@
 import type { Principal } from "@platform/contracts";
-import type { InventoryController, WarehouseController } from "@platform/inventory";
+import type {
+  InventoryController,
+  ProductStockSummary,
+  WarehouseController,
+} from "@platform/inventory";
 import type { AdminGuard } from "./admin-guard";
 import type { AdminResponse } from "./admin-response";
 import type { StockProductVariantsReader } from "./stock-product-variants-reader";
+
+/** The Products list's stock column: either redacted (no `inventory:read`) or the per-product summaries. */
+export type StockSummaryOutcome =
+  | { readonly kind: "redacted" }
+  | { readonly kind: "ok"; readonly summaries: readonly ProductStockSummary[] };
 
 export interface InventoryAdminControllerDeps {
   readonly inventory: InventoryController;
@@ -92,6 +101,20 @@ export class InventoryAdminController {
     const denied = await this.guard.ensure(principal, "inventory:read");
     if (denied) return denied;
     return this.inventory.listByProduct(input);
+  }
+
+  /**
+   * Wave 3a-2 T4-C: the Products list's stock summary. `allows` (not audited), so a products-only principal is
+   * redacted — never shown 0 — without a deny audit row on every list. A refusal of the read itself is redacted too.
+   */
+  async summarizeStock(
+    principal: Principal,
+    input: Parameters<InventoryController["summarizeStock"]>[0],
+  ): Promise<StockSummaryOutcome> {
+    if (!(await this.guard.allows(principal, "inventory:read"))) return { kind: "redacted" };
+    const response = await this.inventory.summarizeStock(input);
+    if (response.status !== 200) return { kind: "redacted" };
+    return { kind: "ok", summaries: response.body as readonly ProductStockSummary[] };
   }
 
   /** Wave 3a-2 T3-C: the Inventory page read model. `inventory:read` only (no products permission). */

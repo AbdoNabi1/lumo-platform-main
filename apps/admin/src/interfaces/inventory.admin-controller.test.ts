@@ -33,11 +33,21 @@ function build(options: {
   const listAdjustments = vi.fn((_input: unknown) =>
     Promise.resolve({ status: 200, body: { ok: "history" } }),
   );
+  const summarizeStock = vi.fn((_input: unknown) =>
+    Promise.resolve({
+      status: 200,
+      body: [{ productId: P1, trackedVariantCount: 1, stockAvailable: 4 }],
+    }),
+  );
   const find = vi.fn((_tenantId: string, _productId: string) =>
     Promise.resolve(options.variants ?? null),
   );
   const controller = new InventoryAdminController({
-    inventory: { listStockLevels, listAdjustments } as unknown as InventoryController,
+    inventory: {
+      listStockLevels,
+      listAdjustments,
+      summarizeStock,
+    } as unknown as InventoryController,
     warehouse: {} as WarehouseController,
     guard: new AdminGuard({
       accessControl: accessControl(options.allowed),
@@ -46,7 +56,7 @@ function build(options: {
     }),
     stockProductVariants: { find },
   });
-  return { controller, audit, listStockLevels, listAdjustments, find };
+  return { controller, audit, listStockLevels, listAdjustments, summarizeStock, find };
 }
 
 describe("InventoryAdminController reads (T3-C)", () => {
@@ -186,5 +196,39 @@ describe("InventoryAdminController reads (T3-C)", () => {
       }),
     ).rejects.toThrow("catalog down");
     expect(h.listAdjustments).not.toHaveBeenCalled();
+  });
+});
+
+describe("InventoryAdminController.summarizeStock (T4-C)", () => {
+  const input = {
+    tenantId: TENANT,
+    products: [{ productId: P1, variants: [{ id: V1, tracksInventory: true }] }],
+  };
+
+  it("with inventory:read → ok with the summaries", async () => {
+    const h = build({ allowed: ["inventory:read"] });
+    const outcome = await h.controller.summarizeStock(principal(["a"]), input);
+    expect(outcome).toEqual({
+      kind: "ok",
+      summaries: [{ productId: P1, trackedVariantCount: 1, stockAvailable: 4 }],
+    });
+    expect(h.summarizeStock).toHaveBeenCalledTimes(1);
+  });
+
+  it("without inventory:read → redacted, no read and NO audit row (a list must not write a deny per request)", async () => {
+    const h = build({ allowed: ["products:read"] });
+    expect(await h.controller.summarizeStock(principal(["a"]), input)).toEqual({
+      kind: "redacted",
+    });
+    expect(h.summarizeStock).not.toHaveBeenCalled();
+    expect(h.audit.snapshot()).toEqual([]);
+  });
+
+  it("a refused read (non-200) is redacted, never zeros", async () => {
+    const h = build({ allowed: ["inventory:read"] });
+    h.summarizeStock.mockResolvedValueOnce({ status: 422, body: {} } as never);
+    expect(await h.controller.summarizeStock(principal(["a"]), input)).toEqual({
+      kind: "redacted",
+    });
   });
 });
