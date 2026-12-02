@@ -43,6 +43,12 @@ describe("Inventory components use logical CSS only", () => {
         "inventory/stock-cell.tsx",
         "inventory/unassigned-stock-row.tsx",
         "inventory/inventory-results.tsx",
+        "inventory/stock-adjust-popover.tsx",
+        "inventory/pending-bar.tsx",
+        "inventory/adjustment-history-drawer.tsx",
+        "inventory/stock-draft-context.tsx",
+        "inventory/history-button.tsx",
+        "inventory/layout.tsx",
       ]),
     );
   });

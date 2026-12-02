@@ -23,6 +23,7 @@ const cell: StockDraftInput = {
   value: 7,
   reason: "correction",
   note: "",
+  label: "Linen Tee · Blue / M · Main shop",
 };
 const key = draftKey(cell);
 const otherCell: StockDraftInput = { ...cell, variantId: "v2", mode: "delta", value: -2 };
@@ -182,6 +183,16 @@ describe("stock draft reducer", () => {
     expect(
       reduceStockDrafts(upsert(EMPTY_STOCK_DRAFTS, cell, "k9"), { type: "discard" }).entries.size,
     ).toBe(0);
+  });
+
+  it("remove drops one never-sent or refused draft and never a frozen one", () => {
+    let state = upsert(EMPTY_STOCK_DRAFTS, cell, "k1");
+    state = upsert(state, otherCell, "k2");
+    state = reduceStockDrafts(state, { type: "remove", key });
+    expect([...state.entries.keys()]).toEqual([draftKey(otherCell)]);
+    expect(reduceStockDrafts(state, { type: "remove", key })).toBe(state);
+    state = reduceStockDrafts(state, { type: "beginSave" });
+    expect(reduceStockDrafts(state, { type: "remove", key: draftKey(otherCell) })).toBe(state);
   });
 
   it("failed/unknown entries keep reason, note and error", () => {

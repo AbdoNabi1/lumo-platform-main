@@ -8,6 +8,7 @@ import type {
 import type { Locale } from "@/lib/i18n";
 import type { Dictionary } from "@/messages/en";
 import { ProductThumb } from "@/components/products/product-thumb";
+import { HistoryButton } from "./history-button";
 import { StockCell } from "./stock-cell";
 import { UnassignedStockRow } from "./unassigned-stock-row";
 
@@ -107,6 +108,18 @@ export function StockLevelsTable({
           {rows.flatMap((row) => {
             const numbers = row.tracksInventory ? numbersFor(row, selectedLocationId) : ZERO;
             const editable = canAdjust && editableLocation && row.tracksInventory;
+            const target =
+              editable && selectedLocation !== null
+                ? {
+                    productId: row.productId,
+                    variantId: row.variantId,
+                    warehouseId: selectedLocation.id,
+                    productTitle: row.productTitle,
+                    variantTitle: row.variantTitle,
+                    locationName: selectedLocation.name,
+                    current: { onHand: numbers.onHand, reserved: numbers.committed },
+                  }
+                : undefined;
             const lines = [
               <TableRow key={row.variantId}>
                 <TableCell className="font-medium">
@@ -122,6 +135,17 @@ export function StockLevelsTable({
                         </span>
                       )}
                     </div>
+                    {row.tracksInventory && (
+                      <HistoryButton
+                        productId={row.productId}
+                        variantId={row.variantId}
+                        name={
+                          row.variantTitle === null
+                            ? row.productTitle
+                            : `${row.productTitle} / ${row.variantTitle}`
+                        }
+                      />
+                    )}
                   </div>
                 </TableCell>
                 <TableCell className="text-muted-foreground font-mono text-xs">
@@ -140,12 +164,14 @@ export function StockLevelsTable({
                       value={numbers.available}
                       locale={locale}
                       editable={editable}
+                      target={target}
                     />
                     <StockCell
                       column="onHand"
                       value={numbers.onHand}
                       locale={locale}
                       editable={editable}
+                      target={target}
                     />
                   </>
                 ) : (

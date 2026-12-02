@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { AlertTriangleIcon, LockIcon, MapPinIcon, PackageIcon, SearchXIcon } from "lucide-react";
 import { Card, CardContent } from "@platform/ui";
+import { AdjustmentHistoryDrawer } from "@/components/inventory/adjustment-history-drawer";
 import { StockLevelsPagination } from "@/components/inventory/stock-levels-pagination";
 import { StockLevelsTable } from "@/components/inventory/stock-levels-table";
 import { fetchStockLevels } from "@/lib/api/inventory";
@@ -103,8 +104,20 @@ export async function InventoryResults({
     );
   }
 
+  const locationNames = new Map(result.locations.map((location) => [location.id, location.name]));
   return (
     <>
+      <AdjustmentHistoryDrawer
+        rows={result.items.map((row) => ({
+          productId: row.productId,
+          variantId: row.variantId,
+          productTitle: row.productTitle,
+          variantTitle: row.variantTitle,
+        }))}
+        locations={locationNames}
+        locale={locale}
+        t={t}
+      />
       {result.locations.length === 0 && (
         <p role="note" className="text-muted-foreground flex items-center gap-2 text-sm">
           <MapPinIcon aria-hidden="true" className="size-4" />

@@ -1177,7 +1177,6 @@ export const en = {
     editAvailable: "Change available quantity",
     editOnHand: "Change on-hand quantity",
     popoverTitle: "Change stock",
-    popoverDescription: "{product} · {location}",
     setToLabel: "New quantity",
     adjustByLabel: "Amount to add or remove",
     adjustByHint: "Use a minus sign to remove, like -2.",

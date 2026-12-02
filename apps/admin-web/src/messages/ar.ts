@@ -1094,7 +1094,6 @@ export const ar: Dictionary = {
     editAvailable: "غيّر الكمية المتاحة",
     editOnHand: "غيّر الكمية في المخزن",
     popoverTitle: "غيّر المخزون",
-    popoverDescription: "{product} · {location}",
     setToLabel: "الكمية الجديدة",
     adjustByLabel: "المقدار اللي هتزوده أو تشيله",
     adjustByHint: "استخدم علامة الناقص عشان تشيل، زي -2.",

@@ -7,6 +7,8 @@ import {
   adjustStock,
   commitReservation,
   deactivateWarehouse,
+  fetchAdjustments,
+  type FetchAdjustmentsResult,
   receiveStock,
   registerWarehouse,
   releaseReservation,
@@ -314,6 +316,9 @@ async function stockCopy(): Promise<Dictionary["stockAdjust"]> {
 
 const BELOW_COMMITTED = /below reserved/i;
 
+/** One history page in the drawer. */
+const ADJUSTMENT_PAGE_SIZE = 30;
+
 /** The localized reason an entry was refused or left unresolved. Display only: the CLASS comes from the code. */
 function entryMessage(result: MutationResult<unknown>, copy: Dictionary["stockAdjust"]): string {
   const messages = copy.server;
@@ -393,4 +398,40 @@ export async function saveStockBatchAction(input: unknown): Promise<SaveStockBat
   revalidatePath("/products");
   for (const productId of touchedProducts) revalidatePath(`/products/${productId}`);
   return { status: "ok", results };
+}
+
+/**
+ * The history drawer's reads. `fetchAdjustments` is server-only (it carries the session's credential), so the
+ * browser asks through this action. `inventory:read` is enforced by the API; the input is untrusted, so only
+ * a non-blank product and variant (and an optional short cursor) get through.
+ */
+export async function loadAdjustmentsAction(input: unknown): Promise<FetchAdjustmentsResult> {
+  const record =
+    typeof input === "object" && input !== null && !Array.isArray(input)
+      ? (input as Record<string, unknown>)
+      : null;
+  const productId = record?.["productId"];
+  const variantId = record?.["variantId"];
+  const after = record?.["after"];
+  const known =
+    record !== null &&
+    Object.keys(record).every((key) => ["productId", "variantId", "after"].includes(key));
+  if (
+    !known ||
+    typeof productId !== "string" ||
+    productId.length === 0 ||
+    productId.length > 200 ||
+    typeof variantId !== "string" ||
+    variantId.length === 0 ||
+    variantId.length > 200 ||
+    (after !== undefined && (typeof after !== "string" || after.length === 0 || after.length > 200))
+  ) {
+    return { outcome: "error", message: "Invalid history request" };
+  }
+  return fetchAdjustments({
+    productId,
+    variantId,
+    first: ADJUSTMENT_PAGE_SIZE,
+    ...(after !== undefined ? { after } : {}),
+  });
 }

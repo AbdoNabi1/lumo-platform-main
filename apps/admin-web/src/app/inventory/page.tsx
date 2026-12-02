@@ -3,6 +3,7 @@ import { cookies } from "next/headers";
 import { Card, CardContent, Skeleton } from "@platform/ui";
 import { AppShell } from "@/components/app-shell";
 import { InventoryView } from "@/components/inventory/inventory-view";
+import { PendingBar } from "@/components/inventory/pending-bar";
 import { StockLevelsToolbar } from "@/components/inventory/stock-levels-toolbar";
 import { fetchWarehouses, type StockLocationDto } from "@/lib/api/inventory";
 import { getCurrentUser } from "@/lib/auth/current-user";
@@ -56,6 +57,7 @@ export default async function InventoryPage({ searchParams }: InventoryPageProps
         showAdvanced={showPlatformTools()}
         stock={
           <>
+            <PendingBar locale={locale} />
             <StockLevelsToolbar t={t} locations={pickerLocations} />
             <Suspense key={stockLevelsSuspenseKey(params)} fallback={<StockLevelsSkeleton />}>
               <InventoryResults params={params} t={t} locale={locale} permissions={permissions} />

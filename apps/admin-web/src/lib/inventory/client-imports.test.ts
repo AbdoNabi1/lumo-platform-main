@@ -30,6 +30,12 @@ const EXPECTED_CLIENT_COMPONENTS = [
   "stock-levels-toolbar.tsx",
   "stock-levels-pagination.tsx",
   "use-inventory-navigation.ts",
+  "stock-draft-context.tsx",
+  "stock-cell.tsx",
+  "stock-adjust-popover.tsx",
+  "pending-bar.tsx",
+  "adjustment-history-drawer.tsx",
+  "history-button.tsx",
 ];
 
 describe("Inventory client components keep lib/api/ type-only", () => {

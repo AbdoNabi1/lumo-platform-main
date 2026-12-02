@@ -26,6 +26,8 @@ export interface StockDraftEntry {
   readonly value: number;
   readonly reason: StockAdjustmentReason;
   readonly note: string;
+  /** Display only (never sent): "Product · Variant · Location", so an error can say which change it is about. */
+  readonly label: string;
   readonly opKey: string;
   readonly attempt: StockAttemptState;
   /** Localized, kept through refreshes, searches, location and page changes. */
@@ -60,6 +62,7 @@ export interface StockDraftInput {
   readonly value: number;
   readonly reason: StockAdjustmentReason;
   readonly note: string;
+  readonly label: string;
 }
 
 export function draftKey(target: {
@@ -119,6 +122,8 @@ export function requestFor(entry: StockDraftEntry): FrozenStockRequest {
 export type StockDraftAction =
   | { readonly type: "upsert"; readonly draft: StockDraftInput; readonly newOpKey: string }
   | { readonly type: "discard" }
+  /** Drops one draft that was never sent or was refused; a sent, unresolved one stays. */
+  | { readonly type: "remove"; readonly key: StockDraftKey }
   | { readonly type: "beginSave" }
   | {
       readonly type: "applyResults";
@@ -201,10 +206,18 @@ export function reduceStockDrafts(
     }
     case "discard": {
       // Only never-attempted and resolved (refused) drafts: a sent, unresolved one stays.
+      if (![...state.entries.values()].some((entry) => !isFrozen(entry))) return state;
       return withEntries(
         state,
         mapEntries(state, (entry) => (isFrozen(entry) ? entry : null)),
       );
+    }
+    case "remove": {
+      const existing = state.entries.get(action.key);
+      if (existing === undefined || isFrozen(existing)) return state;
+      const next = new Map(state.entries);
+      next.delete(action.key);
+      return withEntries(state, next);
     }
     case "beginSave": {
       if (state.saving || state.entries.size === 0) return state;
@@ -253,12 +266,18 @@ export function reduceStockDrafts(
       return withEntries(state, next, { saving: false });
     }
     case "openDrawer":
+      if (
+        state.activeDrawer?.productId === action.productId &&
+        state.activeDrawer.variantId === action.variantId
+      ) {
+        return state;
+      }
       return {
         ...state,
         activeDrawer: { productId: action.productId, variantId: action.variantId },
       };
     case "closeDrawer":
-      return { ...state, activeDrawer: null };
+      return state.activeDrawer === null ? state : { ...state, activeDrawer: null };
   }
 }
 

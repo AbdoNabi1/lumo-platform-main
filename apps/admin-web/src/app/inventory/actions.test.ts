@@ -6,6 +6,7 @@ const inventory = vi.hoisted(() => ({
   deactivateWarehouse: vi.fn(),
   adjustStock: vi.fn(),
   receiveStock: vi.fn(),
+  fetchAdjustments: vi.fn(),
 }));
 const session = vi.hoisted(() => ({ readSession: vi.fn() }));
 const revalidatePath = vi.hoisted(() => vi.fn());
@@ -14,6 +15,7 @@ vi.mock("@/lib/api/inventory", () => ({
   adjustStock: inventory.adjustStock,
   commitReservation: vi.fn(),
   deactivateWarehouse: inventory.deactivateWarehouse,
+  fetchAdjustments: inventory.fetchAdjustments,
   receiveStock: inventory.receiveStock,
   registerWarehouse: inventory.registerWarehouse,
   releaseReservation: vi.fn(),
@@ -34,6 +36,7 @@ const {
   addLocationAction,
   adjustStockAction,
   deactivateLocationAction,
+  loadAdjustmentsAction,
   receiveStockAction,
   saveStockBatchAction,
 } = await import("./actions");
@@ -52,6 +55,7 @@ beforeEach(() => {
   inventory.deactivateWarehouse.mockReset().mockResolvedValue({ outcome: "ok", data: {} });
   inventory.adjustStock.mockReset();
   inventory.receiveStock.mockReset();
+  inventory.fetchAdjustments.mockReset();
   session.readSession.mockReset().mockResolvedValue({ roles: ["admin"] });
   revalidatePath.mockReset();
 });
@@ -379,5 +383,48 @@ describe("the form-based receive and adjust actions carry the variant", () => {
       { productId: "p1", variantId: "v2", warehouseId: "w1", quantity: 4 },
       expect.any(String),
     );
+  });
+});
+
+describe("loadAdjustmentsAction (the history drawer's read)", () => {
+  it("reads one variant's history through the server-only fetcher", async () => {
+    expect.hasAssertions();
+    const page = { outcome: "ok", items: [], pageInfo: { hasNextPage: false, endCursor: null } };
+    inventory.fetchAdjustments.mockResolvedValue(page);
+    expect(await loadAdjustmentsAction({ productId: "p1", variantId: "v1" })).toBe(page);
+    expect(inventory.fetchAdjustments).toHaveBeenCalledWith({
+      productId: "p1",
+      variantId: "v1",
+      first: 30,
+    });
+    await loadAdjustmentsAction({ productId: "p1", variantId: "v1", after: "cursor-1" });
+    expect(inventory.fetchAdjustments).toHaveBeenLastCalledWith({
+      productId: "p1",
+      variantId: "v1",
+      first: 30,
+      after: "cursor-1",
+    });
+  });
+
+  it("refuses untrusted input without calling the API", async () => {
+    expect.hasAssertions();
+    for (const raw of [
+      null,
+      "x",
+      [],
+      {},
+      { productId: "p1" },
+      { variantId: "v1" },
+      { productId: "", variantId: "v1" },
+      { productId: "p1", variantId: 5 },
+      { productId: "p1", variantId: "v1", after: "" },
+      { productId: "p1", variantId: "v1", after: "x".repeat(201) },
+      { productId: "p1", variantId: "v1", warehouseId: "w1" },
+      { productId: "p1", variantId: "v1", first: 100000 },
+    ]) {
+      const result = await loadAdjustmentsAction(raw);
+      expect(result.outcome).toBe("error");
+    }
+    expect(inventory.fetchAdjustments).not.toHaveBeenCalled();
   });
 });

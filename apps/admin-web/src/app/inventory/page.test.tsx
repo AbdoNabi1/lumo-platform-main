@@ -2,6 +2,8 @@ import { isValidElement, Suspense, type ReactElement, type ReactNode } from "rea
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import { en } from "@/messages/en";
+import { StockDraftProvider } from "@/components/inventory/stock-draft-context";
+import { createStockDraftStore } from "@/lib/inventory/stock-draft-store";
 import { stockActionPermissionsFor } from "@/lib/inventory/stock-permissions";
 
 const mocks = vi.hoisted(() => ({
@@ -25,13 +27,15 @@ vi.mock("@/lib/api/inventory", () => ({
 vi.mock("@/components/app-shell", () => ({ AppShell: () => null }));
 vi.mock("next/headers", () => ({ cookies: async () => ({ get: () => undefined }) }));
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ push: vi.fn() }),
+  useRouter: () => ({ push: vi.fn(), refresh: vi.fn() }),
   usePathname: () => "/inventory",
   useSearchParams: () => new URLSearchParams(mocks.search),
 }));
 vi.mock("@/app/inventory/actions", () => ({
   addLocationAction: vi.fn(),
   deactivateLocationAction: vi.fn(),
+  saveStockBatchAction: vi.fn(),
+  loadAdjustmentsAction: vi.fn(),
 }));
 
 const { default: InventoryPage } = await import("./page");
@@ -97,7 +101,15 @@ async function resultsFor(params: Record<string, string>, role = "admin") {
     locale: "en",
     permissions: stockActionPermissionsFor(role),
   });
-  return render(<>{element}</>);
+  return render(
+    <StockDraftProvider
+      sessionKey="tenant-a:staff-1"
+      copy={en.stockAdjust}
+      store={createStockDraftStore()}
+    >
+      {element}
+    </StockDraftProvider>,
+  );
 }
 
 describe("Inventory page", () => {
