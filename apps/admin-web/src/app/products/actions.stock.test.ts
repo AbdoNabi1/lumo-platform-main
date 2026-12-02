@@ -373,6 +373,51 @@ describe("createProductAction opening quantity (A1.6)", () => {
       expect.any(String),
     );
   });
+
+  it("carries a refused opening quantity to the new product's page, with its location (F6)", async () => {
+    expect.hasAssertions();
+    inventory.receiveStock.mockResolvedValue({ outcome: "error", message: "boom" });
+
+    await expect(
+      createProductAction(idle, createForm({ [`available-${WAREHOUSE_1}`]: "٧" })),
+    ).rejects.toThrow(
+      `NEXT_REDIRECT:/products/${PRODUCT_ID}?saved=partial&stock=${WAREHOUSE_1}%3A7`,
+    );
+
+    expect(api.createProduct).toHaveBeenCalledTimes(1);
+  });
+
+  it("carries only the refused locations of a mixed result, and the saved one separately (F6)", async () => {
+    expect.hasAssertions();
+    inventory.fetchWarehouses.mockResolvedValue({ outcome: "ok", items: [shop, second] });
+    inventory.receiveStock
+      .mockResolvedValueOnce(ok)
+      .mockResolvedValueOnce({ outcome: "conflict", message: "no" });
+
+    await expect(
+      createProductAction(
+        idle,
+        createForm({ [`available-${WAREHOUSE_1}`]: "4", [`available-${WAREHOUSE_2}`]: "3" }),
+      ),
+    ).rejects.toThrow(
+      `NEXT_REDIRECT:/products/${PRODUCT_ID}?saved=partial&stock=${WAREHOUSE_2}%3A3`,
+    );
+
+    expect(inventory.receiveStock).toHaveBeenCalledTimes(2);
+  });
+
+  it("carries every opening quantity when the new product cannot be read back (F6)", async () => {
+    expect.hasAssertions();
+    api.fetchProduct.mockResolvedValue({ outcome: "error", message: "down" });
+
+    await expect(
+      createProductAction(idle, createForm({ [`available-${WAREHOUSE_1}`]: "7" })),
+    ).rejects.toThrow(
+      `NEXT_REDIRECT:/products/${PRODUCT_ID}?saved=partial&stock=${WAREHOUSE_1}%3A7`,
+    );
+
+    expectNoStockCall();
+  });
 });
 
 describe("saveProductAction per-line stock outcomes (R14)", () => {

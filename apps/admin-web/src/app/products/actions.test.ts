@@ -519,7 +519,8 @@ describe("createProductAction", () => {
     it("flags the redirect as partial when the quantity could not be saved", async () => {
       inventory.receiveStock.mockResolvedValue({ outcome: "error", message: "boom" });
       const target = await redirectOf(createProductAction(idle, createForm({ available: "6" })));
-      expect(target).toBe("NEXT_REDIRECT:/products/new-1?saved=partial");
+      // The refused quantity travels with it, to be shown on its own input (wave 3a-1).
+      expect(target).toBe("NEXT_REDIRECT:/products/new-1?saved=partial&stock=w1%3A6");
     });
   });
 

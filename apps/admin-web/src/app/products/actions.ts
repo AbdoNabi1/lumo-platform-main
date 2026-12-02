@@ -55,6 +55,7 @@ import {
 } from "@/lib/products/handles";
 import { normalizeDigits, parseWholeQuantity } from "@/lib/digits";
 import { toMinorUnits } from "@/lib/products/money";
+import { encodeOpeningStock, type OpeningStockLine } from "@/lib/products/opening-stock";
 import { toGrams } from "@/lib/products/weight";
 import type { WeightUnit } from "@/lib/api/store-settings";
 import { resolveVendor, type VendorChoice } from "@/lib/products/vendor";
@@ -1231,12 +1232,22 @@ export async function createProductAction(
   }
 
   const followUps: (() => Promise<MutationResult<unknown>>)[] = [];
+  // The opening quantities that were not written, by the location each was meant for: the product
+  // exists by then, so they travel to its page to be shown on their own inputs, never retried.
+  let unwritten: readonly OpeningStockLine[] = [];
+  const unwrittenAt = (draft: (typeof openingDrafts)[number]): OpeningStockLine => ({
+    locationId: openingAt.get(draft.field) ?? null,
+    quantity: draft.desired,
+  });
   // The opening quantity goes first, like the stock step of a save. The create answers with the
   // product aggregate, so the new variant's id is read back with one fetch.
   if (openingDrafts.length > 0) {
     followUps.push(async () => {
       const created = await fetchProduct(id);
-      if (created.outcome !== "ok") return fetchFailure(created);
+      if (created.outcome !== "ok") {
+        unwritten = openingDrafts.map(unwrittenAt);
+        return fetchFailure(created);
+      }
       const variantId = created.product.variants[0]?.id ?? null;
       const outcome = await applyStockEdits(
         id,
@@ -1249,6 +1260,13 @@ export async function createProductAction(
         })),
         dictionary.productEditor.shopLocation,
       );
+      unwritten = outcome.lines.flatMap((line) => {
+        const draft = openingDrafts.find((candidate) => candidate.field === line.field);
+        if (line.outcome !== "refused" || draft === undefined) return [];
+        return [
+          { locationId: line.locationId ?? unwrittenAt(draft).locationId, quantity: draft.desired },
+        ];
+      });
       return outcome.result;
     });
   }
@@ -1292,7 +1310,9 @@ export async function createProductAction(
   }
 
   revalidatePath("/products");
-  redirect(partial ? `/products/${id}?saved=partial` : `/products/${id}`);
+  const unwrittenParam =
+    unwritten.length === 0 ? "" : `&stock=${encodeURIComponent(encodeOpeningStock(unwritten))}`;
+  redirect(partial ? `/products/${id}?saved=partial${unwrittenParam}` : `/products/${id}`);
 }
 
 /** What a copy keeps of a variant: every attribute but its SKU (made fresh) and its stock. */

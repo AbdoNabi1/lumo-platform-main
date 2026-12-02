@@ -3,13 +3,12 @@
 import { useId, useState, type ReactNode } from "react";
 import { Card, CardContent, CardHeader, CardTitle, Input } from "@platform/ui";
 import type { ProductVariantDto } from "@/lib/api/products";
-import type { StockLineResult } from "@/lib/api/mutation";
-import { normalizeDigits } from "@/lib/digits";
+import { normalizeDigits, WHOLE_QUANTITY_PATTERN } from "@/lib/digits";
 import type { StockView } from "@/lib/products/stock";
 import type { Dictionary } from "@/messages/en";
 import { Chip, ChipPanel, ChipRow, Switch } from "./controls";
 import { Field, PRODUCT_FORM_ID } from "./field";
-import { refusedMessage, stockIdentity, useStockDrafts, type StockDrafts } from "./stock-drafts";
+import { stockIdentity, useStockDrafts, type StockDrafts } from "./stock-drafts";
 
 /**
  * The part of the inventory block that follows the "Inventory tracked" switch: an optional
@@ -137,7 +136,6 @@ export function InventoryCard({
   errors,
   mode,
   drafts: sharedDrafts,
-  lines,
 }: {
   /** `undefined` while creating: there is no variant and no stock yet. */
   readonly variant: ProductVariantDto | undefined;
@@ -147,8 +145,6 @@ export function InventoryCard({
   readonly mode: "create" | "edit";
   /** The page's typed quantities, so they outlive this card and a server refresh. */
   readonly drafts?: StockDrafts | undefined;
-  /** What the last save did with each quantity it was given. */
-  readonly lines?: readonly StockLineResult[] | undefined;
 }) {
   const editor = t.productEditor;
   const headingId = useId();
@@ -192,11 +188,10 @@ export function InventoryCard({
         {rows.map((row) => {
           const fieldName = row.id === null ? "available" : `available-${row.id}`;
           const identity = stockIdentity("single", subject, row.id);
-          // A refused write is named by the save's own line for this target; a number that failed
-          // validation comes back by name, with no lines at all.
+          // What the page kept for this target: a refused write, or a number that failed
+          // validation. Without the page's drafts (this card alone) the posted name is all there is.
           const error =
-            refusedMessage(lines, errors, identity) ??
-            (lines === undefined ? errors[fieldName] : undefined);
+            drafts.error(identity) ?? (sharedDrafts === undefined ? errors[fieldName] : undefined);
           const errorId = `${headingId}-${row.id ?? "shop"}-error`;
           return (
             <div
@@ -213,6 +208,7 @@ export function InventoryCard({
                     form={PRODUCT_FORM_ID}
                     type="text"
                     inputMode="numeric"
+                    pattern={WHOLE_QUANTITY_PATTERN}
                     autoComplete="off"
                     aria-label={row.id !== null ? `${editor.quantity}: ${row.name}` : undefined}
                     aria-labelledby={row.id === null ? headingId : undefined}

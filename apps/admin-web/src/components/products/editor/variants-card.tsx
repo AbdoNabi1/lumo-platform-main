@@ -32,10 +32,10 @@ import {
   TableRow,
 } from "@platform/ui";
 import { removeProductVariantAction, updateVariantDetailsAction } from "@/app/products/actions";
-import type { FormState, StockLineResult } from "@/lib/api/mutation";
+import type { FormState } from "@/lib/api/mutation";
 import type { ProductDetailDto, ProductVariantDto } from "@/lib/api/products";
 import type { WeightUnit } from "@/lib/api/store-settings";
-import { normalizeDigits } from "@/lib/digits";
+import { normalizeDigits, WHOLE_QUANTITY_PATTERN } from "@/lib/digits";
 import { formatNumber } from "@/lib/format";
 import type { Locale } from "@/lib/i18n";
 import { fromMinorUnits } from "@/lib/products/money";
@@ -49,7 +49,12 @@ import { OptionsEditor } from "./options-editor";
 import { PricingFields } from "./pricing-card";
 import { VariantImagePicker } from "./variant-image-picker";
 import { ShippingBody } from "./shipping-card";
-import { refusedMessage, stockIdentity, useStockDrafts, type StockDrafts } from "./stock-drafts";
+import {
+  parseStockIdentity,
+  stockIdentity,
+  useStockDrafts,
+  type StockDrafts,
+} from "./stock-drafts";
 
 const INITIAL_STATE: FormState = { status: "idle" };
 const NO_ERRORS: Readonly<Record<string, string>> = {};
@@ -84,7 +89,8 @@ export function VariantsCard({
   weightUnit,
   errors = NO_ERRORS,
   drafts: sharedDrafts,
-  lines,
+  chosenLocationId: sharedLocationId,
+  onLocationChange,
   onTrackingRequested,
 }: {
   readonly product: ProductDetailDto;
@@ -100,8 +106,12 @@ export function VariantsCard({
   readonly errors?: Readonly<Record<string, string>>;
   /** The page's typed quantities, so they outlive this card and a server refresh. */
   readonly drafts?: StockDrafts | undefined;
-  /** What the last save did with each quantity it was given. */
-  readonly lines?: readonly StockLineResult[] | undefined;
+  /**
+   * The location the table shows (`null`: the default one), owned by the page because this card
+   * remounts when a price or tracking is saved. Without `onLocationChange` the card keeps its own.
+   */
+  readonly chosenLocationId?: string | null | undefined;
+  readonly onLocationChange?: ((locationId: string) => void) | undefined;
   /**
    * The variant dialog is saving a switch of tracking from off to on for this variant, or (`null`)
    * was refused. The page, which outlives this card, then points at the quantity when it shows.
@@ -124,7 +134,13 @@ export function VariantsCard({
   // row and location (outside this card), so switching locations back and forth loses nothing;
   // only the chosen location's inputs are posted, together with its id in `stockLocationId`.
   const locationSelectId = useId();
-  const [chosenLocationId, setLocationId] = useState<string | null>(stock.defaultLocationId);
+  const [ownLocationId, setOwnLocationId] = useState<string | null>(stock.defaultLocationId);
+  const chosenLocationId =
+    onLocationChange === undefined ? ownLocationId : (sharedLocationId ?? null);
+  const setLocationId = (id: string): void => {
+    if (onLocationChange === undefined) setOwnLocationId(id);
+    else onLocationChange(id);
+  };
   // The choice stands while that location is still one of the active ones; a location registered
   // by a save (the shop had none) or deactivated since is followed here, not kept as a stale id.
   const locationId =
@@ -134,6 +150,14 @@ export function VariantsCard({
       : stock.defaultLocationId;
   const ownDrafts = useStockDrafts();
   const drafts = sharedDrafts ?? ownDrafts;
+  // The rows with a quantity typed anywhere (any location): one of them may be a variant whose
+  // tracking is off now, and its quantity would be silently left out of the save.
+  const typedRows = new Set(
+    drafts.touchedIdentities
+      .map(parseStockIdentity)
+      .filter((target) => target.scope === "row")
+      .map((target) => target.subject),
+  );
   const editing = product.variants.find((variant) => variant.id === editingId);
 
   // An option still being filled in (no name or no value yet) is not part of the table.
@@ -236,12 +260,12 @@ export function VariantsCard({
                   const serverAvailable =
                     existing === undefined ? "" : String(level?.available ?? 0);
                   const priceError = errors[`row-${index}-price`];
-                  // A refused write is named by the save's own line for this row and location (a
-                  // position would point at another row once the table changed); a number that
-                  // failed validation comes back by name, with no lines at all.
+                  // What the page kept for this row and location (a refused write, a number that
+                  // failed validation): by target, never by a position that can point at another
+                  // row once the table changed. Alone, the card only has the posted name.
                   const availableError =
-                    refusedMessage(lines, errors, identity) ??
-                    (lines === undefined ? errors[`row-${index}-available`] : undefined);
+                    drafts.error(identity) ??
+                    (sharedDrafts === undefined ? errors[`row-${index}-available`] : undefined);
                   return (
                     <TableRow key={key}>
                       <TableCell>
@@ -277,7 +301,16 @@ export function VariantsCard({
                       </TableCell>
                       <TableCell>
                         {existing !== undefined && !existing.tracksInventory ? (
-                          <span className="text-muted-foreground text-sm">{editor.notTracked}</span>
+                          <>
+                            <span className="text-muted-foreground text-sm">
+                              {editor.notTracked}
+                            </span>
+                            {!readOnly && typedRows.has(key) && (
+                              <p role="note" className="text-muted-foreground mt-1 text-xs">
+                                {editor.stockNotTrackedWarning}
+                              </p>
+                            )}
+                          </>
                         ) : readOnly ? (
                           <span className="text-sm">
                             {stock.readOnlyReason !== null
@@ -289,6 +322,7 @@ export function VariantsCard({
                             <Input
                               type="text"
                               inputMode="numeric"
+                              pattern={WHOLE_QUANTITY_PATTERN}
                               autoComplete="off"
                               name={`row-${index}-available`}
                               data-stock-identity={identity}

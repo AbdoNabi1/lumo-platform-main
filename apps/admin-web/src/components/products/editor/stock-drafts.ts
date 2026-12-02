@@ -14,18 +14,32 @@ import type { StockLineResult } from "@/lib/api/mutation";
  * by its stable row key and a location, the single variant by its id and a location. The input's
  * current `name` (`row-2-available`, `available-<id>`) is only projected from that identity when
  * the form data is built.
+ *
+ * The message of a refused line lives here too, beside the draft it is about: it stays until that
+ * line is saved or its draft goes, never because some other line was saved.
  */
 
-/** A quantity that has been typed in: the value it started from, and what it holds now. */
+/**
+ * A quantity that has been typed in: the value it started from, and what it holds now. `pending`
+ * is the text a running save took from it; while it is set, typing back to the baseline does not
+ * forget the draft, because the save may move the baseline to exactly what was submitted.
+ */
 export interface StockDraftEntry {
   readonly baseline: string;
   readonly draft: string;
+  readonly pending?: string;
 }
 
 /** What a submit took from one touched input, so the result can find it again. */
 export interface StockSubmission {
   readonly identity: string;
   readonly text: string;
+}
+
+/** Drafts and failure messages to start from (a product whose opening stock was refused). */
+export interface InitialStockDrafts {
+  readonly entries: Readonly<Record<string, StockDraftEntry>>;
+  readonly errors: Readonly<Record<string, string>>;
 }
 
 /** The quantity inputs: the single variant's, per location or lone, and a variants-table row's. */
@@ -48,75 +62,152 @@ export function stockIdentity(
   return `${scope}:${subject}@${locationId ?? ""}`;
 }
 
+/** The parts of an identity (a row key may hold `@`, a location id never does). */
+export function parseStockIdentity(identity: string): {
+  readonly scope: "single" | "row";
+  readonly subject: string;
+  readonly locationId: string | null;
+} {
+  const colon = identity.indexOf(":");
+  const at = identity.lastIndexOf("@");
+  const location = identity.slice(at + 1);
+  return {
+    scope: identity.slice(0, colon) === "row" ? "row" : "single",
+    subject: identity.slice(colon + 1, at),
+    locationId: location === "" ? null : location,
+  };
+}
+
 export interface StockDrafts {
   /** The text an input shows: its draft while it has one, else the server's current value. */
   readonly value: (identity: string, server: string) => string;
   /** Whether the merchant changed this input away from the value it started from. */
   readonly touched: (identity: string) => boolean;
+  /** Every identity that is touched now, whichever location or row it is for. */
+  readonly touchedIdentities: readonly string[];
+  /** The message of the refusal (or rejected number) this input is still showing. */
+  readonly error: (identity: string) => string | undefined;
   /** Types into an input. `server` is the value it shows when untouched, which becomes its baseline. */
   readonly type: (identity: string, next: string, server: string) => void;
+  /** A save took these quantities: one typed back to its baseline is kept until the save answers. */
+  readonly begin: (submitted: ReadonlyMap<string, StockSubmission>) => void;
   /**
-   * Settles the lines of a save. A saved line whose draft is unchanged since the submit is adopted
-   * (the input follows the server again); a refused line, or one typed over meanwhile, keeps its
-   * draft. A draft of the lone `available` moves to the location the save registered for it.
+   * Settles what a save answered. A saved line becomes the baseline: a draft unchanged since the
+   * submit then follows the server again, one typed over meanwhile stays, measured against what was
+   * saved. A refused line keeps its draft and its message (`errors`, by posted name). A draft of the
+   * lone `available` moves to the location the save registered for it.
    */
   readonly apply: (
     lines: readonly StockLineResult[],
     submitted: ReadonlyMap<string, StockSubmission>,
+    errors?: Readonly<Record<string, string>>,
   ) => void;
+  /** Forgets the drafts of the identities `keep` rejects (a row that is gone), and their messages. */
+  readonly prune: (keep: (identity: string) => boolean) => void;
 }
 
 type Entries = Readonly<Record<string, StockDraftEntry>>;
+type Errors = Readonly<Record<string, string>>;
+interface State {
+  readonly entries: Entries;
+  readonly errors: Errors;
+}
 
-function without(entries: Entries, identity: string): Entries {
-  if (!(identity in entries)) return entries;
-  const { [identity]: _dropped, ...rest } = entries;
+const EMPTY: State = { entries: {}, errors: {} };
+
+function omit<T>(record: Readonly<Record<string, T>>, key: string): Readonly<Record<string, T>> {
+  if (!(key in record)) return record;
+  const { [key]: _dropped, ...rest } = record;
   return rest;
 }
 
-export function useStockDrafts(): StockDrafts {
-  const [entries, setEntries] = useState<Entries>({});
+/** The identity is no longer typed in: it follows the server and has no message. */
+function forget(state: State, identity: string): State {
+  return { entries: omit(state.entries, identity), errors: omit(state.errors, identity) };
+}
+
+export function useStockDrafts(initial?: InitialStockDrafts): StockDrafts {
+  const [state, setState] = useState<State>(() => initial ?? EMPTY);
 
   const type = useCallback((identity: string, next: string, server: string) => {
-    setEntries((current) => {
-      const baseline = current[identity]?.baseline ?? server;
-      // Back to where it started, with the server still there: nothing is touched, nothing to keep.
-      if (next === baseline && next === server) return without(current, identity);
-      return { ...current, [identity]: { baseline, draft: next } };
+    setState((current) => {
+      const existing = current.entries[identity];
+      const baseline = existing?.baseline ?? server;
+      const pending = existing?.pending;
+      // Back to where it started and no save is carrying it: nothing is touched, nothing to keep,
+      // and the input follows the server from here on (which may have moved meanwhile).
+      if (next === baseline && pending === undefined) return forget(current, identity);
+      return {
+        ...current,
+        entries: {
+          ...current.entries,
+          [identity]: { baseline, draft: next, ...(pending === undefined ? {} : { pending }) },
+        },
+      };
+    });
+  }, []);
+
+  const begin = useCallback((submitted: ReadonlyMap<string, StockSubmission>) => {
+    setState((current) => {
+      let entries = current.entries;
+      for (const sent of submitted.values()) {
+        const entry = entries[sent.identity];
+        if (entry === undefined) continue;
+        entries = { ...entries, [sent.identity]: { ...entry, pending: sent.text } };
+      }
+      return entries === current.entries ? current : { ...current, entries };
     });
   }, []);
 
   const apply = useCallback(
-    (lines: readonly StockLineResult[], submitted: ReadonlyMap<string, StockSubmission>) => {
-      setEntries((current) => {
+    (
+      lines: readonly StockLineResult[],
+      submitted: ReadonlyMap<string, StockSubmission>,
+      errors: Errors = {},
+    ) => {
+      setState((current) => {
         let next = current;
-        for (const line of lines) {
-          const sent = submitted.get(line.field);
-          if (sent === undefined) continue;
+        for (const [field, sent] of submitted) {
+          const line = lines.find((candidate) => candidate.field === field);
           let identity = sent.identity;
           // The shop had no location and the save registered one: the lone input is now that
-          // location's, and what was typed in it goes with it.
-          if (identity.endsWith("@") && line.locationId !== null) {
+          // location's, and what was typed in it (and said about it) goes with it.
+          if (identity.endsWith("@") && line !== undefined && line.locationId !== null) {
             const moved = `${identity}${line.locationId}`;
-            const entry = next[identity];
-            if (entry !== undefined && next[moved] === undefined) {
-              next = { ...without(next, identity), [moved]: entry };
+            const carried = next.entries[identity];
+            const message = next.errors[identity];
+            if (carried !== undefined && next.entries[moved] === undefined) {
+              next = {
+                entries: { ...omit(next.entries, identity), [moved]: carried },
+                errors:
+                  message === undefined
+                    ? omit(next.errors, identity)
+                    : { ...omit(next.errors, identity), [moved]: message },
+              };
             }
             identity = moved;
           }
-          if (line.outcome !== "saved") continue;
-          const entry = next[identity];
+          const entry = next.entries[identity];
           if (entry === undefined) continue;
-          if (entry.draft === sent.text) {
-            // Unchanged since the submit and now the server's value: it follows the server again.
-            next = without(next, identity);
-          } else if (line.available !== undefined) {
-            // Typed over while the save ran: the draft stays, measured against what was saved.
-            next = {
-              ...next,
-              [identity]: { baseline: String(line.available), draft: entry.draft },
-            };
+          // The save has answered: nothing is carried by it any more.
+          const { pending: _answered, ...settled } = entry;
+          let kept: StockDraftEntry = settled;
+          let messages = next.errors;
+          if (line?.outcome === "saved") {
+            // What was submitted is what the server holds now. A draft typed over since is measured
+            // against it (and is untouched again if it happens to be that value).
+            kept =
+              entry.draft === sent.text
+                ? { baseline: entry.draft, draft: entry.draft }
+                : { baseline: String(line.available ?? line.value), draft: entry.draft };
+            messages = omit(messages, identity);
+          } else {
+            const message = errors[field];
+            if (message !== undefined) messages = { ...messages, [identity]: message };
+            else if (line === undefined) messages = omit(messages, identity);
           }
+          next = { entries: { ...next.entries, [identity]: kept }, errors: messages };
+          if (kept.draft === kept.baseline) next = forget(next, identity);
         }
         return next;
       });
@@ -124,18 +215,32 @@ export function useStockDrafts(): StockDrafts {
     [],
   );
 
-  return useMemo<StockDrafts>(
-    () => ({
-      value: (identity, server) => entries[identity]?.draft ?? server,
-      touched: (identity) => {
-        const entry = entries[identity];
-        return entry !== undefined && entry.draft !== entry.baseline;
-      },
+  const prune = useCallback((keep: (identity: string) => boolean) => {
+    setState((current) => {
+      let next = current;
+      for (const identity of Object.keys(current.entries)) {
+        if (!keep(identity)) next = forget(next, identity);
+      }
+      return next;
+    });
+  }, []);
+
+  return useMemo<StockDrafts>(() => {
+    const touchedNow = (identity: string): boolean => {
+      const entry = state.entries[identity];
+      return entry !== undefined && entry.draft !== entry.baseline;
+    };
+    return {
+      value: (identity, server) => state.entries[identity]?.draft ?? server,
+      touched: touchedNow,
+      touchedIdentities: Object.keys(state.entries).filter(touchedNow),
+      error: (identity) => state.errors[identity],
       type,
+      begin,
       apply,
-    }),
-    [entries, type, apply],
-  );
+      prune,
+    };
+  }, [state, type, begin, apply, prune]);
 }
 
 /**
@@ -178,19 +283,4 @@ export function identityOfLine(line: StockLineResult): string | null {
   const subject = line.rowKey ?? line.variantId;
   if (subject === null) return null;
   return stockIdentity(line.rowKey === null ? "single" : "row", subject, line.locationId);
-}
-
-/**
- * The message for a refused line of this target, from the save's own result (never from an input
- * name, which is a position and can point at another row once the table has changed).
- */
-export function refusedMessage(
-  lines: readonly StockLineResult[] | undefined,
-  errors: Readonly<Record<string, string>>,
-  identity: string,
-): string | undefined {
-  const line = lines?.find(
-    (candidate) => candidate.outcome === "refused" && identityOfLine(candidate) === identity,
-  );
-  return line === undefined ? undefined : errors[line.field];
 }

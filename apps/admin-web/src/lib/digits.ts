@@ -33,3 +33,10 @@ export function parseWholeQuantity(raw: string): number | "invalid" {
   const value = Number(text);
   return Number.isSafeInteger(value) ? value : "invalid";
 }
+
+/**
+ * The `pattern` of a quantity input: whole numbers in ASCII, Arabic-Indic (U+0660–0669) or Eastern
+ * Arabic-Indic (U+06F0–06F9) digits, so the browser's own check never turns away `٥`. It is a hint
+ * and a first check only: the server stays authoritative (`parseWholeQuantity`).
+ */
+export const WHOLE_QUANTITY_PATTERN = "[0-9\u0660-\u0669\u06F0-\u06F9]*";

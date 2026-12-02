@@ -16,12 +16,13 @@ import { storeSettingsOrDefaults } from "@/lib/api/store-settings";
 import { getCurrentUser } from "@/lib/auth/current-user";
 import { formatDateTime } from "@/lib/format";
 import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE } from "@/lib/i18n";
+import { decodeOpeningStock } from "@/lib/products/opening-stock";
 import { buildStockView, UNAVAILABLE_STOCK } from "@/lib/products/stock";
 import { getStoreContext, storeUrlForSession } from "@/lib/shell/store-context";
 
 interface ProductDetailPageProps {
   readonly params: Promise<{ readonly productId: string }>;
-  readonly searchParams: Promise<{ readonly saved?: string }>;
+  readonly searchParams: Promise<{ readonly saved?: string; readonly stock?: string }>;
 }
 
 /**
@@ -36,7 +37,7 @@ export default async function ProductDetailPage({ params, searchParams }: Produc
   const t = dictionaryFor(locale);
   const user = await getCurrentUser();
   const { productId } = await params;
-  const { saved } = await searchParams;
+  const { saved, stock: unwrittenStock } = await searchParams;
 
   const result = await fetchProduct(productId);
 
@@ -147,6 +148,8 @@ export default async function ProductDetailPage({ params, searchParams }: Produc
           t={t}
           locale={locale}
           stock={stock}
+          // Opening quantities the creation could not write come back on their own inputs.
+          initialStock={saved === "partial" ? decodeOpeningStock(unwrittenStock) : undefined}
           storefrontUrl={storefrontUrl}
           slots={{
             media: (

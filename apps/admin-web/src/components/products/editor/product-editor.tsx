@@ -24,7 +24,9 @@ import type { ProductDetailDto } from "@/lib/api/products";
 import type { WeightUnit } from "@/lib/api/store-settings";
 import type { Locale } from "@/lib/i18n";
 import { fromMinorUnits } from "@/lib/products/money";
+import type { OpeningStockLine } from "@/lib/products/opening-stock";
 import type { StockView } from "@/lib/products/stock";
+import { rowKey } from "@/lib/products/variant-matrix";
 import type { Dictionary } from "@/messages/en";
 import { PRODUCT_FORM_ID } from "./field";
 import { InventoryCard } from "./inventory-card";
@@ -35,8 +37,12 @@ import { ShippingCard } from "./shipping-card";
 import { StatusCard } from "./status-card";
 import {
   identityOfLine,
+  isQuantityField,
+  parseStockIdentity,
   prepareQuantities,
+  stockIdentity,
   useStockDrafts,
+  type InitialStockDrafts,
   type StockSubmission,
 } from "./stock-drafts";
 import { TitleDescriptionCard } from "./title-description-card";
@@ -71,6 +77,11 @@ export interface ProductEditorProps {
   /** Quantities and the one location they belong to (Plan 2B-2). */
   readonly stock: StockView;
   /**
+   * Opening quantities the product's creation could not write (create redirects here, flagged
+   * partial): each comes back as a typed, unsaved quantity with the failure on its own input.
+   */
+  readonly initialStock?: readonly OpeningStockLine[] | undefined;
+  /**
    * The store's public address, read from `STOREFRONT_URL` by the product page at request time.
    * `null` hides Preview. Not a `NEXT_PUBLIC_` variable: those are inlined at build time, and this
    * app's image is built without build args.
@@ -90,16 +101,52 @@ export interface ProductEditorProps {
  * editor, the variants table and the inventory card all join it: options, prices, quantities and
  * every other field save together.
  */
-/** Every field joined to the page's form, in page order — two equal snapshots mean nothing changed. */
+/**
+ * Every field joined to the page's form, in page order — two equal snapshots mean nothing changed.
+ * Quantities are left out: what was typed into them is tracked per target, against what was
+ * saved (see `useStockDrafts`), so a refresh or an older save can never make one look saved.
+ */
 function formSnapshot(): string {
   const form = document.getElementById(PRODUCT_FORM_ID);
   if (!(form instanceof HTMLFormElement)) return "";
   return JSON.stringify(
-    [...new FormData(form)].map(([name, value]) => [
-      name,
-      typeof value === "string" ? value : value.name,
-    ]),
+    [...new FormData(form)]
+      .filter(([name]) => !isQuantityField(name))
+      .map(([name, value]) => [name, typeof value === "string" ? value : value.name]),
   );
+}
+
+/**
+ * The opening quantities a creation could not write, as drafts of the new product's single
+ * variant at their locations, each with the failure said on it.
+ */
+function openingDrafts(
+  lines: readonly OpeningStockLine[] | undefined,
+  variantId: string | undefined,
+  stock: StockView,
+  failure: string,
+): InitialStockDrafts | undefined {
+  if (lines === undefined || lines.length === 0 || variantId === undefined) return undefined;
+  const entries: Record<string, { baseline: string; draft: string }> = {};
+  const errors: Record<string, string> = {};
+  for (const line of lines) {
+    const known =
+      line.locationId === null
+        ? stock.locations.length === 0
+        : stock.locations.some((location) => location.id === line.locationId);
+    if (!known) continue;
+    const baseline = String(
+      line.locationId === null
+        ? 0
+        : (stock.byLocation[line.locationId]?.[variantId]?.available ?? 0),
+    );
+    const draft = String(line.quantity);
+    if (draft === baseline) continue;
+    const identity = stockIdentity("single", variantId, line.locationId);
+    entries[identity] = { baseline, draft };
+    errors[identity] = failure;
+  }
+  return Object.keys(entries).length === 0 ? undefined : { entries, errors };
 }
 
 export function ProductEditor(props: ProductEditorProps) {
@@ -113,22 +160,44 @@ export function ProductEditor(props: ProductEditorProps) {
     t,
     locale,
     stock,
+    initialStock,
     storefrontUrl,
     slots,
   } = props;
   const action = mode === "create" ? createProductAction : saveProductAction;
   const [state, formAction, isPending] = useActionState(action, INITIAL_STATE);
-  const [dirty, setDirty] = useState(false);
+  // Whether the page's other fields differ from what was loaded or last saved. The quantities are
+  // counted apart, through the drafts, so that a refresh can never make an unsaved one look saved.
+  const [fieldsDirty, setFieldsDirty] = useState(false);
   const [title, setTitle] = useState(product?.name ?? "");
   const [description, setDescription] = useState(product?.description ?? "");
   const [pendingRemovals, setPendingRemovals] = useState(0);
   const [optionCount, setOptionCount] = useState(product?.options.length ?? 0);
   // What was typed into the quantity inputs, kept here so it outlives a server refresh and the
   // cards that draw it; a Save posts only the quantities in it that were touched.
-  const drafts = useStockDrafts();
+  // Only the page as it arrived: a later refresh must not bring a settled quantity back.
+  const [opening] = useState(() =>
+    openingDrafts(initialStock, product?.variants[0]?.id, stock, t.productEditor.stockSaveFailed),
+  );
+  const drafts = useStockDrafts(opening);
   const applyLines = drafts.apply;
+  const beginSubmission = drafts.begin;
+  const pruneDrafts = drafts.prune;
+  // Unresolved stock intent counts as an unsaved change, at any location.
+  const dirty = fieldsDirty || drafts.touchedIdentities.length > 0;
   const submitted = useRef<ReadonlyMap<string, StockSubmission> | null>(null);
-  const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(null);
+  // The location the variants table shows. It lives here, not in the table, which remounts when a
+  // price or tracking is saved; `null` is the default location.
+  const [chosenLocationId, setChosenLocationId] = useState<string | null>(null);
+  const activeLocationId =
+    chosenLocationId !== null &&
+    stock.locations.some((location) => location.id === chosenLocationId)
+      ? chosenLocationId
+      : stock.defaultLocationId;
+  const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(() => {
+    const first = opening === undefined ? undefined : Object.keys(opening.entries)[0];
+    return first === undefined ? null : { kind: "identity", identity: first };
+  });
   const [hint, setHint] = useState<"quantity" | "unavailable" | null>(null);
   // The variant whose tracking the dialog is switching on; the hint waits until the page shows it.
   const trackingVariant = useRef<string | null>(null);
@@ -141,24 +210,27 @@ export function ProductEditor(props: ProductEditorProps) {
     [],
   );
 
-  // What the page's fields held when it was loaded or last saved. Save stays off until the fields
-  // differ from it, and goes off again when a change is undone.
+  // What the page's fields (the quantities aside) held when it was loaded or last saved. Save stays
+  // off until the fields differ from it, and goes off again when a change is undone.
   const saved = useRef<string | null>(null);
   useEffect(() => {
     if (state.status === "error") return;
     saved.current = formSnapshot();
-    setDirty(false);
+    setFieldsDirty(false);
   }, [state, product]);
 
-  // What the save did with each quantity it was given: the typed ones that were written are
-  // adopted, the ones that were not stay typed, and the first refused one gets the focus.
+  // What the save did with each quantity it was given: the typed ones that were written become
+  // the baseline, the ones that were not stay typed with their message, and the first refused one
+  // gets the focus. An answer without lines (a number that failed validation) settles them too.
   useEffect(() => {
     if (state.status === "idle") return;
     const sent = submitted.current;
     submitted.current = null;
     const lines = state.stock;
+    if (sent !== null) {
+      applyLines(lines ?? [], sent, state.status === "error" ? state.fieldErrors : {});
+    }
     if (lines === undefined) return;
-    if (sent !== null) applyLines(lines, sent);
     const refused = lines.find((line) => line.outcome === "refused");
     const identity = refused === undefined ? null : identityOfLine(refused);
     if (identity !== null) setFocusRequest({ kind: "identity", identity });
@@ -166,7 +238,6 @@ export function ProductEditor(props: ProductEditorProps) {
 
   const errors: Readonly<Record<string, string>> =
     state.status === "error" ? state.fieldErrors : {};
-  const stockLines = state.status === "idle" ? undefined : state.stock;
   const variant =
     product !== null && product.variants.length === 1 && product.options.length === 0
       ? product.variants[0]
@@ -184,7 +255,7 @@ export function ProductEditor(props: ProductEditorProps) {
     if (element === null) return;
     const timers = new Set<ReturnType<typeof setTimeout>>();
     const compare = () => {
-      if (saved.current !== null) setDirty(formSnapshot() !== saved.current);
+      if (saved.current !== null) setFieldsDirty(formSnapshot() !== saved.current);
     };
     const recheck = () => {
       compare();
@@ -228,7 +299,19 @@ export function ProductEditor(props: ProductEditorProps) {
         const input = quantityInputs(element).find(
           (candidate) => candidate.dataset["stockIdentity"] === focusRequest.identity,
         );
-        if (input === undefined) return false;
+        if (input === undefined) {
+          // The table shows one location at a time: show the one this quantity belongs to.
+          const target = parseStockIdentity(focusRequest.identity);
+          if (
+            target.scope === "row" &&
+            target.locationId !== null &&
+            target.locationId !== activeLocationId &&
+            stock.locations.some((location) => location.id === target.locationId)
+          ) {
+            setChosenLocationId(target.locationId);
+          }
+          return false;
+        }
         input.focus();
         return true;
       }
@@ -273,7 +356,7 @@ export function ProductEditor(props: ProductEditorProps) {
       attributeFilter: ["data-state", "aria-hidden", "value"],
     });
     return () => observer.disconnect();
-  }, [focusRequest, product, stock.readOnlyReason]);
+  }, [focusRequest, product, stock.readOnlyReason, stock.locations, activeLocationId]);
 
   // The single variant's own cards (price, inventory, shipping) give way to the table the moment
   // options are typed; the server decides by the options it receives.
@@ -287,6 +370,22 @@ export function ProductEditor(props: ProductEditorProps) {
           product.options,
           product.variants.map((v) => [v.id, v.selection, v.priceAmountMinor, v.tracksInventory]),
         ]);
+
+  // A row that is gone after a save (a removed variant) leaves no input to settle its quantity:
+  // forget it, or it would keep the page "unsaved" for ever. Only when the variants themselves
+  // changed, never because of stock.
+  const prunedFor = useRef(variantsKey);
+  useEffect(() => {
+    if (prunedFor.current === variantsKey) return;
+    prunedFor.current = variantsKey;
+    if (product === null) return;
+    const variantIds = new Set(product.variants.map((candidate) => candidate.id));
+    const rowKeys = new Set(product.variants.map((candidate) => rowKey(candidate.selection)));
+    pruneDrafts((identity) => {
+      const target = parseStockIdentity(identity);
+      return target.scope === "row" ? rowKeys.has(target.subject) : variantIds.has(target.subject);
+    });
+  }, [variantsKey, product, pruneDrafts]);
 
   // Only a product the store shows can be previewed; `storefrontUrl` is null when it is not set.
   const previewHref =
@@ -316,6 +415,7 @@ export function ProductEditor(props: ProductEditorProps) {
     const form = event.currentTarget;
     const data = new FormData(form);
     submitted.current = prepareQuantities(form, data, drafts, mode);
+    beginSubmission(submitted.current);
     trackingVariant.current = null;
     setFocusRequest(null);
     setHint(null);
@@ -324,7 +424,10 @@ export function ProductEditor(props: ProductEditorProps) {
 
   return (
     <div ref={root} className="flex flex-col gap-6">
-      <form id={PRODUCT_FORM_ID} onSubmit={submit}>
+      {/* noValidate: the quantity pattern is a hint for the keyboard and the first check, never the
+          last one; a malformed number goes to the server's own localized message instead of a
+          browser tooltip in the browser's language. */}
+      <form id={PRODUCT_FORM_ID} onSubmit={submit} noValidate>
         {product !== null && <input type="hidden" name="productId" value={product.id} />}
         {variant !== undefined && <input type="hidden" name="variantId" value={variant.id} />}
         {hasVariantFields && <input type="hidden" name="hasVariantFields" value="1" />}
@@ -410,7 +513,6 @@ export function ProductEditor(props: ProductEditorProps) {
                 errors={errors}
                 t={t}
                 drafts={drafts}
-                lines={stockLines}
               />
               <ShippingCard
                 requiresShipping={variant?.requiresShipping ?? true}
@@ -433,7 +535,8 @@ export function ProductEditor(props: ProductEditorProps) {
               onOptionCountChange={setOptionCount}
               weightUnit={weightUnit}
               drafts={drafts}
-              lines={stockLines}
+              chosenLocationId={chosenLocationId}
+              onLocationChange={setChosenLocationId}
               onTrackingRequested={onTrackingRequested}
             />
           ) : (

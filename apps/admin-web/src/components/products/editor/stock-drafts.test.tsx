@@ -5,7 +5,7 @@ import {
   deleteUntouchedQuantities,
   identityOfLine,
   isQuantityField,
-  refusedMessage,
+  parseStockIdentity,
   stockIdentity,
   useStockDrafts,
 } from "./stock-drafts";
@@ -85,17 +85,19 @@ describe("line identity", () => {
     expect(identityOfLine(line({ variantId: null }))).toBeNull();
   });
 
-  it("finds the message of a refused line by its target, never by a position", () => {
+  it("takes an identity apart again, whatever a row key holds", () => {
     expect.hasAssertions();
-    const lines = [
-      line({ field: "row-1-available", rowKey: "Size=M", outcome: "refused" }),
-      line({ field: "row-0-available", rowKey: "Size=S" }),
-    ];
-    const errors = { "row-1-available": "Not saved" };
-
-    expect(refusedMessage(lines, errors, stockIdentity("row", "Size=M", "w1"))).toBe("Not saved");
-    expect(refusedMessage(lines, errors, stockIdentity("row", "Size=S", "w1"))).toBeUndefined();
-    expect(refusedMessage(undefined, errors, stockIdentity("row", "Size=M", "w1"))).toBeUndefined();
+    expect(parseStockIdentity(single)).toEqual({
+      scope: "single",
+      subject: "v1",
+      locationId: "w1",
+    });
+    expect(parseStockIdentity(lone)).toEqual({ scope: "single", subject: "v1", locationId: null });
+    expect(parseStockIdentity(stockIdentity("row", "a@b|Size=S", "w2"))).toEqual({
+      scope: "row",
+      subject: "a@b|Size=S",
+      locationId: "w2",
+    });
   });
 });
 
@@ -188,5 +190,96 @@ describe("useStockDrafts", () => {
     expect(result.current.value(moved, "0")).toBe("4");
     expect(result.current.touched(moved)).toBe(true);
     expect(result.current.touched(lone)).toBe(false);
+  });
+
+  it("keeps a draft typed back to its baseline while a save carries it, then measures it against the saved value (F2)", () => {
+    expect.hasAssertions();
+    const { result } = renderHook(() => useStockDrafts());
+    const sent = new Map([["available-w1", { identity: single, text: "7" }]]);
+    act(() => result.current.type(single, "7", "5"));
+    act(() => result.current.begin(sent));
+    act(() => result.current.type(single, "5", "5"));
+    expect(result.current.value(single, "5")).toBe("5");
+
+    act(() => result.current.apply([line({ value: 7, available: 7 })], sent));
+
+    expect(result.current.touched(single)).toBe(true);
+    expect(result.current.value(single, "7")).toBe("5");
+  });
+
+  it("forgets a draft typed back to its baseline when the save that carried it was refused (F2)", () => {
+    expect.hasAssertions();
+    const { result } = renderHook(() => useStockDrafts());
+    const sent = new Map([["available-w1", { identity: single, text: "7" }]]);
+    act(() => result.current.type(single, "7", "5"));
+    act(() => result.current.begin(sent));
+    act(() => result.current.type(single, "5", "5"));
+
+    act(() => result.current.apply([line({ value: 7, outcome: "refused" })], sent, {}));
+
+    expect(result.current.touched(single)).toBe(false);
+    expect(result.current.value(single, "9")).toBe("9");
+  });
+
+  it("follows the server again once typed back to a baseline the server has left (F7)", () => {
+    expect.hasAssertions();
+    const { result } = renderHook(() => useStockDrafts());
+    act(() => result.current.type(single, "7", "5"));
+
+    act(() => result.current.type(single, "5", "9"));
+
+    expect(result.current.touched(single)).toBe(false);
+    expect(result.current.value(single, "9")).toBe("9");
+  });
+
+  it("keeps a refusal with its draft across the save of another line, and clears it with its own (F5)", () => {
+    expect.hasAssertions();
+    const other = stockIdentity("single", "v1", "w2");
+    const { result } = renderHook(() => useStockDrafts());
+    act(() => result.current.type(single, "7", "5"));
+    act(() =>
+      result.current.apply(
+        [line({ value: 7, outcome: "refused" })],
+        new Map([["available-w1", { identity: single, text: "7" }]]),
+        { "available-w1": "Not saved" },
+      ),
+    );
+    expect(result.current.error(single)).toBe("Not saved");
+
+    act(() => result.current.type(other, "3", "0"));
+    act(() =>
+      result.current.apply(
+        [line({ field: "available-w2", locationId: "w2", value: 3, available: 3 })],
+        new Map([["available-w2", { identity: other, text: "3" }]]),
+      ),
+    );
+
+    expect(result.current.error(single)).toBe("Not saved");
+    expect(result.current.touched(single)).toBe(true);
+
+    act(() =>
+      result.current.apply(
+        [line({ value: 7, available: 7 })],
+        new Map([["available-w1", { identity: single, text: "7" }]]),
+      ),
+    );
+    expect(result.current.error(single)).toBeUndefined();
+    expect(result.current.touched(single)).toBe(false);
+  });
+
+  it("maps a rejected number to the identity it was posted for, never to a position (F5)", () => {
+    expect.hasAssertions();
+    const row = stockIdentity("row", "Size=M", "w1");
+    const { result } = renderHook(() => useStockDrafts());
+    act(() => result.current.type(row, "2.5", "6"));
+
+    act(() =>
+      result.current.apply([], new Map([["row-1-available", { identity: row, text: "2.5" }]]), {
+        "row-1-available": "Invalid",
+      }),
+    );
+
+    expect(result.current.error(row)).toBe("Invalid");
+    expect(result.current.error(stockIdentity("row", "Size=S", "w1"))).toBeUndefined();
   });
 });

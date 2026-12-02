@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { ar } from "@/messages/ar";
 import { en } from "@/messages/en";
 import type { FormState, StockLineResult } from "@/lib/api/mutation";
 import type { ProductDetailDto, ProductVariantDto } from "@/lib/api/products";
@@ -338,8 +339,8 @@ describe("ProductEditor posts only the quantities that were touched (R14)", () =
     view.refresh(multiReordered, stockOf(5, 6));
     expect(rowInput("M")).toHaveValue("8");
     expect(rowInput("M")).toHaveAttribute("name", "row-0-available");
-    // A refresh starts the page's change tracking over; the next edit turns Save on again.
-    rename("Plush Bear XL");
+    // The retained quantity is an unsaved change: Save is on without any other edit.
+    expect(save()).toBeEnabled();
     fireEvent.click(save());
 
     await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(1));
@@ -644,5 +645,343 @@ describe("VariantDialog tracking turned on (R16)", () => {
 
     await waitFor(() => expect(updateVariantDetailsAction).toHaveBeenCalledTimes(1));
     expect(prevented).toBe(true);
+  });
+});
+
+/** An action result that stays pending until the test lets it go. */
+function deferred<T>() {
+  let release!: (value: T) => void;
+  const promise = new Promise<T>((resolve) => {
+    release = resolve;
+  });
+  return { promise, release };
+}
+
+const refusedRow = (overrides: Partial<StockLineResult> = {}): StockLineResult =>
+  savedLine({
+    field: "row-0-available",
+    rowKey: "Size=S",
+    outcome: "refused",
+    value: 7,
+    ...overrides,
+  });
+const quantityInput = () => screen.getByLabelText(`${t.quantity}: Shop`);
+const atLocation = (id: string) =>
+  fireEvent.change(screen.getByLabelText(t.location), { target: { value: id } });
+const withPrice = (product: ProductDetailDto, priceAmountMinor: number): ProductDetailDto => ({
+  ...product,
+  variants: product.variants.map((v) => ({ ...v, priceAmountMinor })),
+});
+
+describe("F1: a retained quantity is an unsaved change", () => {
+  it("keeps Save on and the unsaved note after the page refreshes, with no other edit", async () => {
+    expect.hasAssertions();
+    const view = renderEditor(single, stockOf(5));
+    fireEvent.change(quantityInput(), { target: { value: "7" } });
+
+    view.refresh({ ...single }, stockOf(5));
+
+    expect(save()).toBeEnabled();
+    expect(screen.getByText(t.unsaved)).toBeInTheDocument();
+    fireEvent.click(save());
+    await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(1));
+    expect(quantityNames(lastPosted())).toEqual(["available-w1"]);
+    expect(lastPosted().get("available-w1")).toBe("7");
+  });
+
+  it("an older success does not rebaseline a quantity typed while the save ran, nor say Saved", async () => {
+    expect.hasAssertions();
+    const gate = deferred<FormState>();
+    saveProductAction.mockReturnValueOnce(gate.promise);
+    const view = renderEditor(single, stockOf(5));
+    fireEvent.change(quantityInput(), { target: { value: "7" } });
+    fireEvent.click(save());
+    await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(1));
+    fireEvent.change(quantityInput(), { target: { value: "8" } });
+
+    await act(async () => {
+      gate.release({ status: "success", stock: [savedLine({ value: 7, available: 7 })] });
+    });
+    view.refresh({ ...single }, stockOf(7));
+
+    await waitFor(() => expect(save()).toBeEnabled());
+    expect(screen.getByRole("status")).toHaveTextContent("");
+    expect(screen.getByText(t.unsaved)).toBeInTheDocument();
+    expect(quantityInput()).toHaveValue("8");
+    fireEvent.click(save());
+    await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(2));
+    expect(lastPosted().get("available-w1")).toBe("8");
+  });
+});
+
+describe("F2: returning to the old baseline while a save runs", () => {
+  it("keeps the newer quantity once the older one is acknowledged", async () => {
+    expect.hasAssertions();
+    const gate = deferred<FormState>();
+    saveProductAction.mockReturnValueOnce(gate.promise);
+    const view = renderEditor(single, stockOf(5));
+    fireEvent.change(quantityInput(), { target: { value: "7" } });
+    fireEvent.click(save());
+    await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(1));
+    fireEvent.change(quantityInput(), { target: { value: "5" } });
+
+    await act(async () => {
+      gate.release({ status: "success", stock: [savedLine({ value: 7, available: 7 })] });
+    });
+    view.refresh({ ...single }, stockOf(7));
+
+    await waitFor(() => expect(save()).toBeEnabled());
+    expect(quantityInput()).toHaveValue("5");
+    expect(screen.getByText(t.unsaved)).toBeInTheDocument();
+    fireEvent.click(save());
+    await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(2));
+    expect(lastPosted().get("available-w1")).toBe("5");
+  });
+});
+
+describe("F3: the chosen location survives a metadata refresh", () => {
+  it("focuses the quantity at the chosen second location after tracking is switched on", async () => {
+    expect.hasAssertions();
+    const untracked = sizes(["S", "M"], { tracksInventory: false });
+    const view = renderEditor(untracked, twoLocations);
+    atLocation("w2");
+    fireEvent.click(editButton("v1"));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("switch", { name: t.inventoryTracked }));
+    fireEvent.click(within(dialog).getByRole("button", { name: t.save }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+    view.refresh(sizes(["S", "M"]), twoLocations);
+
+    const input = await screen.findByLabelText(`${t.available}: S`);
+    await waitFor(() => expect(input).toHaveFocus());
+    expect(input).toHaveValue("50");
+    expect(screen.getByLabelText(t.location)).toHaveValue("w2");
+  });
+
+  it("shows a refusal at a nondefault location after the saved price refreshes the table", async () => {
+    expect.hasAssertions();
+    const gate = deferred<FormState>();
+    saveProductAction.mockReturnValueOnce(gate.promise);
+    const view = renderEditor(multi, twoLocations);
+    atLocation("w2");
+    fireEvent.change(rowInput("S"), { target: { value: "51" } });
+    fireEvent.click(save());
+    await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(1));
+
+    // The price was saved, so the page refreshes with it along with the refusal of the quantity.
+    view.refresh(withPrice(multi, 20000), twoLocations);
+    await act(async () => {
+      gate.release({
+        status: "error",
+        message: t.stockSaveFailed,
+        fieldErrors: { "row-0-available": t.stockSaveFailed },
+        stock: [refusedRow({ locationId: "w2" })],
+      });
+    });
+
+    await waitFor(() => expect(screen.getByLabelText(t.location)).toHaveValue("w2"));
+    expect(rowInput("S")).toHaveValue("51");
+    expect(rowInput("S")).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByText(t.stockSaveFailed, { selector: "p.text-xs" })).toBeInTheDocument();
+    await waitFor(() => expect(rowInput("S")).toHaveFocus());
+  });
+});
+
+describe("F4: a variants-table quantity kept while tracking is off", () => {
+  const sOff: ProductDetailDto = {
+    ...multi,
+    variants: multi.variants.map((v) => (v.id === "v1" ? { ...v, tracksInventory: false } : v)),
+  };
+
+  it("says it will not be saved, keeps the draft, and writes no stock", async () => {
+    expect.hasAssertions();
+    const view = renderEditor(multi, stockOf(5, 6));
+    fireEvent.change(rowInput("S"), { target: { value: "7" } });
+
+    fireEvent.click(editButton("v1"));
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("switch", { name: t.inventoryTracked }));
+    fireEvent.click(within(dialog).getByRole("button", { name: t.save }));
+    await waitFor(() => expect(updateVariantDetailsAction).toHaveBeenCalledTimes(1));
+    expect(quantityNames(updateVariantDetailsAction.mock.calls[0]![1])).toEqual([]);
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    view.refresh(sOff, stockOf(5, 6));
+
+    expect(screen.getByText(t.stockNotTrackedWarning)).toBeInTheDocument();
+    rename("Plush Bear XL");
+    fireEvent.click(save());
+    await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(1));
+    expect(quantityNames(lastPosted())).toEqual([]);
+
+    view.refresh(multi, stockOf(5, 6));
+    expect(rowInput("S")).toHaveValue("7");
+    expect(screen.queryByText(t.stockNotTrackedWarning)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["en", en],
+    ["ar", ar],
+  ] as const)("is worded in %s", (locale, dictionary) => {
+    expect.hasAssertions();
+    const props = { ...baseProps, t: dictionary, locale, mode: "edit" as const };
+    const view = render(<ProductEditor {...props} product={multi} stock={stockOf(5, 6)} />);
+    fireEvent.change(screen.getByLabelText(`${dictionary.productEditor.available}: S`), {
+      target: { value: "7" },
+    });
+
+    view.rerender(<ProductEditor {...props} product={sOff} stock={stockOf(5, 6)} />);
+
+    expect(screen.getByText(dictionary.productEditor.stockNotTrackedWarning)).toBeInTheDocument();
+  });
+});
+
+describe("F5: a refused line keeps its error until it is resolved", () => {
+  it("survives a save at another location, and a retry clears only its own", async () => {
+    expect.hasAssertions();
+    saveProductAction
+      .mockResolvedValueOnce({
+        status: "error",
+        message: t.stockSaveFailed,
+        fieldErrors: { "row-0-available": t.stockSaveFailed },
+        stock: [refusedRow()],
+      })
+      .mockResolvedValueOnce({
+        status: "success",
+        stock: [
+          savedLine({
+            field: "row-0-available",
+            rowKey: "Size=S",
+            locationId: "w2",
+            value: 51,
+            available: 51,
+          }),
+        ],
+      })
+      .mockResolvedValueOnce({
+        status: "success",
+        stock: [
+          savedLine({
+            field: "row-0-available",
+            rowKey: "Size=S",
+            locationId: "w1",
+            value: 7,
+            available: 7,
+          }),
+        ],
+      });
+    renderEditor(multi, twoLocations);
+    fireEvent.change(rowInput("S"), { target: { value: "7" } });
+    fireEvent.click(save());
+    await waitFor(() => expect(rowInput("S")).toHaveAttribute("aria-invalid", "true"));
+
+    atLocation("w2");
+    fireEvent.change(rowInput("S"), { target: { value: "51" } });
+    fireEvent.click(save());
+    await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(rowInput("S")).not.toHaveAttribute("aria-invalid"));
+
+    atLocation("w1");
+    expect(rowInput("S")).toHaveValue("7");
+    expect(rowInput("S")).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByText(t.stockSaveFailed, { selector: "p.text-xs" })).toBeInTheDocument();
+
+    fireEvent.click(save());
+    await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(rowInput("S")).not.toHaveAttribute("aria-invalid"));
+    expect(
+      screen.queryByText(t.stockSaveFailed, { selector: "p.text-xs" }),
+    ).not.toBeInTheDocument();
+  });
+});
+
+describe("F7: an untouched quantity follows the server again", () => {
+  it.each([
+    ["single", () => quantityInput(), single],
+    ["row", () => rowInput("S"), multi],
+  ] as const)("%s: baseline 5, draft 7, server 9, back to 5 shows 9", async (_kind, input, p) => {
+    expect.hasAssertions();
+    const view = renderEditor(p, stockOf(5, 6));
+    fireEvent.change(input(), { target: { value: "7" } });
+    view.refresh({ ...p }, stockOf(9, 6));
+    expect(input()).toHaveValue("7");
+
+    fireEvent.change(input(), { target: { value: "5" } });
+
+    expect(input()).toHaveValue("9");
+    view.refresh({ ...p }, stockOf(11, 6));
+    expect(input()).toHaveValue("11");
+    rename("Plush Bear XL");
+    fireEvent.click(save());
+    await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(1));
+    expect(quantityNames(lastPosted())).toEqual([]);
+  });
+});
+
+describe("F8: the quantity pattern", () => {
+  const accepts = (pattern: string, text: string) => new RegExp(`^(?:${pattern})$`, "v").test(text);
+
+  it.each([
+    ["single", () => quantityInput(), single],
+    ["row", () => rowInput("S"), multi],
+  ] as const)(
+    "%s: numeric keyboard and a pattern for ASCII, Arabic-Indic and Persian digits",
+    (_kind, input, p) => {
+      expect.hasAssertions();
+      renderEditor(p, stockOf(5, 6));
+      const control = input();
+      const pattern = control.getAttribute("pattern");
+
+      expect(control).toHaveAttribute("inputmode", "numeric");
+      expect(pattern).not.toBeNull();
+      for (const ok of ["5", "12", "٥", "٠٧", "۵", "۱۲", ""]) {
+        expect(accepts(pattern!, ok)).toBe(true);
+      }
+      for (const bad of ["2.5", "-1", "abc", "5a"]) expect(accepts(pattern!, bad)).toBe(false);
+    },
+  );
+
+  it("still sends a malformed quantity to the server's localized check", async () => {
+    expect.hasAssertions();
+    renderEditor(single, stockOf(5));
+    fireEvent.change(quantityInput(), { target: { value: "2.5" } });
+
+    fireEvent.click(save());
+
+    await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(1));
+    expect(lastPosted().get("available-w1")).toBe("2.5");
+  });
+});
+
+describe("F6: opening-stock failures reach the new product's inputs", () => {
+  it("seeds the refused opening quantities as retained drafts with the localized failure", async () => {
+    expect.hasAssertions();
+    const props = { ...baseProps, mode: "edit" as const };
+    render(
+      <ProductEditor
+        {...props}
+        product={single}
+        stock={{
+          ...twoLocations,
+          byLocation: { w1: { v1: level(7) }, w2: { v1: level(0) } },
+        }}
+        initialStock={[{ locationId: "w2", quantity: 3 }]}
+      />,
+    );
+
+    const refused = screen.getByLabelText(`${t.quantity}: Warehouse`);
+    expect(refused).toHaveValue("3");
+    expect(refused).toHaveAttribute("aria-invalid", "true");
+    expect(within(refused.parentElement!).getByText(t.stockSaveFailed)).toBeInTheDocument();
+    const saved = screen.getByLabelText(`${t.quantity}: Shop`);
+    expect(saved).toHaveValue("7");
+    expect(saved).not.toHaveAttribute("aria-invalid");
+    await waitFor(() => expect(refused).toHaveFocus());
+
+    expect(save()).toBeEnabled();
+    fireEvent.click(save());
+    await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(1));
+    expect(quantityNames(lastPosted())).toEqual(["available-w2"]);
+    expect(lastPosted().get("available-w2")).toBe("3");
   });
 });
