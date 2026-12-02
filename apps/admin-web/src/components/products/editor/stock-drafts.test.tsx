@@ -267,6 +267,53 @@ describe("useStockDrafts", () => {
     expect(result.current.touched(single)).toBe(false);
   });
 
+  it("keeps a refusal when a later save fails unrelated validation without attempting stock, until a stock save resolves it (F5)", () => {
+    expect.hasAssertions();
+    const sent = new Map([["available-w1", { identity: single, text: "7" }]]);
+    const { result } = renderHook(() => useStockDrafts());
+    act(() => result.current.type(single, "7", "5"));
+    act(() => result.current.begin(sent));
+    act(() =>
+      result.current.apply([line({ value: 7, outcome: "refused" })], sent, {
+        "available-w1": "Stock could not be saved",
+      }),
+    );
+    expect(result.current.error(single)).toBe("Stock could not be saved");
+
+    // The same quantity is sent again, but the action rejects the title before any stock write:
+    // no line for the identity, only an unrelated field error.
+    act(() => result.current.begin(sent));
+    act(() => result.current.apply([], sent, { title: "Title is required" }));
+
+    expect(result.current.value(single, "5")).toBe("7");
+    expect(result.current.touched(single)).toBe(true);
+    expect(result.current.error(single)).toBe("Stock could not be saved");
+
+    // A save that actually attempts the identity and succeeds resolves it.
+    act(() => result.current.begin(sent));
+    act(() => result.current.apply([line({ value: 7, available: 7 })], sent));
+    expect(result.current.error(single)).toBeUndefined();
+    expect(result.current.touched(single)).toBe(false);
+  });
+
+  it("drops a refusal's message when its draft is changed (F5)", () => {
+    expect.hasAssertions();
+    const sent = new Map([["available-w1", { identity: single, text: "7" }]]);
+    const { result } = renderHook(() => useStockDrafts());
+    act(() => result.current.type(single, "7", "5"));
+    act(() =>
+      result.current.apply([line({ value: 7, outcome: "refused" })], sent, {
+        "available-w1": "Stock could not be saved",
+      }),
+    );
+    act(() => result.current.type(single, "7", "5"));
+    expect(result.current.error(single)).toBe("Stock could not be saved");
+
+    act(() => result.current.type(single, "8", "5"));
+    expect(result.current.error(single)).toBeUndefined();
+    expect(result.current.touched(single)).toBe(true);
+  });
+
   it("maps a rejected number to the identity it was posted for, never to a position (F5)", () => {
     expect.hasAssertions();
     const row = stockIdentity("row", "Size=M", "w1");

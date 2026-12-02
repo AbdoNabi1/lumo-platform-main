@@ -137,8 +137,14 @@ export function useStockDrafts(initial?: InitialStockDrafts): StockDrafts {
       // Back to where it started and no save is carrying it: nothing is touched, nothing to keep,
       // and the input follows the server from here on (which may have moved meanwhile).
       if (next === baseline && pending === undefined) return forget(current, identity);
+      // A changed draft is no longer what the message was about.
+      const errors =
+        existing !== undefined && existing.draft === next
+          ? current.errors
+          : omit(current.errors, identity);
       return {
         ...current,
+        errors,
         entries: {
           ...current.entries,
           [identity]: { baseline, draft: next, ...(pending === undefined ? {} : { pending }) },
@@ -202,9 +208,11 @@ export function useStockDrafts(initial?: InitialStockDrafts): StockDrafts {
                 : { baseline: String(line.available ?? line.value), draft: entry.draft };
             messages = omit(messages, identity);
           } else {
+            // Only this identity's own answer replaces its message. No line and no field message
+            // means the save never attempted it (an unrelated field failed first): the message
+            // stays with the draft it is about.
             const message = errors[field];
             if (message !== undefined) messages = { ...messages, [identity]: message };
-            else if (line === undefined) messages = omit(messages, identity);
           }
           next = { entries: { ...next.entries, [identity]: kept }, errors: messages };
           if (kept.draft === kept.baseline) next = forget(next, identity);
