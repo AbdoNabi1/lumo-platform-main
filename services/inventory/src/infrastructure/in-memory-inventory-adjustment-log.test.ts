@@ -13,6 +13,7 @@ import {
   W2,
 } from "../testing/stock-fixtures";
 import { InMemoryInventoryAdjustmentLog } from "./in-memory-inventory-adjustment-log";
+import { InMemoryTransaction } from "./in-memory-tenant-unit-of-work";
 
 beforeEach(() => {
   expect.hasAssertions();
@@ -150,13 +151,19 @@ describe("InMemoryInventoryAdjustmentLog", () => {
     expect(await log.list({ first: 10 }, TENANT_A)).toHaveLength(1);
   });
 
-  it("capture/restore returns the log to its earlier rows", async () => {
+  it("rollback removes exactly the rows appended through the transaction", async () => {
     const { log } = build();
-    await log.record([append(1)], TENANT_A, {});
-    const restore = log.capture();
-    await log.record([append(2), append(3)], TENANT_A, {});
-    expect(await log.list({ first: 10 }, TENANT_A)).toHaveLength(3);
-    restore();
-    expect((await log.list({ first: 10 }, TENANT_A)).map((row) => row.id)).toEqual([fid(0x301)]);
+    const tx = new InMemoryTransaction();
+    await log.record([append(1)], TENANT_A, undefined);
+    await log.record([append(2), append(3)], TENANT_A, tx);
+    await log.record([append(4)], TENANT_A, {}); // another execution
+    expect(await log.list({ first: 10 }, TENANT_A)).toHaveLength(4);
+
+    tx.rollback();
+
+    expect((await log.list({ first: 10 }, TENANT_A)).map((row) => row.id).sort()).toEqual([
+      fid(0x301),
+      fid(0x304),
+    ]);
   });
 });

@@ -1,35 +1,48 @@
-import type { InMemoryOutboxStore } from "@platform/messaging";
+import type { RollbackJournal } from "@platform/messaging";
 import type { TenantUnitOfWork } from "../application/ports/tenant-unit-of-work";
 
-/** An in-memory store that can be rolled back: `capture()` returns the function restoring the captured state. */
-export interface SnapshotParticipant {
-  capture(): () => void;
-}
+/**
+ * The transaction context of one `InMemoryTenantUnitOfWork` run — a journal of compensations. Every in-memory store
+ * that is handed this context as `tx` (items, history, outbox) registers, per write, how to undo exactly THAT write.
+ * Rolling back runs only these compensations (newest first), so nothing written by any other execution — another
+ * tenant's reservation, a warehouse event, a concurrent staff write — can be erased by this run's failure.
+ */
+export class InMemoryTransaction implements RollbackJournal {
+  private readonly compensations: Array<() => void> = [];
 
-/** Makes the in-memory outbox part of the rollback (`snapshot()` + the additive `restore()`). */
-export function outboxParticipant(store: InMemoryOutboxStore): SnapshotParticipant {
-  return {
-    capture: () => {
-      const entries = store.snapshot();
-      return () => store.restore(entries);
-    },
-  };
+  onRollback(undo: () => void): void {
+    this.compensations.push(undo);
+  }
+
+  /** Runs the registered compensations, newest first. Called once, by the unit of work, when its work threw. */
+  rollback(): void {
+    for (const undo of this.compensations.reverse()) undo();
+    this.compensations.length = 0;
+  }
 }
 
 /**
- * In-memory `TenantUnitOfWork` with real rollback: every participant is captured before `work`; when `work`
- * throws, the participants are restored in reverse order and the error is rethrown, so in-memory tests prove the
- * same atomicity as the Prisma transaction. Runs are SERIALISED (promise chain) so one run's restore can never
- * clobber another run's writes; consequently a `work` must not start a nested `run` on the same instance. The
- * `tx` handed to `work` is a fresh `{}` per run. A returned `err` Result is not a rollback (only a throw is).
+ * Registers `undo` on `tx` when it is an in-memory transaction (a journal); a no-op for the global unit of work's
+ * `undefined` context and for any foreign `tx`, whose writes are autocommitted and never undone.
+ */
+export function journalWrite(tx: unknown, undo: () => void): void {
+  if (tx instanceof InMemoryTransaction) tx.onRollback(undo);
+}
+
+/**
+ * In-memory `TenantUnitOfWork` with real, SCOPED rollback: `work` receives a fresh `InMemoryTransaction`; the stores
+ * record an undo per write made through it, and when `work` throws only those undos run and the error is rethrown.
+ * So in-memory tests prove the same atomicity as the Prisma transaction without a whole-store snapshot that could
+ * overwrite work completed concurrently by other executions (the reserve/release/commit and warehouse flows write
+ * outside this unit of work). Staff runs are also SERIALISED (promise chain), so two staff writes never interleave;
+ * consequently a `work` must not start a nested `run` on the same instance. A returned `err` Result is not a
+ * rollback (only a throw is).
+ *
+ * Limit (in-memory/dev only): a row first written by this run and then overwritten by another execution before this
+ * run fails is left as the other execution wrote it — there is no row lock here; Prisma uses real locks/versions.
  */
 export class InMemoryTenantUnitOfWork implements TenantUnitOfWork {
-  private readonly participants: readonly SnapshotParticipant[];
   private tail: Promise<unknown> = Promise.resolve();
-
-  constructor(participants: readonly SnapshotParticipant[]) {
-    this.participants = participants;
-  }
 
   run<T>(_tenantId: string, work: (tx: unknown) => Promise<T>): Promise<T> {
     const result = this.tail.then(() => this.execute(work));
@@ -41,11 +54,11 @@ export class InMemoryTenantUnitOfWork implements TenantUnitOfWork {
   }
 
   private async execute<T>(work: (tx: unknown) => Promise<T>): Promise<T> {
-    const restorers = this.participants.map((participant) => participant.capture());
+    const tx = new InMemoryTransaction();
     try {
-      return await work({});
+      return await work(tx);
     } catch (error) {
-      for (const restore of restorers.reverse()) restore();
+      tx.rollback();
       throw error;
     }
   }

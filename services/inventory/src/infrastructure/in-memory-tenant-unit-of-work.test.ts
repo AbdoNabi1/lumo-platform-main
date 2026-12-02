@@ -7,10 +7,14 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { InventoryItem } from "../domain/inventory-item";
 import { Quantity } from "../domain/value-objects/quantity";
 import { WarehouseId } from "../domain/value-objects/warehouse-id";
-import { fid, FIXED_NOW, P1, TENANT_A, V1, W1 } from "../testing/stock-fixtures";
+import { fid, FIXED_NOW, P1, TENANT_A, TENANT_B, V1, W1 } from "../testing/stock-fixtures";
 import { InMemoryInventoryAdjustmentLog } from "./in-memory-inventory-adjustment-log";
 import { InMemoryInventoryItemRepository } from "./in-memory-inventory-item-repository";
-import { InMemoryTenantUnitOfWork, outboxParticipant } from "./in-memory-tenant-unit-of-work";
+import {
+  InMemoryTenantUnitOfWork,
+  InMemoryTransaction,
+  journalWrite,
+} from "./in-memory-tenant-unit-of-work";
 import { InventoryEventTranslator } from "./inventory-event-translator";
 
 beforeEach(() => {
@@ -33,7 +37,7 @@ function build() {
     context: rootEventContext(idGenerator),
   });
   const log = new InMemoryInventoryAdjustmentLog({ clock });
-  const uow = new InMemoryTenantUnitOfWork([items, log, outboxParticipant(outboxStore)]);
+  const uow = new InMemoryTenantUnitOfWork();
   return { items, log, outboxStore, uow };
 }
 
@@ -114,7 +118,7 @@ describe("InMemoryTenantUnitOfWork", () => {
     expect(app.outboxStore.snapshot()).toHaveLength(1);
   });
 
-  it("serialises concurrent runs so a rollback cannot drop another run's writes", async () => {
+  it("serialises concurrent staff runs (a later run starts only after the earlier one settled)", async () => {
     const app = build();
     let releaseFirst: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => {
@@ -154,7 +158,7 @@ describe("InMemoryTenantUnitOfWork", () => {
     await app.uow.run(TENANT_A, async (tx) => void seen.push(tx));
     expect(seen).toHaveLength(2);
     expect(seen[0]).not.toBe(seen[1]);
-    expect(seen[0]).toEqual({});
+    expect(seen[0]).toBeInstanceOf(InMemoryTransaction);
   });
 
   it("a returned err Result is not a rollback and nothing was saved before it", async () => {
@@ -180,5 +184,83 @@ describe("InMemoryTenantUnitOfWork", () => {
       }),
     ).rejects.toThrow("first");
     await expect(app.uow.run(TENANT_A, async () => "second")).resolves.toBe("second");
+  });
+
+  it("a failed run undoes only its own writes: another execution's save, history row and outbox entry stay", async () => {
+    const app = build();
+    let releaseStaff: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      releaseStaff = resolve;
+    });
+    let entered: () => void = () => undefined;
+    const inside = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+
+    const failing = app.uow.run(TENANT_A, async (tx) => {
+      await writeEverything(app, tx, 1);
+      entered();
+      await gate;
+      throw new Error("staff write fails");
+    });
+    await inside;
+    // another execution, outside this unit of work (autocommit: no tx), completes while the staff run is open
+    await app.items.save(stocked(2, 5), TENANT_B);
+    await app.log.record(
+      [
+        {
+          id: fid(0x302),
+          tenantId: TENANT_B,
+          itemId: fid(0x202),
+          productRef: P1,
+          variantRef: V1,
+          warehouseId: W1,
+          kind: "receive",
+          reason: "received",
+          delta: 5,
+          onHandAfter: 5,
+          reservedAfter: 0,
+          actorId: "staff-2",
+          note: null,
+        },
+      ],
+      TENANT_B,
+      undefined,
+    );
+    releaseStaff();
+    await expect(failing).rejects.toThrow("staff write fails");
+
+    expect(await app.items.findById(fid(0x201), TENANT_A)).toBeNull();
+    expect(await app.items.findById(fid(0x202), TENANT_B)).not.toBeNull();
+    expect(await app.log.list({ first: 10 }, TENANT_A)).toEqual([]);
+    expect((await app.log.list({ first: 10 }, TENANT_B)).map((row) => row.id)).toEqual([
+      fid(0x302),
+    ]);
+    expect(app.outboxStore.snapshot()).toHaveLength(1);
+  });
+
+  it("a rollback restores an item the run overwrote to its previous state (not to nothing)", async () => {
+    const app = build();
+    await app.uow.run(TENANT_A, (tx) => writeEverything(app, tx, 1));
+    await expect(
+      app.uow.run(TENANT_A, async (tx) => {
+        const loaded = await app.items.findById(fid(0x201), TENANT_A);
+        if (loaded === null) throw new Error("fixture");
+        const more = Quantity.create(4);
+        if (!more.ok) throw new Error("fixture");
+        loaded.receive(more.value, "e-more", FIXED_NOW);
+        await app.items.save(loaded, TENANT_A, tx);
+        throw new Error("after overwrite");
+      }),
+    ).rejects.toThrow("after overwrite");
+    expect((await app.items.findById(fid(0x201), TENANT_A))?.stockLevel.onHand).toBe(5);
+    expect(app.outboxStore.snapshot()).toHaveLength(1);
+  });
+
+  it("journalWrite ignores a missing or foreign tx", () => {
+    let undone = false;
+    journalWrite(undefined, () => (undone = true));
+    journalWrite({}, () => (undone = true));
+    expect(undone).toBe(false);
   });
 });

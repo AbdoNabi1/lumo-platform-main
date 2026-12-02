@@ -42,7 +42,7 @@ function build() {
   const stockWrite = {
     items,
     adjustments,
-    tenantUnitOfWork: new InMemoryTenantUnitOfWork([items, adjustments]),
+    tenantUnitOfWork: new InMemoryTenantUnitOfWork(),
     idGenerator,
     clock,
     newHistoryId: historyIdCounter(),

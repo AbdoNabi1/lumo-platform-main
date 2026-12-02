@@ -10,10 +10,7 @@ import { Quantity } from "../domain/value-objects/quantity";
 import { WarehouseId } from "../domain/value-objects/warehouse-id";
 import { InMemoryInventoryAdjustmentLog } from "../infrastructure/in-memory-inventory-adjustment-log";
 import { InMemoryInventoryItemRepository } from "../infrastructure/in-memory-inventory-item-repository";
-import {
-  InMemoryTenantUnitOfWork,
-  outboxParticipant,
-} from "../infrastructure/in-memory-tenant-unit-of-work";
+import { InMemoryTenantUnitOfWork } from "../infrastructure/in-memory-tenant-unit-of-work";
 import { InventoryEventTranslator } from "../infrastructure/inventory-event-translator";
 import { fid, FIXED_NOW, historyIdCounter, TENANT_A } from "./stock-fixtures";
 
@@ -38,11 +35,7 @@ export function buildStockApp() {
     context: rootEventContext(idGenerator),
   });
   const adjustments = new InMemoryInventoryAdjustmentLog({ clock });
-  const tenantUnitOfWork = new InMemoryTenantUnitOfWork([
-    items,
-    adjustments,
-    outboxParticipant(outboxStore),
-  ]);
+  const tenantUnitOfWork = new InMemoryTenantUnitOfWork();
   const deps = {
     items,
     adjustments,
@@ -83,10 +76,10 @@ export function buildStockApp() {
         FIXED_NOW,
       );
     }
-    const outboxBefore = outboxStore.snapshot();
+    const outboxBefore = new Set(outboxStore.snapshot());
     await items.save(item, tenantId);
     // seeding is not part of the system under test: drop its outbox rows
-    outboxStore.restore(outboxBefore);
+    outboxStore.remove(outboxStore.snapshot().filter((entry) => !outboxBefore.has(entry)));
     return id;
   }
 

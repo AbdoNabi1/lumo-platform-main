@@ -5,8 +5,9 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { InventoryItem } from "../domain/inventory-item";
 import { Quantity } from "../domain/value-objects/quantity";
 import { WarehouseId } from "../domain/value-objects/warehouse-id";
-import { fid, FIXED_NOW, P1, TENANT_A, V1, V2A, W1 } from "../testing/stock-fixtures";
+import { fid, FIXED_NOW, P1, TENANT_A, TENANT_B, V1, V2A, W1 } from "../testing/stock-fixtures";
 import { InMemoryInventoryItemRepository } from "./in-memory-inventory-item-repository";
+import { InMemoryTransaction } from "./in-memory-tenant-unit-of-work";
 import { InventoryEventTranslator } from "./inventory-event-translator";
 
 beforeEach(() => {
@@ -80,21 +81,22 @@ describe("InMemoryInventoryItemRepository (clone semantics, C5)", () => {
     expect(stored?.pullDomainEvents()).toEqual([]);
   });
 
-  it("capture/restore round-trips items with their reservations", async () => {
+  it("a save through a transaction is undone on rollback, restoring the previous row — and only that row", async () => {
     const { items } = build();
     const item = newItem(1);
     item.receive(qty(10), "e1", FIXED_NOW);
     item.reserve(UniqueEntityId.from(fid(0x501)), qty(3), "cart-1", "e2", FIXED_NOW);
     await items.save(item, TENANT_A);
-    const restore = items.capture();
+    const tx = new InMemoryTransaction();
 
     const loaded = await items.findById(fid(0x201), TENANT_A);
     loaded?.releaseReservation(fid(0x501), "e3", FIXED_NOW);
-    if (loaded !== null && loaded !== undefined) await items.save(loaded, TENANT_A);
-    await items.save(newItem(2, V2A), TENANT_A);
+    if (loaded !== null && loaded !== undefined) await items.save(loaded, TENANT_A, tx);
+    await items.save(newItem(2, V2A), TENANT_A, tx);
+    await items.save(newItem(3, V2A), TENANT_B, undefined); // another execution's write
     expect((await items.findById(fid(0x201), TENANT_A))?.reservations).toHaveLength(0);
 
-    restore();
+    tx.rollback();
 
     const restored = await items.findById(fid(0x201), TENANT_A);
     expect(restored?.stockLevel.onHand).toBe(10);
@@ -103,6 +105,22 @@ describe("InMemoryInventoryItemRepository (clone semantics, C5)", () => {
       fid(0x501),
     ]);
     expect(await items.findById(fid(0x202), TENANT_A)).toBeNull();
+    expect(await items.findById(fid(0x203), TENANT_B)).not.toBeNull();
+  });
+
+  it("a rollback never overwrites a row another execution replaced after the transactional save", async () => {
+    const { items } = build();
+    const tx = new InMemoryTransaction();
+    const first = newItem(1);
+    first.receive(qty(5), "e1", FIXED_NOW);
+    await items.save(first, TENANT_A, tx);
+    const theirs = await items.findById(fid(0x201), TENANT_A);
+    theirs?.receive(qty(2), "e2", FIXED_NOW);
+    if (theirs !== null && theirs !== undefined) await items.save(theirs, TENANT_A);
+
+    tx.rollback();
+
+    expect((await items.findById(fid(0x201), TENANT_A))?.stockLevel.onHand).toBe(7);
   });
 
   it("findByProductAndWarehouse still applies the legacy resolveStockRow rule", async () => {

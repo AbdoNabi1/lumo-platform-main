@@ -4,7 +4,7 @@ import type { CursorPage, Paginated } from "@platform/types";
 import { InventoryItem } from "../domain/inventory-item";
 import type { InventoryItemRepository } from "../domain/inventory-item-repository";
 import { resolveStockRow } from "../domain/resolve-stock-row";
-import type { SnapshotParticipant } from "./in-memory-tenant-unit-of-work";
+import { journalWrite } from "./in-memory-tenant-unit-of-work";
 
 export interface InMemoryInventoryItemRepositoryDeps {
   readonly outbox: OutboxWriter;
@@ -34,12 +34,11 @@ function cloneItem(item: InventoryItem): InventoryItem {
  *
  * Wave 3a-2 (C5): clone-on-read AND clone-on-save. The store never hands out (or keeps) a live aggregate, so a use
  * case that throws after mutating a loaded item leaves the store untouched, exactly like a rolled-back database
- * transaction. As a `SnapshotParticipant` the whole store can also be restored by `InMemoryTenantUnitOfWork`.
+ * transaction. A save made through an `InMemoryTransaction` (`tx`) registers the undo of exactly that write, so a
+ * rolled-back staff write restores only the rows it saved and never touches other executions' rows.
  */
-export class InMemoryInventoryItemRepository
-  implements InventoryItemRepository, SnapshotParticipant
-{
-  private store = new Map<string, Map<string, InventoryItem>>();
+export class InMemoryInventoryItemRepository implements InventoryItemRepository {
+  private readonly store = new Map<string, Map<string, InventoryItem>>();
   private readonly outbox: OutboxWriter;
   private readonly context: EventContext;
 
@@ -55,7 +54,17 @@ export class InMemoryInventoryItemRepository
       this.store.set(tenantId, bucket);
     }
     const events = item.pullDomainEvents();
-    bucket.set(item.id.toString(), cloneItem(item));
+    const id = item.id.toString();
+    const previous = bucket.get(id);
+    const written = cloneItem(item);
+    bucket.set(id, written);
+    const target = bucket;
+    journalWrite(tx, () => {
+      // only undo our own write: if another execution replaced the row since, leave theirs in place
+      if (target.get(id) !== written) return;
+      if (previous === undefined) target.delete(id);
+      else target.set(id, previous);
+    });
     await this.outbox.write(events, { ...this.context, tenantId }, tx);
   }
 
@@ -105,18 +114,5 @@ export class InMemoryInventoryItemRepository
       after === undefined ? 0 : all.findIndex((i) => i.id.toString() === after) + 1;
     const rows = all.slice(startIndex, startIndex + limit + 1).map(cloneItem);
     return buildPaginatedPage(rows, limit, (i) => i.id.toString());
-  }
-
-  /**
-   * Snapshot for `InMemoryTenantUnitOfWork`. The stored aggregates are never exposed or mutated (every read and
-   * every save copies), so a shallow copy of the two map levels is a complete, immutable snapshot.
-   */
-  capture(): () => void {
-    const saved = new Map<string, Map<string, InventoryItem>>(
-      [...this.store.entries()].map(([tenantId, bucket]) => [tenantId, new Map(bucket)]),
-    );
-    return () => {
-      this.store = saved;
-    };
   }
 }

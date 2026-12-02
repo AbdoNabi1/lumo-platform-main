@@ -31,10 +31,7 @@ import type { InventoryItemRepository } from "./domain/inventory-item-repository
 import type { WarehouseRepository } from "./domain/warehouse-repository";
 import { InMemoryInventoryAdjustmentLog } from "./infrastructure/in-memory-inventory-adjustment-log";
 import { InMemoryInventoryItemRepository } from "./infrastructure/in-memory-inventory-item-repository";
-import {
-  InMemoryTenantUnitOfWork,
-  outboxParticipant,
-} from "./infrastructure/in-memory-tenant-unit-of-work";
+import { InMemoryTenantUnitOfWork } from "./infrastructure/in-memory-tenant-unit-of-work";
 import { InMemoryUnitOfWork } from "./infrastructure/in-memory-unit-of-work";
 import { InMemoryWarehouseRepository } from "./infrastructure/in-memory-warehouse-repository";
 import { InventoryEventTranslator } from "./infrastructure/inventory-event-translator";
@@ -210,12 +207,9 @@ export function wireInventory(deps: InventoryWiringDeps): WiredInventory {
   const warehouses = new InMemoryWarehouseRepository({ outbox: outboxWriter, context });
   const unitOfWork = new InMemoryUnitOfWork();
   const adjustments = new InMemoryInventoryAdjustmentLog({ clock: deps.clock });
-  // Real rollback in memory: items (clone on read/save), history and the outbox are restored when a write throws.
-  const tenantUnitOfWork = new InMemoryTenantUnitOfWork([
-    items,
-    adjustments,
-    outboxParticipant(outboxStore),
-  ]);
+  // Real, scoped rollback in memory: the items, history and outbox writes made through a staff run's transaction
+  // are undone individually when it throws; other executions' writes (reserve/release/commit, warehouses) are not.
+  const tenantUnitOfWork = new InMemoryTenantUnitOfWork();
   const { inventory, warehouse } = buildControllers(
     items,
     warehouses,

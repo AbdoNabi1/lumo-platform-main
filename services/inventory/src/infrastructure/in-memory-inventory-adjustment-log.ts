@@ -8,7 +8,7 @@ import {
   type InventoryAdjustmentAppend,
   type InventoryAdjustmentEntry,
 } from "../domain/stock-adjustment";
-import type { SnapshotParticipant } from "./in-memory-tenant-unit-of-work";
+import { journalWrite } from "./in-memory-tenant-unit-of-work";
 
 export interface InMemoryInventoryAdjustmentLogDeps {
   readonly clock: Clock;
@@ -17,10 +17,11 @@ export interface InMemoryInventoryAdjustmentLogDeps {
 /**
  * In-memory `InventoryAdjustmentLog`. The injected `Clock` stamps `createdAt` (the Prisma adapter lets the database
  * do it), the same invariants are asserted, and rows are stored by value so a later mutation of a caller's object
- * never reaches the store. Takes part in `InMemoryTenantUnitOfWork` rollback through `capture()`.
+ * never reaches the store. A `record` made through an `InMemoryTransaction` registers the removal of exactly the rows
+ * it appended, so a rollback never touches rows appended by any other execution.
  */
-export class InMemoryInventoryAdjustmentLog implements InventoryAdjustmentLog, SnapshotParticipant {
-  private rows: InventoryAdjustmentEntry[] = [];
+export class InMemoryInventoryAdjustmentLog implements InventoryAdjustmentLog {
+  private readonly rows: InventoryAdjustmentEntry[] = [];
   private readonly clock: Clock;
 
   constructor(deps: InMemoryInventoryAdjustmentLogDeps) {
@@ -30,15 +31,23 @@ export class InMemoryInventoryAdjustmentLog implements InventoryAdjustmentLog, S
   record(
     entries: readonly InventoryAdjustmentAppend[],
     tenantId: string,
-    _tx: unknown,
+    tx: unknown,
   ): Promise<void> {
     // A throw inside the executor rejects the promise, exactly like the async Prisma adapter.
     return new Promise((resolve) => {
       for (const entry of entries) assertAdjustmentAppend(entry, tenantId);
       const createdAt = this.clock.now();
-      for (const entry of entries) {
-        this.rows.push({ ...entry, createdAt: new Date(createdAt.getTime()) });
-      }
+      const appended = entries.map((entry) => ({
+        ...entry,
+        createdAt: new Date(createdAt.getTime()),
+      }));
+      this.rows.push(...appended);
+      journalWrite(tx, () => {
+        for (const row of appended) {
+          const index = this.rows.indexOf(row);
+          if (index !== -1) this.rows.splice(index, 1);
+        }
+      });
       resolve();
     });
   }
@@ -81,12 +90,5 @@ export class InMemoryInventoryAdjustmentLog implements InventoryAdjustmentLog, S
       })
       .slice(0, query.first + 1)
       .map((row) => ({ ...row, createdAt: new Date(row.createdAt.getTime()) }));
-  }
-
-  capture(): () => void {
-    const saved = this.rows.slice();
-    return () => {
-      this.rows = saved;
-    };
   }
 }
