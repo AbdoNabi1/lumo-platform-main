@@ -13,6 +13,11 @@ const row = (overrides: Partial<ProductListItemDto> = {}): ProductListItemDto =>
   variantCount: 1,
   priceAmountMinor: 15000,
   currency: "EGP",
+  brandId: null,
+  productType: null,
+  tags: [],
+  trackedVariantCount: null,
+  stockAvailable: null,
   ...overrides,
 });
 
