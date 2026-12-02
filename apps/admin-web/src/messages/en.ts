@@ -1167,6 +1167,104 @@ export const en = {
     next: "Next",
   },
   /**
+   * Wave 3a-2 / T6 — Set to / Adjust by, the pending-changes bar and the history drawer of the Inventory page
+   * (`components/inventory/stock-adjust-popover`, `pending-bar`, `adjustment-history-drawer`) and the copy of
+   * `saveStockBatchAction`.
+   */
+  stockAdjust: {
+    setTo: "Set to",
+    adjustBy: "Adjust by",
+    editAvailable: "Change available quantity",
+    editOnHand: "Change on-hand quantity",
+    popoverTitle: "Change stock",
+    popoverDescription: "{product} · {location}",
+    setToLabel: "New quantity",
+    adjustByLabel: "Amount to add or remove",
+    adjustByHint: "Use a minus sign to remove, like -2.",
+    reasonLabel: "Reason",
+    noteLabel: "Note (optional)",
+    stage: "Add to changes",
+    cancel: "Cancel",
+    removeChange: "Remove this change",
+    pendingChip: "Pending",
+    pendingAvailable: "Available will be {available}",
+    errors: {
+      invalidWhole: "Enter a whole number, 0 or more.",
+      invalidDelta: "Enter a whole number, like 5 or -2.",
+      tooLarge: "That number is too large.",
+      belowCommitted: "On hand can't go below Committed ({reserved}).",
+      belowZero: "That would take On hand below 0.",
+      noteTooLong: "Keep the note under 200 characters.",
+    },
+    bar: {
+      label: "Unsaved stock changes",
+      /** One entry per CLDR plural category: Arabic uses all six, English only `one` and `other`. */
+      unsaved: {
+        zero: "No unsaved changes",
+        one: "1 unsaved change",
+        two: "{count} unsaved changes",
+        few: "{count} unsaved changes",
+        many: "{count} unsaved changes",
+        other: "{count} unsaved changes",
+      },
+      discard: "Discard",
+      save: "Save",
+      saving: "Saving…",
+      saved: "Saved",
+      savedCount: "Saved {count}",
+      blockedRetry:
+        "We couldn't confirm the earlier attempt yet. Save again — it won't be applied twice.",
+    },
+    discardDialog: {
+      title: "Discard {count} unsaved changes?",
+      description: "These changes haven't been saved. If you leave now they're lost.",
+      keep: "Keep editing",
+      confirm: "Discard changes",
+    },
+    server: {
+      invalidBatch: "Those changes couldn't be saved. Reload the page and try again.",
+      forbidden: "You don't have permission to change stock.",
+      refusedInvalid: "That quantity isn't valid.",
+      refusedBelowCommitted: "On hand can't go below Committed.",
+      refusedBusinessRule:
+        "This change isn't allowed — inventory may not be tracked for this item.",
+      refusedConcurrency: "Someone else changed this stock. Review it and try again.",
+      refusedNotFound: "That product or location no longer exists.",
+      refusedUnauthorized: "Your session has ended. Sign in again.",
+      refusedForbidden: "You don't have permission to change stock.",
+      unknownInFlight: "This change is still being processed. Save again to check.",
+      unknownLost: "We couldn't confirm that this saved. Save again — it won't be applied twice.",
+    },
+    reasons: {
+      correction: "Correction",
+      count: "Count",
+      received: "Received",
+      return_restock: "Return restock",
+      damaged: "Damaged",
+      theft_or_loss: "Theft or loss",
+      promotion_or_donation: "Promotion or donation",
+    },
+    historyOpen: "Adjustment history for {name}",
+  },
+  adjustmentHistory: {
+    title: "Adjustment history",
+    description: "Staff changes to stock, newest first. History starts with this update.",
+    empty: "No changes recorded yet.",
+    loading: "Loading…",
+    loadMore: "Load more",
+    error: "Couldn't load the history.",
+    unauthorized: "You don't have permission to see the history.",
+    close: "Close",
+    staff: "Staff",
+    onHandAfter: "On hand after: {onHand}",
+    kinds: {
+      receive: "Received",
+      adjust: "Adjusted",
+      transfer_out: "Transferred out",
+      transfer_in: "Transferred in",
+    },
+  },
+  /**
    * T5.6 — the Pricing operations console (`app/pricing/page.tsx`). No `GET` route exists anywhere
    * in this domain (`docs/plans/BLOCKERS.md`'s T5.6 entry: no list, no get-by-id, for prices, price
    * lists, pricing rules, or tax classes), so every section here is a standalone form, not a shared

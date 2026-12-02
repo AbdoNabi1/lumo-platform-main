@@ -1,5 +1,6 @@
 import {
   isStockAdjustmentReason,
+  STOCK_QUANTITY_MAX,
   type StockAdjustmentReason,
 } from "@/lib/inventory/stock-adjustment-reasons";
 import { getAdminApi, mutateAdminApi, type MutationResult } from "./client";
@@ -76,11 +77,11 @@ export interface ReceiveStockInput {
 export function receiveStock(
   input: ReceiveStockInput,
   idempotencyKey: string,
-): Promise<MutationResult<unknown>> {
+): Promise<MutationResult<ReceiveStockOutputDto>> {
   return mutateAdminApi(
     "/api/v1/inventory/receive",
     { method: "POST", body: input, idempotencyKey },
-    isUnknown,
+    isReceiveStockOutputDto,
   );
 }
 
@@ -109,11 +110,11 @@ export type AdjustStockInput = AdjustStockBase &
 export function adjustStock(
   input: AdjustStockInput,
   idempotencyKey: string,
-): Promise<MutationResult<unknown>> {
+): Promise<MutationResult<AdjustInventoryOutputDto>> {
   return mutateAdminApi(
     "/api/v1/inventory/adjust",
     { method: "POST", body: input, idempotencyKey },
-    isUnknown,
+    isAdjustInventoryOutputDto,
   );
 }
 
@@ -520,4 +521,85 @@ export async function fetchAdjustments(query: AdjustmentsQuery): Promise<FetchAd
     outcome: "error",
     message: result.outcome === "not_found" ? "Not found" : result.message,
   };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Wave 3a-2 / T6 (R12-A) — the REAL success bodies of the two stock writes. A 2xx whose body is not one of the
+// documented shapes is an `error` outcome (unknown to the caller), never "saved": an HTTP 200 alone proves
+// nothing about what was written.
+// ---------------------------------------------------------------------------------------------------------------
+
+interface StockLevelsOutputDto {
+  readonly onHand: number;
+  readonly reserved: number;
+  readonly available: number;
+}
+
+/** `POST /inventory/receive` success: the new levels, the item, and the history row (null without an actor). */
+export interface ReceiveStockOutputDto extends StockLevelsOutputDto {
+  readonly outcome: "received";
+  readonly itemId: string;
+  readonly historyId: string | null;
+}
+
+/** `POST /inventory/adjust` success: `noop` (computed change 0) carries no history and may carry no item. */
+export type AdjustInventoryOutputDto = StockLevelsOutputDto &
+  (
+    | {
+        readonly outcome: "adjusted" | "created";
+        readonly itemId: string;
+        readonly historyId: string | null;
+      }
+    | { readonly outcome: "noop"; readonly itemId: string | null; readonly historyId: null }
+  );
+
+function isQuantity(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isSafeInteger(value) &&
+    value >= 0 &&
+    value <= STOCK_QUANTITY_MAX
+  );
+}
+
+/** onHand, reserved and available: whole numbers within the bound, 0 ≤ reserved ≤ onHand, available = onHand − reserved. */
+function hasValidLevels(value: Record<string, unknown>): boolean {
+  const { onHand, reserved, available } = value;
+  return (
+    isQuantity(onHand) &&
+    isQuantity(reserved) &&
+    isQuantity(available) &&
+    reserved <= onHand &&
+    available === onHand - reserved
+  );
+}
+
+function isNonEmptyId(value: unknown): value is string {
+  return typeof value === "string" && value.length > 0;
+}
+
+export function isReceiveStockOutputDto(value: unknown): value is ReceiveStockOutputDto {
+  return (
+    isRecord(value) &&
+    value["outcome"] === "received" &&
+    isNonEmptyId(value["itemId"]) &&
+    (value["historyId"] === null || isNonEmptyId(value["historyId"])) &&
+    hasValidLevels(value)
+  );
+}
+
+export function isAdjustInventoryOutputDto(value: unknown): value is AdjustInventoryOutputDto {
+  if (!isRecord(value) || !hasValidLevels(value)) return false;
+  if (value["outcome"] === "adjusted" || value["outcome"] === "created") {
+    return (
+      isNonEmptyId(value["itemId"]) &&
+      (value["historyId"] === null || isNonEmptyId(value["historyId"]))
+    );
+  }
+  if (value["outcome"] === "noop") {
+    return (
+      (value["itemId"] === null || isNonEmptyId(value["itemId"])) && value["historyId"] === null
+    );
+  }
+  return false;
 }

@@ -10,8 +10,12 @@ vi.mock("jose", () => ({
   jwtVerify: jwtVerifyMock,
 }));
 
+const { classifyStockWrite: classifyForTest } = await import("@/lib/inventory/stock-batch");
+
 const {
   fetchAdjustments,
+  isAdjustInventoryOutputDto,
+  isReceiveStockOutputDto,
   fetchStockLevels,
   fetchWarehouses,
   receiveStock,
@@ -23,6 +27,24 @@ const {
   registerWarehouse,
   deactivateWarehouse,
 } = await import("./inventory");
+
+/** The documented success bodies (CA §3.3) — a mocked stock write must return one, never `{}`. */
+const RECEIVED = {
+  outcome: "received",
+  itemId: "item-1",
+  historyId: "hist-1",
+  onHand: 15,
+  reserved: 3,
+  available: 12,
+};
+const ADJUSTED = {
+  outcome: "adjusted",
+  itemId: "item-1",
+  historyId: "hist-2",
+  onHand: 8,
+  reserved: 3,
+  available: 5,
+};
 
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -60,7 +82,7 @@ describe("T5.5 inventory/warehouse write functions", () => {
   }
 
   it("receiveStock posts productId/warehouseId/quantity to /inventory/receive", async () => {
-    const fetchMock = stubOk();
+    const fetchMock = stubOk(RECEIVED);
     const input = { productId: "product-1", warehouseId: "warehouse-1", quantity: 10 };
     const result = await receiveStock(input, "key-1");
 
@@ -73,7 +95,7 @@ describe("T5.5 inventory/warehouse write functions", () => {
   });
 
   it("adjustStock posts productId/warehouseId/onHand to /inventory/adjust", async () => {
-    const fetchMock = stubOk();
+    const fetchMock = stubOk(ADJUSTED);
     const input = { productId: "product-1", warehouseId: "warehouse-1", onHand: 0 };
     await adjustStock(input, "key-2");
 
@@ -174,7 +196,7 @@ describe("Plan 2B-1 stock per variant", () => {
   }
 
   it("receiveStock sends the variant when one is named", async () => {
-    const fetchMock = stubOk();
+    const fetchMock = stubOk(RECEIVED);
     await receiveStock(
       { productId: "p1", variantId: "v-m", warehouseId: "w1", quantity: 5 },
       "key-1",
@@ -189,7 +211,7 @@ describe("Plan 2B-1 stock per variant", () => {
   });
 
   it("adjustStock sends the variant when one is named", async () => {
-    const fetchMock = stubOk();
+    const fetchMock = stubOk(ADJUSTED);
     await adjustStock({ productId: "p1", variantId: "v-l", warehouseId: "w1", onHand: 9 }, "key-2");
     const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(JSON.parse(init.body as string)).toMatchObject({ variantId: "v-l", onHand: 9 });
@@ -383,5 +405,116 @@ describe("T5 stock reads", () => {
     await adjustStock({ ...base }, "k5");
     const [, init] = fetchMock.mock.calls[2] as [string, RequestInit];
     expect(JSON.parse(init.body as string)).toEqual({ ...base, delta: -2, reason: "damaged" });
+  });
+});
+
+describe("R12-A: the real success bodies of the stock writes", () => {
+  function stubBody(status: number, body: unknown): void {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async () => jsonResponse(status, body)),
+    );
+    vi.stubEnv("RUNTIME_API_URL", "http://runtime.test");
+  }
+  const receiveInput = { productId: "p1", variantId: "v1", warehouseId: "w1", quantity: 5 };
+  const adjustInput = { productId: "p1", variantId: "v1", warehouseId: "w1", available: 5 };
+
+  it("accepts the documented received, adjusted, created and noop bodies through the real mutate path", async () => {
+    expect.hasAssertions();
+    stubBody(200, RECEIVED);
+    expect(await receiveStock(receiveInput, "k1")).toEqual({ outcome: "ok", data: RECEIVED });
+    stubBody(200, { ...RECEIVED, historyId: null });
+    expect((await receiveStock(receiveInput, "k1")).outcome).toBe("ok");
+
+    for (const body of [
+      ADJUSTED,
+      { ...ADJUSTED, outcome: "created", onHand: 5, reserved: 0, available: 5 },
+      { outcome: "noop", itemId: "item-1", historyId: null, onHand: 8, reserved: 3, available: 5 },
+      { outcome: "noop", itemId: null, historyId: null, onHand: 0, reserved: 0, available: 0 },
+      { ...ADJUSTED, historyId: null },
+    ]) {
+      stubBody(200, body);
+      expect(await adjustStock(adjustInput, "k2")).toEqual({ outcome: "ok", data: body });
+    }
+  });
+
+  it("a malformed 2xx body is an error outcome, which classifies as unknown, never saved", async () => {
+    expect.hasAssertions();
+    const malformed: unknown[] = [
+      null,
+      {},
+      "ok",
+      [],
+      7,
+      { ...ADJUSTED, outcome: "applied" },
+      { ...ADJUSTED, outcome: undefined },
+      { ...ADJUSTED, itemId: "" },
+      { ...ADJUSTED, itemId: null },
+      { ...ADJUSTED, itemId: undefined },
+      { ...ADJUSTED, historyId: "" },
+      { ...ADJUSTED, historyId: undefined },
+      { ...ADJUSTED, onHand: undefined },
+      { ...ADJUSTED, onHand: "8" },
+      { ...ADJUSTED, onHand: 8.5 },
+      { ...ADJUSTED, onHand: -1, reserved: -1, available: 0 },
+      { ...ADJUSTED, reserved: 9 },
+      { ...ADJUSTED, available: 6 },
+      { ...ADJUSTED, onHand: 2_147_483_648, available: 2_147_483_645 },
+      {
+        outcome: "noop",
+        itemId: "item-1",
+        historyId: "hist-1",
+        onHand: 8,
+        reserved: 3,
+        available: 5,
+      },
+      { outcome: "noop", itemId: "", historyId: null, onHand: 8, reserved: 3, available: 5 },
+    ];
+    for (const body of malformed) {
+      stubBody(200, body);
+      const result = await adjustStock(adjustInput, "k3");
+      expect(result.outcome).toBe("error");
+      expect(classifyForTest(result)).toBe("unknown");
+    }
+    for (const body of [
+      null,
+      {},
+      "ok",
+      { ...RECEIVED, outcome: "adjusted" },
+      { ...RECEIVED, itemId: "" },
+      { ...RECEIVED, historyId: 5 },
+      { ...RECEIVED, available: 1 },
+      { ...RECEIVED, reserved: 16, available: -1 },
+      { outcome: "noop", itemId: null, historyId: null, onHand: 0, reserved: 0, available: 0 },
+    ]) {
+      stubBody(200, body);
+      const result = await receiveStock(receiveInput, "k4");
+      expect(result.outcome).toBe("error");
+      expect(classifyForTest(result)).toBe("unknown");
+    }
+  });
+
+  it("the guards are strict about the outcome discriminator and the level arithmetic", () => {
+    expect.hasAssertions();
+    expect(isReceiveStockOutputDto(RECEIVED)).toBe(true);
+    expect(isReceiveStockOutputDto({ ...RECEIVED, extra: "ignored" })).toBe(true);
+    expect(isAdjustInventoryOutputDto({ ...ADJUSTED, outcome: "received" })).toBe(false);
+    expect(isAdjustInventoryOutputDto({ ...ADJUSTED, onHand: 3, reserved: 3, available: 0 })).toBe(
+      true,
+    );
+  });
+
+  it("non-2xx replies keep their own outcomes", async () => {
+    expect.hasAssertions();
+    stubBody(409, { code: "BUSINESS_RULE", message: "Cannot adjust on-hand below reserved" });
+    expect(await adjustStock(adjustInput, "k5")).toEqual({
+      outcome: "conflict",
+      message: "Cannot adjust on-hand below reserved",
+      code: "BUSINESS_RULE",
+    });
+    stubBody(404, { code: "NOT_FOUND" });
+    expect(await adjustStock(adjustInput, "k5")).toEqual({ outcome: "not_found" });
+    stubBody(422, { code: "VALIDATION", message: "bad", fields: [] });
+    expect((await adjustStock(adjustInput, "k5")).outcome).toBe("invalid");
   });
 });

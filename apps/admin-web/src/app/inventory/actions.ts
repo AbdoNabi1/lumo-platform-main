@@ -14,7 +14,18 @@ import {
   transferStock,
 } from "@/lib/api/inventory";
 import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE } from "@/lib/i18n";
+import { highestRole, readSession } from "@/lib/auth/session";
+import {
+  classifyStockWrite,
+  provesNoStockEffect,
+  validateStockBatch,
+  type SaveStockBatchResult,
+  type StockEntryOutcome,
+} from "@/lib/inventory/stock-batch";
+import { stockActionPermissionsFor } from "@/lib/inventory/stock-permissions";
+import type { MutationResult } from "@/lib/api/client";
 import { handleFromTitle, randomToken } from "@/lib/products/handles";
+import type { Dictionary } from "@/messages/en";
 
 /**
  * T5.5's Inventory/Warehouse write actions (the location ones are by name since Plan 2B-3). Kept in this route's own `app/inventory/actions.ts`
@@ -58,6 +69,7 @@ export async function receiveStockAction(
 ): Promise<FormState> {
   const t = await formErrorDictionary();
   const productId = stringField(formData, "productId");
+  const variantId = stringField(formData, "variantId");
   const warehouseId = stringField(formData, "warehouseId");
   const quantity = intField(formData, "quantity");
 
@@ -73,7 +85,11 @@ export async function receiveStockAction(
     return { status: "error", message: t.invalid, fieldErrors };
   }
 
-  const result = await receiveStock({ productId, warehouseId, quantity }, newIdempotencyKey());
+  // A multi-variant product needs its variant (422 otherwise); a single-variant one may leave it out.
+  const result = await receiveStock(
+    { productId, ...(variantId.length > 0 ? { variantId } : {}), warehouseId, quantity },
+    newIdempotencyKey(),
+  );
   if (result.outcome === "ok") {
     revalidateProductInventory(productId);
     return { status: "success" };
@@ -87,6 +103,7 @@ export async function adjustStockAction(
 ): Promise<FormState> {
   const t = await formErrorDictionary();
   const productId = stringField(formData, "productId");
+  const variantId = stringField(formData, "variantId");
   const warehouseId = stringField(formData, "warehouseId");
   const onHand = intField(formData, "onHand");
 
@@ -97,7 +114,11 @@ export async function adjustStockAction(
     return { status: "error", message: t.invalid, fieldErrors };
   }
 
-  const result = await adjustStock({ productId, warehouseId, onHand }, newIdempotencyKey());
+  // A multi-variant product needs its variant (422 otherwise); a single-variant one may leave it out.
+  const result = await adjustStock(
+    { productId, ...(variantId.length > 0 ? { variantId } : {}), warehouseId, onHand },
+    newIdempotencyKey(),
+  );
   if (result.outcome === "ok") {
     revalidateProductInventory(productId);
     return { status: "success" };
@@ -282,4 +303,94 @@ export async function deactivateLocationAction(
     return { status: "success" };
   }
   return toFormState(result, t);
+}
+
+/** The stock-adjust copy of the staff member's language, for the localized per-entry messages. */
+async function stockCopy(): Promise<Dictionary["stockAdjust"]> {
+  const stored = (await cookies()).get(LOCALE_COOKIE)?.value;
+  const locale = isLocale(stored) ? stored : DEFAULT_LOCALE;
+  return dictionaryFor(locale).stockAdjust;
+}
+
+const BELOW_COMMITTED = /below reserved/i;
+
+/** The localized reason an entry was refused or left unresolved. Display only: the CLASS comes from the code. */
+function entryMessage(result: MutationResult<unknown>, copy: Dictionary["stockAdjust"]): string {
+  const messages = copy.server;
+  switch (result.outcome) {
+    case "invalid":
+      return messages.refusedInvalid;
+    case "forbidden":
+      return messages.refusedForbidden;
+    case "unauthorized":
+      return messages.refusedUnauthorized;
+    case "not_found":
+      return messages.refusedNotFound;
+    case "conflict":
+      if (result.code === "CONCURRENCY") return messages.refusedConcurrency;
+      if (result.code === "BUSINESS_RULE") {
+        return BELOW_COMMITTED.test(result.message)
+          ? messages.refusedBelowCommitted
+          : messages.refusedBusinessRule;
+      }
+      return messages.unknownInFlight;
+    case "error":
+    case "ok":
+      return messages.unknownLost;
+  }
+}
+
+/**
+ * Wave 3a-2 / T6 — saves the Inventory page's pending changes. `input` is untrusted, so a hand-written guard
+ * (`validateStockBatch`, 1..100 entries, one quantity field each, distinct keys and targets, no unknown
+ * field) runs first; the session's role is checked next (the API stays final). Each entry then goes to
+ * `/inventory/adjust` or `/inventory/receive` in order with its own opKey as the Idempotency-Key, so a retry
+ * after a lost reply resends the same key and the server answers once. Every result is classified by
+ * `classifyStockWrite`: saved, refused (known to have no effect) or unknown (may have been applied).
+ *
+ * After ANY attempt that reached the API — saved, refused or unknown — the screens that read this stock are
+ * revalidated: a refusal or an unknown outcome can still follow a partial earlier effect, and the page must
+ * show what the server holds.
+ */
+export async function saveStockBatchAction(input: unknown): Promise<SaveStockBatchResult> {
+  const copy = await stockCopy();
+  const checked = validateStockBatch(input);
+  if (!checked.ok) return { status: "invalid", message: copy.server.invalidBatch };
+
+  const session = await readSession();
+  const permissions = stockActionPermissionsFor(highestRole(session?.roles ?? []));
+  if (!permissions.canAdjust) return { status: "forbidden", message: copy.server.forbidden };
+
+  const results: StockEntryOutcome[] = [];
+  const touchedProducts = new Set<string>();
+  for (const entry of checked.value.entries) {
+    touchedProducts.add(entry.request.body.productId);
+    let result: MutationResult<{ readonly available: number }>;
+    try {
+      result =
+        entry.request.endpoint === "adjust"
+          ? await adjustStock(entry.request.body, entry.opKey)
+          : await receiveStock(entry.request.body, entry.opKey);
+    } catch {
+      result = { outcome: "error", message: "The request failed" };
+    }
+    const kind = classifyStockWrite(result);
+    if (kind === "saved" && result.outcome === "ok") {
+      results.push({ opKey: entry.opKey, outcome: "saved", available: result.data.available });
+    } else if (kind === "refused") {
+      results.push({
+        opKey: entry.opKey,
+        outcome: "refused",
+        message: entryMessage(result, copy),
+        rolledBack: provesNoStockEffect(result),
+      });
+    } else {
+      results.push({ opKey: entry.opKey, outcome: "unknown", message: entryMessage(result, copy) });
+    }
+  }
+
+  revalidatePath("/inventory");
+  revalidatePath("/products");
+  for (const productId of touchedProducts) revalidatePath(`/products/${productId}`);
+  return { status: "ok", results };
 }
