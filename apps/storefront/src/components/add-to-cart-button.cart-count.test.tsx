@@ -1,7 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { en } from "@/messages/en";
-import { CART_COUNT_EVENT, readCartCount } from "@/lib/cart-count";
+import {
+  CART_COUNT_EVENT,
+  CART_WRITE_STAMP_COOKIE,
+  markCartWritten,
+  readCartCount,
+  readCartWriteStamp,
+} from "@/lib/cart-count";
 import type { CartActionResult } from "@/app/(store)/cart/actions";
 import { AddToCartButton } from "./add-to-cart-button";
 
@@ -74,5 +80,36 @@ describe("AddToCartButton tells the header bubble", () => {
     expect(await screen.findByText(en.product.addToCartError)).toBeInTheDocument();
     window.removeEventListener(CART_COUNT_EVENT, seen);
     expect(seen).not.toHaveBeenCalled();
+  });
+
+  it.each([[{ ok: true, cartCount: 5 }], [{ ok: true, cartCount: null }]] as const)(
+    "raises the cart write stamp on a successful add (%j), so a cached /cart is known stale",
+    async (answer) => {
+      expect.hasAssertions();
+      document.cookie = `${CART_WRITE_STAMP_COOKIE}=; Max-Age=0; Path=/`;
+      const before = markCartWritten();
+      addToCart.mockResolvedValue(answer);
+      const seen = vi.fn();
+      window.addEventListener(CART_COUNT_EVENT, seen);
+      render(<AddToCartButton productId="prod-1" outOfStock={false} t={en} />);
+
+      fireEvent.click(screen.getByRole("button", { name: en.product.addToCart }));
+
+      await waitFor(() => expect(seen).toHaveBeenCalledTimes(1));
+      window.removeEventListener(CART_COUNT_EVENT, seen);
+      expect(readCartWriteStamp(document.cookie)).toBeGreaterThan(before);
+    },
+  );
+
+  it("leaves the stamp alone when the add fails", async () => {
+    expect.hasAssertions();
+    const before = markCartWritten();
+    addToCart.mockResolvedValue({ ok: false, reason: "network" });
+    render(<AddToCartButton productId="prod-1" outOfStock={false} t={en} />);
+
+    fireEvent.click(screen.getByRole("button", { name: en.product.addToCart }));
+
+    expect(await screen.findByText(en.product.addToCartError)).toBeInTheDocument();
+    expect(readCartWriteStamp(document.cookie)).toBe(before);
   });
 });

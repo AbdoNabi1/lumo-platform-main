@@ -18,7 +18,7 @@ import {
   DEFAULT_PUBLIC_CHECKOUT_SETTINGS,
   type PublicCheckoutSettings,
 } from "@/lib/checkout-settings-model";
-import { notifyCartChanged } from "@/lib/cart-count";
+import { markCartWritten, notifyCartChanged } from "@/lib/cart-count";
 import { formatCurrency, formatNumber } from "@/lib/format";
 import type { ResolvedCartLine } from "@/lib/cart";
 import type { Locale } from "@/lib/i18n";
@@ -106,9 +106,12 @@ export function CartView({
     notifyCartChanged();
   }
 
+  // Quantity, remove and clear are cart writes: the stamp rises BEFORE the action is sent, so the
+  // request carries it and the page the action re-renders is rendered under it (see CartFreshness).
   function onQuantityChange(line: ResolvedCartLine, nextQuantity: number): void {
     if (nextQuantity < 1) return;
     setPendingLineKey(lineKey(line));
+    markCartWritten();
     startTransition(async () => {
       afterMutation(
         await changeQuantity(cart.id, line.productId, nextQuantity, line.variantId ?? undefined),
@@ -118,6 +121,7 @@ export function CartView({
 
   function onRemove(line: ResolvedCartLine): void {
     setPendingLineKey(lineKey(line));
+    markCartWritten();
     startTransition(async () => {
       afterMutation(await removeItem(cart.id, line.productId, line.variantId ?? undefined));
     });
@@ -125,6 +129,7 @@ export function CartView({
 
   function onClear(): void {
     setPendingClear(true);
+    markCartWritten();
     startTransition(async () => {
       afterMutation(await clearCart(cart.id));
     });
