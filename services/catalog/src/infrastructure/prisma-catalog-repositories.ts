@@ -18,6 +18,10 @@ import {
   type ProductRepository,
   type VariantCurrencyRelabeler,
 } from "../domain/product-repository";
+import type {
+  ProductListFilter,
+  ProductListQueryReader,
+} from "../domain/product-list-query-reader";
 import type { PublishStateValue } from "../domain/value-objects/publish-state";
 import type {
   CatalogVariantEntry,
@@ -93,7 +97,8 @@ export class PrismaProductRepository
     VariantCurrencyRelabeler,
     ProductBatchReader,
     NewestProductsReader,
-    VariantListReader
+    VariantListReader,
+    ProductListQueryReader
 {
   private readonly deps: PrismaCatalogRepositoryDeps;
 
@@ -258,6 +263,52 @@ export class PrismaProductRepository
       tenantId,
       tx,
     );
+  }
+
+  /**
+   * Wave 3a-2 T4: the Products page's filtered, explicitly sorted listing. Keyset on the product id (ids are
+   * time-ordered): `created_desc` → `id < after` ordered `id desc`, `created_asc` → `id > after` ordered `id asc`.
+   */
+  async listFiltered(
+    filter: ProductListFilter,
+    page: { readonly first?: number; readonly after?: string },
+    tenantId: string,
+    tx?: unknown,
+  ): Promise<Paginated<Product>> {
+    const limit = normalizePageSize(page.first);
+    const after = page.after !== undefined ? decodeCursor(page.after) : undefined;
+    const descending = filter.sort === "created_desc";
+    const rows = await readScoped(this.deps.prisma, tenantId, tx, (client) =>
+      client.product.findMany({
+        where: {
+          tenantId,
+          deletedAt: null,
+          ...(filter.status !== undefined ? { publishState: filter.status } : {}),
+          ...(filter.brandId !== undefined ? { brandId: filter.brandId } : {}),
+          ...(filter.productType !== undefined
+            ? { productType: { equals: filter.productType, mode: "insensitive" as const } }
+            : {}),
+          ...(filter.tag !== undefined ? { tags: { has: filter.tag } } : {}),
+          ...(filter.query !== undefined
+            ? {
+                OR: [
+                  { name: { contains: filter.query, mode: "insensitive" as const } },
+                  { sku: { contains: filter.query, mode: "insensitive" as const } },
+                  { slug: { contains: filter.query, mode: "insensitive" as const } },
+                ],
+              }
+            : {}),
+          ...(after ? { id: descending ? { lt: after } : { gt: after } } : {}),
+        },
+        include: { variants: true },
+        orderBy: { id: descending ? "desc" : "asc" },
+        take: limit + 1,
+      }),
+    );
+    const products = rows.map((row) =>
+      ProductMapper.toDomain(row as unknown as ProductRow, row.variants as VariantRow[]),
+    );
+    return buildPaginatedPage(products, limit, (p) => p.id.toString());
   }
 
   async listVariants(

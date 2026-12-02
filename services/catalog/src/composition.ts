@@ -75,6 +75,7 @@ import type {
   VariantCurrencyRelabeler,
 } from "./domain/product-repository";
 import type { VariantListReader } from "./domain/variant-list-reader";
+import type { ProductListQueryReader } from "./domain/product-list-query-reader";
 import { CatalogEventTranslator } from "./infrastructure/catalog-event-translator";
 import { InMemoryBrandRepository } from "./infrastructure/in-memory-brand-repository";
 import { InMemoryCategoryRepository } from "./infrastructure/in-memory-category-repository";
@@ -137,7 +138,8 @@ interface CatalogRepos {
     VariantCurrencyRelabeler &
     ProductBatchReader &
     NewestProductsReader &
-    VariantListReader;
+    VariantListReader &
+    ProductListQueryReader;
   readonly categories: CategoryRepository;
   readonly brands: BrandRepository;
   readonly collections: CollectionRepository;
@@ -165,7 +167,7 @@ function buildControllers(
     getProduct: new GetProduct({ products }),
     getProductBySlug: new GetProductBySlug({ products }),
     getProductsByIds: new GetProductsByIds({ products }),
-    listProducts: new ListProducts({ products }),
+    listProducts: new ListProducts({ products, query: products }),
     listVariants: new ListVariants({ variants: products }),
     listNewestProducts: new ListNewestProducts({ products }),
     schedulePublishProduct: new SchedulePublishProduct({ products, unitOfWork, clock }),

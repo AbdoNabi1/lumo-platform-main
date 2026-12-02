@@ -10,6 +10,10 @@ import {
   type VariantCurrencyRelabeler,
 } from "../domain/product-repository";
 import type {
+  ProductListFilter,
+  ProductListQueryReader,
+} from "../domain/product-list-query-reader";
+import type {
   CatalogVariantEntry,
   VariantListQuery,
   VariantListReader,
@@ -34,7 +38,8 @@ export class InMemoryProductRepository
     VariantCurrencyRelabeler,
     ProductBatchReader,
     NewestProductsReader,
-    VariantListReader
+    VariantListReader,
+    ProductListQueryReader
 {
   private readonly store = new Map<
     string,
@@ -144,6 +149,46 @@ export class InMemoryProductRepository
       )
       .map((entry) => entry.product);
     return this.paginate(rows, page);
+  }
+
+  listFiltered(
+    filter: ProductListFilter,
+    page: { readonly first?: number; readonly after?: string },
+    tenantId: string,
+  ): Promise<Paginated<Product>> {
+    const needle = filter.query?.toLowerCase();
+    const wantedType = filter.productType?.toLowerCase();
+    const descending = filter.sort === "created_desc";
+    const after = page.after;
+    const limit = normalizePageSize(page.first);
+    const rows = [...this.store.values()]
+      .filter((entry) => entry.tenantId === tenantId && !entry.product.deleted)
+      .map((entry) => entry.product)
+      .filter(
+        (product) =>
+          (filter.status === undefined || product.status.value === filter.status) &&
+          (filter.brandId === undefined || product.brand?.brandId === filter.brandId) &&
+          (wantedType === undefined ||
+            (product.details.productType ?? "").toLowerCase() === wantedType) &&
+          (filter.tag === undefined || product.details.tags.includes(filter.tag)) &&
+          (needle === undefined ||
+            product.name.toLowerCase().includes(needle) ||
+            product.sku.value.toLowerCase().includes(needle) ||
+            product.slug.value.toLowerCase().includes(needle)),
+      )
+      .sort((a, b) =>
+        descending
+          ? b.id.toString().localeCompare(a.id.toString())
+          : a.id.toString().localeCompare(b.id.toString()),
+      )
+      .filter((product) => {
+        if (after === undefined) return true;
+        const key = product.id.toString();
+        return descending ? key < after : key > after;
+      });
+    return Promise.resolve(
+      buildPaginatedPage(rows.slice(0, limit + 1), limit, (product) => product.id.toString()),
+    );
   }
 
   listVariants(query: VariantListQuery, tenantId: string): Promise<Paginated<CatalogVariantEntry>> {

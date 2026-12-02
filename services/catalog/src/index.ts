@@ -17,6 +17,11 @@ export type {
   VariantCurrencyRelabeler,
 } from "./domain/product-repository";
 export type {
+  ProductListFilter,
+  ProductListQueryReader,
+  ProductListSort,
+} from "./domain/product-list-query-reader";
+export type {
   CatalogVariantEntry,
   VariantListQuery,
   VariantListReader,
