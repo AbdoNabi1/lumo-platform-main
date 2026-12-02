@@ -188,6 +188,7 @@ import { UnannouncedOrders } from "./infrastructure/cross-context/notification-t
 import { OrderPlacedNotificationAdapter } from "./infrastructure/cross-context/order-placed-notification.adapter";
 import { OrdersNotificationAdapter } from "./infrastructure/cross-context/orders-notification.adapter";
 import { PrismaStaffDirectoryAdapter } from "./infrastructure/cross-context/staff-directory.adapter";
+import { CatalogStockTargetValidator } from "./infrastructure/cross-context/stock-target-validator.adapter";
 import { OrdersPaymentAdapter } from "./infrastructure/cross-context/orders-payment.adapter";
 import { OrdersFulfillmentCancelAdapter } from "./infrastructure/cross-context/orders-fulfillment-cancel.adapter";
 import { OrdersPaymentVoidAdapter } from "./infrastructure/cross-context/orders-payment-void.adapter";
@@ -246,6 +247,7 @@ import { FinanceAdminController } from "./interfaces/finance.admin-controller";
 import { TaxSettingsAdminController } from "./interfaces/tax-settings.admin-controller";
 import { FulfillmentAdminController } from "./interfaces/fulfillment.admin-controller";
 import { InventoryAdminController } from "./interfaces/inventory.admin-controller";
+import type { StockTargetValidator } from "./interfaces/stock-target-validator";
 import { LicensingAdminController } from "./interfaces/licensing.admin-controller";
 import { LocalizationAdminController } from "./interfaces/localization.admin-controller";
 import { LoyaltyAdminController } from "./interfaces/loyalty.admin-controller";
@@ -389,6 +391,12 @@ export interface AdminWiringDeps {
    * ("Staff"). Passed straight through to `wireOrders` like the other Orders ports.
    */
   readonly staffDirectory?: StaffDirectoryPort;
+  /**
+   * TEST SEAM (wave 3a-2, A2.4): proves a staff stock write names a real product/variant and an active location of
+   * the tenant, and a tracked variant, before any stock is touched. Absent ⇒ the catalog + warehouse-registry
+   * adapter.
+   */
+  readonly stockTargetValidator?: StockTargetValidator;
   /**
    * Gates Returns' `DecideResolution` staff-decided refund amount against the order's refundable
    * ceiling (Phase A.1, F-04). Passed straight through to `wireReturns(deps)` below; defaults to
@@ -660,6 +668,8 @@ export interface WiredAdmin {
   readonly collections: CollectionsAdminController;
   /** Inventory screen → Inventory. */
   readonly inventory: InventoryAdminController;
+  /** Target validation of the staff stock writes (receive / adjust / transfer), run by the route handlers. */
+  readonly stockTargets: StockTargetValidator;
   /** Orders screen → Orders. */
   readonly orders: OrdersAdminController;
   /** Order operations Part 4: Orders → Drafts. */
@@ -1715,6 +1725,9 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
       warehouse: inventory.warehouse,
       guard,
     }),
+    stockTargets:
+      deps.stockTargetValidator ??
+      new CatalogStockTargetValidator(catalog.products, inventory.warehouseRepository),
     orders: new OrdersAdminController({
       orders: orders.orders,
       fulfillment: fulfillment.fulfillment,

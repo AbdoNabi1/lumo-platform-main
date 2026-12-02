@@ -17,6 +17,7 @@ import { CommitReservation } from "./application/commit-reservation.use-case";
 import { ListInventoryByProduct } from "./application/list-inventory-by-product.use-case";
 import { ListInventoryItems } from "./application/list-inventory-items.use-case";
 import { ReceiveStock } from "./application/receive-stock.use-case";
+import type { TenantUnitOfWork } from "./application/ports/tenant-unit-of-work";
 import { ReleaseReservation } from "./application/release-reservation.use-case";
 import { ReserveStock } from "./application/reserve-stock.use-case";
 import { TransferStock } from "./application/transfer-stock.use-case";
@@ -25,13 +26,21 @@ import {
   ListWarehouses,
   RegisterWarehouse,
 } from "./application/warehouse.use-cases";
+import type { InventoryAdjustmentLog } from "./domain/inventory-adjustment-log";
 import type { InventoryItemRepository } from "./domain/inventory-item-repository";
 import type { WarehouseRepository } from "./domain/warehouse-repository";
+import { InMemoryInventoryAdjustmentLog } from "./infrastructure/in-memory-inventory-adjustment-log";
 import { InMemoryInventoryItemRepository } from "./infrastructure/in-memory-inventory-item-repository";
+import {
+  InMemoryTenantUnitOfWork,
+  outboxParticipant,
+} from "./infrastructure/in-memory-tenant-unit-of-work";
 import { InMemoryUnitOfWork } from "./infrastructure/in-memory-unit-of-work";
 import { InMemoryWarehouseRepository } from "./infrastructure/in-memory-warehouse-repository";
 import { InventoryEventTranslator } from "./infrastructure/inventory-event-translator";
+import { PrismaInventoryAdjustmentLog } from "./infrastructure/prisma-inventory-adjustment-log";
 import { PrismaInventoryItemRepository } from "./infrastructure/prisma-inventory-item-repository";
+import { PrismaTenantUnitOfWork } from "./infrastructure/prisma-tenant-unit-of-work";
 import { PrismaWarehouseRepository } from "./infrastructure/prisma-warehouse-repository";
 import { InventoryController } from "./interfaces/inventory.controller";
 import { WarehouseController } from "./interfaces/warehouse.controller";
@@ -47,6 +56,11 @@ export interface InventoryWiringDeps {
    * composition time any more.
    */
   readonly prisma?: Database;
+  /**
+   * UUID source for the stock history rows (A2.3). Defaults to `crypto.randomUUID`; tests inject a counter so the
+   * ids are fixtures. The ROW id is never derived from an event id.
+   */
+  readonly newHistoryId?: () => string;
 }
 
 export interface WiredInventory {
@@ -67,6 +81,11 @@ export interface WiredInventory {
    * `warehouseRepository` above.
    */
   readonly inventoryItemRepository: InventoryItemRepository;
+  /**
+   * The append-only staff stock history (plan W3a-D4). Written by the receive/adjust/transfer use cases inside
+   * their own tenant transaction; exposed for the read side (T3) and for tests.
+   */
+  readonly adjustmentLog: InventoryAdjustmentLog;
   readonly drainOutbox: () => Promise<number>;
   readonly deliveredEventTypes: readonly string[];
 }
@@ -76,15 +95,22 @@ function buildControllers(
   items: InventoryItemRepository,
   warehouses: WarehouseRepository,
   unitOfWork: TransactionalUnitOfWork<unknown>,
+  tenantUnitOfWork: TenantUnitOfWork,
+  adjustments: InventoryAdjustmentLog,
   deps: InventoryWiringDeps,
 ): { inventory: InventoryController; warehouse: WarehouseController } {
+  // The three STAFF stock writes (receive/adjust/transfer) run in a tenant-scoped transaction with the history
+  // row; reserve/release/commit keep the global unit of work (order flows are not logged, plan D4).
+  const stockWrite = {
+    items,
+    adjustments,
+    tenantUnitOfWork,
+    idGenerator: deps.idGenerator,
+    clock: deps.clock,
+    newHistoryId: deps.newHistoryId ?? (() => crypto.randomUUID()),
+  };
   const controller = new InventoryController({
-    receiveStock: new ReceiveStock({
-      items,
-      unitOfWork,
-      idGenerator: deps.idGenerator,
-      clock: deps.clock,
-    }),
+    receiveStock: new ReceiveStock(stockWrite),
     reserveStock: new ReserveStock({
       items,
       unitOfWork,
@@ -97,24 +123,14 @@ function buildControllers(
       idGenerator: deps.idGenerator,
       clock: deps.clock,
     }),
-    adjustInventory: new AdjustInventory({
-      items,
-      unitOfWork,
-      idGenerator: deps.idGenerator,
-      clock: deps.clock,
-    }),
+    adjustInventory: new AdjustInventory(stockWrite),
     commitReservation: new CommitReservation({
       items,
       unitOfWork,
       idGenerator: deps.idGenerator,
       clock: deps.clock,
     }),
-    transferStock: new TransferStock({
-      items,
-      unitOfWork,
-      idGenerator: deps.idGenerator,
-      clock: deps.clock,
-    }),
+    transferStock: new TransferStock(stockWrite),
     listInventoryItems: new ListInventoryItems({ items }),
     checkAvailability: new CheckAvailability({ items }),
     listInventoryByProduct: new ListInventoryByProduct({ items }),
@@ -158,13 +174,23 @@ export function wireInventory(deps: InventoryWiringDeps): WiredInventory {
     const items = new PrismaInventoryItemRepository({ prisma: deps.prisma, outbox, context });
     const warehouses = new PrismaWarehouseRepository({ prisma: deps.prisma, outbox, context });
     const unitOfWork = new PrismaUnitOfWork(deps.prisma);
-    const { inventory, warehouse } = buildControllers(items, warehouses, unitOfWork, deps);
+    const adjustments = new PrismaInventoryAdjustmentLog({ prisma: deps.prisma });
+    const tenantUnitOfWork = new PrismaTenantUnitOfWork(deps.prisma);
+    const { inventory, warehouse } = buildControllers(
+      items,
+      warehouses,
+      unitOfWork,
+      tenantUnitOfWork,
+      adjustments,
+      deps,
+    );
 
     return {
       inventory,
       warehouse,
       warehouseRepository: warehouses,
       inventoryItemRepository: items,
+      adjustmentLog: adjustments,
       drainOutbox: async () => 0,
       deliveredEventTypes: [],
     };
@@ -183,7 +209,21 @@ export function wireInventory(deps: InventoryWiringDeps): WiredInventory {
   const items = new InMemoryInventoryItemRepository({ outbox: outboxWriter, context });
   const warehouses = new InMemoryWarehouseRepository({ outbox: outboxWriter, context });
   const unitOfWork = new InMemoryUnitOfWork();
-  const { inventory, warehouse } = buildControllers(items, warehouses, unitOfWork, deps);
+  const adjustments = new InMemoryInventoryAdjustmentLog({ clock: deps.clock });
+  // Real rollback in memory: items (clone on read/save), history and the outbox are restored when a write throws.
+  const tenantUnitOfWork = new InMemoryTenantUnitOfWork([
+    items,
+    adjustments,
+    outboxParticipant(outboxStore),
+  ]);
+  const { inventory, warehouse } = buildControllers(
+    items,
+    warehouses,
+    unitOfWork,
+    tenantUnitOfWork,
+    adjustments,
+    deps,
+  );
 
   const bus = new InMemoryEventBus();
   const delivered: string[] = [];
@@ -205,6 +245,7 @@ export function wireInventory(deps: InventoryWiringDeps): WiredInventory {
     warehouse,
     warehouseRepository: warehouses,
     inventoryItemRepository: items,
+    adjustmentLog: adjustments,
     drainOutbox: () => relay.drainOnce(),
     deliveredEventTypes: delivered,
   };

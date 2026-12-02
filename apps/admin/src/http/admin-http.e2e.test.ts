@@ -681,12 +681,28 @@ describe("GET /products/:productId/inventory", () => {
       },
     });
     const productId = (create.json() as { id: string }).id;
+    const detail = await app.inject({
+      method: "GET",
+      url: `/api/v1/products/${productId}`,
+      headers: authed,
+    });
+    const variantId = (detail.json() as { variants: { id: string }[] }).variants[0]?.id;
+
+    // wave 3a-2: a stock write names a real, active location of the tenant
+    const location = await app.inject({
+      method: "POST",
+      url: "/api/v1/warehouses",
+      headers: authed,
+      payload: { code: "WH-INV-1", name: "Inventory test location" },
+    });
+    expect(location.statusCode).toBe(201);
+    const warehouseId = (location.json() as { warehouseId: string }).warehouseId;
 
     const receive = await app.inject({
       method: "POST",
       url: "/api/v1/inventory/receive",
       headers: authed,
-      payload: { productId, warehouseId: "wh-1", quantity: 10 },
+      payload: { productId, warehouseId, quantity: 10 },
     });
     expect(receive.statusCode).toBe(200);
 
@@ -696,8 +712,9 @@ describe("GET /products/:productId/inventory", () => {
       headers: authed,
     });
     expect(res.statusCode).toBe(200);
+    // the route resolves the product's only variant, so the stock row names it (wave 3a-2)
     expect(res.json()).toEqual([
-      { warehouseId: "wh-1", variantId: null, onHand: 10, reserved: 0, available: 10 },
+      { warehouseId, variantId, onHand: 10, reserved: 0, available: 10 },
     ]);
   });
 });

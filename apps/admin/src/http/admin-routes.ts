@@ -51,6 +51,15 @@ import { customer360Routes } from "./customer-360-routes";
 import { annotationsOfCustomer, customerRoutes, marketingOf } from "./customer-routes";
 import type { SegmentMembersPage } from "../infrastructure/cross-context/customer-segment-query";
 import { customerSegmentRoutes } from "./customer-segment-routes";
+import {
+  adjustInventoryBody,
+  receiveStockBody,
+  resolveStockTarget,
+  toAdjustInput,
+  toReceiveInput,
+  toTransferInput,
+  transferStockBody,
+} from "./inventory-routes";
 import { staffRoutes } from "./staff-routes";
 import { experienceRoutes } from "./experience-routes";
 import { experimentationRoutes } from "./experimentation-routes";
@@ -808,18 +817,7 @@ const createPricingRuleBody = z.object({
 
 // -- Inventory: stock + warehouse registry (Sprint 4.3) -----------------------------------------
 
-const receiveStockBody = z.object({
-  productId: z.string().min(1),
-  variantId: z.string().min(1).optional(),
-  warehouseId: z.string().min(1),
-  quantity: z.number().int().positive(),
-});
-const adjustInventoryBody = z.object({
-  productId: z.string().min(1),
-  variantId: z.string().min(1).optional(),
-  warehouseId: z.string().min(1),
-  onHand: z.number().int().min(0),
-});
+// receive / adjust / transfer bodies live in `./inventory-routes` (strict, reason + note, XOR quantity).
 const reserveStockBody = z.object({
   productId: z.string().min(1),
   variantId: z.string().min(1).optional(),
@@ -838,13 +836,6 @@ const commitReservationBody = z.object({
   variantId: z.string().min(1).optional(),
   warehouseId: z.string().min(1),
   reservationId: z.string().min(1),
-});
-const transferStockBody = z.object({
-  productId: z.string().min(1),
-  variantId: z.string().min(1).optional(),
-  sourceWarehouseId: z.string().min(1),
-  destinationWarehouseId: z.string().min(1),
-  quantity: z.number().int().positive(),
 });
 const listWarehousesQuery = z.object({
   first: z.coerce.number().int().min(1).max(100).optional(),
@@ -2210,8 +2201,18 @@ export function adminRoutes(
       idempotent: true,
       summary: "Receive stock for a product at a warehouse",
       schema: { body: receiveStockBody },
-      handle: ({ body, context }) =>
-        admin.inventory.receiveStock(context.principal, { ...body, tenantId: context.tenantId }),
+      handle: async ({ body, context }): Promise<AdminResponse> => {
+        const checked = await resolveStockTarget(admin.stockTargets, context.tenantId, body);
+        if (!checked.ok) return checked.response;
+        return admin.inventory.receiveStock(
+          context.principal,
+          toReceiveInput(body, {
+            tenantId: context.tenantId,
+            actorId: context.principal.id,
+            target: checked.target,
+          }),
+        );
+      },
     }),
     defineRoute({
       method: "POST",
@@ -2219,10 +2220,20 @@ export function adminRoutes(
       version: 1,
       permission: "inventory:adjust",
       idempotent: true,
-      summary: "Adjust an item's on-hand stock",
+      summary: "Set an item's available or on-hand stock, or change it by a signed amount",
       schema: { body: adjustInventoryBody },
-      handle: ({ body, context }) =>
-        admin.inventory.adjustStock(context.principal, { ...body, tenantId: context.tenantId }),
+      handle: async ({ body, context }): Promise<AdminResponse> => {
+        const checked = await resolveStockTarget(admin.stockTargets, context.tenantId, body);
+        if (!checked.ok) return checked.response;
+        return admin.inventory.adjustStock(
+          context.principal,
+          toAdjustInput(body, {
+            tenantId: context.tenantId,
+            actorId: context.principal.id,
+            target: checked.target,
+          }),
+        );
+      },
     }),
     defineRoute({
       method: "POST",
@@ -2269,8 +2280,29 @@ export function adminRoutes(
       permission: "inventory:transfer",
       summary: "Transfer unreserved stock between warehouses",
       schema: { body: transferStockBody },
-      handle: ({ body, context }) =>
-        admin.inventory.transferStock(context.principal, { ...body, tenantId: context.tenantId }),
+      handle: async ({ body, context }): Promise<AdminResponse> => {
+        // BOTH locations must be real, active and owned by the tenant before any stock moves
+        const source = await resolveStockTarget(admin.stockTargets, context.tenantId, {
+          productId: body.productId,
+          variantId: body.variantId,
+          warehouseId: body.sourceWarehouseId,
+        });
+        if (!source.ok) return source.response;
+        const destination = await resolveStockTarget(admin.stockTargets, context.tenantId, {
+          productId: body.productId,
+          variantId: body.variantId,
+          warehouseId: body.destinationWarehouseId,
+        });
+        if (!destination.ok) return destination.response;
+        return admin.inventory.transferStock(
+          context.principal,
+          toTransferInput(body, {
+            tenantId: context.tenantId,
+            actorId: context.principal.id,
+            target: source.target,
+          }),
+        );
+      },
     }),
     defineRoute({
       method: "GET",

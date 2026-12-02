@@ -1,15 +1,19 @@
 import type { UseCase } from "@platform/application";
 import type { Clock, IdGenerator } from "@platform/contracts";
 import { isDomainError, ProductRef, UniqueEntityId } from "@platform/domain";
-import type { TransactionalUnitOfWork } from "@platform/repository";
 import { err, ok, type Result } from "@platform/types";
 import { type DomainError, NotFoundError, ValidationError } from "@platform/utils";
 import { InventoryItem } from "../domain/inventory-item";
+import type { InventoryAdjustmentLog } from "../domain/inventory-adjustment-log";
 import type { InventoryItemRepository } from "../domain/inventory-item-repository";
+import { DEFAULT_REASON_BY_KIND, STOCK_QUANTITY_MAX } from "../domain/stock-adjustment";
 import { Quantity } from "../domain/value-objects/quantity";
 import { WarehouseId } from "../domain/value-objects/warehouse-id";
+import type { TenantUnitOfWork } from "./ports/tenant-unit-of-work";
+import { parseStockWriteMeta, type StockWriteMeta } from "./stock-write-meta";
+import { checkTargetShape, historyEntryFor, loadWritableRow } from "./stock-write-support";
 
-export interface TransferStockInput {
+export interface TransferStockInput extends StockWriteMeta {
   /** ADR-0014 (WP-10, T10.3): per-call tenant scope. */
   readonly tenantId: string;
   readonly productId: string;
@@ -17,22 +21,35 @@ export interface TransferStockInput {
   readonly variantId?: string;
   readonly sourceWarehouseId: string;
   readonly destinationWarehouseId: string;
+  /** Positive integer, at most `STOCK_QUANTITY_MAX`. */
   readonly quantity: number;
 }
 
 export interface TransferStockOutput {
+  readonly outcome: "transferred";
   readonly sourceAvailable: number;
   readonly destinationAvailable: number;
+  readonly sourceItemId: string;
+  readonly destinationItemId: string;
+  /** Out-leg then in-leg; empty when the call carried no actor. */
+  readonly historyIds: readonly [string, string] | readonly [];
 }
 
 export interface TransferStockDeps {
   readonly items: InventoryItemRepository;
-  readonly unitOfWork: TransactionalUnitOfWork<unknown>;
+  readonly adjustments: InventoryAdjustmentLog;
+  readonly tenantUnitOfWork: TenantUnitOfWork;
   readonly idGenerator: IdGenerator;
   readonly clock: Clock;
+  /** UUID source for history rows (`crypto.randomUUID` in production). */
+  readonly newHistoryId: () => string;
 }
 
-/** Moves unreserved stock between two warehouses for the same product — source out-leg + destination in-leg, one unit of work. */
+/**
+ * Moves unreserved stock between two warehouses for the same product — source out-leg + destination in-leg in ONE
+ * tenant transaction together with both history rows (A2.3): a failure of either leg, either save or the history
+ * append persists nothing.
+ */
 export class TransferStock implements UseCase<
   TransferStockInput,
   TransferStockOutput,
@@ -60,57 +77,124 @@ export class TransferStock implements UseCase<
     }
     const quantity = Quantity.create(input.quantity);
     if (!quantity.ok) return err(quantity.error);
-
-    return this.deps.unitOfWork.run<Result<TransferStockOutput, DomainError>>(async (tx) => {
-      const sourceItem = await this.deps.items.findByProductAndWarehouse(
-        product.value.value,
-        source.value.value,
-        input.tenantId,
-        tx,
-        input.variantId,
+    if (input.quantity > STOCK_QUANTITY_MAX) {
+      return err(
+        new ValidationError("Invalid quantity", [
+          { field: "quantity", message: `must be at most ${STOCK_QUANTITY_MAX}` },
+        ]),
       );
-      if (sourceItem === null) {
-        return err(new NotFoundError("Source inventory item not found"));
-      }
+    }
+    const shape = checkTargetShape(input);
+    if (shape !== null) return err(shape);
+    const meta = parseStockWriteMeta(input);
+    if (!meta.ok) return err(meta.error);
 
-      const destinationItem =
-        (await this.deps.items.findByProductAndWarehouse(
-          product.value.value,
-          destination.value.value,
-          input.tenantId,
+    return this.deps.tenantUnitOfWork.run<Result<TransferStockOutput, DomainError>>(
+      input.tenantId,
+      async (tx) => {
+        const base = {
+          tenantId: input.tenantId,
+          productId: product.value.value,
+          variantId: input.variantId,
+          productHasSingleVariant: input.productHasSingleVariant,
+        };
+        const sourceItem = await loadWritableRow(
+          this.deps.items,
+          { ...base, warehouseId: source.value.value },
           tx,
-          input.variantId,
-        )) ??
-        InventoryItem.create(
-          UniqueEntityId.from(this.deps.idGenerator.generate()),
-          product.value,
-          destination.value,
-          input.variantId ?? null,
         );
+        if (sourceItem === null) {
+          return err(new NotFoundError("Source inventory item not found"));
+        }
 
-      try {
-        sourceItem.transferOut(
-          quantity.value,
-          this.deps.idGenerator.generate(),
-          this.deps.clock.now(),
+        const existingDestination = await loadWritableRow(
+          this.deps.items,
+          { ...base, warehouseId: destination.value.value },
+          tx,
         );
-        destinationItem.transferIn(
-          quantity.value,
-          this.deps.idGenerator.generate(),
-          this.deps.clock.now(),
-        );
-      } catch (error) {
-        if (isDomainError(error)) return err(error);
-        throw error;
-      }
+        if (
+          existingDestination !== null &&
+          existingDestination.stockLevel.onHand + input.quantity > STOCK_QUANTITY_MAX
+        ) {
+          return err(
+            new ValidationError("Invalid quantity", [
+              { field: "quantity", message: "would push on-hand above the supported maximum" },
+            ]),
+          );
+        }
+        const destinationItem =
+          existingDestination ??
+          InventoryItem.create(
+            UniqueEntityId.from(this.deps.idGenerator.generate()),
+            product.value,
+            destination.value,
+            input.variantId ?? null,
+          );
 
-      await this.deps.items.save(sourceItem, input.tenantId, tx);
-      await this.deps.items.save(destinationItem, input.tenantId, tx);
+        try {
+          sourceItem.transferOut(
+            quantity.value,
+            this.deps.idGenerator.generate(),
+            this.deps.clock.now(),
+          );
+          destinationItem.transferIn(
+            quantity.value,
+            this.deps.idGenerator.generate(),
+            this.deps.clock.now(),
+          );
+        } catch (error) {
+          if (isDomainError(error)) return err(error);
+          throw error;
+        }
 
-      return ok({
-        sourceAvailable: sourceItem.stockLevel.available,
-        destinationAvailable: destinationItem.stockLevel.available,
-      });
-    });
+        await this.deps.items.save(sourceItem, input.tenantId, tx);
+        await this.deps.items.save(destinationItem, input.tenantId, tx);
+
+        let historyIds: readonly [string, string] | readonly [] = [];
+        if (input.actorId !== undefined) {
+          const outId = this.deps.newHistoryId();
+          const inId = this.deps.newHistoryId();
+          const shared = {
+            tenantId: input.tenantId,
+            requestedVariantId: input.variantId,
+            actorId: input.actorId,
+            note: meta.value.note,
+          };
+          // ONE append for both legs: one statement, one timestamp for the pair.
+          await this.deps.adjustments.record(
+            [
+              historyEntryFor({
+                ...shared,
+                id: outId,
+                item: sourceItem,
+                kind: "transfer_out",
+                reason: meta.value.reason ?? DEFAULT_REASON_BY_KIND.transfer_out,
+                delta: -input.quantity,
+              }),
+              historyEntryFor({
+                ...shared,
+                id: inId,
+                item: destinationItem,
+                kind: "transfer_in",
+                reason: meta.value.reason ?? DEFAULT_REASON_BY_KIND.transfer_in,
+                delta: input.quantity,
+              }),
+            ],
+            input.tenantId,
+            tx,
+          );
+          historyIds = [outId, inId];
+        }
+
+        return ok({
+          outcome: "transferred",
+          sourceAvailable: sourceItem.stockLevel.available,
+          destinationAvailable: destinationItem.stockLevel.available,
+          sourceItemId: sourceItem.id.toString(),
+          destinationItemId: destinationItem.id.toString(),
+          historyIds,
+        });
+      },
+    );
   }
 }

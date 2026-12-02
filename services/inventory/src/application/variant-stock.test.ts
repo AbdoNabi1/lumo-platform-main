@@ -7,7 +7,10 @@ import { NotFoundError } from "@platform/utils";
 import { InventoryItem } from "../domain/inventory-item";
 import { Quantity } from "../domain/value-objects/quantity";
 import { WarehouseId } from "../domain/value-objects/warehouse-id";
+import { InMemoryInventoryAdjustmentLog } from "../infrastructure/in-memory-inventory-adjustment-log";
 import { InMemoryInventoryItemRepository } from "../infrastructure/in-memory-inventory-item-repository";
+import { InMemoryTenantUnitOfWork } from "../infrastructure/in-memory-tenant-unit-of-work";
+import { historyIdCounter } from "../testing/stock-fixtures";
 import { InMemoryUnitOfWork } from "../infrastructure/in-memory-unit-of-work";
 import { InventoryEventTranslator } from "../infrastructure/inventory-event-translator";
 import { AdjustInventory } from "./adjust-inventory.use-case";
@@ -35,14 +38,23 @@ function build() {
     context: rootEventContext(idGenerator),
   });
   const deps = { items, unitOfWork: new InMemoryUnitOfWork(), idGenerator, clock };
+  const adjustments = new InMemoryInventoryAdjustmentLog({ clock });
+  const stockWrite = {
+    items,
+    adjustments,
+    tenantUnitOfWork: new InMemoryTenantUnitOfWork([items, adjustments]),
+    idGenerator,
+    clock,
+    newHistoryId: historyIdCounter(),
+  };
   return {
     items,
-    receive: new ReceiveStock(deps),
+    receive: new ReceiveStock(stockWrite),
     reserve: new ReserveStock(deps),
     release: new ReleaseReservation(deps),
     commit: new CommitReservation(deps),
-    adjust: new AdjustInventory(deps),
-    transfer: new TransferStock(deps),
+    adjust: new AdjustInventory(stockWrite),
+    transfer: new TransferStock(stockWrite),
     check: new CheckAvailability({ items }),
   };
 }
@@ -152,6 +164,7 @@ describe("stock per variant (Plan 2B-1)", () => {
       productId: "p1",
       variantId: "v-m",
       warehouseId: "w1",
+      mode: "onHand",
       onHand: 9,
     });
 
