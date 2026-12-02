@@ -26,13 +26,16 @@ const INITIAL_STATE: FormState = { status: "idle" };
 export function LocationsCard({
   locations,
   t,
+  canManage,
 }: {
   readonly locations: readonly WarehouseDto[];
   readonly t: Dictionary;
+  /** `warehouse:register` / `warehouse:deactivate` (from the session role, fail-closed): Add location and Deactivate. */
+  readonly canManage: boolean;
 }) {
   const copy = t.inventoryPage;
   return (
-    <Card>
+    <Card id="inventory-locations">
       <CardHeader>
         <CardTitle>{copy.locationsTitle}</CardTitle>
       </CardHeader>
@@ -42,17 +45,25 @@ export function LocationsCard({
         ) : (
           <ul className="divide-border border-border divide-y rounded-lg border">
             {locations.map((location) => (
-              <LocationRow key={location.id} location={location} t={t} />
+              <LocationRow key={location.id} location={location} t={t} canManage={canManage} />
             ))}
           </ul>
         )}
-        <AddLocationForm t={t} />
+        {canManage && <AddLocationForm t={t} />}
       </CardContent>
     </Card>
   );
 }
 
-function LocationRow({ location, t }: { readonly location: WarehouseDto; readonly t: Dictionary }) {
+function LocationRow({
+  location,
+  t,
+  canManage,
+}: {
+  readonly location: WarehouseDto;
+  readonly t: Dictionary;
+  readonly canManage: boolean;
+}) {
   const copy = t.inventoryPage;
   const [state, formAction, isPending] = useActionState(deactivateLocationAction, INITIAL_STATE);
   const active = location.status === "active";
@@ -67,7 +78,7 @@ function LocationRow({ location, t }: { readonly location: WarehouseDto; readonl
         <Badge variant={active ? "success" : "neutral"}>
           {active ? copy.statusActive : copy.statusInactive}
         </Badge>
-        {active && (
+        {active && canManage && (
           <form
             action={formAction}
             onSubmit={(event) => {

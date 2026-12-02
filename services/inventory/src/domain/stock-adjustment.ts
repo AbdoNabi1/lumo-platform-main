@@ -1,0 +1,101 @@
+/**
+ * Wave 3a-2 (T2): the business vocabulary of a staff stock change — why it happened (`StockAdjustmentReason`),
+ * what movement it was (`StockAdjustmentKind`) and the rows the append-only history stores.
+ *
+ * `StockAdjustmentKind` is NOT the `InventoryAdjusted` event's `reason` (the movement kind carried by
+ * `events/inventory-adjusted.event.ts`, `"received" | "adjusted" | …`): that payload is frozen for the finance
+ * consumer. Domain purity: nothing but standard TypeScript here.
+ */
+export const STOCK_ADJUSTMENT_REASONS = [
+  "correction",
+  "count",
+  "received",
+  "return_restock",
+  "damaged",
+  "theft_or_loss",
+  "promotion_or_donation",
+] as const;
+export type StockAdjustmentReason = (typeof STOCK_ADJUSTMENT_REASONS)[number];
+
+export function isStockAdjustmentReason(value: unknown): value is StockAdjustmentReason {
+  return (
+    typeof value === "string" && (STOCK_ADJUSTMENT_REASONS as readonly string[]).includes(value)
+  );
+}
+
+export const STOCK_NOTE_MAX_LENGTH = 200;
+/** Postgres INTEGER ceiling: reject at the boundary instead of a 500 from the database. */
+export const STOCK_QUANTITY_MAX = 2_147_483_647;
+
+/** The movement the staff member performed. */
+export const STOCK_ADJUSTMENT_KINDS = ["receive", "adjust", "transfer_out", "transfer_in"] as const;
+export type StockAdjustmentKind = (typeof STOCK_ADJUSTMENT_KINDS)[number];
+
+export function isStockAdjustmentKind(value: unknown): value is StockAdjustmentKind {
+  return typeof value === "string" && (STOCK_ADJUSTMENT_KINDS as readonly string[]).includes(value);
+}
+
+export const DEFAULT_REASON_BY_KIND: Readonly<Record<StockAdjustmentKind, StockAdjustmentReason>> =
+  {
+    receive: "received",
+    adjust: "correction",
+    transfer_out: "correction",
+    transfer_in: "correction",
+  };
+
+/**
+ * What a use case appends. No timestamp: Prisma stamps `created_at` (database default); the in-memory log stamps
+ * its injected `Clock`. One contract, two stampers.
+ */
+export interface InventoryAdjustmentAppend {
+  /** UUID (`newHistoryId`), never derived from the event id. */
+  readonly id: string;
+  readonly tenantId: string;
+  /** The physical `InventoryItem` id. */
+  readonly itemId: string;
+  readonly productRef: string;
+  /** The EFFECTIVE variant the edit targeted (R7), even through a legacy product-level row. */
+  readonly variantRef: string | null;
+  readonly warehouseId: string;
+  readonly kind: StockAdjustmentKind;
+  readonly reason: StockAdjustmentReason;
+  /** Change in on-hand; never 0 (no-ops are not logged). */
+  readonly delta: number;
+  readonly onHandAfter: number;
+  readonly reservedAfter: number;
+  /** `Principal.id` of the staff member; production appends always carry it (A2.3). */
+  readonly actorId: string | null;
+  /** Trimmed, 1..200 characters, else null. */
+  readonly note: string | null;
+}
+
+/** What a read returns (the persisted row). */
+export interface InventoryAdjustmentEntry extends InventoryAdjustmentAppend {
+  readonly createdAt: Date;
+}
+
+/**
+ * Invariants both log adapters assert before writing. A violation is a programmer fault (the use cases never
+ * produce one), so it throws a plain `Error` rather than returning a domain error.
+ */
+export function assertAdjustmentAppend(entry: InventoryAdjustmentAppend, tenantId: string): void {
+  if (entry.tenantId !== tenantId) {
+    throw new Error("inventory adjustment tenant does not match the tenant scope of the call");
+  }
+  if (entry.delta === 0) throw new Error("inventory adjustment delta must not be 0");
+  for (const [name, value] of [
+    ["delta", entry.delta],
+    ["onHandAfter", entry.onHandAfter],
+    ["reservedAfter", entry.reservedAfter],
+  ] as const) {
+    if (!Number.isInteger(value))
+      throw new Error(`inventory adjustment ${name} must be an integer`);
+  }
+  if (entry.onHandAfter < 0) throw new Error("inventory adjustment onHandAfter must be >= 0");
+  if (entry.reservedAfter < 0 || entry.reservedAfter > entry.onHandAfter) {
+    throw new Error("inventory adjustment reservedAfter must be within 0..onHandAfter");
+  }
+  if (entry.note !== null && (entry.note.length < 1 || entry.note.length > STOCK_NOTE_MAX_LENGTH)) {
+    throw new Error(`inventory adjustment note must be 1..${STOCK_NOTE_MAX_LENGTH} characters`);
+  }
+}

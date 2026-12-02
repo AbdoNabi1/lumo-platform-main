@@ -2077,3 +2077,223 @@ describe("leads.leads tracking sweep — migration matches the Prisma model (P2-
     );
   });
 });
+
+/**
+ * Wave 3a-2 (W3a-D4/D8): `inventory.inventory_adjustments`, hand-written and applied by the owner before the release
+ * whose stock routes write it. A model without its migration would fail every staff stock change (the history row is
+ * written in the same transaction), a table without a forced tenant-scoped policy would let one merchant read another's
+ * stock history, and a missing CHECK would let a bad kind/reason/zero delta into an audit trail.
+ */
+describe("inventory.inventory_adjustments — migration matches the Prisma model", () => {
+  const dirs = readdirSync(migrationsDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort();
+  const migrationName = "20261211000000_inventory_adjustments";
+  const sql = readFileSync(join(migrationsDir, migrationName, "migration.sql"), "utf-8").replace(
+    /\r\n/g,
+    "\n",
+  );
+  const schema = readFileSync(
+    join(import.meta.dirname, "..", "prisma", "schema", "inventory.prisma"),
+    "utf-8",
+  ).replace(/\r\n/g, "\n");
+  const modelBody = /model InventoryAdjustment \{([\s\S]*?)\n\}/.exec(schema)?.[1] ?? "";
+
+  function modelColumns(): string[] {
+    const columns: string[] = [];
+    for (const line of modelBody.split("\n")) {
+      const field = /^\s+(\w+)\s+[A-Za-z]+(\[\])?[?]?(\s|$)/.exec(line);
+      if (field?.[1] === undefined) continue;
+      columns.push(/@map\("(\w+)"\)/.exec(line)?.[1] ?? field[1]);
+    }
+    return columns;
+  }
+
+  /** The SQL without its header comments (prose may mention words the assertions forbid). */
+  function statementsOf(text: string): string {
+    return text
+      .split("\n")
+      .filter((line) => !line.startsWith("--"))
+      .join("\n");
+  }
+
+  function createBody(): string {
+    return (
+      /CREATE TABLE "inventory"\."inventory_adjustments" \(([\s\S]*?)\n\);/.exec(sql)?.[1] ?? ""
+    );
+  }
+
+  /** The full column definition (it may continue on the next indented line for a CHECK). */
+  function columnDefinition(column: string): string {
+    const body = createBody();
+    const start = body.indexOf(`  "${column}" `);
+    if (start === -1) return "";
+    const rest = body.slice(start + 1);
+    const next = rest.search(/\n {2}"?[A-Za-z]/);
+    return next === -1 ? rest : rest.slice(0, next);
+  }
+
+  const notNullColumns = [
+    "id",
+    "tenant_id",
+    "item_id",
+    "product_ref",
+    "warehouse_id",
+    "kind",
+    "reason",
+    "delta",
+    "on_hand_after",
+    "reserved_after",
+    "created_at",
+  ];
+  const nullableColumns = ["variant_ref", "actor_id", "note"];
+
+  it("reads the model's fields (guards the parser above against matching nothing)", () => {
+    expect.hasAssertions();
+    expect(modelColumns()).toEqual(
+      expect.arrayContaining([
+        "tenant_id",
+        "item_id",
+        "variant_ref",
+        "on_hand_after",
+        "created_at",
+      ]),
+    );
+  });
+
+  it("every column the model declares is created by the migration", () => {
+    expect.hasAssertions();
+    const actual = columnsEverAddedTo("inventory", "inventory_adjustments", sql);
+    for (const column of modelColumns()) {
+      expect(actual.has(column), `expected "inventory"."inventory_adjustments"."${column}"`).toBe(
+        true,
+      );
+    }
+    expect([...actual].sort()).toEqual([...modelColumns()].sort());
+  });
+
+  it("nullability matches: variant_ref, actor_id, note nullable; every other column NOT NULL", () => {
+    expect.hasAssertions();
+    for (const column of notNullColumns) {
+      expect(columnDefinition(column), column).toMatch(/\bNOT NULL\b/);
+    }
+    for (const column of nullableColumns) {
+      expect(columnDefinition(column), column).not.toMatch(/\bNOT NULL\b/);
+    }
+    expect(modelBody).toMatch(/variantRef\s+String\?/);
+    expect(modelBody).toMatch(/actorId\s+String\?/);
+    expect(modelBody).toMatch(/note\s+String\?/);
+    expect(modelBody).not.toMatch(/itemId\s+String\?/);
+  });
+
+  it("reason defaults to 'correction' and created_at has a default", () => {
+    expect.hasAssertions();
+    expect(columnDefinition("reason")).toContain("DEFAULT 'correction'");
+    expect(columnDefinition("created_at")).toContain("DEFAULT CURRENT_TIMESTAMP");
+    expect(modelBody).toContain('@default("correction")');
+    expect(modelBody).toMatch(/createdAt\s+DateTime\s+@default\(now\(\)\)/);
+  });
+
+  it("the six CHECK constraints exist with their predicates (kind, reason, delta_nonzero, on_hand_after, reserved_after, note_length)", () => {
+    expect.hasAssertions();
+    expect(sql).toContain(
+      `CONSTRAINT "inventory_adjustments_kind_check" CHECK ("kind" IN ('receive', 'adjust', 'transfer_out', 'transfer_in'))`,
+    );
+    expect(sql).toContain(
+      `CONSTRAINT "inventory_adjustments_reason_check" CHECK ("reason" IN ('correction', 'count', 'received', 'return_restock', 'damaged', 'theft_or_loss', 'promotion_or_donation'))`,
+    );
+    expect(sql).toContain(
+      `CONSTRAINT "inventory_adjustments_delta_nonzero_check" CHECK ("delta" <> 0)`,
+    );
+    expect(sql).toContain(
+      `CONSTRAINT "inventory_adjustments_on_hand_after_check" CHECK ("on_hand_after" >= 0)`,
+    );
+    expect(sql).toContain(
+      `CONSTRAINT "inventory_adjustments_reserved_after_check" CHECK ("reserved_after" >= 0 AND "reserved_after" <= "on_hand_after")`,
+    );
+    expect(sql).toContain(
+      `CONSTRAINT "inventory_adjustments_note_length_check" CHECK ("note" IS NULL OR char_length("note") BETWEEN 1 AND 200)`,
+    );
+    expect(sql.match(/CONSTRAINT "\w+" CHECK \(/g)).toHaveLength(6);
+  });
+
+  it("the three indexes are named, tenant-first and DESC in the migration and pinned with map: in the schema", () => {
+    expect.hasAssertions();
+    expect(sql).toContain(
+      'CREATE INDEX "inventory_adjustments_tenant_created_idx"\n  ON "inventory"."inventory_adjustments" ("tenant_id", "created_at" DESC, "id" DESC);',
+    );
+    expect(sql).toContain(
+      'CREATE INDEX "inventory_adjustments_tenant_variant_idx"\n  ON "inventory"."inventory_adjustments" ("tenant_id", "product_ref", "variant_ref", "created_at" DESC, "id" DESC);',
+    );
+    expect(sql).toContain(
+      'CREATE INDEX "inventory_adjustments_tenant_item_idx"\n  ON "inventory"."inventory_adjustments" ("tenant_id", "item_id", "created_at" DESC, "id" DESC);',
+    );
+    expect(sql.match(/CREATE (UNIQUE )?INDEX/g)).toHaveLength(3);
+    expect(schema).toContain(
+      '@@index([tenantId, createdAt(sort: Desc), id(sort: Desc)], map: "inventory_adjustments_tenant_created_idx")',
+    );
+    expect(schema).toContain(
+      '@@index([tenantId, productRef, variantRef, createdAt(sort: Desc), id(sort: Desc)], map: "inventory_adjustments_tenant_variant_idx")',
+    );
+    expect(schema).toContain(
+      '@@index([tenantId, itemId, createdAt(sort: Desc), id(sort: Desc)], map: "inventory_adjustments_tenant_item_idx")',
+    );
+    expect(schema).toMatch(/model InventoryAdjustment \{[\s\S]*@@map\("inventory_adjustments"\)/);
+    expect(schema).toMatch(/model InventoryAdjustment \{[\s\S]*@@schema\("inventory"\)/);
+  });
+
+  it("has no foreign key (bare ids)", () => {
+    expect.hasAssertions();
+    expect(statementsOf(sql)).not.toMatch(/FOREIGN KEY|REFERENCES/i);
+    expect(modelBody).not.toContain("@relation");
+  });
+
+  it("is RLS-ENABLED and FORCED", () => {
+    expect.hasAssertions();
+    expect(sql).toContain(
+      'ALTER TABLE "inventory"."inventory_adjustments" ENABLE ROW LEVEL SECURITY;',
+    );
+    expect(sql).toContain(
+      'ALTER TABLE "inventory"."inventory_adjustments" FORCE ROW LEVEL SECURITY;',
+    );
+  });
+
+  it("tenant_isolation policy has USING and WITH CHECK on current_setting('app.tenant_id', true)", () => {
+    expect.hasAssertions();
+    expect(sql).toContain(
+      'DROP POLICY IF EXISTS tenant_isolation ON "inventory"."inventory_adjustments";',
+    );
+    expect(sql).toContain(
+      'CREATE POLICY tenant_isolation ON "inventory"."inventory_adjustments" FOR ALL',
+    );
+    expect(sql).toContain("USING (tenant_id = current_setting('app.tenant_id', true))");
+    expect(sql).toContain("WITH CHECK (tenant_id = current_setting('app.tenant_id', true))");
+    expect(sql.match(/CREATE POLICY/g)).toHaveLength(1);
+    expect(sql).not.toMatch(/USING \(true\)/);
+  });
+
+  it("is bracketed by SET row_security = off / RESET row_security and alters no other table", () => {
+    expect.hasAssertions();
+    const statements = sql
+      .split("\n")
+      .filter((line) => !line.startsWith("--"))
+      .join("\n")
+      .trim();
+    expect(statements.startsWith("SET row_security = off;")).toBe(true);
+    expect(statements.endsWith("RESET row_security;")).toBe(true);
+    expect(sql).not.toMatch(/ALTER TABLE "(?!inventory"\."inventory_adjustments")/);
+    expect(sql).not.toMatch(/\bDROP (TABLE|COLUMN|INDEX|SCHEMA)\b/i);
+    expect(sql).not.toMatch(/\b(UPDATE|DELETE|TRUNCATE|INSERT)\b/i);
+    expect(sql.match(/CREATE TABLE/g)).toHaveLength(1);
+  });
+
+  it("is the only migration at 20261211000000 and sorts after the leads migration", () => {
+    expect.hasAssertions();
+    // (line endings are not asserted: the working tree is CRLF on Windows, the repository normalises to LF)
+    expect(dirs.filter((dir) => dir.startsWith("20261211000000"))).toEqual([migrationName]);
+    expect(dirs.indexOf(migrationName)).toBeGreaterThan(
+      dirs.indexOf("20261210000000_leads_tracking_pending"),
+    );
+  });
+});

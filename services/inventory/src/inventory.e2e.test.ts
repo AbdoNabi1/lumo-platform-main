@@ -164,7 +164,13 @@ describe("inventory (end to end)", () => {
       quantity: 4,
     });
     expect(transferred.status).toBe(200);
-    expect(transferred.body).toEqual({ sourceAvailable: 6, destinationAvailable: 4 });
+    // the levels are unchanged; wave 3a-2 adds the outcome, the two item ids and the (here empty: no actor) history ids
+    expect(transferred.body).toMatchObject({
+      outcome: "transferred",
+      sourceAvailable: 6,
+      destinationAvailable: 4,
+      historyIds: [],
+    });
   });
 
   it("rejects a same-warehouse transfer (422)", async () => {

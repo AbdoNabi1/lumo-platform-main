@@ -16,6 +16,16 @@ export type {
   ProductRepository,
   VariantCurrencyRelabeler,
 } from "./domain/product-repository";
+export type {
+  ProductListFilter,
+  ProductListQueryReader,
+  ProductListSort,
+} from "./domain/product-list-query-reader";
+export type {
+  CatalogVariantEntry,
+  VariantListQuery,
+  VariantListReader,
+} from "./domain/variant-list-reader";
 export type { MediaLookupPort } from "./application/media-lookup.port";
 export type { CategoryRepository } from "./domain/category-repository";
 export type { BrandRepository } from "./domain/brand-repository";

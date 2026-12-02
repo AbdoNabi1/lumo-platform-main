@@ -6,6 +6,11 @@ import { ConcurrencyError } from "@platform/utils";
 import type { InventoryItem } from "../domain/inventory-item";
 import type { InventoryItemRepository } from "../domain/inventory-item-repository";
 import { resolveStockRow } from "../domain/resolve-stock-row";
+import type {
+  StockLevelQuery,
+  StockLevelReader,
+  StockLevelRecord,
+} from "../domain/stock-level-reader";
 import { InventoryItemMapper } from "./inventory-item.mapper";
 
 export interface PrismaInventoryItemRepositoryDeps {
@@ -21,7 +26,7 @@ export interface PrismaInventoryItemRepositoryDeps {
  * outbox append shares it (ADR-0003). The G-7 reservation-ledger redesign changes only this
  * adapter + mapper — the port and domain stay put.
  */
-export class PrismaInventoryItemRepository implements InventoryItemRepository {
+export class PrismaInventoryItemRepository implements InventoryItemRepository, StockLevelReader {
   private readonly deps: PrismaInventoryItemRepositoryDeps;
 
   constructor(deps: PrismaInventoryItemRepositoryDeps) {
@@ -137,6 +142,40 @@ export class PrismaInventoryItemRepository implements InventoryItemRepository {
     );
     const items = rows.map((row) => InventoryItemMapper.toDomain(row, row.reservations));
     return buildPaginatedPage(items, limit, (i) => i.id.toString());
+  }
+
+  /** Wave 3a-2 T3-B: ONE tenant-scoped query for the physical rows of many products; no reservations are loaded. */
+  async findLevels(
+    query: StockLevelQuery,
+    tenantId: string,
+    tx?: unknown,
+  ): Promise<readonly StockLevelRecord[]> {
+    if (query.productIds.length === 0) return [];
+    const rows = await this.scoped(tenantId, tx, (client) =>
+      client.inventoryItem.findMany({
+        where: {
+          tenantId,
+          productRef: { in: [...query.productIds] },
+          ...(query.warehouseId !== undefined ? { warehouseId: query.warehouseId } : {}),
+        },
+        select: {
+          id: true,
+          productRef: true,
+          variantRef: true,
+          warehouseId: true,
+          onHand: true,
+          reserved: true,
+        },
+      }),
+    );
+    return rows.map((row) => ({
+      itemId: row.id,
+      productId: row.productRef,
+      variantId: row.variantRef,
+      warehouseId: row.warehouseId,
+      onHand: row.onHand,
+      reserved: row.reserved,
+    }));
   }
 
   /** Reuses the caller's `tx` if given, else scopes a read via `runReadScoped` (ADR-0014). */

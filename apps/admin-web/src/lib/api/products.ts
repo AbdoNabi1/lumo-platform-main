@@ -20,7 +20,17 @@ export interface ProductListItemDto {
   readonly currency: string | null;
   /** Plan 2C-3: the list thumbnail; null/absent shows the placeholder. */
   readonly featuredImage?: ProductImageDto | null;
+  readonly brandId: string | null;
+  readonly productType: string | null;
+  readonly tags: readonly string[];
+  /** `null` (with `stockAvailable`) when the viewer lacks `inventory:read` — shown "—", never 0. */
+  readonly trackedVariantCount: number | null;
+  /** Σ available over active locations of the tracked variants; `null` when none is tracked or redacted. */
+  readonly stockAvailable: number | null;
 }
+
+export type ProductStatusValue = "draft" | "scheduled" | "published" | "unlisted" | "archived";
+export type ProductsSort = "created_desc" | "created_asc";
 
 export interface ProductsPageInfo {
   readonly hasNextPage: boolean;
@@ -44,6 +54,12 @@ export interface ProductsListQuery {
   readonly first?: number;
   readonly after?: string;
   readonly query?: string;
+  readonly status?: ProductStatusValue;
+  readonly brandId?: string;
+  readonly productType?: string;
+  readonly tag?: string;
+  /** Explicit sort; omitted keeps the server's unsorted default (pickers rely on it). */
+  readonly sort?: ProductsSort;
 }
 
 export type FetchProductsPageResult =
@@ -63,6 +79,11 @@ export async function fetchProductsPage(
   if (query.first !== undefined) params.set("first", String(query.first));
   if (query.after !== undefined) params.set("after", query.after);
   if (query.query !== undefined) params.set("query", query.query);
+  if (query.status !== undefined) params.set("status", query.status);
+  if (query.brandId !== undefined) params.set("brandId", query.brandId);
+  if (query.productType !== undefined) params.set("productType", query.productType);
+  if (query.tag !== undefined) params.set("tag", query.tag);
+  if (query.sort !== undefined) params.set("sort", query.sort);
 
   const result = await getAdminApi(`/api/v1/products?${params.toString()}`, isProductsPageDto);
   if (result.outcome === "ok") {

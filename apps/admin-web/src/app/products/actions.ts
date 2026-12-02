@@ -53,11 +53,24 @@ import {
   handleFromTitle,
   randomToken,
 } from "@/lib/products/handles";
+import { highestRole, readSession } from "@/lib/auth/session";
 import { normalizeDigits, parseWholeQuantity } from "@/lib/digits";
+import { classifyStockWrite } from "@/lib/inventory/stock-batch";
+import {
+  asProductStatus,
+  bulkTransition,
+  canRunBulkTarget,
+  productBulkPermissionsFor,
+  validateBulkInput,
+  type BulkProductOutcome,
+  type BulkProductResult,
+  type BulkProductTarget,
+} from "@/lib/products/bulk-status";
 import { toMinorUnits } from "@/lib/products/money";
 import { encodeOpeningStock, type OpeningStockLine } from "@/lib/products/opening-stock";
 import { toGrams } from "@/lib/products/weight";
 import type { WeightUnit } from "@/lib/api/store-settings";
+import type { Dictionary } from "@/messages/en";
 import { resolveVendor, type VendorChoice } from "@/lib/products/vendor";
 import {
   activeLocations,
@@ -617,7 +630,7 @@ async function applyStockEdits(
             newIdempotencyKey(),
           )
         : await adjustStock(
-            { productId, variantId, warehouseId, onHand: change.onHand },
+            { productId, variantId, warehouseId, available: change.available },
             newIdempotencyKey(),
           );
     if (result.outcome !== "ok") {
@@ -1559,6 +1572,107 @@ export async function archiveProductAction(
     return { status: "success" };
   }
   return toFormState(result, t);
+}
+
+type BulkCopy = Dictionary["productsList"]["bulk"];
+
+async function bulkProductCopy(): Promise<BulkCopy> {
+  return (await localeDictionary()).productsList.bulk;
+}
+
+/** The localized reason for a write that is known to have changed nothing. Display only: the CLASS comes from the outcome/code. */
+function bulkRefusal(result: MutationResult<unknown>, copy: BulkCopy): string {
+  switch (result.outcome) {
+    case "unauthorized":
+      return copy.reasons.unauthorized;
+    case "forbidden":
+      return copy.reasons.forbidden;
+    case "not_found":
+      return copy.reasons.notFound;
+    case "invalid":
+      return copy.reasons.invalid;
+    case "conflict":
+      return copy.reasons.blocked;
+    case "ok":
+    case "error":
+      return copy.reasons.unknown;
+  }
+}
+
+/** One product of a bulk run: read its CURRENT status, then take the one lifecycle call the matrix allows. */
+async function applyBulkStatus(
+  id: string,
+  target: BulkProductTarget,
+  copy: BulkCopy,
+): Promise<BulkProductOutcome> {
+  const unresolved = (): BulkProductOutcome => ({
+    id,
+    outcome: "unknown",
+    message: copy.reasons.unknown,
+  });
+  const refused = (message: string): BulkProductOutcome => ({ id, outcome: "refused", message });
+
+  let read: FetchProductResult;
+  try {
+    read = await fetchProduct(id);
+  } catch {
+    return unresolved();
+  }
+  if (read.outcome === "error") return unresolved();
+  if (read.outcome === "not_found") return refused(copy.reasons.notFound);
+  if (read.outcome === "unauthorized") return refused(copy.reasons.unauthorized);
+
+  const from = asProductStatus(read.product.status);
+  if (from === undefined) return refused(copy.reasons.invalid);
+  const transition = bulkTransition(from, target);
+  if (transition === "noop") return { id, outcome: "noop" };
+  if (transition === "unsupported") return refused(copy.reasons.restoreUnavailable);
+
+  let result: MutationResult<unknown>;
+  try {
+    const key = newIdempotencyKey();
+    result =
+      transition === "publish"
+        ? await publishProduct(id, key)
+        : transition === "unpublish"
+          ? await unpublishProduct(id, key)
+          : await archiveProduct(id, key);
+  } catch {
+    return unresolved();
+  }
+  const kind = classifyStockWrite(result);
+  if (kind === "saved") return { id, outcome: "saved", from, to: target };
+  if (kind === "refused") return refused(bulkRefusal(result, copy));
+  return unresolved();
+}
+
+/**
+ * Products list → Set as active / Set as draft / Archive over the selection (Wave 3a-2 T7). The input is
+ * untrusted, so it is validated by hand (de-duplicated, capped at 50) before anything runs; the session role
+ * is checked BEFORE even a no-op is reported; each product's status is read here, never taken from the
+ * browser; and `/products` plus every touched `/products/<id>` is revalidated after the calls, whatever they
+ * returned. One result per product: only `saved` and `noop` ever leave the merchant's selection.
+ */
+export async function runBulkProductStatusAction(input: unknown): Promise<BulkProductResult> {
+  const copy = await bulkProductCopy();
+  const checked = validateBulkInput(input);
+  if (!checked.ok) return { status: "invalid", message: copy.server.invalid };
+
+  const { target, ids } = checked.value;
+  const session = await readSession();
+  const permissions = productBulkPermissionsFor(highestRole(session?.roles ?? []));
+  if (!canRunBulkTarget(permissions, target)) {
+    return { status: "forbidden", message: copy.server.forbidden };
+  }
+
+  const results: BulkProductOutcome[] = [];
+  try {
+    for (const id of ids) results.push(await applyBulkStatus(id, target, copy));
+  } finally {
+    revalidatePath("/products");
+    for (const id of ids) revalidatePath(`/products/${id}`);
+  }
+  return { status: "ok", results };
 }
 
 /** Soft-deletes the product then navigates away — the detail page it deleted no longer applies. */

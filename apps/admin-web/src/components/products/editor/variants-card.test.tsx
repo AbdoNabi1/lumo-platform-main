@@ -484,3 +484,34 @@ describe("VariantsCard quantity digits (A1.3)", () => {
     expect(field(container, "row-0-available")).toHaveValue("5");
   });
 });
+
+describe("VariantsCard stock columns (wave 3a-2 T6)", () => {
+  it("shows Committed and On hand read-only beside the Available input, per variant", () => {
+    expect.hasAssertions();
+    const { container } = renderCard(sized, {
+      stock: stockView({
+        byLocation: {
+          w1: {
+            s: { onHand: 9, reserved: 2, available: 7 },
+            m: { onHand: 5, reserved: 0, available: 5 },
+            l: { onHand: 14, reserved: 8, available: 6 },
+          },
+        },
+      }),
+    });
+    const headers = within(screen.getByRole("table"))
+      .getAllByRole("columnheader")
+      .map((cell) => cell.textContent);
+    expect(headers).toContain(en.productEditor.committed);
+    expect(headers).toContain(en.productEditor.onHand);
+
+    const [first, , third] = rowsOf();
+    expect(within(first!).getByText("9")).toBeInTheDocument();
+    expect(within(first!).getByText("2")).toBeInTheDocument();
+    expect(within(third!).getByText("14")).toBeInTheDocument();
+    expect(within(third!).getByText("8")).toBeInTheDocument();
+    // the only quantity inputs are the Available ones
+    expect(container.querySelectorAll("input[name$='-available']")).toHaveLength(3);
+    expect(screen.getByText(en.productEditor.stockHint)).toBeInTheDocument();
+  });
+});
