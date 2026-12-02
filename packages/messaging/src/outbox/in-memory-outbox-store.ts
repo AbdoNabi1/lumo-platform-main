@@ -31,4 +31,13 @@ export class InMemoryOutboxStore implements OutboxStore<unknown> {
   snapshot(): readonly OutboxEntry[] {
     return [...this.entries];
   }
+
+  /**
+   * Replaces every entry with a previously taken `snapshot()` — the rollback seam for an in-memory unit of work
+   * (entries appended since the snapshot disappear, published markers set since are undone). Additive: nothing in
+   * the production outbox path calls it.
+   */
+  restore(entries: readonly OutboxEntry[]): void {
+    this.entries.splice(0, this.entries.length, ...entries);
+  }
 }
