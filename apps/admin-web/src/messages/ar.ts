@@ -1300,6 +1300,10 @@ export const ar: Dictionary = {
     stockSaveFailed: "الكمية دي ما اتحفظتش.",
     stockSaveBelowCommitted: "مينفعش تقل عن اللي محجوز للطلبات.",
     stockNotTrackedWarning: "المخزون مش متتبَّع، فالكمية دي مش هتتحفظ.",
+    committed: "محجوز",
+    onHand: "في المخزن",
+    stockHint:
+      "اللي بتكتبه بيحدد الكمية المتاحة. في المخزن = متاح + محجوز. عشان تزوّد أو تشيل مقدار، استخدم غيّر بـ من صفحة المخزون.",
     trackingOnQuantityHint: "التتبُّع اشتغل. حدّد الكمية من قسم المخزون أو من جدول المتغيرات.",
     titleCard: "العنوان والوصف",
     title: "العنوان",

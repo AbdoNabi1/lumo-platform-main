@@ -513,6 +513,7 @@ export function ProductEditor(props: ProductEditorProps) {
                 errors={errors}
                 t={t}
                 drafts={drafts}
+                locale={locale}
               />
               <ShippingCard
                 requiresShipping={variant?.requiresShipping ?? true}

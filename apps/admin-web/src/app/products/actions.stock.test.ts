@@ -273,7 +273,7 @@ describe("stock quantity digits (A1.3)", () => {
 
     expect(inventory.adjustStock).toHaveBeenCalledTimes(1);
     expect(inventory.adjustStock).toHaveBeenCalledWith(
-      { productId: PRODUCT_ID, variantId: VARIANT_S, warehouseId: WAREHOUSE_1, onHand: 5 },
+      { productId: PRODUCT_ID, variantId: VARIANT_S, warehouseId: WAREHOUSE_1, available: 5 },
       expect.any(String),
     );
   });

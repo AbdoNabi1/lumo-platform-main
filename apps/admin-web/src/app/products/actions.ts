@@ -617,7 +617,7 @@ async function applyStockEdits(
             newIdempotencyKey(),
           )
         : await adjustStock(
-            { productId, variantId, warehouseId, onHand: change.onHand },
+            { productId, variantId, warehouseId, available: change.available },
             newIdempotencyKey(),
           );
     if (result.outcome !== "ok") {

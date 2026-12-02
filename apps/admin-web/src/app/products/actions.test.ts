@@ -685,7 +685,7 @@ describe("saveProductAction — options, variant prices and stock (Plan 2B-2)", 
 
     expect(state).toMatchObject({ status: "success" });
     expect(inventory.adjustStock).toHaveBeenCalledWith(
-      { productId: "p1", variantId: "v1", warehouseId: "w1", onHand: 5 },
+      { productId: "p1", variantId: "v1", warehouseId: "w1", available: 5 },
       expect.any(String),
     );
     expect(inventory.receiveStock).toHaveBeenCalledWith(
@@ -694,7 +694,7 @@ describe("saveProductAction — options, variant prices and stock (Plan 2B-2)", 
     );
   });
 
-  it("keeps reserved units on top of the typed available quantity", async () => {
+  it("no stale-read race: the action sends {available}, not {onHand: desired + reserved}", async () => {
     use(multi());
     api.fetchProductInventory.mockResolvedValue({
       outcome: "ok",
@@ -708,7 +708,7 @@ describe("saveProductAction — options, variant prices and stock (Plan 2B-2)", 
       ]),
     );
     expect(inventory.adjustStock).toHaveBeenCalledWith(
-      { productId: "p1", variantId: "v2", warehouseId: "w1", onHand: 9 },
+      { productId: "p1", variantId: "v2", warehouseId: "w1", available: 7 },
       expect.any(String),
     );
   });
@@ -809,7 +809,7 @@ describe("saveProductAction — options, variant prices and stock (Plan 2B-2)", 
 
       expect(state).toMatchObject({ status: "success" });
       expect(inventory.adjustStock).toHaveBeenCalledWith(
-        { productId: "p1", variantId: "v1", warehouseId: "w2", onHand: 4 },
+        { productId: "p1", variantId: "v1", warehouseId: "w2", available: 4 },
         expect.any(String),
       );
       expect(inventory.receiveStock).toHaveBeenCalledWith(
@@ -903,7 +903,7 @@ describe("saveProductAction — options, variant prices and stock (Plan 2B-2)", 
         expect.any(String),
       );
       expect(inventory.adjustStock).toHaveBeenCalledWith(
-        { productId: "p1", variantId: "v1", warehouseId: "w2", onHand: 5 },
+        { productId: "p1", variantId: "v1", warehouseId: "w2", available: 5 },
         expect.any(String),
       );
     });
@@ -1009,7 +1009,7 @@ describe("saveProductAction — options, variant prices and stock (Plan 2B-2)", 
     });
     await saveProductAction(idle, formFor(product(), { available: "8" }));
     expect(inventory.adjustStock).toHaveBeenCalledWith(
-      { productId: "p1", variantId: "v1", warehouseId: "w1", onHand: 8 },
+      { productId: "p1", variantId: "v1", warehouseId: "w1", available: 8 },
       expect.any(String),
     );
   });

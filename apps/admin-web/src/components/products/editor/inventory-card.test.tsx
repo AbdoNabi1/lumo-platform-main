@@ -70,6 +70,28 @@ describe("InventoryCard", () => {
     expect(available).toBeVisible();
   });
 
+  it("shows Committed and On hand read-only beside Available, with the hint that typing sets Available", () => {
+    expect.hasAssertions();
+    renderCard();
+
+    expect(screen.getByText(t.committed)).toBeInTheDocument();
+    expect(screen.getByText(t.onHand)).toBeInTheDocument();
+    // onHand 9 = Available 7 + Committed 2, shown as plain text (no input of their own)
+    expect(screen.getByText("2")).toBeInTheDocument();
+    expect(screen.getByText("9")).toBeInTheDocument();
+    expect(screen.queryByLabelText(`${t.committed}: Cairo warehouse`)).not.toBeInTheDocument();
+    expect(document.querySelectorAll("input[name^='available']")).toHaveLength(1);
+    expect(screen.getByText(t.stockHint)).toBeInTheDocument();
+  });
+
+  it("shows no Committed or On hand numbers while stock is read-only or the product is new", () => {
+    expect.hasAssertions();
+    renderCard({ stock: stock({ readOnlyReason: "unavailable" }) });
+    expect(screen.queryByText("9")).not.toBeInTheDocument();
+    expect(screen.getByText(t.stockUnavailable)).toBeInTheDocument();
+    expect(screen.queryByText(t.stockHint)).not.toBeInTheDocument();
+  });
+
   it("names the location after the shop when none exists yet", () => {
     renderCard({ stock: stock(noLocation) });
 

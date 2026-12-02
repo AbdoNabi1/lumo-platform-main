@@ -1393,6 +1393,10 @@ export const en = {
     stockSaveFailed: "This quantity wasn't saved.",
     stockSaveBelowCommitted: "It can't go below what's already committed to orders.",
     stockNotTrackedWarning: "Inventory isn't tracked, so this quantity won't be saved.",
+    committed: "Committed",
+    onHand: "On hand",
+    stockHint:
+      "Typing sets the available quantity. On hand = Available + Committed. To add or remove an amount, use Adjust by on the Inventory page.",
     trackingOnQuantityHint:
       "Tracking is on. Set the quantity in the Inventory card or the variants table.",
     titleCard: "Title and description",

@@ -3,6 +3,8 @@
 import { useId, useState, type ReactNode } from "react";
 import { Card, CardContent, CardHeader, CardTitle, Input } from "@platform/ui";
 import type { ProductVariantDto } from "@/lib/api/products";
+import { formatNumber } from "@/lib/format";
+import { DEFAULT_LOCALE, type Locale } from "@/lib/i18n";
 import { normalizeDigits, WHOLE_QUANTITY_PATTERN } from "@/lib/digits";
 import type { StockView } from "@/lib/products/stock";
 import type { Dictionary } from "@/messages/en";
@@ -136,6 +138,7 @@ export function InventoryCard({
   errors,
   mode,
   drafts: sharedDrafts,
+  locale = DEFAULT_LOCALE,
 }: {
   /** `undefined` while creating: there is no variant and no stock yet. */
   readonly variant: ProductVariantDto | undefined;
@@ -145,6 +148,8 @@ export function InventoryCard({
   readonly mode: "create" | "edit";
   /** The page's typed quantities, so they outlive this card and a server refresh. */
   readonly drafts?: StockDrafts | undefined;
+  /** The language numbers are drawn in (Committed and On hand). */
+  readonly locale?: Locale;
 }) {
   const editor = t.productEditor;
   const headingId = useId();
@@ -179,8 +184,10 @@ export function InventoryCard({
   const quantityTable = (
     <>
       <div className="border-border overflow-hidden rounded-lg border">
-        <div className="bg-muted text-muted-foreground grid grid-cols-[1fr_10rem] gap-3 px-3 py-2 text-xs font-medium">
+        <div className="bg-muted text-muted-foreground grid grid-cols-[1fr_5rem_5rem_10rem] gap-3 px-3 py-2 text-xs font-medium">
           <span aria-hidden="true" />
+          <span className="text-end">{editor.committed}</span>
+          <span className="text-end">{editor.onHand}</span>
           <span id={headingId} className="sm:text-end">
             {editor.quantity}
           </span>
@@ -193,12 +200,21 @@ export function InventoryCard({
           const error =
             drafts.error(identity) ?? (sharedDrafts === undefined ? errors[fieldName] : undefined);
           const errorId = `${headingId}-${row.id ?? "shop"}-error`;
+          // Committed and On hand are what the server holds (read-only): On hand = Available + Committed.
+          const level = levelAt(row.id);
+          const readable = variant !== undefined && !readOnly;
           return (
             <div
               key={row.id ?? "shop"}
-              className="grid grid-cols-[1fr_10rem] items-center gap-3 px-3 py-2"
+              className="grid grid-cols-[1fr_5rem_5rem_10rem] items-center gap-3 px-3 py-2"
             >
               <span className="text-sm font-medium">{row.name}</span>
+              <span className="text-muted-foreground text-end text-sm tabular-nums">
+                {readOnly ? null : readable ? formatNumber(locale, level?.reserved ?? 0) : "—"}
+              </span>
+              <span className="text-muted-foreground text-end text-sm tabular-nums">
+                {readOnly ? null : readable ? formatNumber(locale, level?.onHand ?? 0) : "—"}
+              </span>
               {readOnly ? (
                 <span className="text-sm sm:text-end">—</span>
               ) : (
@@ -235,10 +251,12 @@ export function InventoryCard({
           );
         })}
       </div>
-      {stock.readOnlyReason !== null && (
+      {stock.readOnlyReason !== null ? (
         <p role="note" className="text-muted-foreground text-xs">
           {editor.stockUnavailable}
         </p>
+      ) : (
+        <p className="text-muted-foreground text-xs">{editor.stockHint}</p>
       )}
     </>
   );
