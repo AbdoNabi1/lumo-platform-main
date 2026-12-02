@@ -875,7 +875,13 @@ function CheckoutForm({
     // the new total is on screen. Only discounts are compared — tax may legitimately appear here.
     // Unreadable figures (`null`) go on; completion's DISCOUNTS_CHANGED 409 is the backstop.
     const recalculated = await recalculate(session.id);
-    if (!recalculated.ok) return fail(recalculated.reason);
+    if (!recalculated.ok) {
+      // The tax step above no longer re-renders the page, yet it committed fresh discounts, tax and
+      // totals. With the confirming recalculation lost, nothing else would show them: re-read the page
+      // so the summary is the committed one, not the one the shopper looked at before pressing.
+      router.refresh();
+      return fail(recalculated.reason);
+    }
     const fresh = recalculated.discounts;
     // An invoice checkout's discount is fixed by the merchant (the server refuses changes with
     // DRAFT_LOCKED), so there is nothing the shopper reviewed that could move.
