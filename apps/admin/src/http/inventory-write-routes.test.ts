@@ -1,10 +1,29 @@
 import { RoleTableAccessControl } from "@platform/auth";
 import type { Cache, IdempotencyKeyStore } from "@platform/contracts";
 import { InMemoryEventSerializer } from "@platform/domain-events/testing";
+import type * as InventoryModule from "@platform/inventory";
+import type { WiredInventory } from "@platform/inventory";
+import { ConcurrencyError } from "@platform/utils";
 import type { FastifyInstance } from "fastify";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { InMemoryAuditTrail } from "../infrastructure/in-memory-audit-trail";
 import { createAdminHttpApi } from "./server";
+
+/**
+ * The REAL `wireInventory`, passed through unchanged, with the wired result remembered so the concurrency tests can
+ * inject a failure into the very repository the HTTP stack uses (the use cases hold this instance).
+ */
+const wiring = vi.hoisted(() => ({ inventory: undefined as unknown as WiredInventory }));
+vi.mock("@platform/inventory", async (importOriginal) => {
+  const actual = await importOriginal<typeof InventoryModule>();
+  return {
+    ...actual,
+    wireInventory: (deps: Parameters<typeof actual.wireInventory>[0]) => {
+      wiring.inventory = actual.wireInventory(deps);
+      return wiring.inventory;
+    },
+  };
+});
 
 /**
  * Wave 3a-2 / T2-C — the three staff stock write routes through the REAL stack: zod (strict bodies), real
@@ -706,5 +725,114 @@ describe("idempotency (R12 backend half)", () => {
     expect(res.statusCode).toBe(409);
     expect(res.json()).toMatchObject({ code: "CONFLICT", retryable: true });
     expect(await stockOf(productId, variantId, warehouseId)).toMatchObject({ onHand: 10 });
+  });
+});
+
+describe("ConcurrencyError through the real HTTP stack (C7/R12 retry classification)", () => {
+  /** Makes the n-th (1-based) item save of the next request really persist and then throw, like a lost version race. */
+  function failSaveAfterWriting(nth: number) {
+    const repository = wiring.inventory.inventoryItemRepository;
+    const original = repository.save.bind(repository);
+    let calls = 0;
+    return vi.spyOn(repository, "save").mockImplementation(async (...args) => {
+      calls += 1;
+      await original(...args);
+      if (calls === nth) throw new ConcurrencyError("version moved");
+    });
+  }
+
+  async function snapshotOf(productId: string) {
+    return {
+      stock: await rows(productId),
+      reservations: (
+        await wiring.inventory.inventoryItemRepository.findByProduct(productId, TENANT)
+      ).map((item) => item.reservations.map((reservation) => reservation.reference)),
+      history: await wiring.inventory.adjustmentLog.list({ first: 50 }, TENANT),
+    };
+  }
+
+  const cases = [
+    {
+      name: "adjust",
+      path: "/inventory/adjust",
+      nth: 1,
+      body: (f: { productId: string; variantId: string; warehouseId: string }) => ({
+        ...f,
+        delta: -2,
+        reason: "damaged",
+      }),
+    },
+    {
+      name: "receive",
+      path: "/inventory/receive",
+      nth: 1,
+      body: (f: { productId: string; variantId: string; warehouseId: string }) => ({
+        ...f,
+        quantity: 5,
+      }),
+    },
+    {
+      name: "transfer (second leg)",
+      path: "/inventory/transfer",
+      nth: 2,
+      body: (f: { productId: string; variantId: string; warehouseId: string }) => ({
+        productId: f.productId,
+        variantId: f.variantId,
+        sourceWarehouseId: f.warehouseId,
+        destinationWarehouseId: "",
+        quantity: 2,
+      }),
+    },
+  ] as const;
+
+  for (const scenario of cases) {
+    it(`${scenario.name}: a ConcurrencyError at the item save → 409 CONCURRENCY retryable, nothing persisted`, async () => {
+      const fixture = await stocked();
+      const destination = await registerLocation();
+      await wiring.inventory.drainOutbox(); // earlier events delivered: the outbox must stay empty below
+      const before = await snapshotOf(fixture.productId);
+      const spy = failSaveAfterWriting(scenario.nth);
+      try {
+        const body = scenario.body(fixture);
+        const res = await post(
+          scenario.path,
+          "destinationWarehouseId" in body
+            ? { ...body, destinationWarehouseId: destination }
+            : body,
+        );
+
+        expect(res.statusCode).toBe(409);
+        expect(res.json()).toMatchObject({ code: "CONCURRENCY", retryable: true });
+        expect(res.json()).not.toMatchObject({ code: "CONFLICT" });
+        expect(spy).toHaveBeenCalledTimes(scenario.nth);
+      } finally {
+        spy.mockRestore();
+      }
+
+      expect(await snapshotOf(fixture.productId)).toEqual(before);
+      expect(await wiring.inventory.drainOutbox()).toBe(0);
+    });
+  }
+
+  it("the same request succeeds once the conflict is gone (the 409 is safe to retry)", async () => {
+    const { productId, variantId, warehouseId } = await stocked();
+    const spy = failSaveAfterWriting(1);
+    const failed = await post("/inventory/adjust", {
+      productId,
+      variantId,
+      warehouseId,
+      delta: -2,
+    });
+    spy.mockRestore();
+    expect(failed.statusCode).toBe(409);
+
+    const retried = await post("/inventory/adjust", {
+      productId,
+      variantId,
+      warehouseId,
+      delta: -2,
+    });
+    expect(retried.statusCode).toBe(200);
+    expect(await stockOf(productId, variantId, warehouseId)).toMatchObject({ onHand: 8 });
   });
 });
