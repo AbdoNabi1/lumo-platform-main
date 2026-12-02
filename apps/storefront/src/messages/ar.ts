@@ -239,6 +239,14 @@ export const ar: Dictionary = {
       line2Required: "شقة، دور، علامة مميزة",
       nameMissing: "اكتب اسمك بالكامل.",
       line2Missing: "اكتب الشقة أو الدور أو العلامة المميزة.",
+      countryMissing: "اختار الدولة/المنطقة",
+      provinceMissing: {
+        governorate: "اختار المحافظة",
+        region: "اختار المنطقة",
+        emirate: "اختار الإمارة",
+      },
+      line1Missing: "اكتب عنوانك",
+      cityMissing: "اكتب المدينة",
       city: "المدينة",
       postalCode: "الرمز البريدي (اختياري)",
       phone: "رقم الموبايل",
@@ -253,6 +261,8 @@ export const ar: Dictionary = {
     contact: {
       label: "عنوان البريد الإلكتروني",
       hint: "هنبعت تأكيد الطلب على الإيميل ده.",
+      emailMissing: "اكتب الإيميل بتاعك",
+      emailInvalid: "اكتب إيميل صحيح",
     },
     marketing: {
       label: "ابعتوا لي أخبار وعروض على الإيميل",
@@ -265,6 +275,8 @@ export const ar: Dictionary = {
     },
     shippingMethodHint: "اكتب عنوان الشحن عشان تظهر طرق الشحن.",
     noShippingRates: "الشحن مش متاح للعنوان ده.",
+    shippingMethodMissing: "اختار طريقة الشحن.",
+    paymentMethodMissing: "اختار طريقة الدفع.",
     noShippingDestinations: "المتجر لسه مبيشحنش لأي مكان، فمفيش طلبات تتسجل دلوقتي.",
     paymentSecure: "كل المعاملات آمنة ومشفّرة.",
     paymentDescription: {
