@@ -35,7 +35,7 @@ afterEach(() => {
 
 describe("LocationsCard", () => {
   it("lists each location by name, with its code and a status badge, and no raw ids", () => {
-    const { container } = render(<LocationsCard locations={locations} t={en} />);
+    const { container } = render(<LocationsCard locations={locations} t={en} canManage />);
 
     const rows = screen.getAllByRole("listitem");
     expect(rows).toHaveLength(3);
@@ -47,14 +47,14 @@ describe("LocationsCard", () => {
   });
 
   it("says so when there are no locations yet", () => {
-    render(<LocationsCard locations={[]} t={en} />);
+    render(<LocationsCard locations={[]} t={en} canManage />);
 
     expect(screen.queryByRole("listitem")).not.toBeInTheDocument();
     expect(screen.getByText(t.noLocations)).toBeInTheDocument();
   });
 
   it("adds a location by name only", async () => {
-    render(<LocationsCard locations={locations} t={en} />);
+    render(<LocationsCard locations={locations} t={en} canManage />);
 
     fireEvent.change(screen.getByLabelText(t.locationNameLabel), { target: { value: "Giza" } });
     fireEvent.click(screen.getByRole("button", { name: t.addLocation }));
@@ -66,7 +66,7 @@ describe("LocationsCard", () => {
   });
 
   it("offers Deactivate only on active locations", () => {
-    render(<LocationsCard locations={locations} t={en} />);
+    render(<LocationsCard locations={locations} t={en} canManage />);
 
     const rows = screen.getAllByRole("listitem");
     expect(within(rows[0]!).getByRole("button", { name: t.deactivate })).toBeInTheDocument();
@@ -76,7 +76,7 @@ describe("LocationsCard", () => {
 
   it("asks before deactivating, then posts that row's id", async () => {
     const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
-    render(<LocationsCard locations={locations} t={en} />);
+    render(<LocationsCard locations={locations} t={en} canManage />);
 
     fireEvent.click(
       within(screen.getAllByRole("listitem")[1]!).getByRole("button", { name: t.deactivate }),
@@ -89,7 +89,7 @@ describe("LocationsCard", () => {
 
   it("does nothing when the confirmation is declined", async () => {
     vi.spyOn(window, "confirm").mockReturnValue(false);
-    render(<LocationsCard locations={locations} t={en} />);
+    render(<LocationsCard locations={locations} t={en} canManage />);
 
     fireEvent.click(
       within(screen.getAllByRole("listitem")[0]!).getByRole("button", { name: t.deactivate }),
@@ -105,7 +105,7 @@ describe("LocationsCard", () => {
       message: "Could not add the location.",
       fieldErrors: {},
     });
-    render(<LocationsCard locations={locations} t={en} />);
+    render(<LocationsCard locations={locations} t={en} canManage />);
 
     fireEvent.change(screen.getByLabelText(t.locationNameLabel), { target: { value: "Giza" } });
     fireEvent.click(screen.getByRole("button", { name: t.addLocation }));
@@ -114,10 +114,27 @@ describe("LocationsCard", () => {
   });
 
   it("has every label in Arabic", () => {
-    render(<LocationsCard locations={locations} t={ar} />);
+    render(<LocationsCard locations={locations} t={ar} canManage />);
 
     expect(screen.getByText(ar.inventoryPage.locationsTitle)).toBeInTheDocument();
     expect(screen.getAllByText(ar.inventoryPage.statusActive).length).toBeGreaterThan(0);
     expect(screen.getByRole("button", { name: ar.inventoryPage.addLocation })).toBeInTheDocument();
+  });
+
+  it("viewer: no Add location, no Deactivate, still lists every location by name", () => {
+    expect.hasAssertions();
+    render(<LocationsCard locations={locations} t={en} canManage={false} />);
+
+    expect(screen.getAllByRole("listitem")).toHaveLength(3);
+    expect(screen.getByText("Main shop")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: t.deactivate })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: t.addLocation })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(t.locationNameLabel)).not.toBeInTheDocument();
+  });
+
+  it("is the anchor the empty states link to", () => {
+    expect.hasAssertions();
+    const { container } = render(<LocationsCard locations={locations} t={en} canManage />);
+    expect(container.querySelector("#inventory-locations")).not.toBeNull();
   });
 });

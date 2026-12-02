@@ -1,4 +1,10 @@
+import {
+  isStockAdjustmentReason,
+  type StockAdjustmentReason,
+} from "@/lib/inventory/stock-adjustment-reasons";
 import { getAdminApi, mutateAdminApi, type MutationResult } from "./client";
+
+export type { StockAdjustmentReason } from "@/lib/inventory/stock-adjustment-reasons";
 
 /**
  * T5.5 — the 8 Inventory/Warehouse write routes (`admin-routes.ts` lines ~1503-1581). Every one of
@@ -61,6 +67,9 @@ export interface ReceiveStockInput {
   readonly variantId?: string;
   readonly warehouseId: string;
   readonly quantity: number;
+  /** Why the stock arrived; the API defaults it to `received`. */
+  readonly reason?: StockAdjustmentReason;
+  readonly note?: string;
 }
 
 /** `POST /inventory/receive` (`idempotent: true`, `inventory:receive`). */
@@ -75,13 +84,26 @@ export function receiveStock(
   );
 }
 
-export interface AdjustStockInput {
+interface AdjustStockBase {
   readonly productId: string;
-  /** Plan 2B-1: the variant whose stock this is; absent = the product's only row (legacy). */
+  /** The variant whose stock this is. Required on a product with more than one variant (422 otherwise). */
   readonly variantId?: string;
   readonly warehouseId: string;
-  readonly onHand: number;
+  readonly reason?: StockAdjustmentReason;
+  readonly note?: string;
 }
+
+/**
+ * Exactly ONE of `onHand` (Set on hand to), `available` (Set available to) or `delta` (Adjust by) —
+ * the API refuses zero or several, and never takes a `mode` field. Compile-time XOR so
+ * `{ onHand, delta }` does not type-check.
+ */
+export type AdjustStockInput = AdjustStockBase &
+  (
+    | { readonly onHand: number; readonly available?: never; readonly delta?: never }
+    | { readonly available: number; readonly onHand?: never; readonly delta?: never }
+    | { readonly delta: number; readonly onHand?: never; readonly available?: never }
+  );
 
 /** `POST /inventory/adjust` (`idempotent: true`, `inventory:adjust`). */
 export function adjustStock(
@@ -204,4 +226,298 @@ export function deactivateWarehouse(
     { method: "POST", idempotencyKey },
     isUnknown,
   );
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Wave 3a-2 / T5 — the Inventory page reads (`GET /inventory/levels`, `GET /inventory/adjustments`).
+// Both are `inventory:read` only. A read that fails or comes back malformed is an `error` outcome: the page
+// renders an error state, never editable zeros.
+// ---------------------------------------------------------------------------------------------------------------
+
+export type ProductStatusValue = "draft" | "scheduled" | "published" | "unlisted" | "archived";
+
+export interface StockLevelCellDto {
+  readonly itemId: string;
+  readonly warehouseId: string;
+  readonly onHand: number;
+  readonly reserved: number;
+  readonly available: number;
+}
+
+export interface StockTotalsDto {
+  readonly onHand: number;
+  readonly reserved: number;
+  readonly available: number;
+}
+
+/** One variant of a product with its stock per location. */
+export interface VariantStockRowDto {
+  readonly productId: string;
+  readonly variantId: string;
+  readonly productTitle: string;
+  readonly variantTitle: string | null;
+  readonly sku: string;
+  readonly imageUrl: string | null;
+  readonly tracksInventory: boolean;
+  readonly inventoryPolicy: "deny" | "continue";
+  readonly productStatus: ProductStatusValue;
+  /** The in-scope locations that HAVE a row; a tracked variant with no cell at a location is editable 0. */
+  readonly levels: readonly StockLevelCellDto[];
+  /** Σ over in-scope ACTIVE locations; null when the variant is not tracked. */
+  readonly totals: StockTotalsDto | null;
+}
+
+/** Stock of a multi-variant product that belongs to no variant: shown read-only, never edited. */
+export interface UnassignedStockLevelDto {
+  readonly itemId: string;
+  readonly productId: string;
+  readonly warehouseId: string;
+  readonly onHand: number;
+  readonly reserved: number;
+  readonly available: number;
+}
+
+export interface StockLocationDto {
+  readonly id: string;
+  readonly name: string;
+  readonly status: "active" | "inactive";
+}
+
+export interface StockPageInfoDto {
+  readonly hasNextPage: boolean;
+  readonly endCursor: string | null;
+}
+
+export interface StockLevelsPageDto {
+  readonly items: readonly VariantStockRowDto[];
+  readonly unassignedLevels: readonly UnassignedStockLevelDto[];
+  readonly locations: readonly StockLocationDto[];
+  readonly pageInfo: StockPageInfoDto;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value);
+}
+
+function isStockLevelCellDto(value: unknown): value is StockLevelCellDto {
+  return (
+    isRecord(value) &&
+    typeof value["itemId"] === "string" &&
+    typeof value["warehouseId"] === "string" &&
+    isCount(value["onHand"]) &&
+    isCount(value["reserved"]) &&
+    isCount(value["available"])
+  );
+}
+
+function isStockTotalsDto(value: unknown): value is StockTotalsDto {
+  return (
+    isRecord(value) &&
+    isCount(value["onHand"]) &&
+    isCount(value["reserved"]) &&
+    isCount(value["available"])
+  );
+}
+
+const PRODUCT_STATUSES: readonly string[] = [
+  "draft",
+  "scheduled",
+  "published",
+  "unlisted",
+  "archived",
+];
+
+function isVariantStockRowDto(value: unknown): value is VariantStockRowDto {
+  return (
+    isRecord(value) &&
+    typeof value["productId"] === "string" &&
+    typeof value["variantId"] === "string" &&
+    typeof value["productTitle"] === "string" &&
+    (value["variantTitle"] === null || typeof value["variantTitle"] === "string") &&
+    typeof value["sku"] === "string" &&
+    (value["imageUrl"] === null || typeof value["imageUrl"] === "string") &&
+    typeof value["tracksInventory"] === "boolean" &&
+    (value["inventoryPolicy"] === "deny" || value["inventoryPolicy"] === "continue") &&
+    typeof value["productStatus"] === "string" &&
+    PRODUCT_STATUSES.includes(value["productStatus"]) &&
+    Array.isArray(value["levels"]) &&
+    value["levels"].every(isStockLevelCellDto) &&
+    (value["totals"] === null || isStockTotalsDto(value["totals"]))
+  );
+}
+
+function isUnassignedStockLevelDto(value: unknown): value is UnassignedStockLevelDto {
+  return (
+    isRecord(value) &&
+    typeof value["itemId"] === "string" &&
+    typeof value["productId"] === "string" &&
+    typeof value["warehouseId"] === "string" &&
+    isCount(value["onHand"]) &&
+    isCount(value["reserved"]) &&
+    isCount(value["available"])
+  );
+}
+
+function isStockLocationDto(value: unknown): value is StockLocationDto {
+  return (
+    isRecord(value) &&
+    typeof value["id"] === "string" &&
+    typeof value["name"] === "string" &&
+    (value["status"] === "active" || value["status"] === "inactive")
+  );
+}
+
+function isStockPageInfoDto(value: unknown): value is StockPageInfoDto {
+  return (
+    isRecord(value) &&
+    typeof value["hasNextPage"] === "boolean" &&
+    (value["endCursor"] === null || typeof value["endCursor"] === "string")
+  );
+}
+
+function isStockLevelsPageDto(value: unknown): value is StockLevelsPageDto {
+  return (
+    isRecord(value) &&
+    Array.isArray(value["items"]) &&
+    value["items"].every(isVariantStockRowDto) &&
+    Array.isArray(value["unassignedLevels"]) &&
+    value["unassignedLevels"].every(isUnassignedStockLevelDto) &&
+    Array.isArray(value["locations"]) &&
+    value["locations"].every(isStockLocationDto) &&
+    isStockPageInfoDto(value["pageInfo"])
+  );
+}
+
+export interface StockLevelsQuery {
+  readonly first?: number;
+  readonly after?: string;
+  readonly query?: string;
+  readonly warehouseId?: string;
+  /** Only `true` is ever sent; unchecked omits the parameter. */
+  readonly tracked?: true;
+}
+
+export type FetchStockLevelsResult =
+  | ({ readonly outcome: "ok" } & StockLevelsPageDto)
+  | { readonly outcome: "unauthorized" }
+  | { readonly outcome: "error"; readonly message: string; readonly status?: number };
+
+/** `GET /inventory/levels` (`inventory:read`): variants × locations, searchable, keyset-paged. */
+export async function fetchStockLevels(query: StockLevelsQuery): Promise<FetchStockLevelsResult> {
+  const params = new URLSearchParams();
+  if (query.first !== undefined) params.set("first", String(query.first));
+  if (query.after !== undefined) params.set("after", query.after);
+  if (query.query !== undefined) params.set("query", query.query);
+  if (query.warehouseId !== undefined) params.set("warehouseId", query.warehouseId);
+  if (query.tracked === true) params.set("tracked", "true");
+
+  const suffix = params.toString().length === 0 ? "" : `?${params.toString()}`;
+  const result = await getAdminApi(`/api/v1/inventory/levels${suffix}`, isStockLevelsPageDto);
+  if (result.outcome === "ok") return { outcome: "ok", ...result.data };
+  if (result.outcome === "unauthorized") return { outcome: "unauthorized" };
+  if (result.outcome === "not_found")
+    return { outcome: "error", message: "Not found", status: 404 };
+  return {
+    outcome: "error",
+    message: result.message,
+    ...(result.status !== undefined ? { status: result.status } : {}),
+  };
+}
+
+export type StockAdjustmentKind = "receive" | "adjust" | "transfer_out" | "transfer_in";
+
+/** One row of a stock history. `actorLabel` is a display name or null — never an id or an email. */
+export interface InventoryAdjustmentDto {
+  readonly id: string;
+  readonly createdAt: string;
+  readonly kind: StockAdjustmentKind;
+  readonly reason: StockAdjustmentReason;
+  readonly delta: number;
+  readonly onHandAfter: number;
+  readonly reservedAfter: number;
+  readonly warehouseId: string;
+  readonly productId: string;
+  readonly variantId: string | null;
+  readonly note: string | null;
+  readonly actorLabel: string | null;
+}
+
+interface InventoryAdjustmentsPageDto {
+  readonly items: readonly InventoryAdjustmentDto[];
+  readonly pageInfo: StockPageInfoDto;
+}
+
+const ADJUSTMENT_KINDS: readonly string[] = ["receive", "adjust", "transfer_out", "transfer_in"];
+
+function isInventoryAdjustmentDto(value: unknown): value is InventoryAdjustmentDto {
+  return (
+    isRecord(value) &&
+    typeof value["id"] === "string" &&
+    typeof value["createdAt"] === "string" &&
+    typeof value["kind"] === "string" &&
+    ADJUSTMENT_KINDS.includes(value["kind"]) &&
+    isStockAdjustmentReason(value["reason"]) &&
+    isCount(value["delta"]) &&
+    isCount(value["onHandAfter"]) &&
+    isCount(value["reservedAfter"]) &&
+    typeof value["warehouseId"] === "string" &&
+    typeof value["productId"] === "string" &&
+    (value["variantId"] === null || typeof value["variantId"] === "string") &&
+    (value["note"] === null || typeof value["note"] === "string") &&
+    (value["actorLabel"] === null || typeof value["actorLabel"] === "string")
+  );
+}
+
+function isInventoryAdjustmentsPageDto(value: unknown): value is InventoryAdjustmentsPageDto {
+  return (
+    isRecord(value) &&
+    Array.isArray(value["items"]) &&
+    value["items"].every(isInventoryAdjustmentDto) &&
+    isStockPageInfoDto(value["pageInfo"])
+  );
+}
+
+export interface AdjustmentsQuery {
+  readonly productId?: string;
+  readonly variantId?: string;
+  readonly warehouseId?: string;
+  readonly first?: number;
+  readonly after?: string;
+}
+
+export type FetchAdjustmentsResult =
+  | {
+      readonly outcome: "ok";
+      readonly items: readonly InventoryAdjustmentDto[];
+      readonly pageInfo: StockPageInfoDto;
+    }
+  | { readonly outcome: "unauthorized" }
+  | { readonly outcome: "error"; readonly message: string };
+
+/** `GET /inventory/adjustments` (`inventory:read`): the staff stock history, newest first. */
+export async function fetchAdjustments(query: AdjustmentsQuery): Promise<FetchAdjustmentsResult> {
+  const params = new URLSearchParams();
+  if (query.productId !== undefined) params.set("productId", query.productId);
+  if (query.variantId !== undefined) params.set("variantId", query.variantId);
+  if (query.warehouseId !== undefined) params.set("warehouseId", query.warehouseId);
+  if (query.first !== undefined) params.set("first", String(query.first));
+  if (query.after !== undefined) params.set("after", query.after);
+
+  const suffix = params.toString().length === 0 ? "" : `?${params.toString()}`;
+  const result = await getAdminApi(
+    `/api/v1/inventory/adjustments${suffix}`,
+    isInventoryAdjustmentsPageDto,
+  );
+  if (result.outcome === "ok") {
+    return { outcome: "ok", items: result.data.items, pageInfo: result.data.pageInfo };
+  }
+  if (result.outcome === "unauthorized") return { outcome: "unauthorized" };
+  return {
+    outcome: "error",
+    message: result.outcome === "not_found" ? "Not found" : result.message,
+  };
 }

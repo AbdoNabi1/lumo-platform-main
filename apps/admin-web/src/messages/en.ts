@@ -1130,6 +1130,43 @@ export const en = {
     committing: "Committing…",
   },
   /**
+   * Wave 3a-2 / T5 — the Inventory page's stock table (`components/inventory/stock-levels-*`): variants ×
+   * locations with Committed | Available | On hand. T6 adds its own `stockAdjust` and `adjustmentHistory`.
+   */
+  inventoryLevels: {
+    tableLabel: "Stock by variant",
+    help: "On hand = Available + Committed. History starts with this update and covers staff changes only.",
+    columns: {
+      product: "Product",
+      sku: "SKU",
+      committed: "Committed",
+      available: "Available",
+      onHand: "On hand",
+    },
+    searchLabel: "Search inventory",
+    searchPlaceholder: "Search by product, variant or SKU",
+    locationLabel: "Location",
+    allLocations: "All locations",
+    inactiveLocation: "inactive",
+    trackedOnly: "Tracked only",
+    chooseLocationHint: "Choose a location to edit",
+    inactiveLocationHint: "This location is inactive, so its stock can't be edited.",
+    notTracked: "Not tracked",
+    notAssigned: "Not assigned to a variant",
+    notAssignedHint:
+      "Stock of this product that isn't assigned to one of its variants. It can't be edited here.",
+    noLocationsBanner: "Add a location to start tracking stock.",
+    addLocationLink: "Add a location",
+    emptyNoLocations: "You don't have any locations yet. Add one to start tracking stock.",
+    emptyNoStock: "Nothing to track yet. Add a product and its stock will show up here.",
+    emptyFiltered: "No variants match your search.",
+    emptyPage: "There's nothing on this page.",
+    error: "Couldn't load your inventory. Try again in a moment.",
+    unauthorized: "You don't have permission to see inventory.",
+    previous: "Previous",
+    next: "Next",
+  },
+  /**
    * T5.6 — the Pricing operations console (`app/pricing/page.tsx`). No `GET` route exists anywhere
    * in this domain (`docs/plans/BLOCKERS.md`'s T5.6 entry: no list, no get-by-id, for prices, price
    * lists, pricing rules, or tax classes), so every section here is a standalone form, not a shared

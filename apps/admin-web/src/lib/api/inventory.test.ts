@@ -11,6 +11,8 @@ vi.mock("jose", () => ({
 }));
 
 const {
+  fetchAdjustments,
+  fetchStockLevels,
   fetchWarehouses,
   receiveStock,
   adjustStock,
@@ -215,5 +217,171 @@ describe("Plan 2B-1 stock per variant", () => {
 
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse(500, { message: "boom" })));
     expect((await fetchWarehouses()).outcome).toBe("error");
+  });
+});
+
+const cell = { itemId: "i1", warehouseId: "w1", onHand: 10, reserved: 3, available: 7 };
+const row = {
+  productId: "p1",
+  variantId: "v1",
+  productTitle: "Tee",
+  variantTitle: "Blue / M",
+  sku: "TEE-BLU-M",
+  imageUrl: null,
+  tracksInventory: true,
+  inventoryPolicy: "deny",
+  productStatus: "published",
+  levels: [cell],
+  totals: { onHand: 10, reserved: 3, available: 7 },
+};
+const levelsPage = {
+  items: [row],
+  unassignedLevels: [],
+  locations: [{ id: "w1", name: "Main shop", status: "active" }],
+  pageInfo: { hasNextPage: false, endCursor: null },
+};
+
+describe("T5 stock reads", () => {
+  function stubBody(status: number, body: unknown): ReturnType<typeof vi.fn> {
+    const fetchMock = vi.fn().mockImplementation(async () => jsonResponse(status, body));
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubEnv("RUNTIME_API_URL", "http://runtime.test");
+    return fetchMock;
+  }
+
+  it("fetchStockLevels builds first/after/query/warehouseId and tracked=true only when true", async () => {
+    expect.hasAssertions();
+    const fetchMock = stubBody(200, levelsPage);
+
+    const result = await fetchStockLevels({
+      first: 50,
+      after: "v0",
+      query: "blue tee",
+      warehouseId: "w1",
+      tracked: true,
+    });
+    expect(result.outcome).toBe("ok");
+    const [url] = fetchMock.mock.calls[0] as [string];
+    const parsed = new URL(url);
+    expect(parsed.pathname).toBe("/api/v1/inventory/levels");
+    expect(Object.fromEntries(parsed.searchParams)).toEqual({
+      first: "50",
+      after: "v0",
+      query: "blue tee",
+      warehouseId: "w1",
+      tracked: "true",
+    });
+
+    await fetchStockLevels({ first: 50 });
+    const [secondUrl] = fetchMock.mock.calls[1] as [string];
+    expect(new URL(secondUrl).searchParams.has("tracked")).toBe(false);
+    expect(secondUrl).toBe("http://runtime.test/api/v1/inventory/levels?first=50");
+
+    await fetchStockLevels({});
+    expect((fetchMock.mock.calls[2] as [string])[0]).toBe(
+      "http://runtime.test/api/v1/inventory/levels",
+    );
+  });
+
+  it("returns the page as ok with items, unassignedLevels, locations and pageInfo", async () => {
+    expect.hasAssertions();
+    stubBody(200, levelsPage);
+    const result = await fetchStockLevels({});
+    expect(result).toEqual({ outcome: "ok", ...levelsPage });
+  });
+
+  it("401/403 → unauthorized", async () => {
+    expect.hasAssertions();
+    stubBody(401, {});
+    expect(await fetchStockLevels({})).toEqual({ outcome: "unauthorized" });
+    stubBody(403, {});
+    expect(await fetchStockLevels({})).toEqual({ outcome: "unauthorized" });
+  });
+
+  it("500 and malformed body → error, never an ok page", async () => {
+    expect.hasAssertions();
+    stubBody(500, { message: "boom" });
+    const failed = await fetchStockLevels({});
+    expect(failed.outcome).toBe("error");
+
+    stubBody(404, {});
+    expect((await fetchStockLevels({})).outcome).toBe("error");
+
+    for (const malformed of [
+      null,
+      {},
+      { ...levelsPage, items: "nope" },
+      { ...levelsPage, locations: undefined },
+      { ...levelsPage, unassignedLevels: [{ itemId: 1 }] },
+      { ...levelsPage, pageInfo: { hasNextPage: "yes", endCursor: null } },
+      { ...levelsPage, items: [{ ...row, levels: [{ ...cell, available: "7" }] }] },
+      { ...levelsPage, items: [{ ...row, productStatus: "weird" }] },
+    ]) {
+      stubBody(200, malformed);
+      const result = await fetchStockLevels({});
+      expect(result.outcome).toBe("error");
+    }
+  });
+
+  it("fetchAdjustments builds productId/variantId/warehouseId/first/after", async () => {
+    expect.hasAssertions();
+    const entry = {
+      id: "h1",
+      createdAt: "2026-12-02T10:00:00.000Z",
+      kind: "adjust",
+      reason: "damaged",
+      delta: -2,
+      onHandAfter: 8,
+      reservedAfter: 3,
+      warehouseId: "w1",
+      productId: "p1",
+      variantId: "v1",
+      note: null,
+      actorLabel: "Amira",
+    };
+    const body = { items: [entry], pageInfo: { hasNextPage: true, endCursor: "c1" } };
+    const fetchMock = stubBody(200, body);
+
+    const result = await fetchAdjustments({
+      productId: "p1",
+      variantId: "v1",
+      warehouseId: "w1",
+      first: 20,
+      after: "c0",
+    });
+    expect(result).toEqual({ outcome: "ok", ...body });
+    const [url] = fetchMock.mock.calls[0] as [string];
+    const parsed = new URL(url);
+    expect(parsed.pathname).toBe("/api/v1/inventory/adjustments");
+    expect(Object.fromEntries(parsed.searchParams)).toEqual({
+      productId: "p1",
+      variantId: "v1",
+      warehouseId: "w1",
+      first: "20",
+      after: "c0",
+    });
+
+    stubBody(401, {});
+    expect(await fetchAdjustments({})).toEqual({ outcome: "unauthorized" });
+    stubBody(200, { items: [{ ...entry, reason: "because" }], pageInfo: body.pageInfo });
+    expect((await fetchAdjustments({})).outcome).toBe("error");
+    stubBody(500, {});
+    expect((await fetchAdjustments({})).outcome).toBe("error");
+  });
+
+  it("AdjustStockInput forbids onHand together with delta (@ts-expect-error)", async () => {
+    expect.hasAssertions();
+    const fetchMock = stubBody(200, {});
+    const base = { productId: "p1", variantId: "v1", warehouseId: "w1" };
+    // exactly one quantity field compiles
+    await adjustStock({ ...base, onHand: 5 }, "k1");
+    await adjustStock({ ...base, available: 5, reason: "count", note: "shelf count" }, "k2");
+    await adjustStock({ ...base, delta: -2, reason: "damaged" }, "k3");
+    // @ts-expect-error — onHand and delta together do not type-check
+    await adjustStock({ ...base, onHand: 5, delta: 1 }, "k4");
+    // @ts-expect-error — no quantity at all does not type-check
+    await adjustStock({ ...base }, "k5");
+    const [, init] = fetchMock.mock.calls[2] as [string, RequestInit];
+    expect(JSON.parse(init.body as string)).toEqual({ ...base, delta: -2, reason: "damaged" });
   });
 });
