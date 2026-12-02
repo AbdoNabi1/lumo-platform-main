@@ -4,6 +4,11 @@ import type { CursorPage, Paginated } from "@platform/types";
 import { InventoryItem } from "../domain/inventory-item";
 import type { InventoryItemRepository } from "../domain/inventory-item-repository";
 import { resolveStockRow } from "../domain/resolve-stock-row";
+import type {
+  StockLevelQuery,
+  StockLevelReader,
+  StockLevelRecord,
+} from "../domain/stock-level-reader";
 import { journalWrite } from "./in-memory-tenant-unit-of-work";
 
 export interface InMemoryInventoryItemRepositoryDeps {
@@ -37,7 +42,7 @@ function cloneItem(item: InventoryItem): InventoryItem {
  * transaction. A save made through an `InMemoryTransaction` (`tx`) registers the undo of exactly that write, so a
  * rolled-back staff write restores only the rows it saved and never touches other executions' rows.
  */
-export class InMemoryInventoryItemRepository implements InventoryItemRepository {
+export class InMemoryInventoryItemRepository implements InventoryItemRepository, StockLevelReader {
   private readonly store = new Map<string, Map<string, InventoryItem>>();
   private readonly outbox: OutboxWriter;
   private readonly context: EventContext;
@@ -90,6 +95,27 @@ export class InMemoryInventoryItemRepository implements InventoryItemRepository 
     return [...(this.store.get(tenantId)?.values() ?? [])]
       .filter((item) => item.product.value === productId)
       .map(cloneItem);
+  }
+
+  /** Wave 3a-2 T3-B: the physical rows of many products (no reservations), tenant-scoped, optionally one location. */
+  findLevels(query: StockLevelQuery, tenantId: string): Promise<readonly StockLevelRecord[]> {
+    const wanted = new Set(query.productIds);
+    return Promise.resolve(
+      [...(this.store.get(tenantId)?.values() ?? [])]
+        .filter(
+          (item) =>
+            wanted.has(item.product.value) &&
+            (query.warehouseId === undefined || item.warehouseId.value === query.warehouseId),
+        )
+        .map((item) => ({
+          itemId: item.id.toString(),
+          productId: item.product.value,
+          variantId: item.variantRef,
+          warehouseId: item.warehouseId.value,
+          onHand: item.stockLevel.onHand,
+          reserved: item.stockLevel.reserved,
+        })),
+    );
   }
 
   /** Scaffolding for A3's saga-activity idempotency (Sprint A0 precondition); not yet called by any use case. */

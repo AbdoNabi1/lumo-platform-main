@@ -15,9 +15,17 @@ import type {
   ListInventoryByProductInput,
 } from "../application/list-inventory-by-product.use-case";
 import type {
+  ListInventoryAdjustments,
+  ListInventoryAdjustmentsInput,
+} from "../application/list-inventory-adjustments.use-case";
+import type {
   ListInventoryItems,
   ListInventoryItemsInput,
 } from "../application/list-inventory-items.use-case";
+import type {
+  ListStockLevels,
+  ListStockLevelsInput,
+} from "../application/list-stock-levels.use-case";
 import type {
   ReleaseReservation,
   ReleaseReservationInput,
@@ -37,6 +45,8 @@ export interface InventoryControllerDeps {
   readonly listInventoryItems: ListInventoryItems;
   readonly checkAvailability: CheckAvailability;
   readonly listInventoryByProduct: ListInventoryByProduct;
+  readonly listStockLevels: ListStockLevels;
+  readonly listInventoryAdjustments: ListInventoryAdjustments;
 }
 
 /** Framework-agnostic interface boundary for inventory use-cases (no HTTP server). */
@@ -81,5 +91,15 @@ export class InventoryController {
 
   async listByProduct(input: ListInventoryByProductInput): Promise<ControllerResponse> {
     return present(await this.deps.listInventoryByProduct.execute(input), 200);
+  }
+
+  /** Wave 3a-2 T3-B: the Inventory page read model (variant rows with per-location levels and totals). */
+  async listStockLevels(input: ListStockLevelsInput): Promise<ControllerResponse> {
+    return present(await this.deps.listStockLevels.execute(input), 200);
+  }
+
+  /** Wave 3a-2 T3-B: the staff stock history, newest first. */
+  async listAdjustments(input: ListInventoryAdjustmentsInput): Promise<ControllerResponse> {
+    return present(await this.deps.listInventoryAdjustments.execute(input), 200);
   }
 }

@@ -32,6 +32,28 @@ export type {
   TransferStockOutput,
 } from "./application/transfer-stock.use-case";
 export type { TenantUnitOfWork } from "./application/ports/tenant-unit-of-work";
+export type {
+  StockProductStatus,
+  StockVariantEntry,
+  StockVariantQuery,
+  StockVariantRef,
+  StockVariantSource,
+} from "./application/ports/stock-variant-source";
+export type {
+  ListStockLevelsInput,
+  ListStockLevelsOutput,
+  StockLevelCell,
+  StockLocation,
+  StockTotals,
+  UnassignedStockLevel,
+  VariantStockRow,
+} from "./application/list-stock-levels.use-case";
+export type { ListInventoryAdjustmentsInput } from "./application/list-inventory-adjustments.use-case";
+export type {
+  StockLevelQuery,
+  StockLevelReader,
+  StockLevelRecord,
+} from "./domain/stock-level-reader";
 export type { StockWriteMeta } from "./application/stock-write-meta";
 export { Warehouse } from "./domain/warehouse";
 export type { WarehouseRepository } from "./domain/warehouse-repository";

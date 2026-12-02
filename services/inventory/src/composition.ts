@@ -14,8 +14,11 @@ import type { TransactionalUnitOfWork } from "@platform/repository";
 import { AdjustInventory } from "./application/adjust-inventory.use-case";
 import { CheckAvailability } from "./application/check-availability.use-case";
 import { CommitReservation } from "./application/commit-reservation.use-case";
+import { ListInventoryAdjustments } from "./application/list-inventory-adjustments.use-case";
 import { ListInventoryByProduct } from "./application/list-inventory-by-product.use-case";
 import { ListInventoryItems } from "./application/list-inventory-items.use-case";
+import { ListStockLevels } from "./application/list-stock-levels.use-case";
+import type { StockVariantSource } from "./application/ports/stock-variant-source";
 import { ReceiveStock } from "./application/receive-stock.use-case";
 import type { TenantUnitOfWork } from "./application/ports/tenant-unit-of-work";
 import { ReleaseReservation } from "./application/release-reservation.use-case";
@@ -28,6 +31,7 @@ import {
 } from "./application/warehouse.use-cases";
 import type { InventoryAdjustmentLog } from "./domain/inventory-adjustment-log";
 import type { InventoryItemRepository } from "./domain/inventory-item-repository";
+import type { StockLevelReader } from "./domain/stock-level-reader";
 import type { WarehouseRepository } from "./domain/warehouse-repository";
 import { InMemoryInventoryAdjustmentLog } from "./infrastructure/in-memory-inventory-adjustment-log";
 import { InMemoryInventoryItemRepository } from "./infrastructure/in-memory-inventory-item-repository";
@@ -58,6 +62,21 @@ export interface InventoryWiringDeps {
    * ids are fixtures. The ROW id is never derived from an event id.
    */
   readonly newHistoryId?: () => string;
+  /**
+   * The inventory-owned catalog port (T3): a flat, variant-id keyset page of variants with their product facts. The
+   * composition root of `apps/admin` supplies the catalog-backed adapter; absent ⇒ `UnavailableStockVariantSource`
+   * (fail loud: the levels read is then unusable, nothing else is).
+   */
+  readonly stockVariantSource?: StockVariantSource;
+}
+
+/** Placeholder for compositions with no catalog: the levels read throws instead of silently returning nothing. */
+class UnavailableStockVariantSource implements StockVariantSource {
+  listVariants(): never {
+    throw new Error(
+      "InventoryWiringDeps.stockVariantSource is not wired: the stock levels read needs the catalog.",
+    );
+  }
 }
 
 export interface WiredInventory {
@@ -83,13 +102,18 @@ export interface WiredInventory {
    * their own tenant transaction; exposed for the read side (T3) and for tests.
    */
   readonly adjustmentLog: InventoryAdjustmentLog;
+  /**
+   * The batched stock-row reader (T3-B): the same repository instance as `inventoryItemRepository`, typed as the
+   * read port so cross-context adapters never see the write surface.
+   */
+  readonly stockLevelReader: StockLevelReader;
   readonly drainOutbox: () => Promise<number>;
   readonly deliveredEventTypes: readonly string[];
 }
 
 /** Builds both controllers from an already-wired repo set — shared by both branches so the use-case wiring is written exactly once. */
 function buildControllers(
-  items: InventoryItemRepository,
+  items: InventoryItemRepository & StockLevelReader,
   warehouses: WarehouseRepository,
   unitOfWork: TransactionalUnitOfWork<unknown>,
   tenantUnitOfWork: TenantUnitOfWork,
@@ -131,6 +155,12 @@ function buildControllers(
     listInventoryItems: new ListInventoryItems({ items }),
     checkAvailability: new CheckAvailability({ items }),
     listInventoryByProduct: new ListInventoryByProduct({ items }),
+    listStockLevels: new ListStockLevels({
+      levels: items,
+      warehouses,
+      variants: deps.stockVariantSource ?? new UnavailableStockVariantSource(),
+    }),
+    listInventoryAdjustments: new ListInventoryAdjustments({ adjustments, items }),
   });
 
   const warehouseController = new WarehouseController({
@@ -188,6 +218,7 @@ export function wireInventory(deps: InventoryWiringDeps): WiredInventory {
       warehouseRepository: warehouses,
       inventoryItemRepository: items,
       adjustmentLog: adjustments,
+      stockLevelReader: items,
       drainOutbox: async () => 0,
       deliveredEventTypes: [],
     };
@@ -240,6 +271,7 @@ export function wireInventory(deps: InventoryWiringDeps): WiredInventory {
     warehouseRepository: warehouses,
     inventoryItemRepository: items,
     adjustmentLog: adjustments,
+    stockLevelReader: items,
     drainOutbox: () => relay.drainOnce(),
     deliveredEventTypes: delivered,
   };
