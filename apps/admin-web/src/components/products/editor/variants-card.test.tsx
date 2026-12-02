@@ -170,7 +170,7 @@ describe("VariantsCard", () => {
     }
     expect(field(container, "row-1-key")).toHaveValue("Size=M");
     expect(field(container, "row-1-price")).toHaveValue("25.00");
-    expect(field(container, "row-1-available")).toHaveValue(5);
+    expect(field(container, "row-1-available")).toHaveValue("5");
   });
 
   it("offers no quantity for an untracked variant", () => {
@@ -199,7 +199,7 @@ describe("VariantsCard", () => {
         .map((o) => o.textContent),
     ).toEqual(["Shop", "Warehouse"]);
     expect(select).toHaveValue("w1");
-    expect(field(container, "row-0-available")).toHaveValue(4);
+    expect(field(container, "row-0-available")).toHaveValue("4");
     expect(field(container, "stockLocationId")).toHaveValue("w1");
     expect(field(container, "stockLocationId")).toHaveAttribute("form", "product-editor");
   });
@@ -209,8 +209,8 @@ describe("VariantsCard", () => {
 
     fireEvent.change(screen.getByLabelText(t.location), { target: { value: "w2" } });
 
-    expect(field(container, "row-0-available")).toHaveValue(40);
-    expect(field(container, "row-1-available")).toHaveValue(50);
+    expect(field(container, "row-0-available")).toHaveValue("40");
+    expect(field(container, "row-1-available")).toHaveValue("50");
     expect(field(container, "stockLocationId")).toHaveValue("w2");
   });
 
@@ -219,10 +219,10 @@ describe("VariantsCard", () => {
     fireEvent.change(field(container, "row-0-available")!, { target: { value: "9" } });
 
     fireEvent.change(screen.getByLabelText(t.location), { target: { value: "w2" } });
-    expect(field(container, "row-0-available")).toHaveValue(40);
+    expect(field(container, "row-0-available")).toHaveValue("40");
     fireEvent.change(screen.getByLabelText(t.location), { target: { value: "w1" } });
 
-    expect(field(container, "row-0-available")).toHaveValue(9);
+    expect(field(container, "row-0-available")).toHaveValue("9");
   });
 
   it("with one location, shows no select but still posts its stockLocationId", () => {
@@ -230,7 +230,7 @@ describe("VariantsCard", () => {
 
     expect(screen.queryByLabelText(t.location)).not.toBeInTheDocument();
     expect(field(container, "stockLocationId")).toHaveValue("w1");
-    expect(field(container, "row-0-available")).toHaveValue(4);
+    expect(field(container, "row-0-available")).toHaveValue("4");
   });
 
   it("with no location yet, posts no stockLocationId and the quantities start blank", () => {
@@ -240,7 +240,7 @@ describe("VariantsCard", () => {
 
     expect(screen.queryByLabelText(t.location)).not.toBeInTheDocument();
     expect(field(container, "stockLocationId")).toBeNull();
-    expect(field(container, "row-0-available")).toHaveValue(0);
+    expect(field(container, "row-0-available")).toHaveValue("0");
   });
 
   it("shows read-only dashes, not zeros, when stock could not be loaded", () => {
@@ -460,5 +460,27 @@ describe("VariantsCard — the variant image (Plan 2C-3)", () => {
     fireEvent.click(within(rowsOf()[0]!).getByRole("button", { name: t.edit }));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).queryByRole("radiogroup")).not.toBeInTheDocument();
+  });
+});
+
+describe("VariantsCard quantity digits (A1.3)", () => {
+  it("renders the Available column as a numeric-keypad text input", () => {
+    expect.hasAssertions();
+    const { container } = renderCard(sized);
+
+    expect(field(container, "row-0-available")).toHaveAttribute("type", "text");
+    expect(field(container, "row-0-available")).toHaveAttribute("inputmode", "numeric");
+  });
+
+  it.each([
+    ["Arabic-Indic", "٥"],
+    ["Eastern Arabic-Indic", "۵"],
+  ])("normalizes a typed or pasted %s digit before it is posted", (_name, typed) => {
+    expect.hasAssertions();
+    const { container } = renderCard(sized);
+
+    fireEvent.change(field(container, "row-0-available")!, { target: { value: typed } });
+
+    expect(field(container, "row-0-available")).toHaveValue("5");
   });
 });

@@ -4,7 +4,12 @@ import { cookies } from "next/headers";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import type { MutationResult } from "@/lib/api/client";
-import { newIdempotencyKey, toFormState, type FormState } from "@/lib/api/mutation";
+import {
+  newIdempotencyKey,
+  toFormState,
+  type FormState,
+  type StockLineResult,
+} from "@/lib/api/mutation";
 import {
   addProductVariant,
   archiveProduct,
@@ -48,7 +53,9 @@ import {
   handleFromTitle,
   randomToken,
 } from "@/lib/products/handles";
+import { normalizeDigits, parseWholeQuantity } from "@/lib/digits";
 import { toMinorUnits } from "@/lib/products/money";
+import { encodeOpeningStock, type OpeningStockLine } from "@/lib/products/opening-stock";
 import { toGrams } from "@/lib/products/weight";
 import type { WeightUnit } from "@/lib/api/store-settings";
 import { resolveVendor, type VendorChoice } from "@/lib/products/vendor";
@@ -156,13 +163,16 @@ function sameOptions(
   );
 }
 
-/** Blank → null (no change); a whole number ≥ 0; otherwise `undefined` (invalid). */
+/**
+ * Blank → null (no change); a whole number ≥ 0, Arabic-Indic and Eastern Arabic digits included
+ * (the input already normalizes them; this is the second line of defence); otherwise `undefined`
+ * (invalid).
+ */
 function optionalWholeNumber(formData: FormData, name: string): number | null | undefined {
-  const raw = stringField(formData, name).trim();
+  const raw = normalizeDigits(stringField(formData, name));
   if (raw.length === 0) return null;
-  if (!/^\d+$/.test(raw)) return undefined;
-  const value = Number(raw);
-  return Number.isSafeInteger(value) ? value : undefined;
+  const value = parseWholeQuantity(raw);
+  return value === "invalid" ? undefined : value;
 }
 
 /** The id the API echoes for a created record (`{ variantId }`, `{ warehouseId }`), if readable. */
@@ -335,6 +345,9 @@ function statusCall(
   return () => unpublishProduct(productId, newIdempotencyKey());
 }
 
+/** The inventory service's refusal to put on-hand below what orders already hold. */
+const BELOW_COMMITTED = /below reserved/i;
+
 const SEO_FIELD_NAMES: Readonly<Record<string, string>> = {
   title: "seoTitle",
   description: "seoDescription",
@@ -346,6 +359,8 @@ interface SaveStep {
   readonly run: () => Promise<MutationResult<unknown>>;
   /** For steps that can write nothing, or part of their work: whether anything was saved. */
   readonly wroteSomething?: () => boolean;
+  /** For steps that know better than `toFormState` what to say about their own failure. */
+  readonly failure?: (result: MutationResult<unknown>) => FormState;
 }
 
 type OkPlan = Extract<OptionPlan, { readonly ok: true }>;
@@ -469,29 +484,60 @@ async function resolveStockLocations(
   return { ok: true, byField };
 }
 
+/** What happened to one typed quantity: written (or already right), or refused with a reason. */
+interface StockLineOutcome {
+  readonly field: string;
+  readonly outcome: "saved" | "refused";
+  readonly variantId: string | null;
+  /** The location it went to; for the lone `available` of a shop with none, the one just registered. */
+  readonly locationId: string | null;
+  /** The available quantity the server holds for it: what was typed, once it is written or known. */
+  readonly available?: number;
+  /** Why it was refused. */
+  readonly failure?: MutationResult<unknown>;
+}
+
 /**
  * Writes the typed quantities, each to its own location. Edits are what the merchant typed as
  * AVAILABLE; `stockChange` turns each into a receive or an adjust against that location's current
  * level. An edit with no location registers "Shop location" once, on the first write that needs it.
+ *
+ * Every edit is attempted: one refused quantity never stops the others (wave 3a-1), and each line
+ * reports its own outcome so the page can keep exactly the ones that were not saved.
  */
 async function applyStockEdits(
   productId: string,
   product: ProductDetailDto,
   edits: readonly StockEdit[],
   shopLocationName: string,
-  names: Record<string, string>,
-): Promise<{ readonly result: MutationResult<unknown>; readonly wrote: boolean }> {
+): Promise<{
+  readonly result: MutationResult<unknown>;
+  readonly wrote: boolean;
+  readonly lines: readonly StockLineOutcome[];
+}> {
   let wrote = false;
-  const failure = (
-    result: MutationResult<unknown>,
-  ): { readonly result: MutationResult<unknown>; readonly wrote: boolean } => ({ result, wrote });
+  const lines: StockLineOutcome[] = [];
+  const failures: MutationResult<unknown>[] = [];
+  const refuse = (
+    edit: StockEdit,
+    variantId: string | null,
+    locationId: string | null,
+    failure: MutationResult<unknown>,
+  ): void => {
+    failures.push(failure);
+    lines.push({ field: edit.field, outcome: "refused", variantId, locationId, failure });
+  };
 
   const levelsAt: Record<string, Record<string, StockLevelDto>> = {};
   if (edits.some((edit) => edit.locationId !== null)) {
     const inventory = await fetchProductInventory(productId);
-    if (inventory.outcome === "unauthorized") return failure({ outcome: "unauthorized" });
-    if (inventory.outcome === "error") {
-      return failure({ outcome: "error", message: inventory.message });
+    if (inventory.outcome !== "ok") {
+      const failure: MutationResult<unknown> =
+        inventory.outcome === "unauthorized"
+          ? { outcome: "unauthorized" }
+          : { outcome: "error", message: inventory.message };
+      for (const edit of edits) refuse(edit, edit.variantId(), edit.locationId, failure);
+      return { result: failure, wrote, lines };
     }
     for (const edit of edits) {
       const at = edit.locationId;
@@ -505,28 +551,60 @@ async function applyStockEdits(
   }
 
   let shopWarehouseId: string | null = null;
+  let shopFailure: MutationResult<unknown> | null = null;
   for (const edit of edits) {
     const variantId = edit.variantId();
     if (variantId === null) {
-      return failure({ outcome: "error", message: "The variant id was not returned" });
+      refuse(edit, null, edit.locationId, {
+        outcome: "error",
+        message: "The variant id was not returned",
+      });
+      continue;
     }
     const current =
       edit.locationId === null ? null : (levelsAt[edit.locationId]?.[variantId] ?? null);
     const change = stockChange(edit.desired, current);
-    if (change.kind === "none" || change.kind === "invalid") continue;
+    if (change.kind === "invalid") {
+      refuse(edit, variantId, edit.locationId, {
+        outcome: "error",
+        message: "The quantity is not a whole number",
+      });
+      continue;
+    }
+    if (change.kind === "none") {
+      // The server already holds what was typed: nothing to write, and the line is settled.
+      lines.push({
+        field: edit.field,
+        outcome: "saved",
+        variantId,
+        locationId: edit.locationId,
+        available: edit.desired,
+      });
+      continue;
+    }
 
     let warehouseId = edit.locationId;
     if (warehouseId === null) {
+      if (shopFailure !== null) {
+        refuse(edit, variantId, null, shopFailure);
+        continue;
+      }
       if (shopWarehouseId === null) {
         const registered = await registerWarehouse(
           { code: "SHOP", name: shopLocationName },
           newIdempotencyKey(),
         );
-        if (registered.outcome !== "ok") return failure(registered);
+        if (registered.outcome !== "ok") {
+          shopFailure = registered;
+          refuse(edit, variantId, null, registered);
+          continue;
+        }
         wrote = true;
         shopWarehouseId = idOf(registered.data, "warehouseId");
         if (shopWarehouseId === null) {
-          return failure({ outcome: "error", message: "The location id was not returned" });
+          shopFailure = { outcome: "error", message: "The location id was not returned" };
+          refuse(edit, variantId, null, shopFailure);
+          continue;
         }
       }
       warehouseId = shopWarehouseId;
@@ -543,13 +621,20 @@ async function applyStockEdits(
             newIdempotencyKey(),
           );
     if (result.outcome !== "ok") {
-      names["quantity"] = edit.field;
-      names["onHand"] = edit.field;
-      return failure(result);
+      refuse(edit, variantId, warehouseId, result);
+      continue;
     }
     wrote = true;
+    lines.push({
+      field: edit.field,
+      outcome: "saved",
+      variantId,
+      locationId: warehouseId,
+      available: edit.desired,
+    });
   }
-  return { result: { outcome: "ok", data: null }, wrote };
+  const result: MutationResult<unknown> = failures[0] ?? { outcome: "ok", data: null };
+  return { result, wrote, lines };
 }
 
 /**
@@ -739,6 +824,23 @@ export async function saveProductAction(
     vendorChoice = chosen.choice;
   }
 
+  // What the save will report for each quantity it was given. Every line starts as not attempted;
+  // the stock step settles them, and a save that stops earlier leaves them so.
+  const stockLines: StockLineResult[] = stockDrafts.map((draft) => {
+    const row = draft.rowIndex === null ? undefined : plan?.rows[draft.rowIndex];
+    return {
+      field: draft.field,
+      variantId: draft.rowIndex === null ? (currentVariant?.id ?? null) : (row?.variantId ?? null),
+      rowKey: row === undefined ? null : rowKey(row.selection),
+      locationId: stockAt.get(draft.field) ?? null,
+      value: draft.desired,
+      outcome: "notAttempted",
+    };
+  });
+  /** The state with the per-line stock outcomes, when the save was given any quantities. */
+  const reply = (state: FormState): FormState =>
+    stockLines.length === 0 || state.status === "idle" ? state : { ...state, stock: stockLines };
+
   const steps: SaveStep[] = [];
 
   // 1. Details.
@@ -898,21 +1000,46 @@ export async function saveProductAction(
     ];
   });
   if (stockEdits.length > 0) {
-    const names: Record<string, string> = {};
     let wrote = false;
+    const refused = new Map<string, MutationResult<unknown>>();
     steps.push({
-      names,
+      names: {},
       wroteSomething: () => wrote,
       run: async () => {
-        const outcome = await applyStockEdits(
-          productId,
-          product,
-          stockEdits,
-          editor.shopLocation,
-          names,
-        );
+        const outcome = await applyStockEdits(productId, product, stockEdits, editor.shopLocation);
         wrote = outcome.wrote;
+        for (const line of outcome.lines) {
+          const index = stockLines.findIndex((candidate) => candidate.field === line.field);
+          const known = stockLines[index];
+          if (known === undefined) continue;
+          stockLines[index] = {
+            ...known,
+            variantId: line.variantId ?? known.variantId,
+            locationId: line.locationId ?? known.locationId,
+            outcome: line.outcome,
+            ...(line.available === undefined ? {} : { available: line.available }),
+          };
+          if (line.failure !== undefined) refused.set(line.field, line.failure);
+        }
         return outcome.result;
+      },
+      // A refused quantity is named on its own input, in the page's language and never in the
+      // API's English; a business rule it broke is said in words the merchant can act on.
+      failure: (result) => {
+        const fieldErrors: Record<string, string> = {};
+        for (const [field, failure] of refused) {
+          fieldErrors[field] =
+            failure.outcome === "conflict" && BELOW_COMMITTED.test(failure.message)
+              ? `${editor.stockSaveFailed} ${editor.stockSaveBelowCommitted}`
+              : editor.stockSaveFailed;
+        }
+        const message =
+          result.outcome === "unauthorized"
+            ? t.unauthorized
+            : result.outcome === "forbidden"
+              ? t.forbidden
+              : editor.stockSaveFailed;
+        return { status: "error", message, fieldErrors };
       },
     });
   }
@@ -986,17 +1113,17 @@ export async function saveProductAction(
       step.wroteSomething === undefined ? result.outcome === "ok" : step.wroteSomething();
     if (result.outcome !== "ok") {
       revalidateProduct(productId);
-      const state = renameFieldErrors(toFormState(result, t), step.names);
+      const state = step.failure?.(result) ?? renameFieldErrors(toFormState(result, t), step.names);
       if ((savedSomething || wrote) && state.status === "error") {
-        return { ...state, message: `${editor.partiallySaved} ${state.message}` };
+        return reply({ ...state, message: `${editor.partiallySaved} ${state.message}` });
       }
-      return state;
+      return reply(state);
     }
     if (wrote) savedSomething = true;
   }
 
   revalidateProduct(productId);
-  return { status: "success" };
+  return reply({ status: "success" });
 }
 
 /**
@@ -1105,12 +1232,22 @@ export async function createProductAction(
   }
 
   const followUps: (() => Promise<MutationResult<unknown>>)[] = [];
+  // The opening quantities that were not written, by the location each was meant for: the product
+  // exists by then, so they travel to its page to be shown on their own inputs, never retried.
+  let unwritten: readonly OpeningStockLine[] = [];
+  const unwrittenAt = (draft: (typeof openingDrafts)[number]): OpeningStockLine => ({
+    locationId: openingAt.get(draft.field) ?? null,
+    quantity: draft.desired,
+  });
   // The opening quantity goes first, like the stock step of a save. The create answers with the
   // product aggregate, so the new variant's id is read back with one fetch.
   if (openingDrafts.length > 0) {
     followUps.push(async () => {
       const created = await fetchProduct(id);
-      if (created.outcome !== "ok") return fetchFailure(created);
+      if (created.outcome !== "ok") {
+        unwritten = openingDrafts.map(unwrittenAt);
+        return fetchFailure(created);
+      }
       const variantId = created.product.variants[0]?.id ?? null;
       const outcome = await applyStockEdits(
         id,
@@ -1122,8 +1259,14 @@ export async function createProductAction(
           locationId: openingAt.get(draft.field) ?? null,
         })),
         dictionary.productEditor.shopLocation,
-        {},
       );
+      unwritten = outcome.lines.flatMap((line) => {
+        const draft = openingDrafts.find((candidate) => candidate.field === line.field);
+        if (line.outcome !== "refused" || draft === undefined) return [];
+        return [
+          { locationId: line.locationId ?? unwrittenAt(draft).locationId, quantity: draft.desired },
+        ];
+      });
       return outcome.result;
     });
   }
@@ -1167,7 +1310,9 @@ export async function createProductAction(
   }
 
   revalidatePath("/products");
-  redirect(partial ? `/products/${id}?saved=partial` : `/products/${id}`);
+  const unwrittenParam =
+    unwritten.length === 0 ? "" : `&stock=${encodeURIComponent(encodeOpeningStock(unwritten))}`;
+  redirect(partial ? `/products/${id}?saved=partial${unwrittenParam}` : `/products/${id}`);
 }
 
 /** What a copy keeps of a variant: every attribute but its SKU (made fresh) and its stock. */

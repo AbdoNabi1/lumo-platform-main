@@ -66,7 +66,7 @@ describe("InventoryCard", () => {
     const available = qty("Cairo warehouse");
     expect(available).toHaveAttribute("name", "available-w1");
     expect(available).toHaveAttribute("form", "product-editor");
-    expect(available).toHaveValue(7);
+    expect(available).toHaveValue("7");
     expect(available).toBeVisible();
   });
 
@@ -74,7 +74,8 @@ describe("InventoryCard", () => {
     renderCard({ stock: stock(noLocation) });
 
     expect(screen.getByText(t.shopLocation)).toBeInTheDocument();
-    expect(screen.getByLabelText(t.quantity)).toHaveValue(null);
+    // A saved product with no stock row holds 0 there: an editable zero, not an empty box.
+    expect(screen.getByLabelText(t.quantity)).toHaveValue("0");
     expect(screen.getByLabelText(t.quantity)).toHaveAttribute("name", "available");
   });
 
@@ -90,7 +91,7 @@ describe("InventoryCard", () => {
     expect(chip(t.sellWhenOutOfStock)).not.toBeVisible();
 
     fireEvent.click(tracked());
-    expect(qty("Cairo warehouse")).toHaveValue(12);
+    expect(qty("Cairo warehouse")).toHaveValue("12");
     expect(qty("Cairo warehouse")).toBeVisible();
     expect(chip(t.sellWhenOutOfStock)).toBeVisible();
   });
@@ -167,13 +168,13 @@ describe("InventoryCard", () => {
     expect(screen.getByText("Cairo warehouse")).toBeInTheDocument();
     expect(screen.getByText("Alex warehouse")).toBeInTheDocument();
     expect(qty("Cairo warehouse")).toHaveAttribute("name", "available-w1");
-    expect(qty("Cairo warehouse")).toHaveValue(7);
+    expect(qty("Cairo warehouse")).toHaveValue("7");
     expect(qty("Alex warehouse")).toHaveAttribute("name", "available-w2");
-    expect(qty("Alex warehouse")).toHaveValue(3);
+    expect(qty("Alex warehouse")).toHaveValue("3");
     expect(formData(container).get("available")).toBeNull();
   });
 
-  it("a location with no stock row yet starts blank", () => {
+  it("a location with no stock row yet starts at an editable zero", () => {
     renderCard({
       stock: stock({
         locations: [
@@ -183,7 +184,7 @@ describe("InventoryCard", () => {
       }),
     });
 
-    expect(qty("Alex warehouse")).toHaveValue(null);
+    expect(qty("Alex warehouse")).toHaveValue("0");
   });
 
   it("makes the quantity read-only when stock could not be loaded, never showing zero", () => {
@@ -203,7 +204,7 @@ describe("InventoryCard", () => {
 
     expect(tracked()).toBeChecked();
     expect(screen.getByText(t.shopLocation)).toBeInTheDocument();
-    expect(screen.getByLabelText(t.quantity)).toHaveValue(null);
+    expect(screen.getByLabelText(t.quantity)).toHaveValue("");
     expect(screen.getByLabelText(t.sku)).toHaveAttribute("placeholder", t.skuAuto);
   });
 
@@ -212,5 +213,40 @@ describe("InventoryCard", () => {
 
     expect(qty("Cairo warehouse")).toHaveAttribute("aria-invalid", "true");
     expect(screen.getByText("Check the highlighted fields.")).toBeInTheDocument();
+  });
+});
+
+describe("InventoryCard quantity digits (A1.3)", () => {
+  it("is a text input with a numeric keypad, not a number spinner", () => {
+    expect.hasAssertions();
+    renderCard();
+
+    expect(qty("Cairo warehouse")).toHaveAttribute("type", "text");
+    expect(qty("Cairo warehouse")).toHaveAttribute("inputmode", "numeric");
+  });
+
+  it.each([
+    ["Arabic-Indic", "٥"],
+    ["Eastern Arabic-Indic", "۵"],
+  ])(
+    "turns a typed or pasted %s digit into the ASCII digit that will be posted",
+    (_name, typed) => {
+      expect.hasAssertions();
+      const { container } = renderCard();
+
+      fireEvent.change(qty("Cairo warehouse"), { target: { value: typed } });
+
+      expect(qty("Cairo warehouse")).toHaveValue("5");
+      expect(formData(container).get("available-w1")).toBe("5");
+    },
+  );
+
+  it("keeps text a person typed that is not a whole number, so the error can name it", () => {
+    expect.hasAssertions();
+    renderCard();
+
+    fireEvent.change(qty("Cairo warehouse"), { target: { value: "2.5" } });
+
+    expect(qty("Cairo warehouse")).toHaveValue("2.5");
   });
 });

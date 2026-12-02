@@ -1,6 +1,15 @@
 "use client";
 
-import { useActionState, useEffect, useId, useMemo, useState } from "react";
+import {
+  startTransition,
+  useActionState,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import {
   Label,
   Badge,
@@ -26,6 +35,7 @@ import { removeProductVariantAction, updateVariantDetailsAction } from "@/app/pr
 import type { FormState } from "@/lib/api/mutation";
 import type { ProductDetailDto, ProductVariantDto } from "@/lib/api/products";
 import type { WeightUnit } from "@/lib/api/store-settings";
+import { normalizeDigits, WHOLE_QUANTITY_PATTERN } from "@/lib/digits";
 import { formatNumber } from "@/lib/format";
 import type { Locale } from "@/lib/i18n";
 import { fromMinorUnits } from "@/lib/products/money";
@@ -39,6 +49,12 @@ import { OptionsEditor } from "./options-editor";
 import { PricingFields } from "./pricing-card";
 import { VariantImagePicker } from "./variant-image-picker";
 import { ShippingBody } from "./shipping-card";
+import {
+  parseStockIdentity,
+  stockIdentity,
+  useStockDrafts,
+  type StockDrafts,
+} from "./stock-drafts";
 
 const INITIAL_STATE: FormState = { status: "idle" };
 const NO_ERRORS: Readonly<Record<string, string>> = {};
@@ -72,6 +88,10 @@ export function VariantsCard({
   onOptionCountChange,
   weightUnit,
   errors = NO_ERRORS,
+  drafts: sharedDrafts,
+  chosenLocationId: sharedLocationId,
+  onLocationChange,
+  onTrackingRequested,
 }: {
   readonly product: ProductDetailDto;
   readonly stock: StockView;
@@ -84,6 +104,19 @@ export function VariantsCard({
   /** The store's weight unit: variant weights are typed and shown in it. */
   readonly weightUnit: WeightUnit;
   readonly errors?: Readonly<Record<string, string>>;
+  /** The page's typed quantities, so they outlive this card and a server refresh. */
+  readonly drafts?: StockDrafts | undefined;
+  /**
+   * The location the table shows (`null`: the default one), owned by the page because this card
+   * remounts when a price or tracking is saved. Without `onLocationChange` the card keeps its own.
+   */
+  readonly chosenLocationId?: string | null | undefined;
+  readonly onLocationChange?: ((locationId: string) => void) | undefined;
+  /**
+   * The variant dialog is saving a switch of tracking from off to on for this variant, or (`null`)
+   * was refused. The page, which outlives this card, then points at the quantity when it shows.
+   */
+  readonly onTrackingRequested?: ((variantId: string | null) => void) | undefined;
 }) {
   const editor = t.productEditor;
   const [typed, setTyped] = useState<MatrixOption[]>(() =>
@@ -98,19 +131,33 @@ export function VariantsCard({
     setEdits((current) => ({ ...current, [key]: { ...current[key], ...patch } }));
   }
   // Plan 2B-3: the Available column belongs to the chosen location. Typed quantities are kept per
-  // location (and per row), so switching locations back and forth loses nothing; only the chosen
-  // location's inputs are posted, together with its id in `stockLocationId`.
+  // row and location (outside this card), so switching locations back and forth loses nothing;
+  // only the chosen location's inputs are posted, together with its id in `stockLocationId`.
   const locationSelectId = useId();
-  const [locationId, setLocationId] = useState<string | null>(stock.defaultLocationId);
-  const [typedAvailable, setTypedAvailable] = useState<
-    Readonly<Record<string, Readonly<Record<string, string>>>>
-  >({});
-  function typeAvailable(location: string, key: string, value: string): void {
-    setTypedAvailable((current) => ({
-      ...current,
-      [location]: { ...current[location], [key]: value },
-    }));
-  }
+  const [ownLocationId, setOwnLocationId] = useState<string | null>(stock.defaultLocationId);
+  const chosenLocationId =
+    onLocationChange === undefined ? ownLocationId : (sharedLocationId ?? null);
+  const setLocationId = (id: string): void => {
+    if (onLocationChange === undefined) setOwnLocationId(id);
+    else onLocationChange(id);
+  };
+  // The choice stands while that location is still one of the active ones; a location registered
+  // by a save (the shop had none) or deactivated since is followed here, not kept as a stale id.
+  const locationId =
+    chosenLocationId !== null &&
+    stock.locations.some((location) => location.id === chosenLocationId)
+      ? chosenLocationId
+      : stock.defaultLocationId;
+  const ownDrafts = useStockDrafts();
+  const drafts = sharedDrafts ?? ownDrafts;
+  // The rows with a quantity typed anywhere (any location): one of them may be a variant whose
+  // tracking is off now, and its quantity would be silently left out of the save.
+  const typedRows = new Set(
+    drafts.touchedIdentities
+      .map(parseStockIdentity)
+      .filter((target) => target.scope === "row")
+      .map((target) => target.subject),
+  );
   const editing = product.variants.find((variant) => variant.id === editingId);
 
   // An option still being filled in (no name or no value yet) is not part of the table.
@@ -138,7 +185,6 @@ export function VariantsCard({
 
   const first = product.variants[0];
   const readOnly = stock.readOnlyReason !== null;
-  const locationKey = locationId ?? "";
   const levelsHere = locationId === null ? undefined : stock.byLocation[locationId];
 
   return (
@@ -210,9 +256,16 @@ export function VariantsCard({
                   const level = existing === undefined ? undefined : levelsHere?.[existing.id];
                   const key = rowKey(row.selection);
                   const typedRow = edits[key];
-                  const typedHere = typedAvailable[locationKey]?.[key];
+                  const identity = stockIdentity("row", key, locationId);
+                  const serverAvailable =
+                    existing === undefined ? "" : String(level?.available ?? 0);
                   const priceError = errors[`row-${index}-price`];
-                  const availableError = errors[`row-${index}-available`];
+                  // What the page kept for this row and location (a refused write, a number that
+                  // failed validation): by target, never by a position that can point at another
+                  // row once the table changed. Alone, the card only has the posted name.
+                  const availableError =
+                    drafts.error(identity) ??
+                    (sharedDrafts === undefined ? errors[`row-${index}-available`] : undefined);
                   return (
                     <TableRow key={key}>
                       <TableCell>
@@ -248,7 +301,16 @@ export function VariantsCard({
                       </TableCell>
                       <TableCell>
                         {existing !== undefined && !existing.tracksInventory ? (
-                          <span className="text-muted-foreground text-sm">{editor.notTracked}</span>
+                          <>
+                            <span className="text-muted-foreground text-sm">
+                              {editor.notTracked}
+                            </span>
+                            {!readOnly && typedRows.has(key) && (
+                              <p role="note" className="text-muted-foreground mt-1 text-xs">
+                                {editor.stockNotTrackedWarning}
+                              </p>
+                            )}
+                          </>
                         ) : readOnly ? (
                           <span className="text-sm">
                             {stock.readOnlyReason !== null
@@ -258,21 +320,24 @@ export function VariantsCard({
                         ) : (
                           <>
                             <Input
-                              type="number"
-                              min={0}
-                              step={1}
+                              type="text"
                               inputMode="numeric"
+                              pattern={WHOLE_QUANTITY_PATTERN}
+                              autoComplete="off"
                               name={`row-${index}-available`}
+                              data-stock-identity={identity}
+                              data-variant-id={existing?.id}
                               form={PRODUCT_FORM_ID}
                               aria-label={`${editor.available}: ${title}`}
                               aria-invalid={availableError !== undefined ? true : undefined}
                               placeholder="0"
-                              value={
-                                typedHere ??
-                                (existing === undefined ? "" : String(level?.available ?? 0))
-                              }
+                              value={drafts.value(identity, serverAvailable)}
                               onChange={(event) =>
-                                typeAvailable(locationKey, key, event.target.value)
+                                drafts.type(
+                                  identity,
+                                  normalizeDigits(event.target.value),
+                                  serverAvailable,
+                                )
                               }
                             />
                             {availableError !== undefined && (
@@ -287,6 +352,7 @@ export function VariantsCard({
                             type="button"
                             variant="ghost"
                             size="sm"
+                            data-edit-variant={existing.id}
                             onClick={() => setEditingId(existing.id)}
                           >
                             {editor.edit}
@@ -321,6 +387,7 @@ export function VariantsCard({
             t={t}
             locale={locale}
             weightUnit={weightUnit}
+            onTrackingRequested={onTrackingRequested}
           />
         )}
       </Dialog>
@@ -335,6 +402,7 @@ function VariantDialog({
   t,
   locale,
   weightUnit,
+  onTrackingRequested,
 }: {
   readonly product: ProductDetailDto;
   readonly variant: ProductVariantDto;
@@ -342,6 +410,7 @@ function VariantDialog({
   readonly t: Dictionary;
   readonly locale: Locale;
   readonly weightUnit: WeightUnit;
+  readonly onTrackingRequested?: ((variantId: string | null) => void) | undefined;
 }) {
   const editor = t.productEditor;
   const [state, formAction, isPending] = useActionState(updateVariantDetailsAction, INITIAL_STATE);
@@ -350,12 +419,39 @@ function VariantDialog({
   const [tracked, setTracked] = useState(variant.tracksInventory);
   const [physical, setPhysical] = useState(variant.requiresShipping);
 
+  // Set while this save turns tracking on: closing then must not hand focus back to the Edit
+  // button, because the page is about to focus the variant's quantity input.
+  const keepFocus = useRef(false);
+
   useEffect(() => {
     if (state.status === "success") onClose();
-  }, [state, onClose]);
+    // A refused save keeps the dialog and what was switched in it; the page is told it can stop
+    // waiting for a quantity to point at.
+    if (state.status === "error" && keepFocus.current) {
+      keepFocus.current = false;
+      onTrackingRequested?.(null);
+    }
+  }, [state, onClose, onTrackingRequested]);
+
+  // A prevented submit with the form's data and an explicit transition, never a native form
+  // action: React resets a form's controls when its action finishes, and a refused save must keep
+  // what the merchant switched and typed.
+  function submit(event: FormEvent<HTMLFormElement>): void {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    if (!variant.tracksInventory && data.has("tracksInventory")) {
+      keepFocus.current = true;
+      onTrackingRequested?.(variant.id);
+    }
+    startTransition(() => formAction(data));
+  }
 
   return (
-    <DialogContent>
+    <DialogContent
+      onCloseAutoFocus={(event) => {
+        if (keepFocus.current) event.preventDefault();
+      }}
+    >
       <DialogHeader>
         <DialogTitle>
           {editor.editVariant}: {variantTitle(product, variant, t)}
@@ -375,7 +471,7 @@ function VariantDialog({
         t={t}
       />
 
-      <form action={formAction} className="flex flex-col gap-4">
+      <form onSubmit={submit} className="flex flex-col gap-4">
         <input type="hidden" name="productId" value={product.id} />
         <input type="hidden" name="variantId" value={variant.id} />
 

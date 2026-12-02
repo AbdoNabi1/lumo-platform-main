@@ -16,16 +16,44 @@ export type FormErrorDictionary = {
   readonly unexpected: string;
 };
 
+/**
+ * What one posted stock quantity became in a product save (wave 3a-1). A save reports one of these
+ * per quantity it was given, so the page can tell a written line from a refused or a skipped one
+ * instead of guessing from a single success/error.
+ */
+export interface StockLineResult {
+  /** The input name it was posted under: `available-<locationId>`, `available`, `row-<i>-available`. */
+  readonly field: string;
+  /** The variant it is for, when known (a row the save is about to create has none until it runs). */
+  readonly variantId: string | null;
+  /** The variants table's stable row key (`Size=S`); `null` for the single variant's own card. */
+  readonly rowKey: string | null;
+  /** The location the quantity went (or was meant to go) to; `null` before one is registered. */
+  readonly locationId: string | null;
+  /** The whole number that was submitted. */
+  readonly value: number;
+  /** `saved`: the server holds it. `refused`: the write failed. `notAttempted`: an earlier step stopped the save. */
+  readonly outcome: "saved" | "refused" | "notAttempted";
+  /** The available quantity the server holds for it, when it is known (a saved line). */
+  readonly available?: number;
+}
+
 /** What a form renders after a submit. `fieldErrors` is keyed by input name. */
 export type FormState =
   | { readonly status: "idle" }
-  | { readonly status: "success" }
+  | {
+      readonly status: "success";
+      /** Per-line outcomes of the stock quantities the save was given, when it was given any. */
+      readonly stock?: readonly StockLineResult[];
+    }
   | {
       readonly status: "error";
       /** A single sentence to show above the form. */
       readonly message: string;
       /** Per-input messages, keyed by the field name the API reported. */
       readonly fieldErrors: Readonly<Record<string, string>>;
+      /** Per-line outcomes of the stock quantities the save was given, when it was given any. */
+      readonly stock?: readonly StockLineResult[];
     };
 
 /**

@@ -519,7 +519,8 @@ describe("createProductAction", () => {
     it("flags the redirect as partial when the quantity could not be saved", async () => {
       inventory.receiveStock.mockResolvedValue({ outcome: "error", message: "boom" });
       const target = await redirectOf(createProductAction(idle, createForm({ available: "6" })));
-      expect(target).toBe("NEXT_REDIRECT:/products/new-1?saved=partial");
+      // The refused quantity travels with it, to be shown on its own input (wave 3a-1).
+      expect(target).toBe("NEXT_REDIRECT:/products/new-1?saved=partial&stock=w1%3A6");
     });
   });
 
@@ -682,7 +683,7 @@ describe("saveProductAction — options, variant prices and stock (Plan 2B-2)", 
       ]),
     );
 
-    expect(state).toEqual({ status: "success" });
+    expect(state).toMatchObject({ status: "success" });
     expect(inventory.adjustStock).toHaveBeenCalledWith(
       { productId: "p1", variantId: "v1", warehouseId: "w1", onHand: 5 },
       expect.any(String),
@@ -806,7 +807,7 @@ describe("saveProductAction — options, variant prices and stock (Plan 2B-2)", 
         ),
       );
 
-      expect(state).toEqual({ status: "success" });
+      expect(state).toMatchObject({ status: "success" });
       expect(inventory.adjustStock).toHaveBeenCalledWith(
         { productId: "p1", variantId: "v1", warehouseId: "w2", onHand: 4 },
         expect.any(String),
@@ -896,7 +897,7 @@ describe("saveProductAction — options, variant prices and stock (Plan 2B-2)", 
         formFor(product(), { "available-w1": "2", "available-w2": "5" }),
       );
 
-      expect(state).toEqual({ status: "success" });
+      expect(state).toMatchObject({ status: "success" });
       expect(inventory.receiveStock).toHaveBeenCalledWith(
         { productId: "p1", variantId: "v1", warehouseId: "w1", quantity: 2 },
         expect.any(String),
