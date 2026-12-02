@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { logger } from "@platform/utils";
 import { z } from "zod";
 
@@ -11,6 +12,13 @@ const schema = z
   .object({
     APP_ENV: z.enum(["local", "development", "staging", "production"]).default("local"),
     PORT: z.coerce.number().int().positive().default(3080),
+    /**
+     * The address the API binds. Default "0.0.0.0" (IPv4 on every interface), which boots on any host.
+     * "::" is dual-stack on Linux and is what Railway private networking needs (`runtime-api.railway.internal`
+     * resolves to IPv6); set it there. An IPv4 or IPv6 literal only: anything else is dropped with a
+     * warning and the default is used (see `sanitizeListenHost`), never a boot failure.
+     */
+    API_LISTEN_HOST: z.string().default("0.0.0.0"),
 
     DATABASE_URL: z.string().min(1),
     // Phase A.13 (Task 1/2): mirrors @platform/config/server's serverEnvSchema field names/defaults
@@ -682,8 +690,31 @@ function sanitizeTrackingEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return clean;
 }
 
+/**
+ * Same lesson as O15 for the listen address: a typo must not stop the API from booting. An empty value is
+ * unset; a value that is not an IPv4/IPv6 literal (a hostname, "localhost", a URL) is dropped with ONE warning
+ * naming the variable and the rule, and the 0.0.0.0 default applies. The bad value itself is never logged.
+ */
+function sanitizeListenHost(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const raw = env["API_LISTEN_HOST"];
+  if (raw === undefined) return env;
+  const value = raw.trim();
+  const clean: NodeJS.ProcessEnv = { ...env };
+  if (value === "") {
+    delete clean["API_LISTEN_HOST"];
+  } else if (isIP(value) === 0) {
+    logger.warn(
+      "API_LISTEN_HOST ignored: it must be an IPv4 or IPv6 address (for example 0.0.0.0 or ::); using the default 0.0.0.0",
+    );
+    delete clean["API_LISTEN_HOST"];
+  } else {
+    clean["API_LISTEN_HOST"] = value;
+  }
+  return clean;
+}
+
 export function loadRuntimeConfig(env: NodeJS.ProcessEnv = process.env): RuntimeConfig {
-  const parsed = schema.safeParse(sanitizeTrackingEnv(env));
+  const parsed = schema.safeParse(sanitizeListenHost(sanitizeTrackingEnv(env)));
   if (!parsed.success) {
     const issues = parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
     throw new Error(`Invalid runtime configuration: ${issues}`);

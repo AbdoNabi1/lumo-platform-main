@@ -40,6 +40,122 @@ describe("createAccessReader (spec 1.12, Review Focus 3)", () => {
     await expect(read("s")).rejects.toThrow();
   });
 
+  it("serves a value older than 15 s at once and refreshes it in the background", async () => {
+    expect.hasAssertions();
+    let t = 0;
+    let release: (value: typeof locked) => void = () => undefined;
+    const fetchAccess = vi
+      .fn<(shopId: string) => Promise<typeof locked>>()
+      .mockResolvedValueOnce(locked)
+      .mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            release = resolve;
+          }),
+      );
+    const waits: Promise<unknown>[] = [];
+    const waitUntil = (promise: Promise<unknown>): void => void waits.push(promise);
+    const read = createAccessReader({ fetchAccess, now: () => t, ttlMs: 15_000, staleMs: 300_000 });
+    await read("s");
+    t = 20_000;
+
+    // The refresh is still pending, yet the read answers: the visitor never waits for it.
+    expect(await read("s", { waitUntil })).toEqual(locked);
+    expect(fetchAccess).toHaveBeenCalledTimes(2);
+    expect(waits).toHaveLength(1);
+
+    release({ locked: false, accessVersion: 3 });
+    await Promise.all(waits);
+    expect(await read("s")).toEqual({ locked: false, accessVersion: 3 });
+    expect(fetchAccess).toHaveBeenCalledTimes(2); // the refreshed value is fresh again
+  });
+
+  it("starts one refresh however many reads arrive while it is running", async () => {
+    expect.hasAssertions();
+    let t = 0;
+    let release: (value: typeof locked) => void = () => undefined;
+    const fetchAccess = vi
+      .fn<(shopId: string) => Promise<typeof locked>>()
+      .mockResolvedValueOnce(locked)
+      .mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            release = resolve;
+          }),
+      );
+    const read = createAccessReader({ fetchAccess, now: () => t, ttlMs: 15_000, staleMs: 300_000 });
+    await read("s");
+    t = 20_000;
+    await Promise.all([read("s"), read("s"), read("s")]);
+    expect(fetchAccess).toHaveBeenCalledTimes(2);
+    release(locked);
+  });
+
+  it("a failed background refresh keeps the last value, is not cached, and is tried again", async () => {
+    expect.hasAssertions();
+    let t = 0;
+    const fetchAccess = vi
+      .fn<(shopId: string) => Promise<typeof locked>>()
+      .mockResolvedValueOnce(locked)
+      .mockRejectedValueOnce(new Error("down"))
+      .mockResolvedValue({ locked: false, accessVersion: 4 });
+    const waits: Promise<unknown>[] = [];
+    const waitUntil = (promise: Promise<unknown>): void => void waits.push(promise);
+    const read = createAccessReader({ fetchAccess, now: () => t, ttlMs: 15_000, staleMs: 300_000 });
+    await read("s");
+    t = 20_000;
+    expect(await read("s", { waitUntil })).toEqual(locked);
+    await Promise.all(waits); // the rejection is swallowed, never unhandled
+    expect(await read("s", { waitUntil })).toEqual(locked);
+    await Promise.all(waits);
+    expect(await read("s")).toEqual({ locked: false, accessVersion: 4 });
+  });
+
+  it("a cold miss waits for the Runtime and fails closed when it cannot answer", async () => {
+    expect.hasAssertions();
+    const fetchAccess = vi
+      .fn<(shopId: string) => Promise<typeof locked>>()
+      .mockRejectedValue(new Error("down"));
+    const waits: Promise<unknown>[] = [];
+    const read = createAccessReader({
+      fetchAccess,
+      now: () => 0,
+      ttlMs: 15_000,
+      staleMs: 300_000,
+    });
+    await expect(read("s", { waitUntil: (p) => void waits.push(p) })).rejects.toThrow("down");
+    expect(waits).toHaveLength(0);
+  });
+
+  it("a value older than the stale window is waited for, not served", async () => {
+    expect.hasAssertions();
+    let t = 0;
+    const fetchAccess = vi
+      .fn<(shopId: string) => Promise<typeof locked>>()
+      .mockResolvedValueOnce(locked)
+      .mockResolvedValue({ locked: false, accessVersion: 5 });
+    const read = createAccessReader({ fetchAccess, now: () => t, ttlMs: 15_000, staleMs: 300_000 });
+    await read("s");
+    t = 300_001;
+    expect(await read("s")).toEqual({ locked: false, accessVersion: 5 });
+  });
+
+  it("a waitUntil that throws never fails the read", async () => {
+    expect.hasAssertions();
+    let t = 0;
+    const fetchAccess = vi.fn(async () => locked);
+    const read = createAccessReader({ fetchAccess, now: () => t, ttlMs: 15_000, staleMs: 300_000 });
+    await read("s");
+    t = 20_000;
+    expect(
+      await read("s", {
+        waitUntil: () => {
+          throw new Error("gone");
+        },
+      }),
+    ).toEqual(locked);
+  });
+
   it("never caches a failure, and never shares an entry between shops", async () => {
     const fetchAccess = vi
       .fn<(shopId: string) => Promise<typeof locked>>()

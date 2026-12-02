@@ -220,7 +220,7 @@ describe("every mutating action requires an existing guest session — none mint
 });
 
 describe("setContactEmail (WP-1, G-52)", () => {
-  it("sends the email with the server-held guest sessionRef — never one the caller supplies — and revalidates", async () => {
+  it("sends the email with the server-held guest sessionRef — never one the caller supplies — and does not re-render", async () => {
     cookieStore.set("morbeh-storefront-guest-session", "session-a");
     setCheckoutContact.mockResolvedValue({ status: 200, body: session() });
 
@@ -228,7 +228,7 @@ describe("setContactEmail (WP-1, G-52)", () => {
 
     expect(result).toEqual({ ok: true, checkoutSessionId: "checkout-1" });
     expect(setCheckoutContact).toHaveBeenCalledWith("checkout-1", "session-a", "guest@example.com");
-    expect(revalidatePath).toHaveBeenCalledWith("/checkout");
+    expect(revalidatePath).not.toHaveBeenCalled();
   });
 
   it("maps a 422 from the Runtime API to a validation error", async () => {

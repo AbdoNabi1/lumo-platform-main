@@ -57,7 +57,7 @@ describe("addToCart (Plan 2C-1: the variant is the only price source)", () => {
 
     const result = await actions.addToCart("prod-1", 1, "var-1");
 
-    expect(result).toEqual({ ok: true });
+    expect(result).toEqual({ ok: true, cartCount: null });
     expect(createCart).toHaveBeenCalledWith(expect.any(String), "SAR");
     expect(getPrices).not.toHaveBeenCalled();
   });
@@ -71,11 +71,11 @@ describe("addToCart (Plan 2C-1: the variant is the only price source)", () => {
     expect(Object.keys(body)).not.toContain("currency");
   });
 
-  it("fails before any cart call when the store currency cannot be read", async () => {
+  it("adds nothing and mints no session when the store currency cannot be read", async () => {
     getPublicStore.mockResolvedValue(null);
 
     expect(await actions.addToCart("prod-1", 1, "var-1")).toEqual({ ok: false, reason: "network" });
-    expect(getCurrentCart).not.toHaveBeenCalled();
+    expect(cookieStore.size).toBe(0);
     expect(createCart).not.toHaveBeenCalled();
     expect(addCartItem).not.toHaveBeenCalled();
   });
@@ -105,6 +105,7 @@ describe("addToCart (Plan 2C-1: the variant is the only price source)", () => {
   });
 
   it("reuses an existing cart in the store currency instead of creating one", async () => {
+    cookieStore.set("morbeh-storefront-guest-session", "session-a");
     getCurrentCart.mockResolvedValue({
       status: 200,
       body: { cart: { id: "cart-9", currency: "EGP" } },
@@ -126,7 +127,7 @@ describe("addToCart (Plan 2C-1: the variant is the only price source)", () => {
 
     const result = await actions.addToCart("prod-1", 1, "var-1");
 
-    expect(result).toEqual({ ok: true });
+    expect(result).toEqual({ ok: true, cartCount: null });
     const newSession = createCart.mock.calls[0]?.[0] as string;
     expect(newSession).not.toBe("old-session");
     expect(createCart).toHaveBeenCalledWith(newSession, "EGP");

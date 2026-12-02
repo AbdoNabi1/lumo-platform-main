@@ -11,6 +11,8 @@ vi.mock("@/lib/request-locale", () => ({
 const resolveCurrentCart = vi.hoisted(() => vi.fn(async () => ({ status: "empty" as const })));
 vi.mock("@/lib/cart", () => ({ GUEST_SESSION_COOKIE: "guest", resolveCurrentCart }));
 vi.mock("@/components/cart-view", () => ({ CartView: () => null }));
+// CartFreshness (a client guard around the page body) needs the app router, which a unit render has not.
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 const { default: CartPage } = await import("./page");
 
 afterEach(() => vi.clearAllMocks());

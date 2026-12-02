@@ -2,15 +2,16 @@
 
 import { cookies } from "next/headers";
 import { revalidatePath } from "next/cache";
-import { AvailabilityBook } from "@/lib/catalog";
 import { GUEST_SESSION_COOKIE, GUEST_SESSION_COOKIE_OPTIONS } from "@/lib/cart";
 import { setCartCountCookie, syncCartCountFrom } from "@/lib/cart-count-server";
+import { cartTotalQuantity } from "@/lib/cart-count";
 import { currentOrNewSessionRef } from "@/lib/guest-session";
 import {
   addCartItem,
   changeCartItemQuantity,
   clearCart as clearCartApi,
   createCart,
+  type CurrentCartResponse,
   getCurrentCart,
   getPublicStore,
   removeCartItem,
@@ -23,13 +24,20 @@ import {
  * ownership is derived here, from the HttpOnly cookie, and passed to the Runtime API, exactly as
  * Task 6 requires ("the server derives ownership from the session cookie").
  *
- * After every successful mutation the action also leaves the cart's total quantity in the
- * `morbeh_cart_count` cookie (`lib/cart-count.ts`) so the header's cart bubble can show it without the
- * cached shell ever reading the cart.
+ * After every successful mutation the header's cart bubble learns the cart's total quantity
+ * (`morbeh_cart_count`, `lib/cart-count.ts`) without the cached shell ever reading the cart. The
+ * actions that change the cart ON `/cart` (quantity, remove, clear) write that cookie on the server:
+ * the cookie write makes Next render `/cart` again inside the same response, which is the refresh they
+ * need. `addToCart` runs on pages that must NOT be rendered again (a product page, a grid), so it
+ * returns the count instead and the browser writes the cookie (`setCartCountClient`).
  */
 
 export type CartActionResult =
-  | { readonly ok: true }
+  | {
+      readonly ok: true;
+      /** The cart's new total quantity, for the browser to record; `null` when the answer had no readable lines. Only `addToCart` sets it. */
+      readonly cartCount?: number | null;
+    }
   | {
       readonly ok: false;
       /** Wave 2a: with `"limit"`, the server's own sentence ("You can add up to 3 of this item"). */
@@ -67,6 +75,12 @@ async function replaceSessionRef(): Promise<string> {
   return sessionRef;
 }
 
+/** What `getCurrentCart` answers for a session that has never shopped. */
+const NO_CURRENT_CART: { readonly status: number; readonly body: CurrentCartResponse | null } = {
+  status: 200,
+  body: { cart: null },
+};
+
 /** The existing guest session, if any — mutations on an already-rendered cart must never mint a new session out from under it. */
 async function existingSessionRef(): Promise<string | undefined> {
   const jar = await cookies();
@@ -99,24 +113,29 @@ export async function addToCart(
   productId: string,
   quantity: number,
   variantId: string | undefined,
-  sellableWhenOutOfStock = false,
+  // Kept so every caller still compiles: the stock snapshot that used to be sent is gone (see below).
+  _sellableWhenOutOfStock = false,
 ): Promise<CartActionResult> {
-  const store = await getPublicStore();
+  // The store (currency) and the caller's current cart do not depend on each other: ask together.
+  // A caller with no session yet has no cart, so there is nothing to look up (and no session is
+  // minted until the store has answered).
+  const existing = await existingSessionRef();
+  const hasSession = existing !== undefined && existing.length > 0;
+  const [store, current] = await Promise.all([
+    getPublicStore(),
+    hasSession ? getCurrentCart(existing) : Promise.resolve(NO_CURRENT_CART),
+  ]);
   if (store === null) return { ok: false, reason: "network" };
 
-  // Plan 2B-1: the stock snapshot is the VARIANT's, and is left out for a variant that sells past
-  // zero (it has no meaningful "available"). Still a display hint only — the server never trusts it.
-  const availabilityBook = sellableWhenOutOfStock ? null : await AvailabilityBook.load();
-  const availability = availabilityBook?.resolve(productId, variantId);
-  const inventoryAvailable = availability?.status === "ok" ? availability.available : undefined;
-
-  let sessionRef = await currentOrNewSessionRef();
-
-  const current = await getCurrentCart(sessionRef);
+  let sessionRef = hasSession ? existing : await currentOrNewSessionRef();
   if (current.status < 200 || current.status >= 300 || current.body === null) {
     return { ok: false, reason: "network" };
   }
 
+  // No stock snapshot is sent any more: the add API only stored that hint (never validated against
+  // it, nothing reads it back), and loading the whole stock list for it cost a runtime round trip on
+  // every add. Out of stock is still refused where it always was: the page disables the button, and
+  // completing the checkout answers OUT_OF_STOCK.
   let cartId = current.body.cart?.id;
   if (cartId !== undefined && current.body.cart?.currency !== store.currency) {
     sessionRef = await replaceSessionRef();
@@ -135,7 +154,6 @@ export async function addToCart(
     productId,
     ...(variantId === undefined ? {} : { variantId }),
     quantity,
-    inventoryAvailable,
   });
   if (added.status === 404) return { ok: false, reason: "ownership" };
   if (added.status === 422 && isVariantRequired(added.body)) {
@@ -150,9 +168,9 @@ export async function addToCart(
   if (added.status === 422) return { ok: false, reason: "unavailable" };
   if (added.status < 200 || added.status >= 300) return { ok: false, reason: "network" };
 
-  await syncCartCountFrom(added.body);
-  revalidatePath("/cart");
-  return { ok: true };
+  // No `revalidatePath` and no cookie write here: either would make Next render the product page
+  // (or grid) again inside this response. `/cart` reads the cart with no-store on every visit.
+  return { ok: true, cartCount: cartTotalQuantity(added.body) };
 }
 
 export async function changeQuantity(

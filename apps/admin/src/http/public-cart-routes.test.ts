@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { wireCart, type WiredCart } from "@platform/cart";
 import { wireCatalog, type WiredCatalog } from "@platform/catalog";
 import type { Clock, IdGenerator } from "@platform/contracts";
@@ -734,5 +734,54 @@ describe("public cart routes — DTO boundary (regression, carried from Producti
     const response = await admin.getById("missing-cart", "any-session");
 
     expect(response.status).toBe(404);
+  });
+});
+
+describe("public cart routes — pictures only on reads", () => {
+  it("a mutation answer skips the product and picture reads; the GET routes still do them", async () => {
+    expect.hasAssertions();
+    const catalog = catalogFixture();
+    const product = await seed(catalog, "P-1", 1500);
+    const wired = stubAdmin(cartFixture(), catalog);
+    const getByIds = vi.spyOn(catalog.products, "getByIds");
+    const admin = routesFor(wired);
+    const sessionRef = "session-00000000-0000-4000-8000-000000000001";
+
+    const created = await createGuestCart(admin, sessionRef);
+    const added = unwrap<PublicCartDto>(
+      await admin.addItem(created.id, { sessionRef, productId: product.productId, quantity: 2 }),
+      "add item",
+    );
+    const requantified = unwrap<PublicCartDto>(
+      await admin.changeQuantity(created.id, {
+        sessionRef,
+        productId: product.productId,
+        variantId: product.variantId,
+        quantity: 3,
+      }),
+      "change quantity",
+    );
+    const removed = unwrap<PublicCartDto>(
+      await admin.removeItem(created.id, {
+        sessionRef,
+        productId: product.productId,
+        variantId: product.variantId,
+      }),
+      "remove item",
+    );
+    const cleared = unwrap<PublicCartDto>(await admin.clear(created.id, { sessionRef }), "clear");
+
+    expect(getByIds).not.toHaveBeenCalled();
+    expect(added.items[0]?.imageUrl).toBeNull();
+    expect(added.items[0]?.quantity).toBe(2);
+    expect(requantified.items[0]?.quantity).toBe(3);
+    expect(removed.items).toEqual([]);
+    expect(cleared.items).toEqual([]);
+
+    await admin.addItem(created.id, { sessionRef, productId: product.productId, quantity: 1 });
+    unwrap(await admin.getCurrent(sessionRef), "current");
+    expect(getByIds).toHaveBeenCalledTimes(1);
+    unwrap(await admin.getById(created.id, sessionRef), "by id");
+    expect(getByIds).toHaveBeenCalledTimes(2);
   });
 });

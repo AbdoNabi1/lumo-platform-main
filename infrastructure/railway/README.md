@@ -119,7 +119,13 @@ Error: Invalid runtime configuration: DATABASE_URL: Required; REDIS_URL: Require
 
 ## 3. Environment variables — `runtime-api` service
 
-Railway injects `PORT` itself; `config.ts` coerces it, and `api.ts` binds `0.0.0.0`.
+Railway injects `PORT` itself; `config.ts` coerces it, and `api.ts` binds `API_LISTEN_HOST` (default
+`0.0.0.0`, which boots on any host).
+
+**Private networking: set `API_LISTEN_HOST=::` on `runtime-api`.** `runtime-api.railway.internal` resolves to
+IPv6 on legacy environments, and a `0.0.0.0` listener refuses those connections. `::` is dual-stack on Linux,
+so public IPv4 traffic keeps working. Do this before pointing `RUNTIME_API_URL` at the private URL. The value
+must be an IPv4/IPv6 address; anything else is ignored with one warning and the API binds `0.0.0.0`.
 
 | Variable                  | Value                             | Why                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | ------------------------- | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

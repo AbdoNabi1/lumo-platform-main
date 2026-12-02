@@ -18,7 +18,7 @@ import {
 import type { WiredAdmin } from "../composition";
 import type { AdminResponse } from "../interfaces/admin-response";
 import { loginRequirement, readCheckoutSettings } from "./checkout-settings-guard";
-import { withLineImages } from "./product-images";
+import { withLineImagesOnReads } from "./product-images";
 import { resolveCustomerSessionId } from "./public-auth-routes";
 import { resolveSessionRef } from "./public-cart-routes";
 import {
@@ -167,7 +167,7 @@ export interface PublicCheckoutSessionDto {
     readonly variantTitle: string | null;
     readonly quantity: number;
     readonly unitPriceAmountMinor: number;
-    /** Plan 2C-3: the line's picture, or null for the placeholder. Filled in by `withLineImages`. */
+    /** Plan 2C-3: the line's picture, or null for the placeholder. Filled in by `withLineImagesOnReads` (GET responses only; `null` on a mutation answer). */
     readonly imageUrl: string | null;
   }[];
   readonly totals: {
@@ -403,7 +403,7 @@ export function publicCheckoutRoutes(
     readonly attributionSnapshots?: CheckoutSnapshotRecorder;
   } = {},
 ): readonly RouteDefinition[] {
-  return withLineImages(admin, [
+  return withLineImagesOnReads(admin, [
     defineRoute({
       method: "POST",
       path: "/public/checkouts",

@@ -6,7 +6,7 @@ import type { WiredAdmin } from "../composition";
 import type { PageResponse } from "./public-catalog-routes";
 import { merchandiseUnresolvedResponse, resolveMerchandise } from "./merchandise-resolution";
 import { readCheckoutSettings } from "./checkout-settings-guard";
-import { withLineImages } from "./product-images";
+import { withLineImagesOnReads } from "./product-images";
 
 const cartIdParams = z.object({ cartId: z.string().min(1) });
 /**
@@ -126,7 +126,7 @@ export interface PublicCartItemDto {
   readonly currency: string;
   readonly lineTotalAmountMinor: number;
   readonly metadata?: Readonly<Record<string, unknown>>;
-  /** Plan 2C-3: the line's picture (variant image, else the product's), or null for the placeholder. Filled in by `withLineImages`. */
+  /** Plan 2C-3: the line's picture (variant image, else the product's), or null for the placeholder. Filled in by `withLineImagesOnReads` (GET responses only; `null` on a mutation answer). */
   readonly imageUrl: string | null;
 }
 
@@ -214,7 +214,7 @@ async function requireOwnedCart(
 }
 
 export function publicCartRoutes(admin: WiredAdmin): readonly RouteDefinition[] {
-  return withLineImages(admin, [
+  return withLineImagesOnReads(admin, [
     defineRoute({
       method: "GET",
       path: "/public/carts/current",

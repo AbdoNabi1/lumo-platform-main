@@ -2,9 +2,11 @@ import { cookies } from "next/headers";
 import Link from "next/link";
 import { AlertTriangleIcon, ArrowLeftIcon, ShoppingCartIcon } from "lucide-react";
 import { CartCountSync } from "@/components/cart-count-sync";
+import { CartFreshness } from "@/components/cart-freshness";
 import { CartView } from "@/components/cart-view";
 import { StatePanel } from "@/components/state-panel";
 import { GUEST_SESSION_COOKIE, resolveCurrentCart } from "@/lib/cart";
+import { CART_WRITE_STAMP_COOKIE, parseCartWriteStamp } from "@/lib/cart-count";
 import { loadCheckoutSettings } from "@/lib/checkout-settings";
 import { DEFAULT_PUBLIC_CHECKOUT_SETTINGS } from "@/lib/checkout-settings-model";
 import { dictionaryFor } from "@/lib/i18n";
@@ -37,13 +39,24 @@ export default async function CartPage() {
       </main>
     );
   const sessionRef = jar.get(GUEST_SESSION_COOKIE)?.value;
+  // The cart write stamp this request carried, echoed to the client so a render that Next's Router
+  // Cache hands back later (Back after an add) can be told from a fresh one (see CartFreshness).
+  const renderedStamp = parseCartWriteStamp(jar.get(CART_WRITE_STAMP_COOKIE)?.value);
 
-  const result = await resolveCurrentCart(sessionRef);
   // Wave 2a: the shop's add-to-cart limit caps the quantity stepper; read fresh, defaults if it fails.
+  // Read together with the cart (they do not depend on each other) instead of after it: a visitor
+  // with no session has no cart and needs no settings read; an empty or unreadable cart drops the
+  // settings it asked for in parallel.
+  const [result, loadedSettings] = await Promise.all([
+    resolveCurrentCart(sessionRef),
+    sessionRef === undefined || sessionRef.length === 0
+      ? Promise.resolve(DEFAULT_PUBLIC_CHECKOUT_SETTINGS)
+      : loadCheckoutSettings(),
+  ]);
   const settings =
     result.status === "error" || result.status === "empty"
       ? DEFAULT_PUBLIC_CHECKOUT_SETTINGS
-      : await loadCheckoutSettings();
+      : loadedSettings;
 
   // The header bubble's cookie follows what this page just read (a stale cookie self-heals); an
   // unreadable cart (`error`) says nothing, so the cookie is left alone.
@@ -56,35 +69,37 @@ export default async function CartPage() {
 
   return (
     <main className="mx-auto flex max-w-2xl flex-col gap-6 p-8">
-      {total === null ? null : <CartCountSync count={total} />}
-      <Link href="/" className="text-muted-foreground inline-flex items-center gap-1.5 text-sm">
-        <ArrowLeftIcon aria-hidden="true" className="size-4 rtl:rotate-180" />
-        {t.cart.backToShop}
-      </Link>
+      <CartFreshness renderedStamp={renderedStamp}>
+        {total === null ? null : <CartCountSync count={total} renderedStamp={renderedStamp} />}
+        <Link href="/" className="text-muted-foreground inline-flex items-center gap-1.5 text-sm">
+          <ArrowLeftIcon aria-hidden="true" className="size-4 rtl:rotate-180" />
+          {t.cart.backToShop}
+        </Link>
 
-      {result.status === "error" ? (
-        <StatePanel
-          icon={<AlertTriangleIcon className="size-6" />}
-          title={t.cart.errorTitle}
-          body={t.cart.errorBody}
-          action={{ href: "/", label: t.cart.backToShop }}
-        />
-      ) : result.status === "empty" || result.cart.items.length === 0 ? (
-        <StatePanel
-          icon={<ShoppingCartIcon className="size-6" />}
-          title={t.cart.emptyTitle}
-          body={t.cart.emptyBody}
-          action={{ href: "/", label: t.cart.backToShop }}
-        />
-      ) : (
-        <CartView
-          cart={result.cart}
-          lines={result.lines}
-          t={t}
-          locale={locale}
-          settings={settings}
-        />
-      )}
+        {result.status === "error" ? (
+          <StatePanel
+            icon={<AlertTriangleIcon className="size-6" />}
+            title={t.cart.errorTitle}
+            body={t.cart.errorBody}
+            action={{ href: "/", label: t.cart.backToShop }}
+          />
+        ) : result.status === "empty" || result.cart.items.length === 0 ? (
+          <StatePanel
+            icon={<ShoppingCartIcon className="size-6" />}
+            title={t.cart.emptyTitle}
+            body={t.cart.emptyBody}
+            action={{ href: "/", label: t.cart.backToShop }}
+          />
+        ) : (
+          <CartView
+            cart={result.cart}
+            lines={result.lines}
+            t={t}
+            locale={locale}
+            settings={settings}
+          />
+        )}
+      </CartFreshness>
     </main>
   );
 }

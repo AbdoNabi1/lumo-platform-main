@@ -21,6 +21,8 @@ vi.mock("@/components/cart-count-sync", () => ({
     return null;
   },
 }));
+// CartFreshness (a client guard around the page body) needs the app router, which a unit render has not.
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
 const { default: CartPage } = await import("./page");
 
 afterEach(() => vi.clearAllMocks());

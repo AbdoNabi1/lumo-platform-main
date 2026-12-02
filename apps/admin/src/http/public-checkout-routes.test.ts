@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Clock, IdGenerator, Principal } from "@platform/contracts";
 import { InMemoryEventSerializer } from "@platform/domain-events/testing";
 import type { CheckoutSession } from "@platform/checkout";
@@ -1112,5 +1112,41 @@ describe("the order number on the public session (thank-you page)", () => {
     expect(response.status).toBe(200);
     expect((response.body as PublicCheckoutSessionDto).orderRef).not.toBeNull();
     expect((response.body as PublicCheckoutSessionDto).orderNumber).toBeNull();
+  });
+});
+
+describe("public checkout routes — pictures only on reads", () => {
+  it("step and completion answers skip the product and picture reads; GET still does them", async () => {
+    expect.hasAssertions();
+    const rawAdmin = buildAdmin();
+    const sessionRef = "session-00000000-0000-4000-8000-000000000002";
+    const { admin, checkoutId } = await readyGuestCheckout(rawAdmin, sessionRef, "a@example.test");
+    const getByIds = vi.spyOn(rawAdmin.publicReads.products, "getByIds");
+
+    const contact = unwrap<PublicCheckoutSessionDto>(
+      await admin.contact(checkoutId, { sessionRef, email: "b@example.test" }),
+      "contact",
+    );
+    const recalculated = unwrap<PublicCheckoutSessionDto>(
+      await admin.recalculate(checkoutId, { sessionRef }),
+      "recalculate",
+    );
+    const completed = unwrap<PublicCheckoutSessionDto>(
+      await admin.complete(checkoutId, {
+        sessionRef,
+        idempotencyKey: "key-00000000-0000-4000-8000-000000000003",
+      }),
+      "complete",
+    );
+
+    expect(getByIds).not.toHaveBeenCalled();
+    for (const body of [contact, recalculated, completed]) {
+      expect(body.items).toHaveLength(1);
+      expect(body.items[0]?.imageUrl).toBeNull();
+    }
+    expect(recalculated.totals).not.toBeNull();
+
+    unwrap(await admin.get(checkoutId, sessionRef), "get checkout");
+    expect(getByIds).toHaveBeenCalledTimes(1);
   });
 });

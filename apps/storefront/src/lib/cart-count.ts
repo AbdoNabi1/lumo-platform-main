@@ -16,6 +16,15 @@ export const CART_COUNT_COOKIE = "morbeh_cart_count";
 /** Dispatched on `window` after a cart action succeeds; the header bubble re-reads the cookie. */
 export const CART_COUNT_EVENT = "morbeh:cart-count";
 
+/**
+ * The cart write stamp: a number every client-side cart write raises (`markCartWritten`), kept in a
+ * cookie next to the count so the cart page's server render can echo it. A /cart render carrying a stamp
+ * lower than the cookie's was made before a later write (Next's client Router Cache can hand one back on
+ * Back after an add that no longer re-renders pages): it is stale, must not be trusted and must not
+ * overwrite a newer count. Not HttpOnly (script writes it), no id, no price, nothing to prove.
+ */
+export const CART_WRITE_STAMP_COOKIE = "morbeh_cart_stamp";
+
 /** Same lifetime as the guest cart cookie (`GUEST_SESSION_COOKIE_OPTIONS`): 30 days. */
 export const CART_COUNT_MAX_AGE_SECONDS = 60 * 60 * 24 * 30;
 
@@ -67,6 +76,30 @@ export function readCartCount(cookieString: string): number {
   return 0;
 }
 
+/** A stamp is a whole number of at most 16 digits (a millisecond clock fits); anything else reads as 0. */
+export function parseCartWriteStamp(raw: string | null | undefined): number {
+  if (raw === undefined || raw === null || !/^\d{1,16}$/.test(raw)) return 0;
+  return Number(raw);
+}
+
+/** The stamp in a `Cookie` header / `document.cookie` string; 0 when absent or unreadable. */
+export function readCartWriteStamp(cookieString: string): number {
+  for (const part of cookieString.split(";")) {
+    const trimmed = part.trim();
+    if (trimmed.startsWith(`${CART_WRITE_STAMP_COOKIE}=`)) {
+      return parseCartWriteStamp(trimmed.slice(CART_WRITE_STAMP_COOKIE.length + 1));
+    }
+  }
+  return 0;
+}
+
+/** The `document.cookie` assignment that records the stamp: the count cookie's attributes. */
+export function cartWriteStampCookieAssignment(stamp: number, secure: boolean): string {
+  return `${CART_WRITE_STAMP_COOKIE}=${stamp}; Max-Age=${CART_COUNT_MAX_AGE_SECONDS}; Path=/; SameSite=Lax${
+    secure ? "; Secure" : ""
+  }`;
+}
+
 /** The `document.cookie` assignment that records the count: 30 days, `SameSite=Lax`, path `/`, `Secure` in production. */
 export function cartCountCookieAssignment(count: number, secure: boolean): string {
   const safe = Number.isFinite(count) && count > 0 ? Math.min(Math.floor(count), 999_999) : 0;
@@ -94,6 +127,19 @@ export function notifyCartChanged(): void {
  */
 export function setCartCountClient(count: number): void {
   if (typeof document === "undefined") return;
+  markCartWritten();
   document.cookie = cartCountCookieAssignment(count, window.location.protocol === "https:");
   notifyCartChanged();
+}
+
+/**
+ * Client: records that this browser just wrote to the cart (an add, a quantity change, a removal, a
+ * clear, a completed order) by raising the write stamp, and returns it. Strictly increasing: never
+ * below the cookie's current value (another tab, a clock that went back) and never equal to it.
+ */
+export function markCartWritten(): number {
+  if (typeof document === "undefined") return 0;
+  const stamp = Math.max(readCartWriteStamp(document.cookie) + 1, Date.now());
+  document.cookie = cartWriteStampCookieAssignment(stamp, window.location.protocol === "https:");
+  return stamp;
 }
