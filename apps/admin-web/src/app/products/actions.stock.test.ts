@@ -375,4 +375,246 @@ describe("createProductAction opening quantity (A1.6)", () => {
   });
 });
 
+describe("saveProductAction per-line stock outcomes (R14)", () => {
+  const field = `available-${WAREHOUSE_1}`;
+
+  it("writes nothing for a page that posted no quantity (a title-only save): single and rows", async () => {
+    expect.hasAssertions();
+    use(product());
+    const single = await saveProductAction(idle, formFor(product(), { title: "Renamed" }));
+    expect(single).toEqual({ status: "success" });
+
+    use(sized());
+    const rows = await saveProductAction(
+      idle,
+      rowsForm(
+        sized(),
+        [
+          { key: "Size=S", price: "150" },
+          { key: "Size=M", price: "150" },
+        ],
+        { stockLocationId: WAREHOUSE_1, title: "Renamed" },
+      ),
+    );
+    expect(rows).toEqual({ status: "success" });
+    expectNoStockCall();
+    expect(api.fetchProductInventory).not.toHaveBeenCalled();
+  });
+
+  it("reports a written line as saved, with the available quantity the server now holds", async () => {
+    expect.hasAssertions();
+    use(product());
+
+    const state = await saveProductAction(idle, formFor(product(), { [field]: "5" }));
+
+    expect(state).toEqual({
+      status: "success",
+      stock: [
+        {
+          field,
+          variantId: VARIANT_S,
+          rowKey: null,
+          locationId: WAREHOUSE_1,
+          value: 5,
+          outcome: "saved",
+          available: 5,
+        },
+      ],
+    });
+  });
+
+  it("settles a quantity the server already holds as saved, without a write", async () => {
+    expect.hasAssertions();
+    use(product());
+    api.fetchProductInventory.mockResolvedValue({
+      outcome: "ok",
+      rows: [
+        { warehouseId: WAREHOUSE_1, variantId: VARIANT_S, onHand: 5, reserved: 0, available: 5 },
+      ],
+    });
+
+    const state = await saveProductAction(idle, formFor(product(), { [field]: "5" }));
+
+    expect(state).toMatchObject({ status: "success", stock: [{ outcome: "saved", available: 5 }] });
+    expectNoStockCall();
+  });
+
+  it.each([
+    ["receive refused with a conflict", "receiveStock", { outcome: "conflict", message: "Nope" }],
+    ["receive failing with a server error", "receiveStock", { outcome: "error", message: "boom" }],
+    ["a receive that finds the product gone", "receiveStock", { outcome: "not_found" }],
+  ] as const)(
+    "%s: a field error on the input in the page's words, never the API's, and the line refused",
+    async (_label, write, failure) => {
+      expect.hasAssertions();
+      use(product());
+      inventory[write].mockResolvedValue(failure);
+
+      const state = await saveProductAction(idle, formFor(product(), { [field]: "5" }));
+
+      expect(state.status).toBe("error");
+      if (state.status !== "error") return;
+      expect(state.fieldErrors[field]).toBe(en.productEditor.stockSaveFailed);
+      expect(state.message).toContain(en.productEditor.stockSaveFailed);
+      expect(JSON.stringify(state)).not.toContain("Nope");
+      expect(JSON.stringify(state)).not.toContain("boom");
+      expect(state.stock).toEqual([
+        expect.objectContaining({ field, outcome: "refused", value: 5 }),
+      ]);
+    },
+  );
+
+  it.each([
+    ["an adjust that finds no stock row (404)", { outcome: "not_found" }],
+    ["an adjust failing with a server error (500)", { outcome: "error", message: "boom" }],
+  ] as const)("%s refuses the line", async (_label, failure) => {
+    expect.hasAssertions();
+    use(product());
+    api.fetchProductInventory.mockResolvedValue({
+      outcome: "ok",
+      rows: [
+        { warehouseId: WAREHOUSE_1, variantId: VARIANT_S, onHand: 2, reserved: 0, available: 2 },
+      ],
+    });
+    inventory.adjustStock.mockResolvedValue(failure);
+
+    const state = await saveProductAction(idle, formFor(product(), { [field]: "5" }));
+
+    expect(state).toMatchObject({
+      status: "error",
+      fieldErrors: { [field]: en.productEditor.stockSaveFailed },
+      stock: [{ field, outcome: "refused" }],
+    });
+  });
+
+  it("says in words what to do when the rule is 'not below what is committed'", async () => {
+    expect.hasAssertions();
+    use(product());
+    api.fetchProductInventory.mockResolvedValue({
+      outcome: "ok",
+      rows: [
+        { warehouseId: WAREHOUSE_1, variantId: VARIANT_S, onHand: 10, reserved: 4, available: 6 },
+      ],
+    });
+    inventory.adjustStock.mockResolvedValue({
+      outcome: "conflict",
+      message: "Cannot adjust on-hand below reserved",
+    });
+
+    const state = await saveProductAction(idle, formFor(product(), { [field]: "1" }));
+
+    expect(state.status).toBe("error");
+    if (state.status !== "error") return;
+    expect(state.fieldErrors[field]).toBe(
+      `${en.productEditor.stockSaveFailed} ${en.productEditor.stockSaveBelowCommitted}`,
+    );
+    expect(JSON.stringify(state)).not.toContain("Cannot adjust");
+  });
+
+  it("attempts every row: a refused one never stops the next, and each reports its own outcome", async () => {
+    expect.hasAssertions();
+    use(sized());
+    api.fetchProductInventory.mockResolvedValue({
+      outcome: "ok",
+      rows: [
+        { warehouseId: WAREHOUSE_1, variantId: VARIANT_S, onHand: 2, reserved: 0, available: 2 },
+        { warehouseId: WAREHOUSE_1, variantId: VARIANT_M, onHand: 3, reserved: 0, available: 3 },
+      ],
+    });
+    inventory.adjustStock.mockImplementation((body: { variantId: string }) =>
+      Promise.resolve(body.variantId === VARIANT_S ? { outcome: "error", message: "boom" } : ok),
+    );
+
+    const state = await saveProductAction(
+      idle,
+      rowsForm(
+        sized(),
+        [
+          { key: "Size=S", price: "150", available: "7" },
+          { key: "Size=M", price: "150", available: "9" },
+        ],
+        { stockLocationId: WAREHOUSE_1 },
+      ),
+    );
+
+    expect(inventory.adjustStock).toHaveBeenCalledTimes(2);
+    expect(state.status).toBe("error");
+    if (state.status !== "error") return;
+    expect(Object.keys(state.fieldErrors)).toEqual(["row-0-available"]);
+    expect(state.stock).toEqual([
+      {
+        field: "row-0-available",
+        variantId: VARIANT_S,
+        rowKey: "Size=S",
+        locationId: WAREHOUSE_1,
+        value: 7,
+        outcome: "refused",
+      },
+      {
+        field: "row-1-available",
+        variantId: VARIANT_M,
+        rowKey: "Size=M",
+        locationId: WAREHOUSE_1,
+        value: 9,
+        outcome: "saved",
+        available: 9,
+      },
+    ]);
+    // Something was written, so the page is told it was a partial save.
+    expect(state.message).toContain(en.productEditor.partiallySaved);
+  });
+
+  it("leaves every line notAttempted when an earlier step stops the save", async () => {
+    expect.hasAssertions();
+    use(product());
+    api.updateProduct.mockResolvedValue({ outcome: "conflict", message: "Handle taken" });
+
+    const state = await saveProductAction(
+      idle,
+      formFor(product(), { [field]: "5", title: "Renamed" }),
+    );
+
+    expect(state.status).toBe("error");
+    if (state.status !== "error") return;
+    expect(state.stock).toEqual([expect.objectContaining({ field, outcome: "notAttempted" })]);
+    expectNoStockCall();
+  });
+
+  it("names the location it registered for the lone quantity, saved or refused", async () => {
+    expect.hasAssertions();
+    use(product());
+    inventory.fetchWarehouses.mockResolvedValue({ outcome: "ok", items: [] });
+    inventory.registerWarehouse.mockResolvedValue({
+      outcome: "ok",
+      data: { warehouseId: WAREHOUSE_2 },
+    });
+
+    const saved = await saveProductAction(idle, formFor(product(), { available: "4" }));
+    expect(saved).toMatchObject({
+      status: "success",
+      stock: [{ field: "available", locationId: WAREHOUSE_2, outcome: "saved", available: 4 }],
+    });
+
+    inventory.receiveStock.mockResolvedValue({ outcome: "error", message: "boom" });
+    const refused = await saveProductAction(idle, formFor(product(), { available: "4" }));
+    expect(refused).toMatchObject({
+      status: "error",
+      stock: [{ field: "available", locationId: WAREHOUSE_2, outcome: "refused" }],
+    });
+  });
+
+  it("writes no quantity and reports none when tracking is off", async () => {
+    expect.hasAssertions();
+    use(product());
+
+    const state = await saveProductAction(
+      idle,
+      formFor(product(), { [field]: "5", tracksInventory: [] }),
+    );
+
+    expect(state).toEqual({ status: "success" });
+    expectNoStockCall();
+  });
+});
+
 void second;

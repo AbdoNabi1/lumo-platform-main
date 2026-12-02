@@ -682,7 +682,7 @@ describe("saveProductAction — options, variant prices and stock (Plan 2B-2)", 
       ]),
     );
 
-    expect(state).toEqual({ status: "success" });
+    expect(state).toMatchObject({ status: "success" });
     expect(inventory.adjustStock).toHaveBeenCalledWith(
       { productId: "p1", variantId: "v1", warehouseId: "w1", onHand: 5 },
       expect.any(String),
@@ -806,7 +806,7 @@ describe("saveProductAction — options, variant prices and stock (Plan 2B-2)", 
         ),
       );
 
-      expect(state).toEqual({ status: "success" });
+      expect(state).toMatchObject({ status: "success" });
       expect(inventory.adjustStock).toHaveBeenCalledWith(
         { productId: "p1", variantId: "v1", warehouseId: "w2", onHand: 4 },
         expect.any(String),
@@ -896,7 +896,7 @@ describe("saveProductAction — options, variant prices and stock (Plan 2B-2)", 
         formFor(product(), { "available-w1": "2", "available-w2": "5" }),
       );
 
-      expect(state).toEqual({ status: "success" });
+      expect(state).toMatchObject({ status: "success" });
       expect(inventory.receiveStock).toHaveBeenCalledWith(
         { productId: "p1", variantId: "v1", warehouseId: "w1", quantity: 2 },
         expect.any(String),
