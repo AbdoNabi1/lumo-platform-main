@@ -1,13 +1,23 @@
+import { defineRoute, type RouteDefinition } from "@platform/http";
 import {
   STOCK_ADJUSTMENT_REASONS,
   STOCK_NOTE_MAX_LENGTH,
   STOCK_QUANTITY_MAX,
   type AdjustInventoryInput,
+  type InventoryAdjustmentEntry,
+  type ListStockLevelsOutput,
   type ReceiveStockInput,
+  type StockAdjustmentKind,
+  type StockAdjustmentReason,
+  type StockProductStatus,
   type TransferStockInput,
+  type VariantStockRow,
 } from "@platform/inventory";
-import { isDomainError, toErrorEnvelope, type DomainError } from "@platform/utils";
+import type { ResolvedImage } from "@platform/media";
+import type { Paginated } from "@platform/types";
+import { isDomainError, logger, toErrorEnvelope, type DomainError } from "@platform/utils";
 import { z } from "zod";
+import type { WiredAdmin } from "../composition";
 import type { AdminResponse } from "../interfaces/admin-response";
 import type {
   StockTarget,
@@ -180,4 +190,269 @@ export async function resolveStockTarget(
     if (isDomainError(error)) return { ok: false, response: refusalResponse(error) };
     throw error;
   }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Wave 3a-2 / T3-C — the two inventory READ routes (`inventory:read` only; no products permission).
+// ---------------------------------------------------------------------------------------------------------------
+
+export const stockLevelsQuery = z.object({
+  first: z.coerce.number().int().min(1).max(100).optional(),
+  /** Keyset cursor = the last emitted VARIANT id; a malformed one is a 422. */
+  after: z.string().uuid().optional(),
+  query: z.string().trim().min(1).max(100).optional(),
+  warehouseId: z.string().min(1).optional(),
+  /** The web sends `tracked=true` or omits it. */
+  tracked: z.enum(["true", "false"]).optional(),
+});
+
+export const inventoryAdjustmentsQuery = z
+  .object({
+    productId: z.string().min(1).optional(),
+    variantId: z.string().min(1).optional(),
+    warehouseId: z.string().min(1).optional(),
+    first: z.coerce.number().int().min(1).max(100).optional(),
+    /** History cursor; a malformed one is a 422 from the use case. */
+    after: z.string().min(1).max(200).optional(),
+  })
+  .superRefine((query, ctx) => {
+    if (query.variantId !== undefined && query.productId === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["productId"],
+        message: "productId is required with variantId",
+      });
+    }
+  });
+
+export interface StockLevelCellDto {
+  readonly itemId: string;
+  readonly warehouseId: string;
+  readonly onHand: number;
+  readonly reserved: number;
+  readonly available: number;
+}
+export interface StockTotalsDto {
+  readonly onHand: number;
+  readonly reserved: number;
+  readonly available: number;
+}
+export interface VariantStockRowDto {
+  readonly productId: string;
+  readonly variantId: string;
+  readonly productTitle: string;
+  readonly variantTitle: string | null;
+  readonly sku: string;
+  /** The first resolvable of the variant's own image, then the product's, else null. */
+  readonly imageUrl: string | null;
+  readonly tracksInventory: boolean;
+  readonly inventoryPolicy: "deny" | "continue";
+  readonly productStatus: StockProductStatus;
+  readonly levels: readonly StockLevelCellDto[];
+  readonly totals: StockTotalsDto | null;
+}
+export interface UnassignedStockLevelDto {
+  readonly itemId: string;
+  readonly productId: string;
+  readonly warehouseId: string;
+  readonly onHand: number;
+  readonly reserved: number;
+  readonly available: number;
+}
+export interface StockLocationDto {
+  readonly id: string;
+  readonly name: string;
+  readonly status: "active" | "inactive";
+}
+export interface StockLevelsResponseDto {
+  readonly items: readonly VariantStockRowDto[];
+  readonly unassignedLevels: readonly UnassignedStockLevelDto[];
+  readonly locations: readonly StockLocationDto[];
+  readonly pageInfo: { readonly hasNextPage: boolean; readonly endCursor: string | null };
+}
+
+export interface InventoryAdjustmentDto {
+  readonly id: string;
+  /** ISO-8601. */
+  readonly createdAt: string;
+  readonly kind: StockAdjustmentKind;
+  readonly reason: StockAdjustmentReason;
+  readonly delta: number;
+  readonly onHandAfter: number;
+  readonly reservedAfter: number;
+  readonly warehouseId: string;
+  readonly productId: string;
+  readonly variantId: string | null;
+  readonly note: string | null;
+  /** Display name of the staff member; null ⇒ the UI shows the localized "Staff". Never an id or an email. */
+  readonly actorLabel: string | null;
+}
+export interface InventoryAdjustmentsResponseDto {
+  readonly items: readonly InventoryAdjustmentDto[];
+  readonly pageInfo: { readonly hasNextPage: boolean; readonly endCursor: string | null };
+}
+
+export function toVariantStockRowDto(
+  row: VariantStockRow,
+  images: ReadonlyMap<string, ResolvedImage>,
+): VariantStockRowDto {
+  const imageId = row.imageAssetCandidates.find((candidate) => images.has(candidate));
+  return {
+    productId: row.productId,
+    variantId: row.variantId,
+    productTitle: row.productTitle,
+    variantTitle: row.variantTitle,
+    sku: row.sku,
+    imageUrl: imageId === undefined ? null : (images.get(imageId)?.url ?? null),
+    tracksInventory: row.tracksInventory,
+    inventoryPolicy: row.inventoryPolicy,
+    productStatus: row.productStatus,
+    levels: row.levels.map((cell) => ({
+      itemId: cell.itemId,
+      warehouseId: cell.warehouseId,
+      onHand: cell.onHand,
+      reserved: cell.reserved,
+      available: cell.available,
+    })),
+    totals:
+      row.totals === null
+        ? null
+        : {
+            onHand: row.totals.onHand,
+            reserved: row.totals.reserved,
+            available: row.totals.available,
+          },
+  };
+}
+
+export function toAdjustmentDto(
+  entry: InventoryAdjustmentEntry,
+  labels: ReadonlyMap<string, string>,
+): InventoryAdjustmentDto {
+  return {
+    id: entry.id,
+    createdAt: entry.createdAt.toISOString(),
+    kind: entry.kind,
+    reason: entry.reason,
+    delta: entry.delta,
+    onHandAfter: entry.onHandAfter,
+    reservedAfter: entry.reservedAfter,
+    warehouseId: entry.warehouseId,
+    productId: entry.productRef,
+    variantId: entry.variantRef,
+    note: entry.note,
+    actorLabel: entry.actorId === null ? null : (labels.get(entry.actorId) ?? null),
+  };
+}
+
+const describeError = (error: unknown): string =>
+  error instanceof Error ? error.message : String(error);
+
+/** ONE batched, tenant-scoped media read for the whole page; a failure only costs the pictures. */
+async function resolvePageImages(
+  admin: Pick<WiredAdmin, "mediaImages">,
+  tenantId: string,
+  rows: readonly VariantStockRow[],
+): Promise<ReadonlyMap<string, ResolvedImage>> {
+  const ids = new Set<string>();
+  for (const row of rows) for (const candidate of row.imageAssetCandidates) ids.add(candidate);
+  if (ids.size === 0) return new Map();
+  try {
+    return await admin.mediaImages.execute({ ids: [...ids], tenantId });
+  } catch (error) {
+    logger.warn("stock level images unavailable", { tenantId, error: describeError(error) });
+    return new Map();
+  }
+}
+
+/** ONE batched actor-label lookup per history page; a failure only costs the names (the UI shows "Staff"). */
+async function resolveActorLabels(
+  admin: Pick<WiredAdmin, "actorLabels">,
+  tenantId: string,
+  entries: readonly InventoryAdjustmentEntry[],
+): Promise<ReadonlyMap<string, string>> {
+  const ids = [
+    ...new Set(entries.flatMap((entry) => (entry.actorId === null ? [] : [entry.actorId]))),
+  ];
+  if (ids.length === 0) return new Map();
+  try {
+    return await admin.actorLabels.labels(tenantId, ids);
+  } catch (error) {
+    logger.warn("stock history actor labels unavailable", {
+      tenantId,
+      error: describeError(error),
+    });
+    return new Map();
+  }
+}
+
+/** `GET /inventory/levels` and `GET /inventory/adjustments`: both `inventory:read` only, version 1, not idempotent. */
+export function inventoryReadRoutes(admin: WiredAdmin): readonly RouteDefinition[] {
+  return [
+    defineRoute({
+      method: "GET",
+      path: "/inventory/levels",
+      version: 1,
+      permission: "inventory:read",
+      summary: "List variants with their stock per location (the Inventory page)",
+      schema: { querystring: stockLevelsQuery },
+      handle: async ({ query, context }): Promise<AdminResponse> => {
+        const response = await admin.inventory.listStockLevels(context.principal, {
+          tenantId: context.tenantId,
+          ...(query.first !== undefined ? { first: query.first } : {}),
+          ...(query.after !== undefined ? { after: query.after } : {}),
+          ...(query.query !== undefined ? { query: query.query } : {}),
+          ...(query.warehouseId !== undefined ? { warehouseId: query.warehouseId } : {}),
+          ...(query.tracked !== undefined ? { tracked: query.tracked === "true" } : {}),
+        });
+        if (response.status !== 200) return response;
+        const page = response.body as ListStockLevelsOutput;
+        const images = await resolvePageImages(admin, context.tenantId, page.items);
+        const body: StockLevelsResponseDto = {
+          items: page.items.map((row) => toVariantStockRowDto(row, images)),
+          unassignedLevels: page.unassignedLevels.map((level) => ({
+            itemId: level.itemId,
+            productId: level.productId,
+            warehouseId: level.warehouseId,
+            onHand: level.onHand,
+            reserved: level.reserved,
+            available: level.available,
+          })),
+          locations: page.locations.map((location) => ({
+            id: location.id,
+            name: location.name,
+            status: location.status,
+          })),
+          pageInfo: page.pageInfo,
+        };
+        return { status: 200, body };
+      },
+    }),
+    defineRoute({
+      method: "GET",
+      path: "/inventory/adjustments",
+      version: 1,
+      permission: "inventory:read",
+      summary: "List the staff stock history, newest first",
+      schema: { querystring: inventoryAdjustmentsQuery },
+      handle: async ({ query, context }): Promise<AdminResponse> => {
+        const response = await admin.inventory.listAdjustments(context.principal, {
+          tenantId: context.tenantId,
+          ...(query.productId !== undefined ? { productId: query.productId } : {}),
+          ...(query.variantId !== undefined ? { variantId: query.variantId } : {}),
+          ...(query.warehouseId !== undefined ? { warehouseId: query.warehouseId } : {}),
+          ...(query.first !== undefined ? { first: query.first } : {}),
+          ...(query.after !== undefined ? { after: query.after } : {}),
+        });
+        if (response.status !== 200) return response;
+        const page = response.body as Paginated<InventoryAdjustmentEntry>;
+        const labels = await resolveActorLabels(admin, context.tenantId, page.items);
+        const body: InventoryAdjustmentsResponseDto = {
+          items: page.items.map((entry) => toAdjustmentDto(entry, labels)),
+          pageInfo: page.pageInfo,
+        };
+        return { status: 200, body };
+      },
+    }),
+  ];
 }

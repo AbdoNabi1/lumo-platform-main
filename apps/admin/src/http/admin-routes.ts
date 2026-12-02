@@ -58,6 +58,7 @@ import {
   toAdjustInput,
   toReceiveInput,
   toTransferInput,
+  inventoryReadRoutes,
   transferStockBody,
 } from "./inventory-routes";
 import { staffRoutes } from "./staff-routes";
@@ -2360,6 +2361,7 @@ export function adminRoutes(
           tenantId: context.tenantId,
         }),
     }),
+    ...inventoryReadRoutes(admin),
     ...analyticsRoutes(admin),
     ...salesAnalyticsRoutes(admin),
     ...automationRoutes(admin),

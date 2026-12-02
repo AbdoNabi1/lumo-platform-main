@@ -2,11 +2,14 @@ import type { Principal } from "@platform/contracts";
 import type { InventoryController, WarehouseController } from "@platform/inventory";
 import type { AdminGuard } from "./admin-guard";
 import type { AdminResponse } from "./admin-response";
+import type { StockProductVariantsReader } from "./stock-product-variants-reader";
 
 export interface InventoryAdminControllerDeps {
   readonly inventory: InventoryController;
   readonly warehouse: WarehouseController;
   readonly guard: AdminGuard;
+  /** The product's full current variant set, read only by `listAdjustments` (R6). */
+  readonly stockProductVariants: StockProductVariantsReader;
 }
 
 /**
@@ -19,8 +22,10 @@ export class InventoryAdminController {
   private readonly inventory: InventoryController;
   private readonly warehouse: WarehouseController;
   private readonly guard: AdminGuard;
+  private readonly stockProductVariants: StockProductVariantsReader;
 
   constructor(deps: InventoryAdminControllerDeps) {
+    this.stockProductVariants = deps.stockProductVariants;
     this.inventory = deps.inventory;
     this.warehouse = deps.warehouse;
     this.guard = deps.guard;
@@ -87,6 +92,37 @@ export class InventoryAdminController {
     const denied = await this.guard.ensure(principal, "inventory:read");
     if (denied) return denied;
     return this.inventory.listByProduct(input);
+  }
+
+  /** Wave 3a-2 T3-C: the Inventory page read model. `inventory:read` only (no products permission). */
+  async listStockLevels(
+    principal: Principal,
+    input: Parameters<InventoryController["listStockLevels"]>[0],
+  ): Promise<AdminResponse> {
+    const denied = await this.guard.ensure(principal, "inventory:read");
+    if (denied) return denied;
+    return this.inventory.listStockLevels(input);
+  }
+
+  /**
+   * Wave 3a-2 T3-C: the staff stock history. `inventory:read` is checked FIRST; only then, and only for a
+   * productId + variantId filter, is the product's full current variant set read ONCE to decide the sole-variant hint
+   * (R6). Missing catalog data never broadens null-variant history; a request can never set the hint itself.
+   */
+  async listAdjustments(
+    principal: Principal,
+    input: Omit<Parameters<InventoryController["listAdjustments"]>[0], "soleVariantId">,
+  ): Promise<AdminResponse> {
+    const denied = await this.guard.ensure(principal, "inventory:read");
+    if (denied) return denied;
+    let soleVariantId: string | null = null;
+    if (input.productId !== undefined && input.variantId !== undefined) {
+      const variants = await this.stockProductVariants.find(input.tenantId, input.productId);
+      const only = variants !== null && variants.length === 1 ? variants[0] : undefined;
+      soleVariantId = only !== undefined && only.id === input.variantId ? only.id : null;
+    }
+    // assigned last: nothing in `input` can override the facade's own decision
+    return this.inventory.listAdjustments({ ...input, soleVariantId });
   }
 
   async registerWarehouse(
