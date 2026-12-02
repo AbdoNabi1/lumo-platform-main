@@ -88,7 +88,7 @@ describe("StockLevelsTable", () => {
     cleanup();
     renderTable({}, ar, "ar");
     const arHeaders = screen.getAllByRole("columnheader").map((cell) => cell.textContent);
-    expect(arHeaders).toEqual(["المنتج", "SKU", "محجوز", "متاح", "في المخزن"]);
+    expect(arHeaders).toEqual(["المنتج", "رمز المنتج", "محجوز", "متاح", "في المخزن"]);
     // The locale's own digits: Arabic-Indic where the ICU build defaults `ar` to them (formatNumber decides).
     for (const value of [3, 9, 12]) {
       expect(screen.getByText(formatNumber("ar", value))).toBeInTheDocument();

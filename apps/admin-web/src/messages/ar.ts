@@ -1061,7 +1061,7 @@ export const ar: Dictionary = {
     help: "في المخزن = متاح + محجوز. السجل بيبدأ من التحديث ده وبيغطي تغييرات الموظفين بس.",
     columns: {
       product: "المنتج",
-      sku: "SKU",
+      sku: "رمز المنتج",
       committed: "محجوز",
       available: "متاح",
       onHand: "في المخزن",

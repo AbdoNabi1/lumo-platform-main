@@ -1201,7 +1201,7 @@ export const en = {
       unsaved: {
         zero: "No unsaved changes",
         one: "1 unsaved change",
-        two: "{count} unsaved changes",
+        two: "2 unsaved changes",
         few: "{count} unsaved changes",
         many: "{count} unsaved changes",
         other: "{count} unsaved changes",
