@@ -27,6 +27,10 @@ import type {
   ListStockLevelsInput,
 } from "../application/list-stock-levels.use-case";
 import type {
+  SummarizeProductStock,
+  SummarizeProductStockInput,
+} from "../application/summarize-product-stock.use-case";
+import type {
   ReleaseReservation,
   ReleaseReservationInput,
 } from "../application/release-reservation.use-case";
@@ -47,6 +51,7 @@ export interface InventoryControllerDeps {
   readonly listInventoryByProduct: ListInventoryByProduct;
   readonly listStockLevels: ListStockLevels;
   readonly listInventoryAdjustments: ListInventoryAdjustments;
+  readonly summarizeProductStock: SummarizeProductStock;
 }
 
 /** Framework-agnostic interface boundary for inventory use-cases (no HTTP server). */
@@ -96,6 +101,11 @@ export class InventoryController {
   /** Wave 3a-2 T3-B: the Inventory page read model (variant rows with per-location levels and totals). */
   async listStockLevels(input: ListStockLevelsInput): Promise<ControllerResponse> {
     return present(await this.deps.listStockLevels.execute(input), 200);
+  }
+
+  /** Wave 3a-2 T4-B: the Products page's stock column (one batched read per call). */
+  async summarizeStock(input: SummarizeProductStockInput): Promise<ControllerResponse> {
+    return present(await this.deps.summarizeProductStock.execute(input), 200);
   }
 
   /** Wave 3a-2 T3-B: the staff stock history, newest first. */

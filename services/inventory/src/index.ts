@@ -48,6 +48,10 @@ export type {
   UnassignedStockLevel,
   VariantStockRow,
 } from "./application/list-stock-levels.use-case";
+export type {
+  ProductStockSummary,
+  SummarizeProductStockInput,
+} from "./application/summarize-product-stock.use-case";
 export type { ListInventoryAdjustmentsInput } from "./application/list-inventory-adjustments.use-case";
 export type {
   StockLevelQuery,

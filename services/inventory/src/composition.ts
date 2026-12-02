@@ -18,6 +18,7 @@ import { ListInventoryAdjustments } from "./application/list-inventory-adjustmen
 import { ListInventoryByProduct } from "./application/list-inventory-by-product.use-case";
 import { ListInventoryItems } from "./application/list-inventory-items.use-case";
 import { ListStockLevels } from "./application/list-stock-levels.use-case";
+import { SummarizeProductStock } from "./application/summarize-product-stock.use-case";
 import type { StockVariantSource } from "./application/ports/stock-variant-source";
 import { ReceiveStock } from "./application/receive-stock.use-case";
 import type { TenantUnitOfWork } from "./application/ports/tenant-unit-of-work";
@@ -161,6 +162,7 @@ function buildControllers(
       variants: deps.stockVariantSource ?? new UnavailableStockVariantSource(),
     }),
     listInventoryAdjustments: new ListInventoryAdjustments({ adjustments, items }),
+    summarizeProductStock: new SummarizeProductStock({ levels: items, warehouses }),
   });
 
   const warehouseController = new WarehouseController({
