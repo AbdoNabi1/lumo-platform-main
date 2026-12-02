@@ -775,10 +775,15 @@ export async function startApi(config: RuntimeConfig, core?: RuntimeCore): Promi
     // domain exposed all of this. See resolveApiExposure.
     ...resolveApiExposure(config, process.env["NODE_ENV"]),
   });
-  // Dual-stack: "::" also accepts IPv4 on Linux, and Railway private networking resolves
-  // runtime-api.railway.internal to IPv6 only on legacy environments ("0.0.0.0" would refuse it).
-  await app.listen({ port: config.PORT, host: "::" });
-  logger.info("api listening", { port: config.PORT, env: config.APP_ENV });
+  // API_LISTEN_HOST defaults to "0.0.0.0" so the API boots on a host without IPv6. Railway private
+  // networking resolves runtime-api.railway.internal to IPv6 only on legacy environments, so set it to
+  // "::" there (dual-stack on Linux). A listen failure (EADDRINUSE, EAFNOSUPPORT, ...) rejects as before.
+  await app.listen({ port: config.PORT, host: config.API_LISTEN_HOST });
+  logger.info("api listening", {
+    port: config.PORT,
+    host: config.API_LISTEN_HOST,
+    env: config.APP_ENV,
+  });
 
   // O15: while a *_KEK_REF_PREVIOUS is set, re-wrap the stored credentials under the current key in the
   // background (single replica, counts-only log). Never awaited: boot and traffic do not wait for it.
