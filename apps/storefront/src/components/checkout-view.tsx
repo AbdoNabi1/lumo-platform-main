@@ -62,7 +62,15 @@ type ErrorReason =
   | "login-required"
   | "network"
   | "paymentOpen"
-  | "handoff";
+  | "handoff"
+  // Complete order refused on the page itself, before any call: each says why, in the top banner.
+  | "no-destinations"
+  | "payments-unavailable"
+  | "no-payment-methods"
+  | "no-payment"
+  | "no-rates"
+  | "no-shipping-method"
+  | "no-email";
 
 /** Delay after the shopper leaves an address field before the address is saved and quoted. */
 const ADDRESS_SYNC_DELAY_MS = 600;
@@ -71,7 +79,7 @@ const ADDRESS_SYNC_DELAY_MS = 600;
 const OFFLINE_METHODS: ReadonlySet<string> = new Set(["cod"]);
 
 const SELECT_CLASS =
-  "border-input bg-background text-foreground focus-visible:ring-ring h-10 w-full rounded-md border px-3 text-sm focus-visible:ring-2 focus-visible:outline-none";
+  "border-input bg-background text-foreground focus-visible:ring-ring aria-invalid:border-destructive h-10 w-full rounded-md border px-3 text-sm focus-visible:ring-2 focus-visible:outline-none";
 
 /** What the shopper types for one address. Strings only; turned into API input by {@link toInput}. */
 interface AddressForm {
@@ -155,20 +163,71 @@ function phoneAccepted(raw: string, required: boolean): boolean {
   return required ? isValidPhone(raw) : raw.trim() === "" || isValidPhone(raw);
 }
 
+/** The inputs of an address a shopper can leave wrong, in the order they sit on the page. */
+type AddressField = "country" | "province" | "name" | "line1" | "line2" | "city" | "phone";
+
 /**
- * The shipping address is complete when everything the courier needs is there and the phone is
- * valid, and the name and second line are there when the shop requires them.
+ * What is wrong with an address, in page order: everything the courier needs must be there and the
+ * phone valid, and the name and second line too when the shop requires them. The postal code is
+ * never required (no setting asks for it).
  */
+function addressIssues(form: AddressForm, rules: ShippingRules): readonly AddressField[] {
+  const issues: AddressField[] = [];
+  if (form.country === "") issues.push("country");
+  if (hasProvinces(form.country) && form.province === "") issues.push("province");
+  if (rules.nameRequired && form.name.trim() === "") issues.push("name");
+  if (form.line1.trim() === "") issues.push("line1");
+  if (rules.line2 === "required" && form.line2.trim() === "") issues.push("line2");
+  if (form.city.trim() === "") issues.push("city");
+  if (!phoneAccepted(form.phone, rules.phoneRequired)) issues.push("phone");
+  return issues;
+}
+
+/** The shipping address is complete when {@link addressIssues} finds nothing. */
 function isShippingComplete(form: AddressForm, rules: ShippingRules): boolean {
-  return (
-    form.line1.trim() !== "" &&
-    form.city.trim() !== "" &&
-    form.country !== "" &&
-    (!hasProvinces(form.country) || form.province !== "") &&
-    (!rules.nameRequired || form.name.trim() !== "") &&
-    phoneAccepted(form.phone, rules.phoneRequired) &&
-    (rules.line2 !== "required" || form.line2.trim() !== "")
-  );
+  return addressIssues(form, rules).length === 0;
+}
+
+/** The shopper-facing sentence for each wrong input of an address (shown under it). */
+function issueMessages(
+  issues: readonly AddressField[],
+  country: string,
+  t: Dictionary,
+): AddressErrors {
+  const messages: { -readonly [K in AddressField]?: string } = {};
+  const provinceKey = provinceLabelKey(country);
+  for (const issue of issues) {
+    if (issue === "country") messages.country = t.checkout.address.countryMissing;
+    else if (issue === "province") {
+      messages.province = t.checkout.address.provinceMissing[provinceKey ?? "governorate"];
+    } else if (issue === "name") messages.name = t.checkout.address.nameMissing;
+    else if (issue === "line1") messages.line1 = t.checkout.address.line1Missing;
+    else if (issue === "line2") messages.line2 = t.checkout.address.line2Missing;
+    else if (issue === "city") messages.city = t.checkout.address.cityMissing;
+    else messages.phone = t.checkout.address.phoneInvalid;
+  }
+  return messages;
+}
+
+/** A plain shape check: something, an @, a domain with a dot. The server has the final say. */
+const EMAIL_SHAPE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+function emailIssue(value: string): "missing" | "invalid" | null {
+  if (value === "") return "missing";
+  return EMAIL_SHAPE.test(value) ? null : "invalid";
+}
+
+/** The billing address: country, address and city (and a province where there are some); name and phone are optional. */
+function billingRules(line2Hidden: boolean): ShippingRules {
+  return { nameRequired: false, phoneRequired: false, line2: line2Hidden ? "hidden" : "optional" };
+}
+
+/** Scrolls an input to the middle of the page and focuses it, so the shopper lands on the first problem. */
+function focusField(id: string): void {
+  const element = document.getElementById(id);
+  if (element === null) return;
+  element.scrollIntoView({ behavior: "smooth", block: "center" });
+  element.focus({ preventScroll: true });
 }
 
 /** The errors whose input the shopper has not touched since: an edit answers the 422 about its own input. */
@@ -182,6 +241,9 @@ function keepUnchanged(errors: FieldErrors, previous: AddressForm, next: Address
 
 /** The inputs a server 422 can point at, and the shopper-facing words for each (the server's are English). */
 type FieldErrors = Readonly<Partial<Record<"name" | "phone" | "line2", string>>>;
+
+/** The sentence shown under each wrong input of one address form (the page's own checks and the server's). */
+type AddressErrors = Readonly<Partial<Record<AddressField, string>>>;
 
 function fieldMessages(
   fields: readonly CheckoutFieldError[] | undefined,
@@ -215,6 +277,13 @@ function errorBody(reason: ErrorReason, t: Dictionary, invoice: boolean): string
   if (reason === "login-required") return t.checkout.loginRequired.title;
   if (reason === "paymentOpen") return t.checkout.paymentOpenError;
   if (reason === "handoff") return t.checkout.paymentHandoffError;
+  if (reason === "no-destinations") return t.checkout.noShippingDestinations;
+  if (reason === "payments-unavailable") return t.checkout.paymentMethodsUnavailable;
+  if (reason === "no-payment-methods") return t.checkout.paymentNoMethods;
+  if (reason === "no-payment") return t.checkout.paymentMethodMissing;
+  if (reason === "no-rates") return t.checkout.noShippingRates;
+  if (reason === "no-shipping-method") return t.checkout.shippingMethodMissing;
+  if (reason === "no-email") return t.checkout.contact.emailMissing;
   return t.checkout.networkErrorBody;
 }
 
@@ -330,13 +399,14 @@ function ErrorBanner({
 
 /**
  * Scrolls the error banner into view whenever a new error appears, so a failure at the bottom of a
- * long page is never missed.
+ * long page is never missed. `again` changes when the SAME error is shown once more (a second press
+ * of the button), which must scroll back to it as well.
  */
-function useScrollToError(error: ErrorReason | null) {
+function useScrollToError(error: ErrorReason | null, again = 0) {
   const bannerRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (error !== null) bannerRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
-  }, [error]);
+  }, [error, again]);
   return bannerRef;
 }
 
@@ -497,8 +567,10 @@ function CheckoutForm({
   const initialBillingCountry = defaultCountry(billingCountries);
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState<ErrorReason | null>(null);
+  // Counts the times the same banner was asked for again, so a second press scrolls back to it.
+  const [errorAgain, setErrorAgain] = useState(0);
   const [redirecting, setRedirecting] = useState(false);
-  const bannerRef = useScrollToError(error);
+  const bannerRef = useScrollToError(error, errorAgain);
   // Set once completion succeeded in THIS mounted form. From then on the order exists: "Complete order"
   // can only mean "open the payment" (a payment-only retry), never contact/address/tax/completion
   // again - the server refuses every one of those on a completed session. A ref for the async flow,
@@ -537,7 +609,9 @@ function CheckoutForm({
     session.selectedShippingMethod,
   );
   const [paymentChoice, setPaymentChoice] = useState<string | null>(null);
-  const [phoneInvalid, setPhoneInvalid] = useState(false);
+  // True from the first press of Complete order: from then on each input shows what is wrong with
+  // it, live (a message goes the moment its input is right). Before it, nothing nags.
+  const [attempted, setAttempted] = useState(false);
   /** Wave 2a: what the server's 422 said about the saved address, shown at the input it names. */
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
 
@@ -552,6 +626,8 @@ function CheckoutForm({
     session.shippingAddress === null ? null : signature(formFrom(session.shippingAddress, "")),
   );
   const requestedRef = useRef(0);
+  /** How many methods the last quote listed (null: none asked yet, or it failed). */
+  const quoteCountRef = useRef<number | null>(null);
   const queueRef = useRef<Promise<unknown>>(Promise.resolve());
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const accountEmailApplied = useRef(false);
@@ -597,7 +673,15 @@ function CheckoutForm({
 
   function fail(reason: ErrorReason): false {
     setError(reason);
+    setErrorAgain((count) => count + 1);
     return false;
+  }
+
+  /** A quote came back: show its methods, and remember how many there were. */
+  function applyQuotes(list: readonly ShippingQuoteSummary[]): void {
+    quoteCountRef.current = list.length;
+    setQuotes(list);
+    setQuotesLoaded(true);
   }
 
   /** A refused action: its reason, and the inputs a 422 named. */
@@ -661,8 +745,7 @@ function CheckoutForm({
     const quoted = await requestShippingQuote(session.id);
     if (seq !== requestedRef.current) return true;
     if (!quoted.ok) return fail(quoted.reason);
-    setQuotes(quoted.quotes);
-    setQuotesLoaded(true);
+    applyQuotes(quoted.quotes);
     return chooseFrom(quoted.quotes);
   }
 
@@ -700,8 +783,7 @@ function CheckoutForm({
         if (completionUnresolved()) return true;
         const quoted = await requestShippingQuote(session.id);
         if (!quoted.ok) return fail(quoted.reason);
-        setQuotes(quoted.quotes);
-        setQuotesLoaded(true);
+        applyQuotes(quoted.quotes);
         return chooseFrom(quoted.quotes);
       });
   });
@@ -858,13 +940,16 @@ function CheckoutForm({
     }
     // 2. Shipping address, its quote and a method (all skipped when the page already did them).
     if (!(await requestSync())) return false;
-    if (!draftMode && selectedRef.current === null) return fail("validation");
+    // No method to ship by: the address has no rate at all (nothing to choose from), or none is chosen.
+    if (!draftMode && selectedRef.current === null) {
+      return fail(quoteCountRef.current === 0 ? "no-rates" : "no-shipping-method");
+    }
     // 3. Billing: the shipping address when "same".
     const billingForm = billingMode === "same" ? shippingRef.current : billing;
     const billed = await setBillingAddress(session.id, toInput(billingForm, line2Hidden));
     if (!billed.ok) return fail(billed.reason);
     // 4. Payment: no stored instrument exists yet, so the ref is the provider key itself.
-    if (chosenPayment === null) return false;
+    if (chosenPayment === null) return fail("no-payment");
     const payment = await selectPayment(session.id, chosenPayment, chosenPayment);
     if (!payment.ok) return fail(payment.reason);
     // 5. Tax.
@@ -948,7 +1033,13 @@ function CheckoutForm({
       });
       return;
     }
-    if (paymentBlocked || noDestinations || noRates) return;
+    // Nothing the shopper can type fixes these: say why in the top banner, never just do nothing.
+    const blocked = submitBlocker();
+    if (blocked !== null) {
+      if (!completionUnresolved()) setAttempted(true); // the fields' own messages show as well
+      fail(blocked);
+      return;
+    }
     // An unresolved completion is resumed as it is: the saved checkout is what it will place, the
     // typed values are not written (the fields are locked), so there is nothing to validate here.
     if (completionUnresolved()) {
@@ -956,20 +1047,60 @@ function CheckoutForm({
       return;
     }
     const emailValue = (accountEmail ?? email).trim();
-    const phoneOk = phoneAccepted(shipping.phone, rules.phoneRequired);
-    setPhoneInvalid(!phoneOk);
-    if (emailValue === "" || !isShippingComplete(shipping, rules) || !phoneOk) return;
-    if (billingMode === "different") {
-      const complete =
-        billing.line1.trim() !== "" &&
-        billing.city.trim() !== "" &&
-        billing.country !== "" &&
-        (!hasProvinces(billing.country) || billing.province !== "");
-      const billingPhoneOk = billing.phone.trim() === "" || isValidPhone(billing.phone);
-      if (!complete || !billingPhoneOk) return;
+    // The signed-in customer has no email field to mark: the banner has to say it.
+    if (accountEmail !== null && emailValue === "") {
+      fail("no-email");
+      return;
+    }
+    setAttempted(true);
+    const firstInvalid = firstInvalidFieldId(emailValue);
+    if (firstInvalid !== null) {
+      // Every wrong input now shows its message (see `attempted`); the page lands on the first one.
+      clearError();
+      focusField(firstInvalid);
+      return;
     }
     startPlacing(emailValue);
   }
+
+  /** Why Complete order cannot even start, whatever is typed (`null`: nothing in the way). */
+  function submitBlocker(): ErrorReason | null {
+    if (noDestinations) return "no-destinations";
+    if (paymentBlocked)
+      return paymentMethods === null ? "payments-unavailable" : "no-payment-methods";
+    if (noRates) return "no-rates";
+    return null;
+  }
+
+  /** The DOM id of the first input, in page order, that Complete order cannot go on with. */
+  function firstInvalidFieldId(emailValue: string): string | null {
+    if (accountEmail === null && emailIssue(emailValue) !== null) return "contact-email";
+    const [shippingIssue] = addressIssues(shipping, rules);
+    if (shippingIssue !== undefined) return `shipping-${shippingIssue}`;
+    if (billingMode === "different") {
+      const [billingIssue] = addressIssues(billing, billingRules(line2Hidden));
+      if (billingIssue !== undefined) return `billing-${billingIssue}`;
+    }
+    return null;
+  }
+
+  // What each input says, live once Complete order was pressed. The page's own checks come first;
+  // a server 422 about an input the shopper has not touched since stays under it as well.
+  const emailProblem = attempted && accountEmail === null ? emailIssue(email.trim()) : null;
+  const emailMessage =
+    emailProblem === null
+      ? undefined
+      : emailProblem === "missing"
+        ? t.checkout.contact.emailMissing
+        : t.checkout.contact.emailInvalid;
+  const shippingErrors: AddressErrors = {
+    ...fieldErrors,
+    ...(attempted ? issueMessages(addressIssues(shipping, rules), shipping.country, t) : {}),
+  };
+  const billingErrors: AddressErrors =
+    attempted && billingMode === "different"
+      ? issueMessages(addressIssues(billing, billingRules(line2Hidden)), billing.country, t)
+      : NO_FIELD_ERRORS;
 
   return (
     <div className="flex flex-col gap-6">
@@ -1041,10 +1172,23 @@ function CheckoutForm({
                     type="email"
                     autoComplete="email"
                     required
+                    aria-invalid={emailMessage === undefined ? undefined : "true"}
+                    aria-describedby={
+                      emailMessage === undefined
+                        ? "contact-email-hint"
+                        : "contact-email-error contact-email-hint"
+                    }
                     value={email}
                     onChange={(event) => setEmail(event.target.value)}
                   />
-                  <p className="text-muted-foreground text-xs">{t.checkout.contact.hint}</p>
+                  {emailMessage !== undefined && (
+                    <p id="contact-email-error" role="alert" className="text-destructive text-xs">
+                      {emailMessage}
+                    </p>
+                  )}
+                  <p id="contact-email-hint" className="text-muted-foreground text-xs">
+                    {t.checkout.contact.hint}
+                  </p>
                 </div>
               )}
               {marketingShown && (
@@ -1080,7 +1224,6 @@ function CheckoutForm({
                   onChange={(next) => {
                     const previous = shippingRef.current;
                     updateShipping(next);
-                    setPhoneInvalid(false);
                     // An edit answers the 422 about that input.
                     setFieldErrors((errors) => keepUnchanged(errors, previous, next));
                   }}
@@ -1088,8 +1231,7 @@ function CheckoutForm({
                   nameOptionalLabel={!rules.nameRequired}
                   phoneRequired={rules.phoneRequired}
                   line2Mode={rules.line2}
-                  errors={fieldErrors}
-                  phoneInvalid={phoneInvalid || fieldErrors.phone !== undefined}
+                  errors={shippingErrors}
                   countries={countries}
                   t={t}
                   locale={locale}
@@ -1218,8 +1360,7 @@ function CheckoutForm({
                   nameOptionalLabel={false}
                   phoneRequired={false}
                   line2Mode={line2Hidden ? "hidden" : "optional"}
-                  errors={NO_FIELD_ERRORS}
-                  phoneInvalid={false}
+                  errors={billingErrors}
                   countries={billingCountries}
                   t={t}
                   locale={locale}
@@ -1235,7 +1376,8 @@ function CheckoutForm({
               type="submit"
               size="lg"
               className="w-full"
-              disabled={isPending || (!placed && (paymentBlocked || noDestinations || noRates))}
+              // Never disabled by a blocker: a press that cannot go on says why (see `submitBlocker`).
+              disabled={isPending}
               loading={isPending}
             >
               {isPending
@@ -1332,7 +1474,6 @@ function AddressFields({
   phoneRequired,
   line2Mode,
   errors,
-  phoneInvalid,
   countries,
   t,
   locale,
@@ -1346,8 +1487,7 @@ function AddressFields({
   readonly nameOptionalLabel: boolean;
   readonly phoneRequired: boolean;
   readonly line2Mode: Line2Mode;
-  readonly errors: FieldErrors;
-  readonly phoneInvalid: boolean;
+  readonly errors: AddressErrors;
   readonly countries: readonly CountryOption[];
   readonly t: Dictionary;
   readonly locale: Locale;
@@ -1364,6 +1504,17 @@ function AddressFields({
       onChange({ ...value, [key]: event.target.value });
   }
   const id = (name: string) => `${idPrefix}-${name}`;
+  /** The invalid state of one input and the message that explains it (what a screen reader hears too). */
+  const invalid = (name: AddressField) => ({
+    "aria-invalid": errors[name] === undefined ? undefined : ("true" as const),
+    "aria-describedby": errors[name] === undefined ? undefined : `${id(name)}-error`,
+  });
+  const message = (name: AddressField) =>
+    errors[name] === undefined ? null : (
+      <p id={`${id(name)}-error`} role="alert" className="text-destructive text-xs">
+        {errors[name]}
+      </p>
+    );
 
   return (
     <div className="flex flex-col gap-3">
@@ -1374,6 +1525,7 @@ function AddressFields({
           className={SELECT_CLASS}
           required
           autoComplete="country"
+          {...invalid("country")}
           value={value.country}
           onChange={(event) => onChange({ ...value, country: event.target.value, province: "" })}
         >
@@ -1387,6 +1539,7 @@ function AddressFields({
             </option>
           ))}
         </select>
+        {message("country")}
       </div>
       {provinceKey !== null && (
         <div className="flex flex-col gap-1">
@@ -1396,6 +1549,7 @@ function AddressFields({
             className={SELECT_CLASS}
             required
             autoComplete="address-level1"
+            {...invalid("province")}
             value={value.province}
             onChange={(event) => onChange({ ...value, province: event.target.value })}
           >
@@ -1406,6 +1560,7 @@ function AddressFields({
               </option>
             ))}
           </select>
+          {message("province")}
         </div>
       )}
       <div className="flex flex-col gap-1">
@@ -1416,16 +1571,11 @@ function AddressFields({
           id={id("name")}
           required={nameRequired}
           autoComplete="name"
-          aria-invalid={errors.name === undefined ? undefined : "true"}
-          aria-describedby={errors.name === undefined ? undefined : `${id("name")}-error`}
+          {...invalid("name")}
           value={value.name}
           onChange={text("name")}
         />
-        {errors.name !== undefined && (
-          <p id={`${id("name")}-error`} role="alert" className="text-destructive text-xs">
-            {errors.name}
-          </p>
-        )}
+        {message("name")}
       </div>
       <div className="flex flex-col gap-1">
         <Label htmlFor={id("line1")}>{t.checkout.address.line1}</Label>
@@ -1433,9 +1583,11 @@ function AddressFields({
           id={id("line1")}
           required
           autoComplete="address-line1"
+          {...invalid("line1")}
           value={value.line1}
           onChange={text("line1")}
         />
+        {message("line1")}
       </div>
       {line2Mode !== "hidden" && (
         <div className="flex flex-col gap-1">
@@ -1446,16 +1598,11 @@ function AddressFields({
             id={id("line2")}
             required={line2Mode === "required"}
             autoComplete="address-line2"
-            aria-invalid={errors.line2 === undefined ? undefined : "true"}
-            aria-describedby={errors.line2 === undefined ? undefined : `${id("line2")}-error`}
+            {...invalid("line2")}
             value={value.line2}
             onChange={text("line2")}
           />
-          {errors.line2 !== undefined && (
-            <p id={`${id("line2")}-error`} role="alert" className="text-destructive text-xs">
-              {errors.line2}
-            </p>
-          )}
+          {message("line2")}
         </div>
       )}
       <div className="grid gap-3 sm:grid-cols-2">
@@ -1465,9 +1612,11 @@ function AddressFields({
             id={id("city")}
             required
             autoComplete="address-level2"
+            {...invalid("city")}
             value={value.city}
             onChange={text("city")}
           />
+          {message("city")}
         </div>
         <div className="flex flex-col gap-1">
           <Label htmlFor={id("postalCode")}>{t.checkout.address.postalCode}</Label>
@@ -1489,23 +1638,29 @@ function AddressFields({
           dir="ltr"
           required={phoneRequired}
           autoComplete="tel"
-          aria-invalid={phoneInvalid ? "true" : undefined}
+          aria-invalid={errors.phone === undefined ? undefined : "true"}
           aria-describedby={`${id("phone")}-hint`}
           value={value.phone}
           onChange={text("phone")}
         />
         <p
           id={`${id("phone")}-hint`}
-          className={phoneInvalid ? "text-destructive text-xs" : "text-muted-foreground text-xs"}
+          // The phone's message takes the hint's place (and its id), in the same destructive style.
+          role={errors.phone === undefined ? undefined : "alert"}
+          className={
+            errors.phone === undefined
+              ? "text-muted-foreground text-xs"
+              : "text-destructive text-xs"
+          }
         >
-          {phoneInvalid ? t.checkout.address.phoneInvalid : t.checkout.address.phoneHint}
+          {errors.phone ?? t.checkout.address.phoneHint}
         </p>
       </div>
     </div>
   );
 }
 
-const NO_FIELD_ERRORS: FieldErrors = {};
+const NO_FIELD_ERRORS: AddressErrors = {};
 
 /** The sign shown before a discount amount (U+2212, a real minus). */
 const MINUS = "−";
