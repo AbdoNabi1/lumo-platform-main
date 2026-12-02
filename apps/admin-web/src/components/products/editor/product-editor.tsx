@@ -1,6 +1,15 @@
 "use client";
 
-import { useActionState, useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  startTransition,
+  useActionState,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import { CopyIcon, ExternalLinkIcon } from "lucide-react";
 import { Button, Card, CardContent } from "@platform/ui";
 import {
@@ -24,12 +33,28 @@ import { PricingCard } from "./pricing-card";
 import { SeoCard } from "./seo-card";
 import { ShippingCard } from "./shipping-card";
 import { StatusCard } from "./status-card";
+import {
+  identityOfLine,
+  prepareQuantities,
+  useStockDrafts,
+  type StockSubmission,
+} from "./stock-drafts";
 import { TitleDescriptionCard } from "./title-description-card";
 import { VariantsCard } from "./variants-card";
 
 export { PRODUCT_FORM_ID };
 
 const INITIAL_STATE: FormState = { status: "idle" };
+
+/** Where focus goes once the page shows it: a quantity input by its target, or a variant's. */
+type FocusRequest =
+  | { readonly kind: "identity"; readonly identity: string }
+  | { readonly kind: "variant"; readonly variantId: string };
+
+/** The quantity inputs on the page, whatever name (a position) they carry now. */
+function quantityInputs(root: HTMLElement): HTMLInputElement[] {
+  return Array.from(root.querySelectorAll<HTMLInputElement>("input[data-stock-identity]"));
+}
 
 export interface ProductEditorProps {
   readonly mode: "create" | "edit";
@@ -98,6 +123,19 @@ export function ProductEditor(props: ProductEditorProps) {
   const [description, setDescription] = useState(product?.description ?? "");
   const [pendingRemovals, setPendingRemovals] = useState(0);
   const [optionCount, setOptionCount] = useState(product?.options.length ?? 0);
+  // What was typed into the quantity inputs, kept here so it outlives a server refresh and the
+  // cards that draw it; a Save posts only the quantities in it that were touched.
+  const drafts = useStockDrafts();
+  const applyLines = drafts.apply;
+  const submitted = useRef<ReadonlyMap<string, StockSubmission> | null>(null);
+  const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(null);
+  const [hint, setHint] = useState<"quantity" | "unavailable" | null>(null);
+  // The variant whose tracking the dialog is switching on; the hint waits until the page shows it.
+  const trackingVariant = useRef<string | null>(null);
+  const onTrackingRequested = useCallback((variantId: string | null) => {
+    trackingVariant.current = variantId;
+    if (variantId === null) setHint(null);
+  }, []);
   const onPlanChange = useCallback(
     (summary: { adds: number; removes: number }) => setPendingRemovals(summary.removes),
     [],
@@ -112,8 +150,23 @@ export function ProductEditor(props: ProductEditorProps) {
     setDirty(false);
   }, [state, product]);
 
+  // What the save did with each quantity it was given: the typed ones that were written are
+  // adopted, the ones that were not stay typed, and the first refused one gets the focus.
+  useEffect(() => {
+    if (state.status === "idle") return;
+    const sent = submitted.current;
+    submitted.current = null;
+    const lines = state.stock;
+    if (lines === undefined) return;
+    if (sent !== null) applyLines(lines, sent);
+    const refused = lines.find((line) => line.outcome === "refused");
+    const identity = refused === undefined ? null : identityOfLine(refused);
+    if (identity !== null) setFocusRequest({ kind: "identity", identity });
+  }, [state, applyLines]);
+
   const errors: Readonly<Record<string, string>> =
     state.status === "error" ? state.fieldErrors : {};
+  const stockLines = state.status === "idle" ? undefined : state.stock;
   const variant =
     product !== null && product.variants.length === 1 && product.options.length === 0
       ? product.variants[0]
@@ -149,18 +202,90 @@ export function ProductEditor(props: ProductEditorProps) {
     };
   }, []);
 
+  // The dialog switched a variant's tracking on and the page now shows it as tracked: say where
+  // the quantity is entered, and point at the variant's own quantity input.
+  useEffect(() => {
+    const variantId = trackingVariant.current;
+    if (variantId === null || product === null) return;
+    if (
+      product.variants.find((candidate) => candidate.id === variantId)?.tracksInventory !== true
+    ) {
+      return;
+    }
+    trackingVariant.current = null;
+    setFocusRequest({ kind: "variant", variantId });
+  }, [product]);
+
+  // Moves focus to its target as soon as the page has it. A dialog still open would hand focus
+  // straight back to itself, so this waits for it to close; the page changing under it (a server
+  // refresh, the dialog's exit) is what it watches for.
+  useEffect(() => {
+    const element = root.current;
+    if (focusRequest === null || element === null) return;
+    const attempt = (): boolean => {
+      if (document.querySelector('[role="dialog"][data-state="open"]') !== null) return false;
+      if (focusRequest.kind === "identity") {
+        const input = quantityInputs(element).find(
+          (candidate) => candidate.dataset["stockIdentity"] === focusRequest.identity,
+        );
+        if (input === undefined) return false;
+        input.focus();
+        return true;
+      }
+      const variant = product?.variants.find(
+        (candidate) => candidate.id === focusRequest.variantId,
+      );
+      if (variant?.tracksInventory !== true) return false;
+      const input = quantityInputs(element).find(
+        (candidate) => candidate.dataset["variantId"] === focusRequest.variantId,
+      );
+      if (input !== undefined) {
+        input.focus();
+        setHint("quantity");
+        return true;
+      }
+      if (stock.readOnlyReason === null) return false;
+      // Stock could not be read, so there is no input to point at: say so, and rest focus on the
+      // variant's own Edit button, which stays.
+      const edit = Array.from(element.querySelectorAll<HTMLElement>("[data-edit-variant]")).find(
+        (candidate) => candidate.dataset["editVariant"] === focusRequest.variantId,
+      );
+      if (edit === undefined) return false;
+      edit.focus();
+      setHint("unavailable");
+      return true;
+    };
+    const finish = () => setFocusRequest(null);
+    if (attempt()) {
+      finish();
+      return;
+    }
+    const observer = new MutationObserver(() => {
+      if (attempt()) {
+        observer.disconnect();
+        finish();
+      }
+    });
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["data-state", "aria-hidden", "value"],
+    });
+    return () => observer.disconnect();
+  }, [focusRequest, product, stock.readOnlyReason]);
+
   // The single variant's own cards (price, inventory, shipping) give way to the table the moment
   // options are typed; the server decides by the options it receives.
   const showSingleVariantCards = hasVariantFields && optionCount === 0;
-  // A fresh server state (after a save) starts the card over from it.
+  // A fresh server state (after a save) starts the card over from it. Stock is not part of it:
+  // quantities follow the server by themselves, and a remount would drop what is typed or refused.
   const variantsKey =
     product === null
       ? ""
       : JSON.stringify([
           product.options,
           product.variants.map((v) => [v.id, v.selection, v.priceAmountMinor, v.tracksInventory]),
-          stock.byLocation,
-          stock.defaultLocationId,
         ]);
 
   // Only a product the store shows can be previewed; `storefrontUrl` is null when it is not set.
@@ -172,23 +297,34 @@ export function ProductEditor(props: ProductEditorProps) {
       : null;
 
   const saveLabel = isPending ? editor.saving : mode === "create" ? editor.create : editor.save;
+  // Shown after every successful save and gone with the next edit.
+  const showSaved = state.status === "success" && !dirty && !isPending;
+
+  // A prevented submit with the form's data and an explicit transition, never a native form
+  // action: React resets a form's controls when its action finishes, and a refused save must keep
+  // what was typed. Edit mode leaves out every quantity nobody touched, so a number the page
+  // remembers can never overwrite stock that changed since.
+  function submit(event: FormEvent<HTMLFormElement>): void {
+    event.preventDefault();
+    if (isPending) return;
+    if (
+      pendingRemovals > 0 &&
+      !window.confirm(editor.confirmRemoveVariants.replace("{count}", String(pendingRemovals)))
+    ) {
+      return;
+    }
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    submitted.current = prepareQuantities(form, data, drafts, mode);
+    trackingVariant.current = null;
+    setFocusRequest(null);
+    setHint(null);
+    startTransition(() => formAction(data));
+  }
 
   return (
     <div ref={root} className="flex flex-col gap-6">
-      <form
-        id={PRODUCT_FORM_ID}
-        action={formAction}
-        onSubmit={(event) => {
-          if (
-            pendingRemovals > 0 &&
-            !window.confirm(
-              editor.confirmRemoveVariants.replace("{count}", String(pendingRemovals)),
-            )
-          ) {
-            event.preventDefault();
-          }
-        }}
-      >
+      <form id={PRODUCT_FORM_ID} onSubmit={submit}>
         {product !== null && <input type="hidden" name="productId" value={product.id} />}
         {variant !== undefined && <input type="hidden" name="variantId" value={variant.id} />}
         {hasVariantFields && <input type="hidden" name="hasVariantFields" value="1" />}
@@ -216,6 +352,9 @@ export function ProductEditor(props: ProductEditorProps) {
           </p>
         )}
         {dirty && <span className="text-muted-foreground text-sm">{editor.unsaved}</span>}
+        <span role="status" className={showSaved ? "text-muted-foreground text-sm" : "sr-only"}>
+          {showSaved ? editor.saved : ""}
+        </span>
         <Button
           type="submit"
           form={PRODUCT_FORM_ID}
@@ -225,6 +364,12 @@ export function ProductEditor(props: ProductEditorProps) {
           {saveLabel}
         </Button>
       </div>
+
+      {hint !== null && (
+        <p role="note" className="text-muted-foreground text-sm">
+          {hint === "quantity" ? editor.trackingOnQuantityHint : editor.stockUnavailable}
+        </p>
+      )}
 
       <div className="grid gap-6 xl:grid-cols-3 [&>*]:min-w-0">
         <div className="flex flex-col gap-6 xl:col-span-2">
@@ -258,7 +403,15 @@ export function ProductEditor(props: ProductEditorProps) {
                 t={t}
                 locale={locale}
               />
-              <InventoryCard variant={variant} stock={stock} mode={mode} errors={errors} t={t} />
+              <InventoryCard
+                variant={variant}
+                stock={stock}
+                mode={mode}
+                errors={errors}
+                t={t}
+                drafts={drafts}
+                lines={stockLines}
+              />
               <ShippingCard
                 requiresShipping={variant?.requiresShipping ?? true}
                 weightGrams={variant?.weightGrams ?? null}
@@ -279,6 +432,9 @@ export function ProductEditor(props: ProductEditorProps) {
               onPlanChange={onPlanChange}
               onOptionCountChange={setOptionCount}
               weightUnit={weightUnit}
+              drafts={drafts}
+              lines={stockLines}
+              onTrackingRequested={onTrackingRequested}
             />
           ) : (
             <Card>

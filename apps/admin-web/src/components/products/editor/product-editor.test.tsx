@@ -116,7 +116,8 @@ describe("ProductEditor", () => {
     // The options section and the inventory card join the same Save.
     expect(formData.get("optionsPresent")).toBe("1");
     expect(formData.get("tracksInventory")).toBe("on");
-    expect(formData.get("available-w1")).toBe("5");
+    // Nobody typed in the quantity: it is not posted, so Save can never write it back.
+    expect(formData.get("available-w1")).toBeNull();
   });
 
   it("shows the variants table instead of the single-variant cards when the product has options", () => {

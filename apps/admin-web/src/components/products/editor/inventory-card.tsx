@@ -3,11 +3,13 @@
 import { useId, useState, type ReactNode } from "react";
 import { Card, CardContent, CardHeader, CardTitle, Input } from "@platform/ui";
 import type { ProductVariantDto } from "@/lib/api/products";
+import type { StockLineResult } from "@/lib/api/mutation";
 import { normalizeDigits } from "@/lib/digits";
 import type { StockView } from "@/lib/products/stock";
 import type { Dictionary } from "@/messages/en";
 import { Chip, ChipPanel, ChipRow, Switch } from "./controls";
 import { Field, PRODUCT_FORM_ID } from "./field";
+import { refusedMessage, stockIdentity, useStockDrafts, type StockDrafts } from "./stock-drafts";
 
 /**
  * The part of the inventory block that follows the "Inventory tracked" switch: an optional
@@ -134,6 +136,8 @@ export function InventoryCard({
   t,
   errors,
   mode,
+  drafts: sharedDrafts,
+  lines,
 }: {
   /** `undefined` while creating: there is no variant and no stock yet. */
   readonly variant: ProductVariantDto | undefined;
@@ -141,6 +145,10 @@ export function InventoryCard({
   readonly t: Dictionary;
   readonly errors: Readonly<Record<string, string>>;
   readonly mode: "create" | "edit";
+  /** The page's typed quantities, so they outlive this card and a server refresh. */
+  readonly drafts?: StockDrafts | undefined;
+  /** What the last save did with each quantity it was given. */
+  readonly lines?: readonly StockLineResult[] | undefined;
 }) {
   const editor = t.productEditor;
   const headingId = useId();
@@ -153,17 +161,24 @@ export function InventoryCard({
       ? undefined
       : stock.byLocation[locationId]?.[variant.id];
   // Controlled, so a failed Save does not reset what was typed (React 19 resets uncontrolled
-  // inputs when a form action finishes). Keyed by location so each keeps its own number.
+  // inputs when a form action finishes). What is typed is kept per variant and location outside
+  // this card; an input nobody typed in shows what the server holds now, so it follows a refresh
+  // (a sale, a receipt elsewhere, the first location being registered) instead of a stale copy.
   const [tracked, setTracked] = useState(variant?.tracksInventory ?? true);
-  const [quantities, setQuantities] = useState<Readonly<Record<string, string>>>(() =>
-    Object.fromEntries(
-      rows.map((row) => {
-        const level = levelAt(row.id);
-        return [row.id ?? "", level === undefined ? "" : String(level.available)];
-      }),
-    ),
-  );
+  const ownDrafts = useStockDrafts();
+  const drafts = sharedDrafts ?? ownDrafts;
+  const subject = variant?.id ?? "new";
   const readOnly = stock.readOnlyReason !== null;
+  // A saved product with no stock row at a location holds 0 there; a product being created holds
+  // nothing until a quantity is typed.
+  const serverValue = (locationId: string | null): string => {
+    const level = levelAt(locationId);
+    return level === undefined ? (variant === undefined ? "" : "0") : String(level.available);
+  };
+  const untrackedDraft =
+    !tracked &&
+    !readOnly &&
+    rows.some((row) => drafts.touched(stockIdentity("single", subject, row.id)));
 
   const quantityTable = (
     <>
@@ -176,7 +191,12 @@ export function InventoryCard({
         </div>
         {rows.map((row) => {
           const fieldName = row.id === null ? "available" : `available-${row.id}`;
-          const error = errors[fieldName];
+          const identity = stockIdentity("single", subject, row.id);
+          // A refused write is named by the save's own line for this target; a number that failed
+          // validation comes back by name, with no lines at all.
+          const error =
+            refusedMessage(lines, errors, identity) ??
+            (lines === undefined ? errors[fieldName] : undefined);
           const errorId = `${headingId}-${row.id ?? "shop"}-error`;
           return (
             <div
@@ -198,11 +218,15 @@ export function InventoryCard({
                     aria-labelledby={row.id === null ? headingId : undefined}
                     aria-invalid={error !== undefined ? true : undefined}
                     aria-describedby={error !== undefined ? errorId : undefined}
-                    value={quantities[row.id ?? ""] ?? ""}
-                    onChange={(event) => {
-                      const next = normalizeDigits(event.target.value);
-                      setQuantities((current) => ({ ...current, [row.id ?? ""]: next }));
-                    }}
+                    data-stock-identity={identity}
+                    value={drafts.value(identity, serverValue(row.id))}
+                    onChange={(event) =>
+                      drafts.type(
+                        identity,
+                        normalizeDigits(event.target.value),
+                        serverValue(row.id),
+                      )
+                    }
                   />
                   {error !== undefined && (
                     <p id={errorId} className="text-destructive text-xs">
@@ -235,7 +259,7 @@ export function InventoryCard({
           onCheckedChange={setTracked}
         />
       </CardHeader>
-      <CardContent>
+      <CardContent className="flex flex-col gap-4">
         <InventoryBody
           tracked={tracked}
           variant={variant}
@@ -245,6 +269,11 @@ export function InventoryCard({
           t={t}
           form={PRODUCT_FORM_ID}
         />
+        {untrackedDraft && (
+          <p role="note" className="text-muted-foreground text-xs">
+            {editor.stockNotTrackedWarning}
+          </p>
+        )}
       </CardContent>
     </Card>
   );

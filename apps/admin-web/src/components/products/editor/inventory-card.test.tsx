@@ -74,7 +74,8 @@ describe("InventoryCard", () => {
     renderCard({ stock: stock(noLocation) });
 
     expect(screen.getByText(t.shopLocation)).toBeInTheDocument();
-    expect(screen.getByLabelText(t.quantity)).toHaveValue("");
+    // A saved product with no stock row holds 0 there: an editable zero, not an empty box.
+    expect(screen.getByLabelText(t.quantity)).toHaveValue("0");
     expect(screen.getByLabelText(t.quantity)).toHaveAttribute("name", "available");
   });
 
@@ -173,7 +174,7 @@ describe("InventoryCard", () => {
     expect(formData(container).get("available")).toBeNull();
   });
 
-  it("a location with no stock row yet starts blank", () => {
+  it("a location with no stock row yet starts at an editable zero", () => {
     renderCard({
       stock: stock({
         locations: [
@@ -183,7 +184,7 @@ describe("InventoryCard", () => {
       }),
     });
 
-    expect(qty("Alex warehouse")).toHaveValue("");
+    expect(qty("Alex warehouse")).toHaveValue("0");
   });
 
   it("makes the quantity read-only when stock could not be loaded, never showing zero", () => {
