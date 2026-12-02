@@ -18,6 +18,12 @@ import {
   type ProductRepository,
   type VariantCurrencyRelabeler,
 } from "../domain/product-repository";
+import type { PublishStateValue } from "../domain/value-objects/publish-state";
+import type {
+  CatalogVariantEntry,
+  VariantListQuery,
+  VariantListReader,
+} from "../domain/variant-list-reader";
 import {
   BrandMapper,
   CategoryMapper,
@@ -26,6 +32,19 @@ import {
   type ProductRow,
   type VariantRow,
 } from "./catalog.mappers";
+
+/** `selection` is a `Json?` column holding option name → chosen value; anything else reads as "no options". */
+function toSelectionValues(value: unknown): Readonly<Record<string, string>> | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const entries = Object.entries(value as Record<string, unknown>);
+  if (entries.length === 0) return null;
+  const values: Record<string, string> = {};
+  for (const [name, chosen] of entries) {
+    if (typeof chosen !== "string") return null;
+    values[name] = chosen;
+  }
+  return values;
+}
 
 /** Prisma requires an explicit SQL-NULL sentinel for nullable `Json?` columns — bare `null` is ambiguous. */
 function jsonOrDbNull(value: unknown): Prisma.InputJsonValue | typeof Prisma.DbNull {
@@ -69,7 +88,12 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
  * Optimistic locking + same-transaction outbox per ADR-0003.
  */
 export class PrismaProductRepository
-  implements ProductRepository, VariantCurrencyRelabeler, ProductBatchReader, NewestProductsReader
+  implements
+    ProductRepository,
+    VariantCurrencyRelabeler,
+    ProductBatchReader,
+    NewestProductsReader,
+    VariantListReader
 {
   private readonly deps: PrismaCatalogRepositoryDeps;
 
@@ -234,6 +258,66 @@ export class PrismaProductRepository
       tenantId,
       tx,
     );
+  }
+
+  async listVariants(
+    query: VariantListQuery,
+    tenantId: string,
+    tx?: unknown,
+  ): Promise<Paginated<CatalogVariantEntry>> {
+    const limit = normalizePageSize(query.first);
+    const after = query.after !== undefined ? decodeCursor(query.after) : undefined;
+    const needle = query.query;
+    const rows = await readScoped(this.deps.prisma, tenantId, tx, (client) =>
+      client.productVariant.findMany({
+        where: {
+          tenantId,
+          product: { deletedAt: null },
+          ...(after ? { id: { gt: after } } : {}),
+          ...(query.tracked === undefined ? {} : { tracksInventory: query.tracked }),
+          ...(needle !== undefined && needle.length > 0
+            ? {
+                OR: [
+                  { sku: { contains: needle, mode: "insensitive" as const } },
+                  { barcode: { contains: needle, mode: "insensitive" as const } },
+                  { product: { name: { contains: needle, mode: "insensitive" as const } } },
+                ],
+              }
+            : {}),
+        },
+        include: {
+          product: {
+            select: {
+              id: true,
+              name: true,
+              publishState: true,
+              mediaRefs: true,
+              variants: { select: { id: true, tracksInventory: true }, orderBy: { id: "asc" } },
+            },
+          },
+        },
+        orderBy: { id: "asc" },
+        take: limit + 1,
+      }),
+    );
+    const entries = rows.map((row): CatalogVariantEntry => ({
+      productId: row.product.id,
+      variantId: row.id,
+      productName: row.product.name,
+      selection: toSelectionValues(row.selection),
+      sku: row.sku,
+      barcode: row.barcode,
+      tracksInventory: row.tracksInventory,
+      inventoryPolicy: row.inventoryPolicy === "continue" ? "continue" : "deny",
+      productStatus: row.product.publishState as PublishStateValue,
+      variantMediaRef: row.mediaRef,
+      productMediaRefs: [...row.product.mediaRefs],
+      productVariants: row.product.variants.map((sibling) => ({
+        id: sibling.id,
+        tracksInventory: sibling.tracksInventory,
+      })),
+    }));
+    return buildPaginatedPage(entries, limit, (entry) => entry.variantId);
   }
 
   private async paginate(

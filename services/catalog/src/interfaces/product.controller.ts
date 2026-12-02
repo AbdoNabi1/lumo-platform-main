@@ -53,6 +53,7 @@ import type {
   SetVariantImageInput,
 } from "../application/set-variant-image.use-case";
 import type { UpdateVariant, UpdateVariantInput } from "../application/update-variant.use-case";
+import type { ListVariants, ListVariantsInput } from "../application/list-variants.use-case";
 import { type ControllerResponse, present } from "./presenter";
 
 export interface ProductControllerDeps {
@@ -63,6 +64,7 @@ export interface ProductControllerDeps {
   readonly getProductBySlug: GetProductBySlug;
   readonly getProductsByIds: GetProductsByIds;
   readonly listProducts: ListProducts;
+  readonly listVariants: ListVariants;
   readonly listNewestProducts: ListNewestProducts;
   readonly schedulePublishProduct: SchedulePublishProduct;
   readonly unpublishProduct: UnpublishProduct;
@@ -118,6 +120,11 @@ export class ProductController {
 
   async list(input: ListProductsInput): Promise<ControllerResponse> {
     return present(await this.deps.listProducts.execute(input), 200);
+  }
+
+  /** Wave 3a-2 T3-A: a flat, variant-id-ASC keyset page of variants with their product facts (Inventory page). */
+  async listVariants(input: ListVariantsInput): Promise<ControllerResponse> {
+    return present(await this.deps.listVariants.execute(input), 200);
   }
 
   async schedulePublish(input: SchedulePublishProductInput): Promise<ControllerResponse> {

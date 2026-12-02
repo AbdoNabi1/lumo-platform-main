@@ -9,6 +9,11 @@ import {
   type ProductRepository,
   type VariantCurrencyRelabeler,
 } from "../domain/product-repository";
+import type {
+  CatalogVariantEntry,
+  VariantListQuery,
+  VariantListReader,
+} from "../domain/variant-list-reader";
 
 export interface InMemoryProductRepositoryDeps {
   readonly outbox: OutboxWriter;
@@ -24,7 +29,12 @@ export interface InMemoryProductRepositoryDeps {
  * here would be invisible to every isolation test.
  */
 export class InMemoryProductRepository
-  implements ProductRepository, VariantCurrencyRelabeler, ProductBatchReader, NewestProductsReader
+  implements
+    ProductRepository,
+    VariantCurrencyRelabeler,
+    ProductBatchReader,
+    NewestProductsReader,
+    VariantListReader
 {
   private readonly store = new Map<
     string,
@@ -134,6 +144,59 @@ export class InMemoryProductRepository
       )
       .map((entry) => entry.product);
     return this.paginate(rows, page);
+  }
+
+  listVariants(query: VariantListQuery, tenantId: string): Promise<Paginated<CatalogVariantEntry>> {
+    const needle = query.query?.toLowerCase();
+    const after = query.after !== undefined ? decodeCursor(query.after) : null;
+    const limit = normalizePageSize(query.first);
+    const entries: CatalogVariantEntry[] = [];
+    for (const [productId, entry] of this.store) {
+      if (entry.tenantId !== tenantId || entry.product.deleted) continue;
+      const product = entry.product;
+      const productVariants = product.variants
+        .map((variant) => ({
+          id: variant.id.toString(),
+          tracksInventory: variant.attributes.tracksInventory,
+        }))
+        .sort((a, b) => a.id.localeCompare(b.id));
+      for (const variant of product.variants) {
+        const variantId = variant.id.toString();
+        if (after !== null && !(variantId > after)) continue;
+        if (query.tracked !== undefined && variant.attributes.tracksInventory !== query.tracked) {
+          continue;
+        }
+        if (
+          needle !== undefined &&
+          needle.length > 0 &&
+          !(
+            product.name.toLowerCase().includes(needle) ||
+            variant.sku.value.toLowerCase().includes(needle) ||
+            (variant.attributes.barcode ?? "").toLowerCase().includes(needle)
+          )
+        ) {
+          continue;
+        }
+        entries.push({
+          productId,
+          variantId,
+          productName: product.name,
+          selection: variant.selection === null ? null : { ...variant.selection.values },
+          sku: variant.sku.value,
+          barcode: variant.attributes.barcode,
+          tracksInventory: variant.attributes.tracksInventory,
+          inventoryPolicy: variant.attributes.inventoryPolicy,
+          productStatus: product.status.value,
+          variantMediaRef: variant.mediaRef,
+          productMediaRefs: product.media.map((media) => media.assetId),
+          productVariants,
+        });
+      }
+    }
+    entries.sort((a, b) => a.variantId.localeCompare(b.variantId));
+    return Promise.resolve(
+      buildPaginatedPage(entries.slice(0, limit + 1), limit, (row) => row.variantId),
+    );
   }
 
   private paginate(rows: readonly Product[], page: CursorPage): Paginated<Product> {

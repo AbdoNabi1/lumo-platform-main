@@ -41,6 +41,7 @@ import { ListCollectionProducts } from "./application/list-collection-products.u
 import { ListCollections } from "./application/list-collections.use-case";
 import { ListNewestProducts } from "./application/list-newest-products.use-case";
 import { ListProducts } from "./application/list-products.use-case";
+import { ListVariants } from "./application/list-variants.use-case";
 import { MoveCategory } from "./application/move-category.use-case";
 import { MoveProductBetweenCollections } from "./application/move-product-between-collections.use-case";
 import { PublishCollection } from "./application/publish-collection.use-case";
@@ -73,6 +74,7 @@ import type {
   ProductRepository,
   VariantCurrencyRelabeler,
 } from "./domain/product-repository";
+import type { VariantListReader } from "./domain/variant-list-reader";
 import { CatalogEventTranslator } from "./infrastructure/catalog-event-translator";
 import { InMemoryBrandRepository } from "./infrastructure/in-memory-brand-repository";
 import { InMemoryCategoryRepository } from "./infrastructure/in-memory-category-repository";
@@ -134,7 +136,8 @@ interface CatalogRepos {
   readonly products: ProductRepository &
     VariantCurrencyRelabeler &
     ProductBatchReader &
-    NewestProductsReader;
+    NewestProductsReader &
+    VariantListReader;
   readonly categories: CategoryRepository;
   readonly brands: BrandRepository;
   readonly collections: CollectionRepository;
@@ -163,6 +166,7 @@ function buildControllers(
     getProductBySlug: new GetProductBySlug({ products }),
     getProductsByIds: new GetProductsByIds({ products }),
     listProducts: new ListProducts({ products }),
+    listVariants: new ListVariants({ variants: products }),
     listNewestProducts: new ListNewestProducts({ products }),
     schedulePublishProduct: new SchedulePublishProduct({ products, unitOfWork, clock }),
     unpublishProduct: new UnpublishProduct({ products, unitOfWork, idGenerator, clock }),
