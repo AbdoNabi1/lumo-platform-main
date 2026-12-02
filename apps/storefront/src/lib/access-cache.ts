@@ -16,15 +16,24 @@ export interface AccessReadOptions {
 export type AccessReader = (shopId: string, options?: AccessReadOptions) => Promise<AccessState>;
 
 /**
+ * How long past `ttlMs` an old value may still be served at once while it is refreshed in the background.
+ * A cap, not a setting: a merchant who locks the store, or rotates its password, must not stay
+ * unenforced for minutes because the shop had little traffic.
+ */
+const MAX_SERVE_STALE_PAST_TTL_MS = 60_000;
+
+/**
  * The middleware's own view of the lock (spec 1.12), one entry per shop id:
  *
  * - younger than `ttlMs` (15 s): served as it is;
- * - older, but within `staleMs` (5 min): served AT ONCE and refreshed in the background (handed to
- *   `waitUntil` when the caller has one), so the visitor never waits for the Runtime on the click
- *   that happens to cross the 15 s line. A lock changed meanwhile shows up on the next request, once
- *   the refresh has landed; a refresh that fails changes nothing and is tried again;
- * - no entry (cold), or older than `staleMs`: awaited, and the failure is the caller's (→ 503, fail
- *   closed). A failure is never cached.
+ * - older, but no more than 60 s past `ttlMs` (and within `staleMs`): served AT ONCE and refreshed in
+ *   the background (handed to `waitUntil` when the caller has one), so the visitor never waits for the
+ *   Runtime on the click that happens to cross the 15 s line. A lock changed meanwhile shows up on the
+ *   next request, once the refresh has landed; a refresh that fails changes nothing and is tried again;
+ * - no entry (cold), or older than that: awaited, so the visitor gets the current state. If the Runtime
+ *   cannot answer, the last known value stands for up to `staleMs` (5 min, as before this change was
+ *   made); beyond that, or when cold, the failure is the caller's (→ 503, fail closed). A failure is
+ *   never cached.
  *
  * At most one read per shop runs at a time; concurrent callers share it.
  */
@@ -69,7 +78,7 @@ export function createAccessReader(deps: {
     if (hit !== undefined) {
       const age = deps.now() - hit.fetchedAt;
       if (age < deps.ttlMs) return hit.value;
-      if (age <= deps.staleMs) {
+      if (age <= Math.min(deps.staleMs, deps.ttlMs + MAX_SERVE_STALE_PAST_TTL_MS)) {
         const refresh = load(shopId).then(
           () => undefined,
           () => undefined, // the stale value stands; the next read tries again
@@ -80,6 +89,13 @@ export function createAccessReader(deps: {
           // A host without `waitUntil` support still has the refresh running; the read is unaffected.
         }
         return hit.value;
+      }
+      try {
+        return await load(shopId);
+      } catch (error) {
+        // The Runtime cannot answer, so nothing newer exists to prefer: the last value stands.
+        if (deps.now() - hit.fetchedAt <= deps.staleMs) return hit.value;
+        throw error;
       }
     }
     return load(shopId);
