@@ -453,7 +453,23 @@ interface StockEdit {
   readonly locationId: string | null;
   readonly key?: string;
   readonly retry?: boolean;
+  /**
+   * An unqualified retry whose original location is gone or cannot be recovered: nothing is written
+   * for it (never a different location), and it stays in doubt for the merchant to review.
+   */
+  readonly lost?: boolean;
 }
+
+/**
+ * The code of the location the first unqualified write registers, and the suffix of the idempotency key
+ * of that setup: derived from the attempt token, so a replay of the attempt gets the SAME location back.
+ */
+const SHOP_LOCATION_CODE = "SHOP";
+const SETUP_KEY_SUFFIX = ":location";
+const setupKeyOf = (token: string): string => `${token}${SETUP_KEY_SUFFIX}`;
+
+/** Marks a line refused because the location its attempt went to changed (shown in words, never raw). */
+const STOCK_LOCATION_CHANGED = "The stock location changed since this quantity was sent";
 
 /** A stock input as posted, before its location is checked. `posted` is the location id it names, if any. */
 interface PostedStock {
@@ -461,10 +477,17 @@ interface PostedStock {
   readonly posted: string | null;
   /** A retry of an attempt that may already have been applied: its target must not be re-judged by today's list. */
   readonly retry?: boolean;
+  /** The attempt token it was posted with, if any. */
+  readonly key?: string;
 }
 
 type LocationOutcome =
-  | { readonly ok: true; readonly byField: ReadonlyMap<string, string | null> }
+  | {
+      readonly ok: true;
+      readonly byField: ReadonlyMap<string, string | null>;
+      /** Fields of unqualified retries whose original location is gone or unknown: never written. */
+      readonly lost: ReadonlySet<string>;
+    }
   | { readonly ok: false; readonly result: MutationResult<unknown> }
   | { readonly ok: false; readonly fieldErrors: Record<string, string> };
 
@@ -474,18 +497,65 @@ type LocationOutcome =
  * input that names none (a page rendered before the shop had a location) goes to the only active
  * location, or to `null` when there is none (the first write registers "Shop location"); with
  * several it is ambiguous and is refused rather than guessed.
+ *
+ * An unqualified RETRY is different: it is not a new intent, so today's default location is never used
+ * for it. Its target is the location its first attempt registered, got back by replaying that setup
+ * under the key derived from its token; if that cannot be recovered, or the location is no longer
+ * active, the line is `lost` (refused and still in doubt) and nothing is written for it.
  */
 async function resolveStockLocations(
   inputs: readonly PostedStock[],
   invalid: string,
   idField: (input: PostedStock) => string,
+  shopLocationName = "",
 ): Promise<LocationOutcome> {
   const warehouses = await fetchWarehouses();
   if (warehouses.outcome !== "ok") return { ok: false, result: warehouses };
   const active = activeLocations(warehouses.items);
   const byField = new Map<string, string | null>();
+  const lost = new Set<string>();
   const fieldErrors: Record<string, string> = {};
+
+  // The location a token's first attempt registered. The setup is only replayed (or refused as a
+  // duplicate) while a "SHOP" location exists; with none and no active location the attempt never got
+  // as far as registering one, and the stock step registers it now, under the same key.
+  const tokens = [
+    ...new Set(
+      inputs.flatMap((input) =>
+        input.posted === null && input.retry === true && input.key !== undefined ? [input.key] : [],
+      ),
+    ),
+  ].sort();
+  const shopExists = warehouses.items.some((location) => location.code === SHOP_LOCATION_CODE);
+  let recovered: string | null = null;
+  if (tokens.length > 0 && shopExists) {
+    for (const token of tokens) {
+      const replayed = await registerWarehouse(
+        { code: SHOP_LOCATION_CODE, name: shopLocationName },
+        setupKeyOf(token),
+      );
+      if (replayed.outcome === "ok") {
+        recovered = idOf(replayed.data, "warehouseId");
+        if (recovered !== null) break;
+      } else if (replayed.outcome !== "conflict") {
+        return { ok: false, result: replayed };
+      }
+    }
+  }
   for (const input of inputs) {
+    if (input.posted === null && input.retry === true && input.key !== undefined) {
+      if (recovered !== null) {
+        byField.set(input.field, recovered);
+        const known = warehouses.items.find((location) => location.id === recovered);
+        if (known !== undefined && known.status !== "active") lost.add(input.field);
+      } else if (!shopExists && active.length === 0) {
+        byField.set(input.field, null);
+      } else {
+        byField.set(input.field, null);
+        lost.add(input.field);
+      }
+      continue;
+    }
     if (input.posted !== null) {
       // A retry replays its original request, so a location deactivated since is still where it goes:
       // the API answers from the stored reply or refuses it itself, never this list.
@@ -506,7 +576,7 @@ async function resolveStockLocations(
     }
   }
   if (Object.keys(fieldErrors).length > 0) return { ok: false, fieldErrors };
-  return { ok: true, byField };
+  return { ok: true, byField, lost };
 }
 
 /** What happened to one typed quantity: written (or already right), or refused with a reason. */
@@ -586,6 +656,14 @@ async function applyStockEdits(
       });
       continue;
     }
+    if (edit.lost === true) {
+      // The location this attempt went to is gone or unknown: it stays in doubt, nothing is written.
+      refuse(edit, variantId, edit.locationId, {
+        outcome: "error",
+        message: STOCK_LOCATION_CHANGED,
+      });
+      continue;
+    }
     const current =
       edit.locationId === null ? null : (levelsAt[edit.locationId]?.[variantId] ?? null);
     const change =
@@ -619,8 +697,8 @@ async function applyStockEdits(
       }
       if (shopWarehouseId === null) {
         const registered = await registerWarehouse(
-          { code: "SHOP", name: shopLocationName },
-          newIdempotencyKey(),
+          { code: SHOP_LOCATION_CODE, name: shopLocationName },
+          edit.key === undefined ? newIdempotencyKey() : setupKeyOf(edit.key),
         );
         if (registered.outcome !== "ok") {
           shopFailure = registered;
@@ -825,7 +903,7 @@ export async function saveProductAction(
         stockDrafts.push({
           field: `row-${index}-available`,
           posted: tableLocation === "" ? null : tableLocation,
-          retry: attemptOf(`row-${index}-available`).retry === true,
+          ...attemptOf(`row-${index}-available`),
           desired,
           rowIndex: index,
         });
@@ -837,7 +915,7 @@ export async function saveProductAction(
         stockDrafts.push({
           field: input.field,
           posted: input.posted,
-          retry: attemptOf(input.field).retry === true,
+          ...attemptOf(input.field),
           desired: input.value,
           rowIndex: null,
         });
@@ -845,15 +923,20 @@ export async function saveProductAction(
     }
   }
   let stockAt: ReadonlyMap<string, string | null> = new Map();
+  let lostAt: ReadonlySet<string> = new Set();
   if (stockDrafts.length > 0) {
-    const resolved = await resolveStockLocations(stockDrafts, t.invalid, (input) =>
-      input.field.startsWith("row-") ? "stockLocationId" : input.field,
+    const resolved = await resolveStockLocations(
+      stockDrafts,
+      t.invalid,
+      (input) => (input.field.startsWith("row-") ? "stockLocationId" : input.field),
+      editor.shopLocation,
     );
     if (!resolved.ok) {
       if ("result" in resolved) return toFormState(resolved.result, t);
       return { status: "error", message: t.invalid, fieldErrors: resolved.fieldErrors };
     }
     stockAt = resolved.byField;
+    lostAt = resolved.lost;
   }
 
   // The vendor: a blank one that the editor flagged (`vendorKeep`: the product has a brand it could
@@ -1032,6 +1115,7 @@ export async function saveProductAction(
           desired: draft.desired,
           variantId: () => variantIdOfRow(index),
           locationId,
+          lost: lostAt.has(draft.field),
         },
       ];
     }
@@ -1043,6 +1127,7 @@ export async function saveProductAction(
         desired: draft.desired,
         variantId: () => currentVariant.id,
         locationId,
+        lost: lostAt.has(draft.field),
       },
     ];
   });
@@ -1086,7 +1171,9 @@ export async function saveProductAction(
           fieldErrors[field] =
             failure.outcome === "conflict" && BELOW_COMMITTED.test(failure.message)
               ? `${editor.stockSaveFailed} ${editor.stockSaveBelowCommitted}`
-              : editor.stockSaveFailed;
+              : failure.outcome === "error" && failure.message === STOCK_LOCATION_CHANGED
+                ? editor.stockLocationChanged
+                : editor.stockSaveFailed;
         }
         const message =
           result.outcome === "unauthorized"

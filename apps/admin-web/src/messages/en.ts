@@ -1487,6 +1487,8 @@ export const en = {
     stockUnavailable: "Stock could not be loaded; quantities are read-only. Reload to edit them.",
     stockSaveFailed: "This quantity wasn't saved.",
     stockSaveBelowCommitted: "It can't go below what's already committed to orders.",
+    stockLocationChanged:
+      "The stock location changed after this quantity was sent, so it wasn't saved again. Check the quantity on the Inventory page.",
     stockNotTrackedWarning: "Inventory isn't tracked, so this quantity won't be saved.",
     committed: "Committed",
     onHand: "On hand",

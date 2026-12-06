@@ -1390,6 +1390,8 @@ export const ar: Dictionary = {
     stockUnavailable: "ما قدرناش نجيب الكميات، فهي للعرض بس. اعمل reload عشان تعدّلها.",
     stockSaveFailed: "الكمية دي ما اتحفظتش.",
     stockSaveBelowCommitted: "مينفعش تقل عن اللي محجوز للطلبات.",
+    stockLocationChanged:
+      "مكان المخزون اتغيّر بعد ما الكمية دي اتبعتت، فمتحفظتش تاني. راجع الكمية من صفحة المخزون.",
     stockNotTrackedWarning: "المخزون مش متتبَّع، فالكمية دي مش هتتحفظ.",
     committed: "محجوز",
     onHand: "في المخزن",
