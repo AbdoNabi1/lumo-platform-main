@@ -436,8 +436,8 @@ describe("createProductAction", () => {
 
       expect(target).toBe("NEXT_REDIRECT:/products/new-1");
       expect(api.fetchProduct).toHaveBeenCalledWith("new-1");
-      expect(inventory.receiveStock).toHaveBeenCalledWith(
-        { productId: "new-1", variantId: "v-first", warehouseId: "w1", quantity: 6 },
+      expect(inventory.adjustStock).toHaveBeenCalledWith(
+        { productId: "new-1", variantId: "v-first", warehouseId: "w1", available: 6 },
         expect.any(String),
       );
     });
@@ -459,12 +459,12 @@ describe("createProductAction", () => {
           createProductAction(idle, createForm({ "available-w1": "3", "available-w2": "7" })),
         );
 
-        expect(inventory.receiveStock).toHaveBeenCalledWith(
-          { productId: "new-1", variantId: "v-first", warehouseId: "w1", quantity: 3 },
+        expect(inventory.adjustStock).toHaveBeenCalledWith(
+          { productId: "new-1", variantId: "v-first", warehouseId: "w1", available: 3 },
           expect.any(String),
         );
-        expect(inventory.receiveStock).toHaveBeenCalledWith(
-          { productId: "new-1", variantId: "v-first", warehouseId: "w2", quantity: 7 },
+        expect(inventory.adjustStock).toHaveBeenCalledWith(
+          { productId: "new-1", variantId: "v-first", warehouseId: "w2", available: 7 },
           expect.any(String),
         );
       });
@@ -492,8 +492,8 @@ describe("createProductAction", () => {
         { code: "SHOP", name: en.productEditor.shopLocation },
         expect.any(String),
       );
-      expect(inventory.receiveStock).toHaveBeenCalledWith(
-        expect.objectContaining({ warehouseId: "w-new", quantity: 6 }),
+      expect(inventory.adjustStock).toHaveBeenCalledWith(
+        expect.objectContaining({ warehouseId: "w-new", available: 6 }),
         expect.any(String),
       );
     });
@@ -517,7 +517,7 @@ describe("createProductAction", () => {
     });
 
     it("flags the redirect as partial when the quantity could not be saved", async () => {
-      inventory.receiveStock.mockResolvedValue({ outcome: "error", message: "boom" });
+      inventory.adjustStock.mockResolvedValue({ outcome: "error", message: "boom" });
       const target = await redirectOf(createProductAction(idle, createForm({ available: "6" })));
       // The refused quantity travels with it, to be shown on its own input (wave 3a-1).
       expect(target).toBe("NEXT_REDIRECT:/products/new-1?saved=partial&stock=w1%3A6");
@@ -688,8 +688,8 @@ describe("saveProductAction — options, variant prices and stock (Plan 2B-2)", 
       { productId: "p1", variantId: "v1", warehouseId: "w1", available: 5 },
       expect.any(String),
     );
-    expect(inventory.receiveStock).toHaveBeenCalledWith(
-      { productId: "p1", variantId: "v-new", warehouseId: "w1", quantity: 3 },
+    expect(inventory.adjustStock).toHaveBeenCalledWith(
+      { productId: "p1", variantId: "v-new", warehouseId: "w1", available: 3 },
       expect.any(String),
     );
   });
@@ -752,12 +752,12 @@ describe("saveProductAction — options, variant prices and stock (Plan 2B-2)", 
       { code: "SHOP", name: en.productEditor.shopLocation },
       expect.any(String),
     );
-    expect(inventory.receiveStock).toHaveBeenCalledWith(
-      { productId: "p1", variantId: "v1", warehouseId: "w-new", quantity: 4 },
+    expect(inventory.adjustStock).toHaveBeenCalledWith(
+      { productId: "p1", variantId: "v1", warehouseId: "w-new", available: 4 },
       expect.any(String),
     );
     expect(inventory.registerWarehouse.mock.invocationCallOrder[0]).toBeLessThan(
-      inventory.receiveStock.mock.invocationCallOrder[0]!,
+      inventory.adjustStock.mock.invocationCallOrder[0]!,
     );
   });
 
@@ -812,8 +812,8 @@ describe("saveProductAction — options, variant prices and stock (Plan 2B-2)", 
         { productId: "p1", variantId: "v1", warehouseId: "w2", available: 4 },
         expect.any(String),
       );
-      expect(inventory.receiveStock).toHaveBeenCalledWith(
-        { productId: "p1", variantId: "v2", warehouseId: "w2", quantity: 6 },
+      expect(inventory.adjustStock).toHaveBeenCalledWith(
+        { productId: "p1", variantId: "v2", warehouseId: "w2", available: 6 },
         expect.any(String),
       );
       expect(inventory.registerWarehouse).not.toHaveBeenCalled();
@@ -898,8 +898,8 @@ describe("saveProductAction — options, variant prices and stock (Plan 2B-2)", 
       );
 
       expect(state).toMatchObject({ status: "success" });
-      expect(inventory.receiveStock).toHaveBeenCalledWith(
-        { productId: "p1", variantId: "v1", warehouseId: "w1", quantity: 2 },
+      expect(inventory.adjustStock).toHaveBeenCalledWith(
+        { productId: "p1", variantId: "v1", warehouseId: "w1", available: 2 },
         expect.any(String),
       );
       expect(inventory.adjustStock).toHaveBeenCalledWith(
@@ -966,8 +966,8 @@ describe("saveProductAction — options, variant prices and stock (Plan 2B-2)", 
         { key: "Size=M", price: "175" },
       ]),
     );
-    expect(inventory.receiveStock).toHaveBeenCalledWith(
-      expect.objectContaining({ warehouseId: "w1", quantity: 5 }),
+    expect(inventory.adjustStock).toHaveBeenCalledWith(
+      expect.objectContaining({ warehouseId: "w1", available: 5 }),
       expect.any(String),
     );
   });
@@ -990,12 +990,12 @@ describe("saveProductAction — options, variant prices and stock (Plan 2B-2)", 
   it("sets the single variant's stock only while it is tracked", async () => {
     use(product());
     await saveProductAction(idle, formFor(product(), { available: "12" }));
-    expect(inventory.receiveStock).toHaveBeenCalledWith(
-      { productId: "p1", variantId: "v1", warehouseId: "w1", quantity: 12 },
+    expect(inventory.adjustStock).toHaveBeenCalledWith(
+      { productId: "p1", variantId: "v1", warehouseId: "w1", available: 12 },
       expect.any(String),
     );
 
-    inventory.receiveStock.mockClear();
+    inventory.adjustStock.mockClear();
     await saveProductAction(idle, formFor(product(), { available: "12", tracksInventory: [] }));
     expect(inventory.receiveStock).not.toHaveBeenCalled();
     expect(inventory.adjustStock).not.toHaveBeenCalled();
@@ -1148,7 +1148,7 @@ describe("saveProductAction — options, variant prices and stock (Plan 2B-2)", 
       at(api.setProductOptions),
       at(api.addProductVariant),
       at(api.updateProductVariant, api.updateProductVariant.mock.calls.length - 1),
-      at(inventory.receiveStock),
+      at(inventory.adjustStock),
       at(api.setProductSeo),
       at(api.setProductBrand),
       at(api.assignProductCategories),

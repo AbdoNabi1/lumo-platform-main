@@ -20,7 +20,7 @@ export function stockChange(desiredAvailable: number, current: StockLevelDto | n
   if (current === null) {
     return desiredAvailable === 0
       ? { kind: "none" }
-      : { kind: "receive", quantity: desiredAvailable };
+      : { kind: "adjust", available: desiredAvailable };
   }
   if (desiredAvailable === current.available) return { kind: "none" };
   return { kind: "adjust", available: desiredAvailable };

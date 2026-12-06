@@ -450,6 +450,8 @@ interface StockEdit {
   readonly desired: number;
   readonly variantId: () => string | null;
   readonly locationId: string | null;
+  readonly key?: string;
+  readonly retry?: boolean;
 }
 
 /** A stock input as posted, before its location is checked. `posted` is the location id it names, if any. */
@@ -578,7 +580,10 @@ async function applyStockEdits(
     }
     const current =
       edit.locationId === null ? null : (levelsAt[edit.locationId]?.[variantId] ?? null);
-    const change = stockChange(edit.desired, current);
+    const change =
+      edit.key !== undefined
+        ? { kind: "adjust" as const, available: edit.desired }
+        : stockChange(edit.desired, current);
     if (change.kind === "invalid") {
       refuse(edit, variantId, edit.locationId, {
         outcome: "error",
@@ -633,7 +638,7 @@ async function applyStockEdits(
           )
         : await adjustStock(
             { productId, variantId, warehouseId, available: change.available },
-            newIdempotencyKey(),
+            edit.key ?? newIdempotencyKey(),
           );
     if (result.outcome !== "ok") {
       refuse(edit, variantId, warehouseId, result);
@@ -993,11 +998,16 @@ export async function saveProductAction(
   // 4. Stock: the quantities settled above, each to its own location.
   const stockEdits: StockEdit[] = stockDrafts.flatMap((draft) => {
     const locationId = stockAt.get(draft.field) ?? null;
+    const key = stringField(formData, `stock-key-${draft.field}`);
+    const identity = /^[a-zA-Z0-9-]{1,100}$/.test(key)
+      ? { key, retry: stringField(formData, `stock-retry-${draft.field}`) === "1" }
+      : {};
     if (draft.rowIndex !== null) {
       const index = draft.rowIndex;
       return [
         {
           field: draft.field,
+          ...identity,
           desired: draft.desired,
           variantId: () => variantIdOfRow(index),
           locationId,
@@ -1008,6 +1018,7 @@ export async function saveProductAction(
     return [
       {
         field: draft.field,
+        ...identity,
         desired: draft.desired,
         variantId: () => currentVariant.id,
         locationId,
@@ -1033,6 +1044,9 @@ export async function saveProductAction(
             locationId: line.locationId ?? known.locationId,
             outcome: line.outcome,
             ...(line.available === undefined ? {} : { available: line.available }),
+            ...(line.failure !== undefined && classifyStockWrite(line.failure) === "unknown"
+              ? { unresolved: true }
+              : {}),
           };
           if (line.failure !== undefined) refused.set(line.field, line.failure);
         }

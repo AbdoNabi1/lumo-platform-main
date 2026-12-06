@@ -3,7 +3,7 @@ import { activeLocations, buildStockView, stockByVariant, stockChange } from "./
 
 describe("stockChange (Plan 2B-2: the merchant edits AVAILABLE, as in Shopify)", () => {
   it("creates stock for a variant that has none", () => {
-    expect(stockChange(5, null)).toEqual({ kind: "receive", quantity: 5 });
+    expect(stockChange(5, null)).toEqual({ kind: "adjust", available: 5 });
     expect(stockChange(0, null)).toEqual({ kind: "none" });
   });
 

@@ -334,6 +334,7 @@ export function VariantsCard({
                               aria-invalid={availableError !== undefined ? true : undefined}
                               placeholder="0"
                               value={drafts.value(identity, serverAvailable)}
+                              readOnly={drafts.locked(identity)}
                               onChange={(event) =>
                                 drafts.type(
                                   identity,

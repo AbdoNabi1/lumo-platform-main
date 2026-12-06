@@ -215,6 +215,39 @@ beforeEach(() => {
 });
 
 describe("stock quantity digits (A1.3)", () => {
+  it("replays the same absolute stock request after an ambiguous response", async () => {
+    use(product());
+    inventory.adjustStock
+      .mockResolvedValueOnce({ outcome: "error", message: "network" })
+      .mockResolvedValueOnce(ok);
+    const field = `available-${WAREHOUSE_1}`;
+    const first = formFor(product(), { [field]: "7", [`stock-key-${field}`]: "op-1" });
+    await saveProductAction(idle, first);
+    api.fetchProductInventory.mockResolvedValue({
+      outcome: "ok",
+      rows: [
+        { warehouseId: WAREHOUSE_1, variantId: VARIANT_S, onHand: 7, reserved: 0, available: 7 },
+      ],
+    });
+    const retry = formFor(product(), {
+      [field]: "7",
+      [`stock-key-${field}`]: "op-1",
+      [`stock-retry-${field}`]: "1",
+    });
+    await saveProductAction(idle, retry);
+    expect(inventory.adjustStock).toHaveBeenCalledTimes(2);
+    expect(inventory.adjustStock.mock.calls[0]).toEqual(inventory.adjustStock.mock.calls[1]);
+  });
+  it("sets first stock to exactly seven using adjust", async () => {
+    expect.hasAssertions();
+    use(product());
+    await saveProductAction(idle, formFor(product(), { [`available-${WAREHOUSE_1}`]: "7" }));
+    expect(inventory.adjustStock).toHaveBeenCalledWith(
+      { productId: PRODUCT_ID, variantId: VARIANT_S, warehouseId: WAREHOUSE_1, available: 7 },
+      expect.any(String),
+    );
+    expect(inventory.receiveStock).not.toHaveBeenCalled();
+  });
   it.each([
     ["Arabic-Indic ٥", "٥"],
     ["Eastern Arabic-Indic ۵", "۵"],
@@ -225,9 +258,9 @@ describe("stock quantity digits (A1.3)", () => {
 
     await saveProductAction(idle, formFor(product(), { [`available-${WAREHOUSE_1}`]: typed }));
 
-    expect(inventory.receiveStock).toHaveBeenCalledTimes(1);
-    expect(inventory.receiveStock).toHaveBeenCalledWith(
-      { productId: PRODUCT_ID, variantId: VARIANT_S, warehouseId: WAREHOUSE_1, quantity: 5 },
+    expect(inventory.adjustStock).toHaveBeenCalledTimes(1);
+    expect(inventory.adjustStock).toHaveBeenCalledWith(
+      { productId: PRODUCT_ID, variantId: VARIANT_S, warehouseId: WAREHOUSE_1, available: 5 },
       expect.any(String),
     );
   });
@@ -243,8 +276,8 @@ describe("stock quantity digits (A1.3)", () => {
 
     await saveProductAction(idle, formFor(product(), { available: "٣" }));
 
-    expect(inventory.receiveStock).toHaveBeenCalledWith(
-      { productId: PRODUCT_ID, variantId: VARIANT_S, warehouseId: WAREHOUSE_1, quantity: 3 },
+    expect(inventory.adjustStock).toHaveBeenCalledWith(
+      { productId: PRODUCT_ID, variantId: VARIANT_S, warehouseId: WAREHOUSE_1, available: 3 },
       expect.any(String),
     );
   });
@@ -368,15 +401,15 @@ describe("createProductAction opening quantity (A1.6)", () => {
       createProductAction(idle, createForm({ [`available-${WAREHOUSE_1}`]: "٧" })),
     ).rejects.toThrow(`NEXT_REDIRECT:/products/${PRODUCT_ID}`);
 
-    expect(inventory.receiveStock).toHaveBeenCalledWith(
-      { productId: PRODUCT_ID, variantId: VARIANT_S, warehouseId: WAREHOUSE_1, quantity: 7 },
+    expect(inventory.adjustStock).toHaveBeenCalledWith(
+      { productId: PRODUCT_ID, variantId: VARIANT_S, warehouseId: WAREHOUSE_1, available: 7 },
       expect.any(String),
     );
   });
 
   it("carries a refused opening quantity to the new product's page, with its location (F6)", async () => {
     expect.hasAssertions();
-    inventory.receiveStock.mockResolvedValue({ outcome: "error", message: "boom" });
+    inventory.adjustStock.mockResolvedValue({ outcome: "error", message: "boom" });
 
     await expect(
       createProductAction(idle, createForm({ [`available-${WAREHOUSE_1}`]: "٧" })),
@@ -390,7 +423,7 @@ describe("createProductAction opening quantity (A1.6)", () => {
   it("carries only the refused locations of a mixed result, and the saved one separately (F6)", async () => {
     expect.hasAssertions();
     inventory.fetchWarehouses.mockResolvedValue({ outcome: "ok", items: [shop, second] });
-    inventory.receiveStock
+    inventory.adjustStock
       .mockResolvedValueOnce(ok)
       .mockResolvedValueOnce({ outcome: "conflict", message: "no" });
 
@@ -403,7 +436,7 @@ describe("createProductAction opening quantity (A1.6)", () => {
       `NEXT_REDIRECT:/products/${PRODUCT_ID}?saved=partial&stock=${WAREHOUSE_2}%3A3`,
     );
 
-    expect(inventory.receiveStock).toHaveBeenCalledTimes(2);
+    expect(inventory.adjustStock).toHaveBeenCalledTimes(2);
   });
 
   it("carries every opening quantity when the new product cannot be read back (F6)", async () => {
@@ -485,9 +518,9 @@ describe("saveProductAction per-line stock outcomes (R14)", () => {
   });
 
   it.each([
-    ["receive refused with a conflict", "receiveStock", { outcome: "conflict", message: "Nope" }],
-    ["receive failing with a server error", "receiveStock", { outcome: "error", message: "boom" }],
-    ["a receive that finds the product gone", "receiveStock", { outcome: "not_found" }],
+    ["receive refused with a conflict", "adjustStock", { outcome: "conflict", message: "Nope" }],
+    ["receive failing with a server error", "adjustStock", { outcome: "error", message: "boom" }],
+    ["a receive that finds the product gone", "adjustStock", { outcome: "not_found" }],
   ] as const)(
     "%s: a field error on the input in the page's words, never the API's, and the line refused",
     async (_label, write, failure) => {
@@ -594,6 +627,7 @@ describe("saveProductAction per-line stock outcomes (R14)", () => {
         locationId: WAREHOUSE_1,
         value: 7,
         outcome: "refused",
+        unresolved: true,
       },
       {
         field: "row-1-available",
@@ -640,7 +674,7 @@ describe("saveProductAction per-line stock outcomes (R14)", () => {
       stock: [{ field: "available", locationId: WAREHOUSE_2, outcome: "saved", available: 4 }],
     });
 
-    inventory.receiveStock.mockResolvedValue({ outcome: "error", message: "boom" });
+    inventory.adjustStock.mockResolvedValue({ outcome: "error", message: "boom" });
     const refused = await saveProductAction(idle, formFor(product(), { available: "4" }));
     expect(refused).toMatchObject({
       status: "error",

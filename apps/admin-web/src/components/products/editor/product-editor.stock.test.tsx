@@ -227,6 +227,63 @@ describe("ProductEditor saved status (T4)", () => {
 });
 
 describe("ProductEditor posts only the quantities that were touched (R14)", () => {
+  it("starts a new stock attempt after a definitive refusal", async () => {
+    expect.hasAssertions();
+    saveProductAction.mockResolvedValueOnce({
+      status: "error",
+      message: "Refused",
+      fieldErrors: {},
+      stock: [savedLine({ value: 7, outcome: "refused", available: undefined })],
+    });
+    renderEditor(single, stockOf(0));
+    fireEvent.change(screen.getByLabelText(`${t.quantity}: Shop`), { target: { value: "7" } });
+    fireEvent.click(save());
+    await screen.findByRole("alert");
+    await waitFor(() =>
+      expect(screen.getByLabelText(`${t.quantity}: Shop`)).not.toHaveAttribute("readonly"),
+    );
+    const first = lastPosted();
+    fireEvent.click(save());
+    await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(2));
+    expect(lastPosted().get("stock-key-available-w1")).not.toBe(
+      first.get("stock-key-available-w1"),
+    );
+  });
+  it("keeps the stock request after the action response is lost", async () => {
+    expect.hasAssertions();
+    saveProductAction.mockRejectedValueOnce(new Error("network"));
+    renderEditor(single, stockOf(0));
+    fireEvent.change(screen.getByLabelText(`${t.quantity}: Shop`), { target: { value: "7" } });
+    fireEvent.click(save());
+    await screen.findByRole("alert");
+    const first = lastPosted();
+    await waitFor(() =>
+      expect(screen.getByLabelText(`${t.quantity}: Shop`)).toHaveAttribute("readonly"),
+    );
+    fireEvent.click(save());
+    await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(2));
+    expect(lastPosted().get("stock-key-available-w1")).toBe(first.get("stock-key-available-w1"));
+    expect(lastPosted().get("available-w1")).toBe("7");
+  });
+  it("keeps the submitted quantity and key when an ambiguous line is retried", async () => {
+    expect.hasAssertions();
+    saveProductAction.mockResolvedValueOnce({
+      status: "error",
+      message: "Unknown",
+      fieldErrors: {},
+      stock: [savedLine({ value: 7, outcome: "refused", unresolved: true, available: undefined })],
+    });
+    renderEditor(single, stockOf(0));
+    fireEvent.change(screen.getByLabelText(`${t.quantity}: Shop`), { target: { value: "7" } });
+    fireEvent.click(save());
+    await screen.findByRole("alert");
+    const first = lastPosted();
+    fireEvent.click(save());
+    await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(2));
+    expect(lastPosted().get("stock-key-available-w1")).toBe(first.get("stock-key-available-w1"));
+    expect(lastPosted().get("stock-retry-available-w1")).toBe("1");
+    expect(lastPosted().get("available-w1")).toBe("7");
+  });
   it("a typed single quantity is posted with tracking (T1)", async () => {
     expect.hasAssertions();
     renderEditor(single, stockOf(0));

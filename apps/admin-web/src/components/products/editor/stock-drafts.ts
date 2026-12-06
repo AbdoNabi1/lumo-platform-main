@@ -28,6 +28,8 @@ export interface StockDraftEntry {
   readonly baseline: string;
   readonly draft: string;
   readonly pending?: string;
+  readonly unresolved?: boolean;
+  readonly frozenText?: string;
 }
 
 /** What a submit took from one touched input, so the result can find it again. */
@@ -83,6 +85,7 @@ export interface StockDrafts {
   readonly value: (identity: string, server: string) => string;
   /** Whether the merchant changed this input away from the value it started from. */
   readonly touched: (identity: string) => boolean;
+  readonly locked: (identity: string) => boolean;
   /** Every identity that is touched now, whichever location or row it is for. */
   readonly touchedIdentities: readonly string[];
   /** The message of the refusal (or rejected number) this input is still showing. */
@@ -132,6 +135,7 @@ export function useStockDrafts(initial?: InitialStockDrafts): StockDrafts {
   const type = useCallback((identity: string, next: string, server: string) => {
     setState((current) => {
       const existing = current.entries[identity];
+      if (existing?.unresolved === true) return current;
       const baseline = existing?.baseline ?? server;
       const pending = existing?.pending;
       // Back to where it started and no save is carrying it: nothing is touched, nothing to keep,
@@ -196,8 +200,16 @@ export function useStockDrafts(initial?: InitialStockDrafts): StockDrafts {
           const entry = next.entries[identity];
           if (entry === undefined) continue;
           // The save has answered: nothing is carried by it any more.
-          const { pending: _answered, ...settled } = entry;
-          let kept: StockDraftEntry = settled;
+          const {
+            pending: _answered,
+            unresolved: _unresolved,
+            frozenText: _frozenText,
+            ...settled
+          } = entry;
+          let kept: StockDraftEntry =
+            line?.unresolved === true
+              ? { ...settled, unresolved: true, frozenText: sent.text }
+              : settled;
           let messages = next.errors;
           if (line?.outcome === "saved") {
             // What was submitted is what the server holds now. A draft typed over since is measured
@@ -215,7 +227,8 @@ export function useStockDrafts(initial?: InitialStockDrafts): StockDrafts {
             if (message !== undefined) messages = { ...messages, [identity]: message };
           }
           next = { entries: { ...next.entries, [identity]: kept }, errors: messages };
-          if (kept.draft === kept.baseline) next = forget(next, identity);
+          if (kept.draft === kept.baseline && kept.unresolved !== true)
+            next = forget(next, identity);
         }
         return next;
       });
@@ -236,11 +249,13 @@ export function useStockDrafts(initial?: InitialStockDrafts): StockDrafts {
   return useMemo<StockDrafts>(() => {
     const touchedNow = (identity: string): boolean => {
       const entry = state.entries[identity];
-      return entry !== undefined && entry.draft !== entry.baseline;
+      return entry !== undefined && (entry.unresolved === true || entry.draft !== entry.baseline);
     };
     return {
-      value: (identity, server) => state.entries[identity]?.draft ?? server,
+      value: (identity, server) =>
+        state.entries[identity]?.frozenText ?? state.entries[identity]?.draft ?? server,
       touched: touchedNow,
+      locked: (identity) => state.entries[identity]?.unresolved === true,
       touchedIdentities: Object.keys(state.entries).filter(touchedNow),
       error: (identity) => state.errors[identity],
       type,

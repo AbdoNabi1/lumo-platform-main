@@ -240,6 +240,7 @@ export function InventoryCard({
                       aria-invalid={error !== undefined ? true : undefined}
                       aria-describedby={error !== undefined ? errorId : undefined}
                       data-stock-identity={identity}
+                      readOnly={drafts.locked(identity)}
                       value={drafts.value(identity, serverValue(row.id))}
                       onChange={(event) =>
                         drafts.type(
