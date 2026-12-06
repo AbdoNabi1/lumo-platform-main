@@ -183,73 +183,81 @@ export function InventoryCard({
 
   const quantityTable = (
     <>
-      <div className="border-border overflow-hidden rounded-lg border">
-        <div className="bg-muted text-muted-foreground grid grid-cols-[1fr_5rem_5rem_10rem] gap-3 px-3 py-2 text-xs font-medium">
-          <span aria-hidden="true" />
-          <span className="text-end">{editor.committed}</span>
-          <span className="text-end">{editor.onHand}</span>
-          <span id={headingId} className="sm:text-end">
-            {editor.quantity}
-          </span>
+      <div
+        role="region"
+        aria-label={editor.inventoryCard}
+        tabIndex={0}
+        className="border-border min-w-0 overflow-auto rounded-lg border"
+      >
+        <div data-stock-grid className="min-w-[34rem]">
+          <div className="bg-muted text-muted-foreground grid grid-cols-[1fr_5rem_5rem_10rem] gap-3 px-3 py-2 text-xs font-medium">
+            <span aria-hidden="true" />
+            <span className="text-end">{editor.committed}</span>
+            <span className="text-end">{editor.onHand}</span>
+            <span id={headingId} className="sm:text-end">
+              {editor.quantity}
+            </span>
+          </div>
+          {rows.map((row) => {
+            const fieldName = row.id === null ? "available" : `available-${row.id}`;
+            const identity = stockIdentity("single", subject, row.id);
+            // What the page kept for this target: a refused write, or a number that failed
+            // validation. Without the page's drafts (this card alone) the posted name is all there is.
+            const error =
+              drafts.error(identity) ??
+              (sharedDrafts === undefined ? errors[fieldName] : undefined);
+            const errorId = `${headingId}-${row.id ?? "shop"}-error`;
+            // Committed and On hand are what the server holds (read-only): On hand = Available + Committed.
+            const level = levelAt(row.id);
+            const readable = variant !== undefined && !readOnly;
+            return (
+              <div
+                key={row.id ?? "shop"}
+                className="grid grid-cols-[1fr_5rem_5rem_10rem] items-center gap-3 px-3 py-2"
+              >
+                <span className="text-sm font-medium">{row.name}</span>
+                <span className="text-muted-foreground text-end text-sm tabular-nums">
+                  {readOnly ? null : readable ? formatNumber(locale, level?.reserved ?? 0) : "—"}
+                </span>
+                <span className="text-muted-foreground text-end text-sm tabular-nums">
+                  {readOnly ? null : readable ? formatNumber(locale, level?.onHand ?? 0) : "—"}
+                </span>
+                {readOnly ? (
+                  <span className="text-sm sm:text-end">—</span>
+                ) : (
+                  <div className="flex flex-col gap-1">
+                    <Input
+                      name={fieldName}
+                      form={PRODUCT_FORM_ID}
+                      type="text"
+                      inputMode="numeric"
+                      pattern={WHOLE_QUANTITY_PATTERN}
+                      autoComplete="off"
+                      aria-label={row.id !== null ? `${editor.quantity}: ${row.name}` : undefined}
+                      aria-labelledby={row.id === null ? headingId : undefined}
+                      aria-invalid={error !== undefined ? true : undefined}
+                      aria-describedby={error !== undefined ? errorId : undefined}
+                      data-stock-identity={identity}
+                      value={drafts.value(identity, serverValue(row.id))}
+                      onChange={(event) =>
+                        drafts.type(
+                          identity,
+                          normalizeDigits(event.target.value),
+                          serverValue(row.id),
+                        )
+                      }
+                    />
+                    {error !== undefined && (
+                      <p id={errorId} className="text-destructive text-xs">
+                        {error}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
-        {rows.map((row) => {
-          const fieldName = row.id === null ? "available" : `available-${row.id}`;
-          const identity = stockIdentity("single", subject, row.id);
-          // What the page kept for this target: a refused write, or a number that failed
-          // validation. Without the page's drafts (this card alone) the posted name is all there is.
-          const error =
-            drafts.error(identity) ?? (sharedDrafts === undefined ? errors[fieldName] : undefined);
-          const errorId = `${headingId}-${row.id ?? "shop"}-error`;
-          // Committed and On hand are what the server holds (read-only): On hand = Available + Committed.
-          const level = levelAt(row.id);
-          const readable = variant !== undefined && !readOnly;
-          return (
-            <div
-              key={row.id ?? "shop"}
-              className="grid grid-cols-[1fr_5rem_5rem_10rem] items-center gap-3 px-3 py-2"
-            >
-              <span className="text-sm font-medium">{row.name}</span>
-              <span className="text-muted-foreground text-end text-sm tabular-nums">
-                {readOnly ? null : readable ? formatNumber(locale, level?.reserved ?? 0) : "—"}
-              </span>
-              <span className="text-muted-foreground text-end text-sm tabular-nums">
-                {readOnly ? null : readable ? formatNumber(locale, level?.onHand ?? 0) : "—"}
-              </span>
-              {readOnly ? (
-                <span className="text-sm sm:text-end">—</span>
-              ) : (
-                <div className="flex flex-col gap-1">
-                  <Input
-                    name={fieldName}
-                    form={PRODUCT_FORM_ID}
-                    type="text"
-                    inputMode="numeric"
-                    pattern={WHOLE_QUANTITY_PATTERN}
-                    autoComplete="off"
-                    aria-label={row.id !== null ? `${editor.quantity}: ${row.name}` : undefined}
-                    aria-labelledby={row.id === null ? headingId : undefined}
-                    aria-invalid={error !== undefined ? true : undefined}
-                    aria-describedby={error !== undefined ? errorId : undefined}
-                    data-stock-identity={identity}
-                    value={drafts.value(identity, serverValue(row.id))}
-                    onChange={(event) =>
-                      drafts.type(
-                        identity,
-                        normalizeDigits(event.target.value),
-                        serverValue(row.id),
-                      )
-                    }
-                  />
-                  {error !== undefined && (
-                    <p id={errorId} className="text-destructive text-xs">
-                      {error}
-                    </p>
-                  )}
-                </div>
-              )}
-            </div>
-          );
-        })}
       </div>
       {stock.readOnlyReason !== null ? (
         <p role="note" className="text-muted-foreground text-xs">

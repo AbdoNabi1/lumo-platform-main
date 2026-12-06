@@ -50,6 +50,18 @@ const tracked = () => screen.getByRole("switch", { name: t.inventoryTracked });
 const qty = (location: string) => screen.getByLabelText(`${t.quantity}: ${location}`);
 
 describe("InventoryCard", () => {
+  it("keeps the stock grid scrollable and editable with a long Arabic location", () => {
+    expect.hasAssertions();
+    const location = "مخزن القاهرة الرئيسي الطويل";
+    renderCard({ stock: stock({ locations: [{ id: "w1", name: location }] }) });
+    const input = qty(location);
+    const region = screen.getByRole("region", { name: en.productEditor.inventoryCard });
+    expect(region).toHaveClass("overflow-auto");
+    expect(region).toHaveAttribute("tabindex", "0");
+    expect(input.closest("[data-stock-grid]")).toHaveClass("min-w-[34rem]");
+    fireEvent.change(input, { target: { value: "5" } });
+    expect(input).toHaveValue("5");
+  });
   it("has the 'inventory tracked' switch in its header, on while the variant is tracked", () => {
     const { container } = renderCard();
 
