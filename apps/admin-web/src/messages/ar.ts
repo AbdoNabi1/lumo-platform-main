@@ -1076,6 +1076,7 @@ export const ar: Dictionary = {
     trackedOnly: "المتتبَّع بس",
     chooseLocationHint: "اختار موقع عشان تعدّل",
     inactiveLocationHint: "الموقع ده موقوف، فمينفعش تعدّل مخزونه.",
+    initializeAvailableHint: "للمنتجات اللي ملهاش مخزون هنا، حدّد المتاح عشان تبدأ المخزون.",
     notTracked: "غير متتبَّع",
     notAssigned: "مش تابع لمتغيّر",
     notAssignedHint: "مخزون المنتج ده اللي مش تابع لأي متغيّر فيه. مينفعش يتعدّل من هنا.",

@@ -94,6 +94,17 @@ export function StockLevelsTable({
           {copy.inactiveLocationHint}
         </p>
       )}
+      {canAdjust &&
+        editableLocation &&
+        rows.some(
+          (row) =>
+            row.tracksInventory &&
+            !row.levels.some((level) => level.warehouseId === selectedLocationId),
+        ) && (
+          <p className="text-muted-foreground px-4 pt-3 text-sm sm:px-5">
+            {copy.initializeAvailableHint}
+          </p>
+        )}
       <Table aria-label={copy.tableLabel}>
         <TableHeader>
           <TableRow>
@@ -170,7 +181,10 @@ export function StockLevelsTable({
                       column="onHand"
                       value={numbers.onHand}
                       locale={locale}
-                      editable={editable}
+                      editable={
+                        editable &&
+                        row.levels.some((level) => level.warehouseId === selectedLocationId)
+                      }
                       target={target}
                     />
                   </>

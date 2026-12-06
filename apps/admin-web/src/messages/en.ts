@@ -1153,6 +1153,7 @@ export const en = {
     trackedOnly: "Tracked only",
     chooseLocationHint: "Choose a location to edit",
     inactiveLocationHint: "This location is inactive, so its stock can't be edited.",
+    initializeAvailableHint: "For products without stock here, set Available to initialize stock.",
     notTracked: "Not tracked",
     notAssigned: "Not assigned to a variant",
     notAssignedHint:

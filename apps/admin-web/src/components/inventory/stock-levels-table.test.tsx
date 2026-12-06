@@ -118,7 +118,7 @@ describe("StockLevelsTable", () => {
     expect(document.body.querySelector('[data-stock-cell="available"]')).toHaveTextContent("9");
   });
 
-  it("one chosen active location shows editable 0 for a tracked variant with no row", () => {
+  it("missing rows initialize via Available rather than unsupported On hand Set to", () => {
     renderTable({
       rows: [row({ levels: [], totals: { onHand: 0, reserved: 0, available: 0 } })],
       selectedLocationId: "w1",
@@ -129,7 +129,7 @@ describe("StockLevelsTable", () => {
     expect(available).toHaveTextContent("0");
     expect(document.body.querySelector('[data-stock-cell="onHand"]')).toHaveAttribute(
       "data-editable",
-      "true",
+      "false",
     );
     expect(document.body.querySelector('[data-stock-cell="committed"]')).toHaveAttribute(
       "data-editable",
