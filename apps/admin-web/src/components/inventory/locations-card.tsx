@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useId } from "react";
+import { useActionState, useId, useRef, useState } from "react";
 import {
   Badge,
   Button,
@@ -8,6 +8,12 @@ import {
   CardContent,
   CardHeader,
   CardTitle,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
   Input,
   Label,
 } from "@platform/ui";
@@ -26,13 +32,16 @@ const INITIAL_STATE: FormState = { status: "idle" };
 export function LocationsCard({
   locations,
   t,
+  canManage,
 }: {
   readonly locations: readonly WarehouseDto[];
   readonly t: Dictionary;
+  /** `warehouse:register` / `warehouse:deactivate` (from the session role, fail-closed): Add location and Deactivate. */
+  readonly canManage: boolean;
 }) {
   const copy = t.inventoryPage;
   return (
-    <Card>
+    <Card id="inventory-locations">
       <CardHeader>
         <CardTitle>{copy.locationsTitle}</CardTitle>
       </CardHeader>
@@ -42,19 +51,37 @@ export function LocationsCard({
         ) : (
           <ul className="divide-border border-border divide-y rounded-lg border">
             {locations.map((location) => (
-              <LocationRow key={location.id} location={location} t={t} />
+              <LocationRow key={location.id} location={location} t={t} canManage={canManage} />
             ))}
           </ul>
         )}
-        <AddLocationForm t={t} />
+        {canManage && <AddLocationForm t={t} />}
       </CardContent>
     </Card>
   );
 }
 
-function LocationRow({ location, t }: { readonly location: WarehouseDto; readonly t: Dictionary }) {
+function LocationRow({
+  location,
+  t,
+  canManage,
+}: {
+  readonly location: WarehouseDto;
+  readonly t: Dictionary;
+  readonly canManage: boolean;
+}) {
   const copy = t.inventoryPage;
-  const [state, formAction, isPending] = useActionState(deactivateLocationAction, INITIAL_STATE);
+  const [open, setOpen] = useState(false);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const [state, formAction, isPending] = useActionState(
+    async (previous: FormState, data: FormData) => {
+      const result = await deactivateLocationAction(previous, data);
+      setOpen(false);
+      return result;
+    },
+    INITIAL_STATE,
+  );
   const active = location.status === "active";
 
   return (
@@ -67,24 +94,63 @@ function LocationRow({ location, t }: { readonly location: WarehouseDto; readonl
         <Badge variant={active ? "success" : "neutral"}>
           {active ? copy.statusActive : copy.statusInactive}
         </Badge>
-        {active && (
-          <form
-            action={formAction}
-            onSubmit={(event) => {
-              if (!window.confirm(copy.confirmDeactivate)) event.preventDefault();
-            }}
-          >
-            <input type="hidden" name="warehouseId" value={location.id} />
+        {active && canManage && (
+          <>
             <Button
-              type="submit"
+              ref={triggerRef}
+              type="button"
               size="sm"
               variant="ghost"
-              loading={isPending}
               disabled={isPending}
+              onClick={() => setOpen(true)}
             >
-              {isPending ? copy.deactivating : copy.deactivate}
+              {copy.deactivate}
             </Button>
-          </form>
+            <Dialog
+              open={open}
+              onOpenChange={(next) => {
+                if (!isPending) setOpen(next);
+              }}
+            >
+              <DialogContent
+                onOpenAutoFocus={(event) => {
+                  event.preventDefault();
+                  cancelRef.current?.focus();
+                }}
+                onCloseAutoFocus={(event) => {
+                  event.preventDefault();
+                  triggerRef.current?.focus();
+                }}
+              >
+                <DialogHeader>
+                  <DialogTitle>{copy.deactivateTitle}</DialogTitle>
+                  <DialogDescription>{copy.confirmDeactivate}</DialogDescription>
+                </DialogHeader>
+                <form action={formAction}>
+                  <input type="hidden" name="warehouseId" value={location.id} />
+                  <DialogFooter>
+                    <Button
+                      ref={cancelRef}
+                      type="button"
+                      variant="outline"
+                      disabled={isPending}
+                      onClick={() => setOpen(false)}
+                    >
+                      {copy.deactivateCancel}
+                    </Button>
+                    <Button
+                      type="submit"
+                      variant="destructive"
+                      loading={isPending}
+                      disabled={isPending}
+                    >
+                      {isPending ? copy.deactivating : copy.deactivate}
+                    </Button>
+                  </DialogFooter>
+                </form>
+              </DialogContent>
+            </Dialog>
+          </>
         )}
       </div>
       {state.status === "error" && (

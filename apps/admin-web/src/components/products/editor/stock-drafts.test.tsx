@@ -189,7 +189,26 @@ describe("useStockDrafts", () => {
     const moved = stockIdentity("single", "v1", "w9");
     expect(result.current.value(moved, "0")).toBe("4");
     expect(result.current.touched(moved)).toBe(true);
-    expect(result.current.touched(lone)).toBe(false);
+    // the lone input still on the page reads the moved draft until the page shows w9's own input
+    expect(result.current.canonical(lone)).toBe(moved);
+    expect(result.current.value(lone, "0")).toBe("4");
+    expect(result.current.touched(lone)).toBe(true);
+    expect(result.current.touchedIdentities).toEqual([moved]);
+  });
+
+  it("types into the moved draft, not a second one, through the lone identity", () => {
+    expect.hasAssertions();
+    const { result } = renderHook(() => useStockDrafts());
+    act(() => result.current.type(lone, "4", "0"));
+    act(() =>
+      result.current.apply(
+        [line({ field: "available", locationId: "w9", value: 4, outcome: "notAttempted" })],
+        new Map([["available", { identity: lone, text: "4" }]]),
+      ),
+    );
+    act(() => result.current.type(lone, "6", "0"));
+    expect(result.current.touchedIdentities).toEqual([stockIdentity("single", "v1", "w9")]);
+    expect(result.current.value(lone, "0")).toBe("6");
   });
 
   it("keeps a draft typed back to its baseline while a save carries it, then measures it against the saved value (F2)", () => {

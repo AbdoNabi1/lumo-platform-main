@@ -237,6 +237,8 @@ export function VariantsCard({
                   <TableHead>{editor.variant}</TableHead>
                   <TableHead>{editor.price}</TableHead>
                   <TableHead>{editor.available}</TableHead>
+                  <TableHead className="text-end">{editor.committed}</TableHead>
+                  <TableHead className="text-end">{editor.onHand}</TableHead>
                   <TableHead className="text-end">
                     <span className="sr-only">{editor.editVariant}</span>
                   </TableHead>
@@ -332,6 +334,7 @@ export function VariantsCard({
                               aria-invalid={availableError !== undefined ? true : undefined}
                               placeholder="0"
                               value={drafts.value(identity, serverAvailable)}
+                              readOnly={drafts.locked(identity)}
                               onChange={(event) =>
                                 drafts.type(
                                   identity,
@@ -345,6 +348,20 @@ export function VariantsCard({
                             )}
                           </>
                         )}
+                      </TableCell>
+                      <TableCell className="text-muted-foreground text-end tabular-nums">
+                        {readOnly
+                          ? null
+                          : existing !== undefined && existing.tracksInventory
+                            ? formatNumber(locale, level?.reserved ?? 0)
+                            : "—"}
+                      </TableCell>
+                      <TableCell className="text-muted-foreground text-end tabular-nums">
+                        {readOnly
+                          ? null
+                          : existing !== undefined && existing.tracksInventory
+                            ? formatNumber(locale, level?.onHand ?? 0)
+                            : "—"}
                       </TableCell>
                       <TableCell className="text-end">
                         {existing !== undefined && (
@@ -364,10 +381,12 @@ export function VariantsCard({
                 })}
               </TableBody>
             </Table>
-            {stock.readOnlyReason !== null && (
+            {stock.readOnlyReason !== null ? (
               <p role="note" className="text-muted-foreground text-xs">
                 {editor.stockUnavailable}
               </p>
+            ) : (
+              <p className="text-muted-foreground text-xs">{editor.stockHint}</p>
             )}
           </>
         )}

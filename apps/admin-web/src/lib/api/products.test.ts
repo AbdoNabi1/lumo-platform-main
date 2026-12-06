@@ -13,6 +13,7 @@ vi.mock("jose", () => ({
 const {
   createProduct,
   fetchProduct,
+  fetchProductsPage,
   unlistProduct,
   updateProduct,
   publishProduct,
@@ -152,6 +153,24 @@ describe("updateProduct", () => {
  * `updateProduct`'s own tests already use above.
  */
 describe("T5.1 write functions", () => {
+  it("rejects malformed and wrong-product lifecycle success bodies", async () => {
+    expect.hasAssertions();
+    const id = "00000000-0000-4000-8000-000000000001";
+    for (const [write, field] of [
+      [publishProduct, "id"],
+      [unpublishProduct, "productId"],
+      [archiveProduct, "productId"],
+    ] as const) {
+      for (const body of [{}, { [field]: "00000000-0000-4000-8000-000000000002" }, null]) {
+        vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse(200, body)));
+        expect((await write(id, "key")).outcome).toBe("error");
+      }
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("not json", { status: 200 })));
+      expect((await write(id, "key")).outcome).toBe("error");
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse(200, { [field]: id })));
+      expect((await write(id, "key")).outcome).toBe("ok");
+    }
+  });
   function stubOk(body: unknown = {}): ReturnType<typeof vi.fn> {
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse(200, body));
     vi.stubGlobal("fetch", fetchMock);
@@ -164,7 +183,7 @@ describe("T5.1 write functions", () => {
   }
 
   it("publishProduct posts to /publish with no body", async () => {
-    const fetchMock = stubOk();
+    const fetchMock = stubOk({ id: "product-1" });
     const result = await publishProduct("product-1", "key-1");
     expect(result.outcome).toBe("ok");
     const [url, init] = requestOf(fetchMock);
@@ -461,5 +480,93 @@ describe("Plan 2B-1 inventory switches", () => {
       tracksInventory: false,
       inventoryPolicy: "continue",
     });
+  });
+});
+
+describe("T4-D fetchProductsPage filters, sort and stock fields", () => {
+  const PAGE = {
+    items: [
+      {
+        id: "00000000-0000-4000-8000-000000000001",
+        sku: "P-1",
+        name: "Mug",
+        slug: "mug",
+        status: "draft",
+        variantCount: 1,
+        priceAmountMinor: 1000,
+        currency: "USD",
+        featuredImage: null,
+        brandId: null,
+        productType: "Mug",
+        tags: ["sale"],
+        trackedVariantCount: 1,
+        stockAvailable: 15,
+      },
+      {
+        id: "00000000-0000-4000-8000-000000000002",
+        sku: "P-2",
+        name: "Plate",
+        slug: "plate",
+        status: "draft",
+        variantCount: 1,
+        priceAmountMinor: 500,
+        currency: "USD",
+        featuredImage: null,
+        brandId: null,
+        productType: null,
+        tags: [],
+        trackedVariantCount: null,
+        stockAvailable: null,
+      },
+    ],
+    pageInfo: { hasNextPage: false, endCursor: null },
+  };
+
+  function stubPage(): ReturnType<typeof vi.fn> {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(200, PAGE));
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubEnv("RUNTIME_API_URL", "http://runtime.test");
+    return fetchMock;
+  }
+
+  it("fetchProductsPage sends status, brandId, productType, tag, sort and omits undefined", async () => {
+    expect.hasAssertions();
+    const fetchMock = stubPage();
+    await fetchProductsPage({
+      first: 25,
+      status: "archived",
+      brandId: "00000000-0000-4000-8000-0000000000b1",
+      productType: "Mug",
+      tag: "sale",
+      sort: "created_desc",
+    });
+    const url = new URL((fetchMock.mock.calls[0] as [string])[0]);
+    expect(url.pathname).toBe("/api/v1/products");
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      first: "25",
+      status: "archived",
+      brandId: "00000000-0000-4000-8000-0000000000b1",
+      productType: "Mug",
+      tag: "sale",
+      sort: "created_desc",
+    });
+
+    const bare = stubPage();
+    await fetchProductsPage({ first: 50, query: "tee" });
+    const bareUrl = new URL((bare.mock.calls[0] as [string])[0]);
+    expect([...bareUrl.searchParams.keys()].sort()).toEqual(["first", "query"]);
+  });
+
+  it("ProductListItemDto carries nullable trackedVariantCount/stockAvailable", async () => {
+    expect.hasAssertions();
+    stubPage();
+    const result = await fetchProductsPage({ sort: "created_asc" });
+    expect(result.outcome).toBe("ok");
+    if (result.outcome !== "ok") return;
+    expect(result.items.map((item) => [item.trackedVariantCount, item.stockAvailable])).toEqual([
+      [1, 15],
+      [null, null],
+    ]);
+    expect(result.items[0]).toMatchObject({ brandId: null, productType: "Mug", tags: ["sale"] });
   });
 });

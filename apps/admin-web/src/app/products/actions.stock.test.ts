@@ -215,6 +215,39 @@ beforeEach(() => {
 });
 
 describe("stock quantity digits (A1.3)", () => {
+  it("replays the same absolute stock request after an ambiguous response", async () => {
+    use(product());
+    inventory.adjustStock
+      .mockResolvedValueOnce({ outcome: "error", message: "network" })
+      .mockResolvedValueOnce(ok);
+    const field = `available-${WAREHOUSE_1}`;
+    const first = formFor(product(), { [field]: "7", [`stock-key-${field}`]: "op-1" });
+    await saveProductAction(idle, first);
+    api.fetchProductInventory.mockResolvedValue({
+      outcome: "ok",
+      rows: [
+        { warehouseId: WAREHOUSE_1, variantId: VARIANT_S, onHand: 7, reserved: 0, available: 7 },
+      ],
+    });
+    const retry = formFor(product(), {
+      [field]: "7",
+      [`stock-key-${field}`]: "op-1",
+      [`stock-retry-${field}`]: "1",
+    });
+    await saveProductAction(idle, retry);
+    expect(inventory.adjustStock).toHaveBeenCalledTimes(2);
+    expect(inventory.adjustStock.mock.calls[0]).toEqual(inventory.adjustStock.mock.calls[1]);
+  });
+  it("sets first stock to exactly seven using adjust", async () => {
+    expect.hasAssertions();
+    use(product());
+    await saveProductAction(idle, formFor(product(), { [`available-${WAREHOUSE_1}`]: "7" }));
+    expect(inventory.adjustStock).toHaveBeenCalledWith(
+      { productId: PRODUCT_ID, variantId: VARIANT_S, warehouseId: WAREHOUSE_1, available: 7 },
+      expect.any(String),
+    );
+    expect(inventory.receiveStock).not.toHaveBeenCalled();
+  });
   it.each([
     ["Arabic-Indic ٥", "٥"],
     ["Eastern Arabic-Indic ۵", "۵"],
@@ -225,9 +258,9 @@ describe("stock quantity digits (A1.3)", () => {
 
     await saveProductAction(idle, formFor(product(), { [`available-${WAREHOUSE_1}`]: typed }));
 
-    expect(inventory.receiveStock).toHaveBeenCalledTimes(1);
-    expect(inventory.receiveStock).toHaveBeenCalledWith(
-      { productId: PRODUCT_ID, variantId: VARIANT_S, warehouseId: WAREHOUSE_1, quantity: 5 },
+    expect(inventory.adjustStock).toHaveBeenCalledTimes(1);
+    expect(inventory.adjustStock).toHaveBeenCalledWith(
+      { productId: PRODUCT_ID, variantId: VARIANT_S, warehouseId: WAREHOUSE_1, available: 5 },
       expect.any(String),
     );
   });
@@ -243,8 +276,8 @@ describe("stock quantity digits (A1.3)", () => {
 
     await saveProductAction(idle, formFor(product(), { available: "٣" }));
 
-    expect(inventory.receiveStock).toHaveBeenCalledWith(
-      { productId: PRODUCT_ID, variantId: VARIANT_S, warehouseId: WAREHOUSE_1, quantity: 3 },
+    expect(inventory.adjustStock).toHaveBeenCalledWith(
+      { productId: PRODUCT_ID, variantId: VARIANT_S, warehouseId: WAREHOUSE_1, available: 3 },
       expect.any(String),
     );
   });
@@ -273,7 +306,7 @@ describe("stock quantity digits (A1.3)", () => {
 
     expect(inventory.adjustStock).toHaveBeenCalledTimes(1);
     expect(inventory.adjustStock).toHaveBeenCalledWith(
-      { productId: PRODUCT_ID, variantId: VARIANT_S, warehouseId: WAREHOUSE_1, onHand: 5 },
+      { productId: PRODUCT_ID, variantId: VARIANT_S, warehouseId: WAREHOUSE_1, available: 5 },
       expect.any(String),
     );
   });
@@ -368,15 +401,15 @@ describe("createProductAction opening quantity (A1.6)", () => {
       createProductAction(idle, createForm({ [`available-${WAREHOUSE_1}`]: "٧" })),
     ).rejects.toThrow(`NEXT_REDIRECT:/products/${PRODUCT_ID}`);
 
-    expect(inventory.receiveStock).toHaveBeenCalledWith(
-      { productId: PRODUCT_ID, variantId: VARIANT_S, warehouseId: WAREHOUSE_1, quantity: 7 },
+    expect(inventory.adjustStock).toHaveBeenCalledWith(
+      { productId: PRODUCT_ID, variantId: VARIANT_S, warehouseId: WAREHOUSE_1, available: 7 },
       expect.any(String),
     );
   });
 
   it("carries a refused opening quantity to the new product's page, with its location (F6)", async () => {
     expect.hasAssertions();
-    inventory.receiveStock.mockResolvedValue({ outcome: "error", message: "boom" });
+    inventory.adjustStock.mockResolvedValue({ outcome: "error", message: "boom" });
 
     await expect(
       createProductAction(idle, createForm({ [`available-${WAREHOUSE_1}`]: "٧" })),
@@ -390,7 +423,7 @@ describe("createProductAction opening quantity (A1.6)", () => {
   it("carries only the refused locations of a mixed result, and the saved one separately (F6)", async () => {
     expect.hasAssertions();
     inventory.fetchWarehouses.mockResolvedValue({ outcome: "ok", items: [shop, second] });
-    inventory.receiveStock
+    inventory.adjustStock
       .mockResolvedValueOnce(ok)
       .mockResolvedValueOnce({ outcome: "conflict", message: "no" });
 
@@ -403,7 +436,7 @@ describe("createProductAction opening quantity (A1.6)", () => {
       `NEXT_REDIRECT:/products/${PRODUCT_ID}?saved=partial&stock=${WAREHOUSE_2}%3A3`,
     );
 
-    expect(inventory.receiveStock).toHaveBeenCalledTimes(2);
+    expect(inventory.adjustStock).toHaveBeenCalledTimes(2);
   });
 
   it("carries every opening quantity when the new product cannot be read back (F6)", async () => {
@@ -485,9 +518,9 @@ describe("saveProductAction per-line stock outcomes (R14)", () => {
   });
 
   it.each([
-    ["receive refused with a conflict", "receiveStock", { outcome: "conflict", message: "Nope" }],
-    ["receive failing with a server error", "receiveStock", { outcome: "error", message: "boom" }],
-    ["a receive that finds the product gone", "receiveStock", { outcome: "not_found" }],
+    ["receive refused with a conflict", "adjustStock", { outcome: "conflict", message: "Nope" }],
+    ["receive failing with a server error", "adjustStock", { outcome: "error", message: "boom" }],
+    ["a receive that finds the product gone", "adjustStock", { outcome: "not_found" }],
   ] as const)(
     "%s: a field error on the input in the page's words, never the API's, and the line refused",
     async (_label, write, failure) => {
@@ -594,6 +627,7 @@ describe("saveProductAction per-line stock outcomes (R14)", () => {
         locationId: WAREHOUSE_1,
         value: 7,
         outcome: "refused",
+        unresolved: true,
       },
       {
         field: "row-1-available",
@@ -640,7 +674,7 @@ describe("saveProductAction per-line stock outcomes (R14)", () => {
       stock: [{ field: "available", locationId: WAREHOUSE_2, outcome: "saved", available: 4 }],
     });
 
-    inventory.receiveStock.mockResolvedValue({ outcome: "error", message: "boom" });
+    inventory.adjustStock.mockResolvedValue({ outcome: "error", message: "boom" });
     const refused = await saveProductAction(idle, formFor(product(), { available: "4" }));
     expect(refused).toMatchObject({
       status: "error",
@@ -659,6 +693,173 @@ describe("saveProductAction per-line stock outcomes (R14)", () => {
 
     expect(state).toEqual({ status: "success" });
     expectNoStockCall();
+  });
+});
+
+describe("saveProductAction stock operation identity (I7)", () => {
+  const field = `available-${WAREHOUSE_1}`;
+  const keyed = (extra: Record<string, string> = {}, retry = false) =>
+    formFor(product(), {
+      [field]: "7",
+      [`stock-key-${field}`]: "op-1",
+      ...(retry ? { [`stock-retry-${field}`]: "1" } : {}),
+      ...extra,
+    });
+  const lineOf = (state: FormState) =>
+    state.status === "idle" ? undefined : (state.stock ?? [])[0];
+
+  /** A lost first-location reply: attempt `op-1` registered W1 and adjusted it; the client retries. */
+  const unqualified = (retry: boolean, extra: Record<string, string> = {}) =>
+    formFor(product(), {
+      available: "7",
+      "stock-key-available": "op-1",
+      ...(retry ? { "stock-retry-available": "1" } : {}),
+      ...extra,
+    });
+  /** The API's idempotent setup: one cached answer per key, a duplicate code is a conflict. */
+  const idempotentSetup = () => {
+    const cache = new Map<string, unknown>();
+    inventory.registerWarehouse.mockImplementation((_input: unknown, key: string) => {
+      const known = cache.get(key);
+      if (known !== undefined) return Promise.resolve(known);
+      const answer =
+        cache.size === 0
+          ? { outcome: "ok", data: { warehouseId: WAREHOUSE_1 } }
+          : { outcome: "conflict", message: "Warehouse code 'SHOP' is already registered" };
+      cache.set(key, answer);
+      return Promise.resolve(answer);
+    });
+  };
+
+  it("replays the first-location setup under a key derived from the attempt token", async () => {
+    use(product());
+    inventory.fetchWarehouses.mockResolvedValue({ outcome: "ok", items: [] });
+    await saveProductAction(idle, unqualified(false));
+    expect(inventory.registerWarehouse).toHaveBeenCalledWith(expect.anything(), "op-1:location");
+  });
+
+  it("never writes a different warehouse when an unqualified first stock is replayed (I7)", async () => {
+    use(product());
+    idempotentSetup();
+    inventory.fetchWarehouses.mockResolvedValue({ outcome: "ok", items: [] });
+    await saveProductAction(idle, unqualified(false));
+    // the reply is lost; meanwhile W1 was deactivated and W2 is the only active location
+    inventory.fetchWarehouses.mockResolvedValue({
+      outcome: "ok",
+      items: [{ ...shop, status: "inactive" }, second],
+    });
+    const state = await saveProductAction(idle, unqualified(true));
+
+    // exactly one stock write ever happened: the first attempt's, at W1
+    expect(inventory.adjustStock).toHaveBeenCalledTimes(1);
+    expect(inventory.adjustStock.mock.calls[0]?.[0]).toMatchObject({
+      warehouseId: WAREHOUSE_1,
+      available: 7,
+    });
+    expect(inventory.receiveStock).not.toHaveBeenCalled();
+    expect(lineOf(state)).toMatchObject({
+      field: "available",
+      locationId: WAREHOUSE_1,
+      outcome: "refused",
+      unresolved: true,
+    });
+    expect(state).toMatchObject({
+      status: "error",
+      fieldErrors: { available: en.productEditor.stockLocationChanged },
+    });
+  });
+
+  it("replays the original resolved request at the same location when it is still active", async () => {
+    use(product());
+    idempotentSetup();
+    inventory.fetchWarehouses.mockResolvedValue({ outcome: "ok", items: [] });
+    await saveProductAction(idle, unqualified(false));
+    inventory.fetchWarehouses.mockResolvedValue({ outcome: "ok", items: [shop, second] });
+    const state = await saveProductAction(idle, unqualified(true));
+
+    const [firstCall, secondCall] = inventory.adjustStock.mock.calls;
+    expect(secondCall?.[0]).toMatchObject({ warehouseId: WAREHOUSE_1, available: 7 });
+    expect(secondCall?.[1]).toBe(firstCall?.[1]);
+    expect(lineOf(state)).toMatchObject({ locationId: WAREHOUSE_1, outcome: "saved" });
+  });
+
+  it("refuses an unqualified retry whose location it cannot recover instead of guessing", async () => {
+    use(product());
+    // another location is the only one, and nothing ties this attempt to a setup of its own
+    inventory.fetchWarehouses.mockResolvedValue({ outcome: "ok", items: [second] });
+    const state = await saveProductAction(idle, unqualified(true));
+    expectNoStockCall();
+    expect(lineOf(state)).toMatchObject({ outcome: "refused", unresolved: true });
+    expect(state).toMatchObject({
+      status: "error",
+      fieldErrors: { available: en.productEditor.stockLocationChanged },
+    });
+  });
+
+  it("still lets a fresh intent (no retry) resolve to the current default location", async () => {
+    use(product());
+    inventory.fetchWarehouses.mockResolvedValue({ outcome: "ok", items: [second] });
+    const state = await saveProductAction(idle, unqualified(false));
+    expect(inventory.adjustStock).toHaveBeenCalledWith(
+      expect.objectContaining({ warehouseId: WAREHOUSE_2, available: 7 }),
+      expect.any(String),
+    );
+    expect(lineOf(state)).toMatchObject({ locationId: WAREHOUSE_2, outcome: "saved" });
+  });
+
+  it("names the recovered location on a retry that an earlier step stopped (notAttempted)", async () => {
+    use(product());
+    idempotentSetup();
+    inventory.fetchWarehouses.mockResolvedValue({ outcome: "ok", items: [] });
+    await saveProductAction(idle, unqualified(false));
+    inventory.fetchWarehouses.mockResolvedValue({ outcome: "ok", items: [shop] });
+    api.updateProduct.mockResolvedValue({ outcome: "conflict", message: "Handle taken" });
+    const state = await saveProductAction(idle, unqualified(true, { title: "Renamed" }));
+    expect(inventory.adjustStock).toHaveBeenCalledTimes(1);
+    expect(lineOf(state)).toMatchObject({ locationId: WAREHOUSE_1, outcome: "notAttempted" });
+  });
+
+  it("derives one key per resolved body and the same key for the same body", async () => {
+    use(product());
+    await saveProductAction(idle, keyed());
+    await saveProductAction(idle, keyed({ [field]: "8" }, true));
+    await saveProductAction(idle, keyed({}, true));
+    const keys = inventory.adjustStock.mock.calls.map((call) => String(call[1]));
+    expect(keys[0]).toBe(keys[2]);
+    expect(keys[1]).not.toBe(keys[0]);
+  });
+
+  it("keeps a retry in doubt when its refusal does not prove the earlier write did not apply", async () => {
+    use(product());
+    const refuse = async (result: unknown, retry: boolean) => {
+      inventory.adjustStock.mockResolvedValueOnce(result);
+      return lineOf(await saveProductAction(idle, keyed({}, retry)));
+    };
+    const forbidden = { outcome: "forbidden" };
+    const invalid = { outcome: "invalid", message: "bad", fields: [] };
+    const rolledBack = { outcome: "conflict", code: "CONCURRENCY", message: "changed" };
+    expect(await refuse(forbidden, false)).toMatchObject({ outcome: "refused" });
+    expect(await refuse(forbidden, false)).not.toHaveProperty("unresolved");
+    expect(await refuse(forbidden, true)).toMatchObject({ outcome: "refused", unresolved: true });
+    expect(await refuse(invalid, true)).toMatchObject({ unresolved: true });
+    expect(await refuse(rolledBack, true)).not.toHaveProperty("unresolved");
+    expect(await refuse({ outcome: "not_found" }, true)).not.toHaveProperty("unresolved");
+  });
+
+  it("lets a retry reach a location that has since been deactivated", async () => {
+    use(product());
+    inventory.fetchWarehouses.mockResolvedValue({
+      outcome: "ok",
+      items: [{ ...shop, status: "inactive" }, second],
+    });
+    const first = await saveProductAction(idle, keyed());
+    expect(first).toMatchObject({ status: "error", fieldErrors: { [field]: expect.any(String) } });
+    expect(inventory.adjustStock).not.toHaveBeenCalled();
+    await saveProductAction(idle, keyed({}, true));
+    expect(inventory.adjustStock).toHaveBeenCalledWith(
+      expect.objectContaining({ warehouseId: WAREHOUSE_1, available: 7 }),
+      expect.any(String),
+    );
   });
 });
 

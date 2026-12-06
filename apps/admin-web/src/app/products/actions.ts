@@ -53,11 +53,27 @@ import {
   handleFromTitle,
   randomToken,
 } from "@/lib/products/handles";
+import { highestRole, readSession } from "@/lib/auth/session";
 import { normalizeDigits, parseWholeQuantity } from "@/lib/digits";
+import { classifyStockWrite, provesNoStockEffect } from "@/lib/inventory/stock-batch";
+import { boundStockKey, MAX_STOCK_KEY_LENGTH } from "@/lib/products/stock-key";
+import {
+  asProductStatus,
+  bulkTransition,
+  canRunBulkTarget,
+  productBulkPermissionsFor,
+  validateBulkInput,
+  type BulkAttempt,
+  type BulkPreparation,
+  type BulkProductOutcome,
+  type BulkProductResult,
+  type BulkProductTarget,
+} from "@/lib/products/bulk-status";
 import { toMinorUnits } from "@/lib/products/money";
 import { encodeOpeningStock, type OpeningStockLine } from "@/lib/products/opening-stock";
 import { toGrams } from "@/lib/products/weight";
 import type { WeightUnit } from "@/lib/api/store-settings";
+import type { Dictionary } from "@/messages/en";
 import { resolveVendor, type VendorChoice } from "@/lib/products/vendor";
 import {
   activeLocations,
@@ -435,16 +451,43 @@ interface StockEdit {
   readonly desired: number;
   readonly variantId: () => string | null;
   readonly locationId: string | null;
+  readonly key?: string;
+  readonly retry?: boolean;
+  /**
+   * An unqualified retry whose original location is gone or cannot be recovered: nothing is written
+   * for it (never a different location), and it stays in doubt for the merchant to review.
+   */
+  readonly lost?: boolean;
 }
+
+/**
+ * The code of the location the first unqualified write registers, and the suffix of the idempotency key
+ * of that setup: derived from the attempt token, so a replay of the attempt gets the SAME location back.
+ */
+const SHOP_LOCATION_CODE = "SHOP";
+const SETUP_KEY_SUFFIX = ":location";
+const setupKeyOf = (token: string): string => `${token}${SETUP_KEY_SUFFIX}`;
+
+/** Marks a line refused because the location its attempt went to changed (shown in words, never raw). */
+const STOCK_LOCATION_CHANGED = "The stock location changed since this quantity was sent";
 
 /** A stock input as posted, before its location is checked. `posted` is the location id it names, if any. */
 interface PostedStock {
   readonly field: string;
   readonly posted: string | null;
+  /** A retry of an attempt that may already have been applied: its target must not be re-judged by today's list. */
+  readonly retry?: boolean;
+  /** The attempt token it was posted with, if any. */
+  readonly key?: string;
 }
 
 type LocationOutcome =
-  | { readonly ok: true; readonly byField: ReadonlyMap<string, string | null> }
+  | {
+      readonly ok: true;
+      readonly byField: ReadonlyMap<string, string | null>;
+      /** Fields of unqualified retries whose original location is gone or unknown: never written. */
+      readonly lost: ReadonlySet<string>;
+    }
   | { readonly ok: false; readonly result: MutationResult<unknown> }
   | { readonly ok: false; readonly fieldErrors: Record<string, string> };
 
@@ -454,20 +497,72 @@ type LocationOutcome =
  * input that names none (a page rendered before the shop had a location) goes to the only active
  * location, or to `null` when there is none (the first write registers "Shop location"); with
  * several it is ambiguous and is refused rather than guessed.
+ *
+ * An unqualified RETRY is different: it is not a new intent, so today's default location is never used
+ * for it. Its target is the location its first attempt registered, got back by replaying that setup
+ * under the key derived from its token; if that cannot be recovered, or the location is no longer
+ * active, the line is `lost` (refused and still in doubt) and nothing is written for it.
  */
 async function resolveStockLocations(
   inputs: readonly PostedStock[],
   invalid: string,
   idField: (input: PostedStock) => string,
+  shopLocationName = "",
 ): Promise<LocationOutcome> {
   const warehouses = await fetchWarehouses();
   if (warehouses.outcome !== "ok") return { ok: false, result: warehouses };
   const active = activeLocations(warehouses.items);
   const byField = new Map<string, string | null>();
+  const lost = new Set<string>();
   const fieldErrors: Record<string, string> = {};
+
+  // The location a token's first attempt registered. The setup is only replayed (or refused as a
+  // duplicate) while a "SHOP" location exists; with none and no active location the attempt never got
+  // as far as registering one, and the stock step registers it now, under the same key.
+  const tokens = [
+    ...new Set(
+      inputs.flatMap((input) =>
+        input.posted === null && input.retry === true && input.key !== undefined ? [input.key] : [],
+      ),
+    ),
+  ].sort();
+  const shopExists = warehouses.items.some((location) => location.code === SHOP_LOCATION_CODE);
+  let recovered: string | null = null;
+  if (tokens.length > 0 && shopExists) {
+    for (const token of tokens) {
+      const replayed = await registerWarehouse(
+        { code: SHOP_LOCATION_CODE, name: shopLocationName },
+        setupKeyOf(token),
+      );
+      if (replayed.outcome === "ok") {
+        recovered = idOf(replayed.data, "warehouseId");
+        if (recovered !== null) break;
+      } else if (replayed.outcome !== "conflict") {
+        return { ok: false, result: replayed };
+      }
+    }
+  }
   for (const input of inputs) {
+    if (input.posted === null && input.retry === true && input.key !== undefined) {
+      if (recovered !== null) {
+        byField.set(input.field, recovered);
+        const known = warehouses.items.find((location) => location.id === recovered);
+        if (known !== undefined && known.status !== "active") lost.add(input.field);
+      } else if (!shopExists && active.length === 0) {
+        byField.set(input.field, null);
+      } else {
+        byField.set(input.field, null);
+        lost.add(input.field);
+      }
+      continue;
+    }
     if (input.posted !== null) {
-      if (active.some((location) => location.id === input.posted)) {
+      // A retry replays its original request, so a location deactivated since is still where it goes:
+      // the API answers from the stored reply or refuses it itself, never this list.
+      if (
+        active.some((location) => location.id === input.posted) ||
+        (input.retry === true && warehouses.items.some((location) => location.id === input.posted))
+      ) {
         byField.set(input.field, input.posted);
       } else {
         fieldErrors[idField(input)] = invalid;
@@ -481,7 +576,7 @@ async function resolveStockLocations(
     }
   }
   if (Object.keys(fieldErrors).length > 0) return { ok: false, fieldErrors };
-  return { ok: true, byField };
+  return { ok: true, byField, lost };
 }
 
 /** What happened to one typed quantity: written (or already right), or refused with a reason. */
@@ -561,9 +656,20 @@ async function applyStockEdits(
       });
       continue;
     }
+    if (edit.lost === true) {
+      // The location this attempt went to is gone or unknown: it stays in doubt, nothing is written.
+      refuse(edit, variantId, edit.locationId, {
+        outcome: "error",
+        message: STOCK_LOCATION_CHANGED,
+      });
+      continue;
+    }
     const current =
       edit.locationId === null ? null : (levelsAt[edit.locationId]?.[variantId] ?? null);
-    const change = stockChange(edit.desired, current);
+    const change =
+      edit.key !== undefined
+        ? { kind: "adjust" as const, available: edit.desired }
+        : stockChange(edit.desired, current);
     if (change.kind === "invalid") {
       refuse(edit, variantId, edit.locationId, {
         outcome: "error",
@@ -591,8 +697,8 @@ async function applyStockEdits(
       }
       if (shopWarehouseId === null) {
         const registered = await registerWarehouse(
-          { code: "SHOP", name: shopLocationName },
-          newIdempotencyKey(),
+          { code: SHOP_LOCATION_CODE, name: shopLocationName },
+          edit.key === undefined ? newIdempotencyKey() : setupKeyOf(edit.key),
         );
         if (registered.outcome !== "ok") {
           shopFailure = registered;
@@ -617,8 +723,15 @@ async function applyStockEdits(
             newIdempotencyKey(),
           )
         : await adjustStock(
-            { productId, variantId, warehouseId, onHand: change.onHand },
-            newIdempotencyKey(),
+            { productId, variantId, warehouseId, available: change.available },
+            edit.key === undefined
+              ? newIdempotencyKey()
+              : boundStockKey(edit.key, {
+                  productId,
+                  variantId,
+                  warehouseId,
+                  available: change.available,
+                }),
           );
     if (result.outcome !== "ok") {
       refuse(edit, variantId, warehouseId, result);
@@ -773,6 +886,13 @@ export async function saveProductAction(
     readonly desired: number;
     readonly rowIndex: number | null;
   })[] = [];
+  /** The attempt a field was posted with: its key, and whether an earlier send of it may have applied. */
+  const attemptOf = (field: string): { readonly key?: string; readonly retry?: boolean } => {
+    const key = stringField(formData, `stock-key-${field}`);
+    return /^[a-zA-Z0-9-]+$/.test(key) && key.length <= MAX_STOCK_KEY_LENGTH
+      ? { key, retry: stringField(formData, `stock-retry-${field}`) === "1" }
+      : {};
+  };
   if (rowMode) {
     rowAvailable.forEach((desired, index) => {
       const keptId = plan?.rows[index]?.variantId ?? null;
@@ -783,6 +903,7 @@ export async function saveProductAction(
         stockDrafts.push({
           field: `row-${index}-available`,
           posted: tableLocation === "" ? null : tableLocation,
+          ...attemptOf(`row-${index}-available`),
           desired,
           rowIndex: index,
         });
@@ -794,6 +915,7 @@ export async function saveProductAction(
         stockDrafts.push({
           field: input.field,
           posted: input.posted,
+          ...attemptOf(input.field),
           desired: input.value,
           rowIndex: null,
         });
@@ -801,15 +923,20 @@ export async function saveProductAction(
     }
   }
   let stockAt: ReadonlyMap<string, string | null> = new Map();
+  let lostAt: ReadonlySet<string> = new Set();
   if (stockDrafts.length > 0) {
-    const resolved = await resolveStockLocations(stockDrafts, t.invalid, (input) =>
-      input.field.startsWith("row-") ? "stockLocationId" : input.field,
+    const resolved = await resolveStockLocations(
+      stockDrafts,
+      t.invalid,
+      (input) => (input.field.startsWith("row-") ? "stockLocationId" : input.field),
+      editor.shopLocation,
     );
     if (!resolved.ok) {
       if ("result" in resolved) return toFormState(resolved.result, t);
       return { status: "error", message: t.invalid, fieldErrors: resolved.fieldErrors };
     }
     stockAt = resolved.byField;
+    lostAt = resolved.lost;
   }
 
   // The vendor: a blank one that the editor flagged (`vendorKeep`: the product has a brand it could
@@ -978,14 +1105,17 @@ export async function saveProductAction(
   // 4. Stock: the quantities settled above, each to its own location.
   const stockEdits: StockEdit[] = stockDrafts.flatMap((draft) => {
     const locationId = stockAt.get(draft.field) ?? null;
+    const identity = attemptOf(draft.field);
     if (draft.rowIndex !== null) {
       const index = draft.rowIndex;
       return [
         {
           field: draft.field,
+          ...identity,
           desired: draft.desired,
           variantId: () => variantIdOfRow(index),
           locationId,
+          lost: lostAt.has(draft.field),
         },
       ];
     }
@@ -993,9 +1123,11 @@ export async function saveProductAction(
     return [
       {
         field: draft.field,
+        ...identity,
         desired: draft.desired,
         variantId: () => currentVariant.id,
         locationId,
+        lost: lostAt.has(draft.field),
       },
     ];
   });
@@ -1018,6 +1150,14 @@ export async function saveProductAction(
             locationId: line.locationId ?? known.locationId,
             outcome: line.outcome,
             ...(line.available === undefined ? {} : { available: line.available }),
+            // Still in doubt: the reply was unclear, or this was a retry whose refusal does not
+            // prove the earlier send did not apply (only the stock execution's own answer does).
+            ...(line.failure !== undefined &&
+            (classifyStockWrite(line.failure) === "unknown" ||
+              (stockEdits.find((edit) => edit.field === line.field)?.retry === true &&
+                !provesNoStockEffect(line.failure)))
+              ? { unresolved: true }
+              : {}),
           };
           if (line.failure !== undefined) refused.set(line.field, line.failure);
         }
@@ -1031,7 +1171,9 @@ export async function saveProductAction(
           fieldErrors[field] =
             failure.outcome === "conflict" && BELOW_COMMITTED.test(failure.message)
               ? `${editor.stockSaveFailed} ${editor.stockSaveBelowCommitted}`
-              : editor.stockSaveFailed;
+              : failure.outcome === "error" && failure.message === STOCK_LOCATION_CHANGED
+                ? editor.stockLocationChanged
+                : editor.stockSaveFailed;
         }
         const message =
           result.outcome === "unauthorized"
@@ -1559,6 +1701,187 @@ export async function archiveProductAction(
     return { status: "success" };
   }
   return toFormState(result, t);
+}
+
+type BulkCopy = Dictionary["productsList"]["bulk"];
+
+async function bulkProductCopy(): Promise<BulkCopy> {
+  return (await localeDictionary()).productsList.bulk;
+}
+
+/** The localized reason for a write that is known to have changed nothing. Display only: the CLASS comes from the outcome/code. */
+function bulkRefusal(result: MutationResult<unknown>, copy: BulkCopy): string {
+  switch (result.outcome) {
+    case "unauthorized":
+      return copy.reasons.unauthorized;
+    case "forbidden":
+      return copy.reasons.forbidden;
+    case "not_found":
+      return copy.reasons.notFound;
+    case "invalid":
+      return copy.reasons.invalid;
+    case "conflict":
+      return copy.reasons.blocked;
+    case "ok":
+    case "error":
+      return copy.reasons.unknown;
+  }
+}
+
+/** One product of a bulk run: read its CURRENT status, then take the one lifecycle call the matrix allows. */
+async function applyBulkStatus(
+  id: string,
+  target: BulkProductTarget,
+  copy: BulkCopy,
+  attempt?: BulkAttempt,
+): Promise<BulkProductOutcome> {
+  const unresolved = (): BulkProductOutcome => ({
+    id,
+    outcome: "unknown",
+    message: copy.reasons.unknown,
+  });
+  const refused = (message: string): BulkProductOutcome => ({ id, outcome: "refused", message });
+
+  let from = attempt?.from;
+  if (from === undefined) {
+    let read: FetchProductResult;
+    try {
+      read = await fetchProduct(id);
+    } catch {
+      return unresolved();
+    }
+    if (read.outcome === "error") return unresolved();
+    if (read.outcome === "not_found") return refused(copy.reasons.notFound);
+    if (read.outcome === "unauthorized") return refused(copy.reasons.unauthorized);
+    from = asProductStatus(read.product.status);
+  }
+  if (from === undefined) return refused(copy.reasons.invalid);
+  const transition = bulkTransition(from, target);
+  if (transition === "noop") return { id, outcome: "noop" };
+  if (transition === "unsupported") {
+    return refused(
+      from === "scheduled"
+        ? copy.reasons.scheduledDraftUnavailable
+        : copy.reasons.restoreUnavailable,
+    );
+  }
+
+  let result: MutationResult<unknown>;
+  try {
+    const key = attempt?.key ?? newIdempotencyKey();
+    result =
+      transition === "publish"
+        ? await publishProduct(id, key)
+        : transition === "unpublish"
+          ? await unpublishProduct(id, key)
+          : await archiveProduct(id, key);
+  } catch {
+    return unresolved();
+  }
+  const kind = classifyStockWrite(result);
+  if (kind === "saved") return { id, outcome: "saved", from, to: target };
+  if (kind === "refused") {
+    return {
+      id,
+      outcome: "refused",
+      message: bulkRefusal(result, copy),
+      provesNoEffect: provesNoStockEffect(result),
+    };
+  }
+  return unresolved();
+}
+
+/**
+ * Products list → Set as active / Set as draft / Archive over the selection (Wave 3a-2 T7). The input is
+ * untrusted, so it is validated by hand (de-duplicated, capped at 50) before anything runs; the session role
+ * is checked BEFORE even a no-op is reported; each product's status is read here, never taken from the
+ * browser; and `/products` plus every touched `/products/<id>` is revalidated after the calls, whatever they
+ * returned. One result per product: only `saved` and `noop` ever leave the merchant's selection.
+ */
+export async function prepareBulkProductStatusAction(input: unknown): Promise<BulkPreparation> {
+  const copy = await bulkProductCopy();
+  const checked = validateBulkInput(input);
+  if (!checked.ok || checked.value.attempts !== undefined)
+    return { status: "invalid", message: copy.server.invalid };
+  const { ids, target } = checked.value;
+  const session = await readSession();
+  if (!canRunBulkTarget(productBulkPermissionsFor(highestRole(session?.roles ?? [])), target)) {
+    return { status: "forbidden", message: copy.server.forbidden };
+  }
+  const attempts: BulkAttempt[] = [];
+  const results: BulkProductOutcome[] = [];
+  for (const id of ids) {
+    try {
+      const read = await fetchProduct(id);
+      if (read.outcome === "error") {
+        results.push({ id, outcome: "unknown", message: copy.reasons.unknown });
+        continue;
+      }
+      if (read.outcome !== "ok") {
+        results.push({
+          id,
+          outcome: "refused",
+          message: read.outcome === "not_found" ? copy.reasons.notFound : copy.reasons.unauthorized,
+        });
+        continue;
+      }
+      const from = asProductStatus(read.product.status);
+      if (from === undefined) {
+        results.push({ id, outcome: "refused", message: copy.reasons.invalid });
+        continue;
+      }
+      const transition = bulkTransition(from, target);
+      if (transition === "noop") {
+        results.push({ id, outcome: "noop" });
+        continue;
+      }
+      if (transition === "unsupported") {
+        results.push({
+          id,
+          outcome: "refused",
+          message:
+            from === "scheduled"
+              ? copy.reasons.scheduledDraftUnavailable
+              : copy.reasons.restoreUnavailable,
+        });
+        continue;
+      }
+      attempts.push({ id, from, transition, key: newIdempotencyKey() });
+    } catch {
+      results.push({ id, outcome: "unknown", message: copy.reasons.unknown });
+    }
+  }
+  return { status: "ok", attempts, results };
+}
+
+export async function runBulkProductStatusAction(input: unknown): Promise<BulkProductResult> {
+  const copy = await bulkProductCopy();
+  const checked = validateBulkInput(input);
+  if (!checked.ok) return { status: "invalid", message: copy.server.invalid };
+
+  const { target, ids } = checked.value;
+  const session = await readSession();
+  const permissions = productBulkPermissionsFor(highestRole(session?.roles ?? []));
+  if (!canRunBulkTarget(permissions, target)) {
+    return { status: "forbidden", message: copy.server.forbidden };
+  }
+
+  const results: BulkProductOutcome[] = [];
+  try {
+    for (const id of ids)
+      results.push(
+        await applyBulkStatus(
+          id,
+          target,
+          copy,
+          checked.value.attempts?.find((item) => item.id === id),
+        ),
+      );
+  } finally {
+    revalidatePath("/products");
+    for (const id of ids) revalidatePath(`/products/${id}`);
+  }
+  return { status: "ok", results };
 }
 
 /** Soft-deletes the product then navigates away — the detail page it deleted no longer applies. */

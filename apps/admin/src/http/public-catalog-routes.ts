@@ -434,7 +434,9 @@ export function publicCatalogRoutes(admin: WiredAdmin): readonly RouteDefinition
             ),
           );
         }
-        return project(await admin.publicReads.products.list({ ...query, tenantId }));
+        // `sort` is the public "newest" shortcut handled above; it must never reach the staff-only explicit sort
+        const { sort: _newest, ...listQuery } = query;
+        return project(await admin.publicReads.products.list({ ...listQuery, tenantId }));
       },
     }),
     defineRoute({

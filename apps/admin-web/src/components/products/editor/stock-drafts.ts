@@ -28,6 +28,8 @@ export interface StockDraftEntry {
   readonly baseline: string;
   readonly draft: string;
   readonly pending?: string;
+  readonly unresolved?: boolean;
+  readonly frozenText?: string;
 }
 
 /** What a submit took from one touched input, so the result can find it again. */
@@ -79,10 +81,17 @@ export function parseStockIdentity(identity: string): {
 }
 
 export interface StockDrafts {
+  /**
+   * The identity an input's draft lives under now. A draft moves from `single:<variant>@` to
+   * `...@<location>` once a save names the location it registered; until the page shows that
+   * location's own input, the lone input still draws and posts through the moved draft.
+   */
+  readonly canonical: (identity: string) => string;
   /** The text an input shows: its draft while it has one, else the server's current value. */
   readonly value: (identity: string, server: string) => string;
   /** Whether the merchant changed this input away from the value it started from. */
   readonly touched: (identity: string) => boolean;
+  readonly locked: (identity: string) => boolean;
   /** Every identity that is touched now, whichever location or row it is for. */
   readonly touchedIdentities: readonly string[];
   /** The message of the refusal (or rejected number) this input is still showing. */
@@ -115,6 +124,29 @@ interface State {
 
 const EMPTY: State = { entries: {}, errors: {} };
 
+/**
+ * The identity a draft is kept under. An unqualified identity (`...@`) with no draft of its own
+ * resolves to the draft that moved to the location a save registered for the same target.
+ */
+function movedIdentity(state: State, identity: string): string {
+  if (!identity.endsWith("@")) return identity;
+  if (state.entries[identity] !== undefined || state.errors[identity] !== undefined)
+    return identity;
+  const base = parseStockIdentity(identity);
+  const keys = [...Object.keys(state.entries), ...Object.keys(state.errors)];
+  for (const key of keys) {
+    const target = parseStockIdentity(key);
+    if (
+      target.locationId !== null &&
+      target.scope === base.scope &&
+      target.subject === base.subject
+    ) {
+      return key;
+    }
+  }
+  return identity;
+}
+
 function omit<T>(record: Readonly<Record<string, T>>, key: string): Readonly<Record<string, T>> {
   if (!(key in record)) return record;
   const { [key]: _dropped, ...rest } = record;
@@ -129,9 +161,11 @@ function forget(state: State, identity: string): State {
 export function useStockDrafts(initial?: InitialStockDrafts): StockDrafts {
   const [state, setState] = useState<State>(() => initial ?? EMPTY);
 
-  const type = useCallback((identity: string, next: string, server: string) => {
+  const type = useCallback((typedIdentity: string, next: string, server: string) => {
     setState((current) => {
+      const identity = movedIdentity(current, typedIdentity);
       const existing = current.entries[identity];
+      if (existing?.unresolved === true) return current;
       const baseline = existing?.baseline ?? server;
       const pending = existing?.pending;
       // Back to where it started and no save is carrying it: nothing is touched, nothing to keep,
@@ -196,8 +230,22 @@ export function useStockDrafts(initial?: InitialStockDrafts): StockDrafts {
           const entry = next.entries[identity];
           if (entry === undefined) continue;
           // The save has answered: nothing is carried by it any more.
-          const { pending: _answered, ...settled } = entry;
-          let kept: StockDraftEntry = settled;
+          const {
+            pending: _answered,
+            unresolved: _unresolved,
+            frozenText: _frozenText,
+            ...settled
+          } = entry;
+          // A retry the save never settled (stopped before the stock step, or failed validation
+          // first) leaves an earlier unknown outcome exactly as it was: still locked, same text.
+          const unsettledRetry =
+            entry.unresolved === true && (line === undefined || line.outcome === "notAttempted");
+          let kept: StockDraftEntry =
+            line?.unresolved === true
+              ? { ...settled, unresolved: true, frozenText: sent.text }
+              : unsettledRetry
+                ? { ...settled, unresolved: true, frozenText: entry.frozenText ?? sent.text }
+                : settled;
           let messages = next.errors;
           if (line?.outcome === "saved") {
             // What was submitted is what the server holds now. A draft typed over since is measured
@@ -215,7 +263,8 @@ export function useStockDrafts(initial?: InitialStockDrafts): StockDrafts {
             if (message !== undefined) messages = { ...messages, [identity]: message };
           }
           next = { entries: { ...next.entries, [identity]: kept }, errors: messages };
-          if (kept.draft === kept.baseline) next = forget(next, identity);
+          if (kept.draft === kept.baseline && kept.unresolved !== true)
+            next = forget(next, identity);
         }
         return next;
       });
@@ -234,15 +283,21 @@ export function useStockDrafts(initial?: InitialStockDrafts): StockDrafts {
   }, []);
 
   return useMemo<StockDrafts>(() => {
-    const touchedNow = (identity: string): boolean => {
-      const entry = state.entries[identity];
-      return entry !== undefined && entry.draft !== entry.baseline;
+    const canonical = (identity: string): string => movedIdentity(state, identity);
+    const touchedNow = (asked: string): boolean => {
+      const entry = state.entries[canonical(asked)];
+      return entry !== undefined && (entry.unresolved === true || entry.draft !== entry.baseline);
     };
     return {
-      value: (identity, server) => state.entries[identity]?.draft ?? server,
+      canonical,
+      value: (asked, server) => {
+        const entry = state.entries[canonical(asked)];
+        return entry?.frozenText ?? entry?.draft ?? server;
+      },
       touched: touchedNow,
-      touchedIdentities: Object.keys(state.entries).filter(touchedNow),
-      error: (identity) => state.errors[identity],
+      locked: (asked) => state.entries[canonical(asked)]?.unresolved === true,
+      touchedIdentities: Object.keys(state.entries).filter((identity) => touchedNow(identity)),
+      error: (asked) => state.errors[canonical(asked)],
       type,
       begin,
       apply,
@@ -277,10 +332,12 @@ export function prepareQuantities(
   const submitted = new Map<string, StockSubmission>();
   for (const element of Array.from(form.elements)) {
     if (!(element instanceof HTMLInputElement) || !isQuantityField(element.name)) continue;
-    const identity = element.dataset["stockIdentity"];
-    if (identity !== undefined && drafts.touched(identity)) {
-      submitted.set(element.name, { identity, text: element.value });
-    }
+    const drawn = element.dataset["stockIdentity"];
+    if (drawn === undefined) continue;
+    // A draft that moved to a registered location is found whether or not that location's own input
+    // is on the page yet: the unqualified input posts it, under the draft's current identity.
+    const identity = drafts.canonical(drawn);
+    if (drafts.touched(identity)) submitted.set(element.name, { identity, text: element.value });
   }
   if (mode === "edit") deleteUntouchedQuantities(data, new Set(submitted.keys()));
   return submitted;

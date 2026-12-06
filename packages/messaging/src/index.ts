@@ -15,7 +15,8 @@ export type {
 export type { OutboxStore } from "./outbox/outbox-store";
 export { OutboxWriter } from "./outbox/outbox-writer";
 export type { OutboxWriterDeps } from "./outbox/outbox-writer";
-export { InMemoryOutboxStore } from "./outbox/in-memory-outbox-store";
+export { InMemoryOutboxStore, isRollbackJournal } from "./outbox/in-memory-outbox-store";
+export type { RollbackJournal } from "./outbox/in-memory-outbox-store";
 export { OutboxRelay } from "./outbox/outbox-relay";
 export type { OutboxRelayDeps } from "./outbox/outbox-relay";
 export { OutboxDeliveryRelay } from "./outbox/outbox-delivery-relay";

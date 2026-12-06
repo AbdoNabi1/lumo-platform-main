@@ -114,6 +114,13 @@ describe("staff stock API — per variant (Plan 2B-1)", () => {
     expect(res.statusCode).toBe(201);
     return (res.json() as { id: string }).id;
   }
+  /** A staff stock write names a REAL, active location of the tenant (wave 3a-2, A2.4). */
+  async function registerLocation(): Promise<string> {
+    counter += 1;
+    const res = await post("/warehouses", { code: `LOC-${counter}`, name: `Location ${counter}` });
+    expect(res.statusCode).toBe(201);
+    return (res.json() as { warehouseId: string }).warehouseId;
+  }
   async function detail(productId: string): Promise<ProductDetail> {
     const res = await get(`/products/${productId}`);
     expect(res.statusCode).toBe(200);
@@ -147,6 +154,7 @@ describe("staff stock API — per variant (Plan 2B-1)", () => {
     const productId = await createProduct(2);
     const [m, l] = (await detail(productId)).variants;
     if (m === undefined || l === undefined) throw new Error("fixture failed");
+    const warehouseId = await registerLocation();
 
     for (const [variantId, quantity] of [
       [m.id, 5],
@@ -155,7 +163,7 @@ describe("staff stock API — per variant (Plan 2B-1)", () => {
       const res = await post("/inventory/receive", {
         productId,
         variantId,
-        warehouseId: "wh-1",
+        warehouseId,
         quantity,
       });
       expect(res.statusCode).toBe(200);
@@ -171,10 +179,13 @@ describe("staff stock API — per variant (Plan 2B-1)", () => {
 
   it("a receipt that names no variant still works for a one-variant product", async () => {
     const productId = await createProduct(1);
-    const res = await post("/inventory/receive", { productId, warehouseId: "wh-1", quantity: 3 });
+    const warehouseId = await registerLocation();
+    const res = await post("/inventory/receive", { productId, warehouseId, quantity: 3 });
     expect(res.statusCode).toBe(200);
+    // wave 3a-2: the route resolves the product's only variant, so the row names it (it used to stay unassigned)
+    const only = (await detail(productId)).variants[0];
     const rows = (await get(`/products/${productId}/inventory`)).json() as StockRow[];
-    expect(rows).toEqual([expect.objectContaining({ variantId: null, onHand: 3 })]);
+    expect(rows).toEqual([expect.objectContaining({ variantId: only?.id, onHand: 3 })]);
   });
 
   it("stores the inventory switches on a variant, defaulting to tracked and deny", async () => {

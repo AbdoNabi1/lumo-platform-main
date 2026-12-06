@@ -188,6 +188,15 @@ import { UnannouncedOrders } from "./infrastructure/cross-context/notification-t
 import { OrderPlacedNotificationAdapter } from "./infrastructure/cross-context/order-placed-notification.adapter";
 import { OrdersNotificationAdapter } from "./infrastructure/cross-context/orders-notification.adapter";
 import { PrismaStaffDirectoryAdapter } from "./infrastructure/cross-context/staff-directory.adapter";
+import { CatalogStockTargetValidator } from "./infrastructure/cross-context/stock-target-validator.adapter";
+import { CatalogStockVariantSource } from "./infrastructure/cross-context/catalog-stock-variant-source.adapter";
+import {
+  NoActorLabels,
+  PrismaActorLabelReader,
+} from "./infrastructure/cross-context/actor-label-reader.adapter";
+import { CatalogStockProductVariantsReader } from "./infrastructure/cross-context/stock-product-variants-reader.adapter";
+import type { ActorLabelReader } from "./interfaces/actor-label-reader";
+import type { StockProductVariantsReader } from "./interfaces/stock-product-variants-reader";
 import { OrdersPaymentAdapter } from "./infrastructure/cross-context/orders-payment.adapter";
 import { OrdersFulfillmentCancelAdapter } from "./infrastructure/cross-context/orders-fulfillment-cancel.adapter";
 import { OrdersPaymentVoidAdapter } from "./infrastructure/cross-context/orders-payment-void.adapter";
@@ -246,6 +255,7 @@ import { FinanceAdminController } from "./interfaces/finance.admin-controller";
 import { TaxSettingsAdminController } from "./interfaces/tax-settings.admin-controller";
 import { FulfillmentAdminController } from "./interfaces/fulfillment.admin-controller";
 import { InventoryAdminController } from "./interfaces/inventory.admin-controller";
+import type { StockTargetValidator } from "./interfaces/stock-target-validator";
 import { LicensingAdminController } from "./interfaces/licensing.admin-controller";
 import { LocalizationAdminController } from "./interfaces/localization.admin-controller";
 import { LoyaltyAdminController } from "./interfaces/loyalty.admin-controller";
@@ -389,6 +399,22 @@ export interface AdminWiringDeps {
    * ("Staff"). Passed straight through to `wireOrders` like the other Orders ports.
    */
   readonly staffDirectory?: StaffDirectoryPort;
+  /**
+   * TEST SEAM (wave 3a-2, A2.4): proves a staff stock write names a real product/variant and an active location of
+   * the tenant, and a tracked variant, before any stock is touched. Absent ⇒ the catalog + warehouse-registry
+   * adapter.
+   */
+  readonly stockTargetValidator?: StockTargetValidator;
+  /**
+   * TEST SEAM (wave 3a-2, plan W3a-D5): the display names of the staff on a stock-history page, resolved in ONE
+   * batched lookup. Absent ⇒ `principals.display_name` when `prisma` is present, else nobody resolves ("Staff").
+   */
+  readonly actorLabelReader?: ActorLabelReader;
+  /**
+   * TEST SEAM (wave 3a-2, plan-review-3 R6): a product's FULL current variant set, read once per history request
+   * that names a product and a variant. Absent ⇒ the catalog-backed adapter.
+   */
+  readonly stockProductVariantsReader?: StockProductVariantsReader;
   /**
    * Gates Returns' `DecideResolution` staff-decided refund amount against the order's refundable
    * ceiling (Phase A.1, F-04). Passed straight through to `wireReturns(deps)` below; defaults to
@@ -660,6 +686,10 @@ export interface WiredAdmin {
   readonly collections: CollectionsAdminController;
   /** Inventory screen → Inventory. */
   readonly inventory: InventoryAdminController;
+  /** Target validation of the staff stock writes (receive / adjust / transfer), run by the route handlers. */
+  readonly stockTargets: StockTargetValidator;
+  /** The staff-name lookup of the stock history (one batched call per page). */
+  readonly actorLabels: ActorLabelReader;
   /** Orders screen → Orders. */
   readonly orders: OrdersAdminController;
   /** Order operations Part 4: Orders → Drafts. */
@@ -1046,7 +1076,11 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
   // Plan 2C-3: Media is wired first because Catalog asks it whether an attached asset is the tenant's own.
   const mediaLibrary = wireMediaLibrary(deps);
   const catalog = wireCatalog({ ...deps, mediaLookup: mediaLibrary.images });
-  const inventory = wireInventory(deps);
+  // Wave 3a-2 T3: the Inventory page reads variants through the catalog; the port is inventory's own, the adapter ours.
+  const inventory = wireInventory({
+    ...deps,
+    stockVariantSource: new CatalogStockVariantSource(catalog.products),
+  });
   // Phase 3 Task 12 (C-3): `notifications` must exist before `ordersDeps` below is built — Orders
   // cannot receive a real NotificationPort adapter built from `notifications` if `notifications`
   // doesn't exist yet. Moved here (alongside `inventory` above) from its previous position much
@@ -1714,7 +1748,17 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
       inventory: inventory.inventory,
       warehouse: inventory.warehouse,
       guard,
+      stockProductVariants:
+        deps.stockProductVariantsReader ?? new CatalogStockProductVariantsReader(catalog.products),
     }),
+    actorLabels:
+      deps.actorLabelReader ??
+      (deps.prisma === undefined
+        ? new NoActorLabels()
+        : new PrismaActorLabelReader({ prisma: deps.prisma })),
+    stockTargets:
+      deps.stockTargetValidator ??
+      new CatalogStockTargetValidator(catalog.products, inventory.warehouseRepository),
     orders: new OrdersAdminController({
       orders: orders.orders,
       fulfillment: fulfillment.fulfillment,

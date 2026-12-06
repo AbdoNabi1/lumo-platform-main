@@ -7,19 +7,23 @@ export interface StockLevelDto {
 export type StockChange =
   | { readonly kind: "none" }
   | { readonly kind: "receive"; readonly quantity: number }
-  | { readonly kind: "adjust"; readonly onHand: number }
+  | { readonly kind: "adjust"; readonly available: number }
   | { readonly kind: "invalid" };
 
-/** The merchant types AVAILABLE (Shopify); on-hand keeps the reserved units on top of it. */
+/**
+ * The merchant types AVAILABLE (Shopify). An existing row is changed by sending that `available` figure
+ * itself — the server adds the reserved units inside the same transaction — never an on-hand the client
+ * computed from a (possibly stale) read of what is reserved.
+ */
 export function stockChange(desiredAvailable: number, current: StockLevelDto | null): StockChange {
   if (!Number.isInteger(desiredAvailable) || desiredAvailable < 0) return { kind: "invalid" };
   if (current === null) {
     return desiredAvailable === 0
       ? { kind: "none" }
-      : { kind: "receive", quantity: desiredAvailable };
+      : { kind: "adjust", available: desiredAvailable };
   }
   if (desiredAvailable === current.available) return { kind: "none" };
-  return { kind: "adjust", onHand: desiredAvailable + current.reserved };
+  return { kind: "adjust", available: desiredAvailable };
 }
 
 /** One location's stock rows → by variant id, with the Plan 2B-1 legacy-row rule. */

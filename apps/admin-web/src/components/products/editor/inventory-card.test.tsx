@@ -50,6 +50,18 @@ const tracked = () => screen.getByRole("switch", { name: t.inventoryTracked });
 const qty = (location: string) => screen.getByLabelText(`${t.quantity}: ${location}`);
 
 describe("InventoryCard", () => {
+  it("keeps the stock grid scrollable and editable with a long Arabic location", () => {
+    expect.hasAssertions();
+    const location = "مخزن القاهرة الرئيسي الطويل";
+    renderCard({ stock: stock({ locations: [{ id: "w1", name: location }] }) });
+    const input = qty(location);
+    const region = screen.getByRole("region", { name: en.productEditor.inventoryCard });
+    expect(region).toHaveClass("overflow-auto");
+    expect(region).toHaveAttribute("tabindex", "0");
+    expect(input.closest("[data-stock-grid]")).toHaveClass("min-w-[34rem]");
+    fireEvent.change(input, { target: { value: "5" } });
+    expect(input).toHaveValue("5");
+  });
   it("has the 'inventory tracked' switch in its header, on while the variant is tracked", () => {
     const { container } = renderCard();
 
@@ -68,6 +80,28 @@ describe("InventoryCard", () => {
     expect(available).toHaveAttribute("form", "product-editor");
     expect(available).toHaveValue("7");
     expect(available).toBeVisible();
+  });
+
+  it("shows Committed and On hand read-only beside Available, with the hint that typing sets Available", () => {
+    expect.hasAssertions();
+    renderCard();
+
+    expect(screen.getByText(t.committed)).toBeInTheDocument();
+    expect(screen.getByText(t.onHand)).toBeInTheDocument();
+    // onHand 9 = Available 7 + Committed 2, shown as plain text (no input of their own)
+    expect(screen.getByText("2")).toBeInTheDocument();
+    expect(screen.getByText("9")).toBeInTheDocument();
+    expect(screen.queryByLabelText(`${t.committed}: Cairo warehouse`)).not.toBeInTheDocument();
+    expect(document.querySelectorAll("input[name^='available']")).toHaveLength(1);
+    expect(screen.getByText(t.stockHint)).toBeInTheDocument();
+  });
+
+  it("shows no Committed or On hand numbers while stock is read-only or the product is new", () => {
+    expect.hasAssertions();
+    renderCard({ stock: stock({ readOnlyReason: "unavailable" }) });
+    expect(screen.queryByText("9")).not.toBeInTheDocument();
+    expect(screen.getByText(t.stockUnavailable)).toBeInTheDocument();
+    expect(screen.queryByText(t.stockHint)).not.toBeInTheDocument();
   });
 
   it("names the location after the shop when none exists yet", () => {

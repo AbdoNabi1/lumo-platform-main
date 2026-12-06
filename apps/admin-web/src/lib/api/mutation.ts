@@ -36,6 +36,8 @@ export interface StockLineResult {
   readonly outcome: "saved" | "refused" | "notAttempted";
   /** The available quantity the server holds for it, when it is known (a saved line). */
   readonly available?: number;
+  /** Whether the write may have committed and must be retried with the same request. */
+  readonly unresolved?: boolean;
 }
 
 /** What a form renders after a submit. `fieldErrors` is keyed by input name. */

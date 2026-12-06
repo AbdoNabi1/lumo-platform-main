@@ -3,6 +3,8 @@
 import { useId, useState, type ReactNode } from "react";
 import { Card, CardContent, CardHeader, CardTitle, Input } from "@platform/ui";
 import type { ProductVariantDto } from "@/lib/api/products";
+import { formatNumber } from "@/lib/format";
+import { DEFAULT_LOCALE, type Locale } from "@/lib/i18n";
 import { normalizeDigits, WHOLE_QUANTITY_PATTERN } from "@/lib/digits";
 import type { StockView } from "@/lib/products/stock";
 import type { Dictionary } from "@/messages/en";
@@ -136,6 +138,7 @@ export function InventoryCard({
   errors,
   mode,
   drafts: sharedDrafts,
+  locale = DEFAULT_LOCALE,
 }: {
   /** `undefined` while creating: there is no variant and no stock yet. */
   readonly variant: ProductVariantDto | undefined;
@@ -145,6 +148,8 @@ export function InventoryCard({
   readonly mode: "create" | "edit";
   /** The page's typed quantities, so they outlive this card and a server refresh. */
   readonly drafts?: StockDrafts | undefined;
+  /** The language numbers are drawn in (Committed and On hand). */
+  readonly locale?: Locale;
 }) {
   const editor = t.productEditor;
   const headingId = useId();
@@ -176,69 +181,93 @@ export function InventoryCard({
     !readOnly &&
     rows.some((row) => drafts.touched(stockIdentity("single", subject, row.id)));
 
+  // The scroll region is keyboard-focusable even when its controls lie beyond the viewport.
+  const scrollRegionFocus = { tabIndex: 0 };
   const quantityTable = (
     <>
-      <div className="border-border overflow-hidden rounded-lg border">
-        <div className="bg-muted text-muted-foreground grid grid-cols-[1fr_10rem] gap-3 px-3 py-2 text-xs font-medium">
-          <span aria-hidden="true" />
-          <span id={headingId} className="sm:text-end">
-            {editor.quantity}
-          </span>
+      <div
+        {...scrollRegionFocus}
+        role="region"
+        aria-label={editor.inventoryCard}
+        className="border-border min-w-0 overflow-auto rounded-lg border"
+      >
+        <div data-stock-grid className="min-w-[34rem]">
+          <div className="bg-muted text-muted-foreground grid grid-cols-[1fr_5rem_5rem_10rem] gap-3 px-3 py-2 text-xs font-medium">
+            <span aria-hidden="true" />
+            <span className="text-end">{editor.committed}</span>
+            <span className="text-end">{editor.onHand}</span>
+            <span id={headingId} className="sm:text-end">
+              {editor.quantity}
+            </span>
+          </div>
+          {rows.map((row) => {
+            const fieldName = row.id === null ? "available" : `available-${row.id}`;
+            const identity = stockIdentity("single", subject, row.id);
+            // What the page kept for this target: a refused write, or a number that failed
+            // validation. Without the page's drafts (this card alone) the posted name is all there is.
+            const error =
+              drafts.error(identity) ??
+              (sharedDrafts === undefined ? errors[fieldName] : undefined);
+            const errorId = `${headingId}-${row.id ?? "shop"}-error`;
+            // Committed and On hand are what the server holds (read-only): On hand = Available + Committed.
+            const level = levelAt(row.id);
+            const readable = variant !== undefined && !readOnly;
+            return (
+              <div
+                key={row.id ?? "shop"}
+                className="grid grid-cols-[1fr_5rem_5rem_10rem] items-center gap-3 px-3 py-2"
+              >
+                <span className="text-sm font-medium">{row.name}</span>
+                <span className="text-muted-foreground text-end text-sm tabular-nums">
+                  {readOnly ? null : readable ? formatNumber(locale, level?.reserved ?? 0) : "—"}
+                </span>
+                <span className="text-muted-foreground text-end text-sm tabular-nums">
+                  {readOnly ? null : readable ? formatNumber(locale, level?.onHand ?? 0) : "—"}
+                </span>
+                {readOnly ? (
+                  <span className="text-sm sm:text-end">—</span>
+                ) : (
+                  <div className="flex flex-col gap-1">
+                    <Input
+                      name={fieldName}
+                      form={PRODUCT_FORM_ID}
+                      type="text"
+                      inputMode="numeric"
+                      pattern={WHOLE_QUANTITY_PATTERN}
+                      autoComplete="off"
+                      aria-label={row.id !== null ? `${editor.quantity}: ${row.name}` : undefined}
+                      aria-labelledby={row.id === null ? headingId : undefined}
+                      aria-invalid={error !== undefined ? true : undefined}
+                      aria-describedby={error !== undefined ? errorId : undefined}
+                      data-stock-identity={identity}
+                      readOnly={drafts.locked(identity)}
+                      value={drafts.value(identity, serverValue(row.id))}
+                      onChange={(event) =>
+                        drafts.type(
+                          identity,
+                          normalizeDigits(event.target.value),
+                          serverValue(row.id),
+                        )
+                      }
+                    />
+                    {error !== undefined && (
+                      <p id={errorId} className="text-destructive text-xs">
+                        {error}
+                      </p>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
-        {rows.map((row) => {
-          const fieldName = row.id === null ? "available" : `available-${row.id}`;
-          const identity = stockIdentity("single", subject, row.id);
-          // What the page kept for this target: a refused write, or a number that failed
-          // validation. Without the page's drafts (this card alone) the posted name is all there is.
-          const error =
-            drafts.error(identity) ?? (sharedDrafts === undefined ? errors[fieldName] : undefined);
-          const errorId = `${headingId}-${row.id ?? "shop"}-error`;
-          return (
-            <div
-              key={row.id ?? "shop"}
-              className="grid grid-cols-[1fr_10rem] items-center gap-3 px-3 py-2"
-            >
-              <span className="text-sm font-medium">{row.name}</span>
-              {readOnly ? (
-                <span className="text-sm sm:text-end">—</span>
-              ) : (
-                <div className="flex flex-col gap-1">
-                  <Input
-                    name={fieldName}
-                    form={PRODUCT_FORM_ID}
-                    type="text"
-                    inputMode="numeric"
-                    pattern={WHOLE_QUANTITY_PATTERN}
-                    autoComplete="off"
-                    aria-label={row.id !== null ? `${editor.quantity}: ${row.name}` : undefined}
-                    aria-labelledby={row.id === null ? headingId : undefined}
-                    aria-invalid={error !== undefined ? true : undefined}
-                    aria-describedby={error !== undefined ? errorId : undefined}
-                    data-stock-identity={identity}
-                    value={drafts.value(identity, serverValue(row.id))}
-                    onChange={(event) =>
-                      drafts.type(
-                        identity,
-                        normalizeDigits(event.target.value),
-                        serverValue(row.id),
-                      )
-                    }
-                  />
-                  {error !== undefined && (
-                    <p id={errorId} className="text-destructive text-xs">
-                      {error}
-                    </p>
-                  )}
-                </div>
-              )}
-            </div>
-          );
-        })}
       </div>
-      {stock.readOnlyReason !== null && (
+      {stock.readOnlyReason !== null ? (
         <p role="note" className="text-muted-foreground text-xs">
           {editor.stockUnavailable}
         </p>
+      ) : (
+        <p className="text-muted-foreground text-xs">{editor.stockHint}</p>
       )}
     </>
   );

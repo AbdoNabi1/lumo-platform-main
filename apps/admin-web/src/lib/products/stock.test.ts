@@ -3,20 +3,26 @@ import { activeLocations, buildStockView, stockByVariant, stockChange } from "./
 
 describe("stockChange (Plan 2B-2: the merchant edits AVAILABLE, as in Shopify)", () => {
   it("creates stock for a variant that has none", () => {
-    expect(stockChange(5, null)).toEqual({ kind: "receive", quantity: 5 });
+    expect(stockChange(5, null)).toEqual({ kind: "adjust", available: 5 });
     expect(stockChange(0, null)).toEqual({ kind: "none" });
   });
 
-  it("sets on-hand to available + reserved", () => {
+  it("sends the typed available itself — never a client-computed on-hand (no stale-read race)", () => {
     expect(stockChange(7, { onHand: 10, reserved: 2, available: 8 })).toEqual({
       kind: "adjust",
-      onHand: 9,
+      available: 7,
     });
     expect(stockChange(8, { onHand: 10, reserved: 2, available: 8 })).toEqual({ kind: "none" });
     expect(stockChange(0, { onHand: 3, reserved: 0, available: 3 })).toEqual({
       kind: "adjust",
-      onHand: 0,
+      available: 0,
     });
+    // whatever is reserved, the figure sent is the one typed
+    for (const reserved of [0, 2, 9]) {
+      const change = stockChange(4, { onHand: 20, reserved, available: 20 - reserved });
+      expect(change).toEqual({ kind: "adjust", available: 4 });
+      expect(change).not.toHaveProperty("onHand");
+    }
   });
 
   it("refuses a negative or fractional quantity", () => {

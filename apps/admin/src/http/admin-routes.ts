@@ -1,10 +1,10 @@
 import { z } from "zod";
 import { defineRoute, type RouteDefinition } from "@platform/http";
 import type { OrderDraft } from "@platform/checkout";
-import type { RateLimiter } from "@platform/contracts";
+import type { Principal, RateLimiter } from "@platform/contracts";
 import type { Brand, Category, Product } from "@platform/catalog";
 import type { Customer } from "@platform/identity";
-import type { InventoryItem, WarehouseOutput } from "@platform/inventory";
+import type { InventoryItem, ProductStockSummary, WarehouseOutput } from "@platform/inventory";
 import {
   derivePaymentStatus,
   type Order,
@@ -19,7 +19,7 @@ import type {
   TrackingSettingsService,
 } from "@platform/tracking";
 import type { Paginated } from "@platform/types";
-import { UnexpectedError } from "@platform/utils";
+import { logger, UnexpectedError } from "@platform/utils";
 import type { WiredAdmin } from "../composition";
 import type { AdminResponse } from "../interfaces/admin-response";
 import type { OrderTimelineView } from "../interfaces/orders.admin-controller";
@@ -51,6 +51,16 @@ import { customer360Routes } from "./customer-360-routes";
 import { annotationsOfCustomer, customerRoutes, marketingOf } from "./customer-routes";
 import type { SegmentMembersPage } from "../infrastructure/cross-context/customer-segment-query";
 import { customerSegmentRoutes } from "./customer-segment-routes";
+import {
+  adjustInventoryBody,
+  receiveStockBody,
+  resolveStockTarget,
+  toAdjustInput,
+  toReceiveInput,
+  toTransferInput,
+  inventoryReadRoutes,
+  transferStockBody,
+} from "./inventory-routes";
 import { staffRoutes } from "./staff-routes";
 import { experienceRoutes } from "./experience-routes";
 import { experimentationRoutes } from "./experimentation-routes";
@@ -615,11 +625,30 @@ const updateProductBody = z.object({
   ...productDetailsBody,
 });
 const schedulePublishProductBody = z.object({ scheduledAt: z.coerce.date() });
-const listProductsQuery = z.object({
-  first: z.coerce.number().int().min(1).max(100).optional(),
-  after: z.string().min(1).optional(),
-  query: z.string().min(1).optional(),
-});
+const PRODUCT_STATUSES = ["draft", "scheduled", "published", "unlisted", "archived"] as const;
+const listProductsQuery = z
+  .object({
+    first: z.coerce.number().int().min(1).max(100).optional(),
+    after: z.string().min(1).optional(),
+    query: z.string().min(1).optional(),
+    status: z.enum(PRODUCT_STATUSES).optional(),
+    brandId: z.string().uuid().optional(),
+    productType: z.string().trim().min(1).max(100).optional(),
+    tag: z.string().trim().min(1).max(100).optional(),
+    sort: z.enum(["created_desc", "created_asc"]).optional(),
+  })
+  .superRefine((q, ctx) => {
+    const explicit =
+      q.status !== undefined ||
+      q.brandId !== undefined ||
+      q.productType !== undefined ||
+      q.tag !== undefined ||
+      q.sort !== undefined;
+    // R9: a cursor must be a product id ONLY on the explicit path; the unsorted default accepts what it always did
+    if (explicit && q.after !== undefined && !z.string().uuid().safeParse(q.after).success) {
+      ctx.addIssue({ code: "custom", path: ["after"], message: "after must be a product id" });
+    }
+  });
 const variantIdParams = z.object({ productId: z.string().min(1), variantId: z.string().min(1) });
 const addVariantBody = z.object({
   sku: z.string().min(1),
@@ -808,18 +837,7 @@ const createPricingRuleBody = z.object({
 
 // -- Inventory: stock + warehouse registry (Sprint 4.3) -----------------------------------------
 
-const receiveStockBody = z.object({
-  productId: z.string().min(1),
-  variantId: z.string().min(1).optional(),
-  warehouseId: z.string().min(1),
-  quantity: z.number().int().positive(),
-});
-const adjustInventoryBody = z.object({
-  productId: z.string().min(1),
-  variantId: z.string().min(1).optional(),
-  warehouseId: z.string().min(1),
-  onHand: z.number().int().min(0),
-});
+// receive / adjust / transfer bodies live in `./inventory-routes` (strict, reason + note, XOR quantity).
 const reserveStockBody = z.object({
   productId: z.string().min(1),
   variantId: z.string().min(1).optional(),
@@ -838,13 +856,6 @@ const commitReservationBody = z.object({
   variantId: z.string().min(1).optional(),
   warehouseId: z.string().min(1),
   reservationId: z.string().min(1),
-});
-const transferStockBody = z.object({
-  productId: z.string().min(1),
-  variantId: z.string().min(1).optional(),
-  sourceWarehouseId: z.string().min(1),
-  destinationWarehouseId: z.string().min(1),
-  quantity: z.number().int().positive(),
 });
 const listWarehousesQuery = z.object({
   first: z.coerce.number().int().min(1).max(100).optional(),
@@ -896,6 +907,13 @@ export interface ProductListItemDto {
   readonly currency: string | null;
   /** Plan 2C-3: the first picture, for the list thumbnail; null when the product has none. */
   readonly featuredImage: ImageDto | null;
+  readonly brandId: string | null;
+  readonly productType: string | null;
+  readonly tags: readonly string[];
+  /** `null` (with `stockAvailable`) when the principal lacks `inventory:read` — never 0. */
+  readonly trackedVariantCount: number | null;
+  /** Σ available over active locations of the tracked variants; `null` when none is tracked or redacted. */
+  readonly stockAvailable: number | null;
 }
 
 export interface ProductDetailDto {
@@ -919,7 +937,11 @@ export interface ProductDetailDto {
   readonly media: readonly ImageDto[];
 }
 
-function toProductListItemDto(product: Product, images: ImageIndex): ProductListItemDto {
+function toProductListItemDto(
+  product: Product,
+  images: ImageIndex,
+  stock: ProductStockSummary | null,
+): ProductListItemDto {
   const firstVariant = product.variants[0];
   return {
     id: product.id.toString(),
@@ -931,7 +953,46 @@ function toProductListItemDto(product: Product, images: ImageIndex): ProductList
     priceAmountMinor: firstVariant?.price.amountMinor ?? null,
     currency: firstVariant?.price.currency ?? null,
     featuredImage: featuredImageOf(product, images),
+    brandId: product.brand?.brandId ?? null,
+    productType: product.details.productType,
+    tags: [...product.details.tags],
+    trackedVariantCount: stock?.trackedVariantCount ?? null,
+    stockAvailable: stock?.stockAvailable ?? null,
   };
+}
+
+/**
+ * ONE guarded, batched stock read for the page (never per product). A principal without `inventory:read`, or any
+ * failure of the read, leaves the stock fields `null` on every row — the list itself must not fail, and a missing
+ * figure is never shown as 0.
+ */
+async function summarizePageStock(
+  admin: Pick<WiredAdmin, "inventory">,
+  principal: Principal,
+  tenantId: string,
+  products: readonly Product[],
+): Promise<ReadonlyMap<string, ProductStockSummary>> {
+  if (products.length === 0) return new Map();
+  try {
+    const outcome = await admin.inventory.summarizeStock(principal, {
+      tenantId,
+      products: products.map((product) => ({
+        productId: product.id.toString(),
+        variants: product.variants.map((variant) => ({
+          id: variant.id.toString(),
+          tracksInventory: variant.attributes.tracksInventory,
+        })),
+      })),
+    });
+    if (outcome.kind === "redacted") return new Map();
+    return new Map(outcome.summaries.map((summary) => [summary.productId, summary]));
+  } catch (error) {
+    logger.warn("products list stock summary unavailable", {
+      tenantId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return new Map();
+  }
 }
 
 function toProductDetailDto(product: Product, images: ImageIndex): ProductDetailDto {
@@ -1084,17 +1145,27 @@ export function adminRoutes(
       schema: { querystring: listProductsQuery },
       // ADR-0014: ListProductsInput now requires tenantId — sourced from the already-verified
       // context.tenantId (packages/http's tenant-resolution chain), never from the query string.
-      handle: async ({ query, context }) =>
-        mapProductPage(
+      handle: async ({ query, context }) => {
+        const response = await admin.products.listProducts(context.principal, {
+          ...query,
+          tenantId: context.tenantId,
+        });
+        if (response.status !== 200) return response;
+        const stock = await summarizePageStock(
+          admin,
+          context.principal,
+          context.tenantId,
+          (response.body as Paginated<Product>).items,
+        );
+        return mapProductPage(
           admin,
           context.tenantId,
-          await admin.products.listProducts(context.principal, {
-            ...query,
-            tenantId: context.tenantId,
-          }),
+          response,
           { perProduct: LIST_MEDIA, variants: false },
-          toProductListItemDto,
-        ),
+          (product, images) =>
+            toProductListItemDto(product, images, stock.get(product.id.toString()) ?? null),
+        );
+      },
     }),
     defineRoute({
       method: "GET",
@@ -2210,8 +2281,18 @@ export function adminRoutes(
       idempotent: true,
       summary: "Receive stock for a product at a warehouse",
       schema: { body: receiveStockBody },
-      handle: ({ body, context }) =>
-        admin.inventory.receiveStock(context.principal, { ...body, tenantId: context.tenantId }),
+      handle: async ({ body, context }): Promise<AdminResponse> => {
+        const checked = await resolveStockTarget(admin.stockTargets, context.tenantId, body);
+        if (!checked.ok) return checked.response;
+        return admin.inventory.receiveStock(
+          context.principal,
+          toReceiveInput(body, {
+            tenantId: context.tenantId,
+            actorId: context.principal.id,
+            target: checked.target,
+          }),
+        );
+      },
     }),
     defineRoute({
       method: "POST",
@@ -2219,10 +2300,20 @@ export function adminRoutes(
       version: 1,
       permission: "inventory:adjust",
       idempotent: true,
-      summary: "Adjust an item's on-hand stock",
+      summary: "Set an item's available or on-hand stock, or change it by a signed amount",
       schema: { body: adjustInventoryBody },
-      handle: ({ body, context }) =>
-        admin.inventory.adjustStock(context.principal, { ...body, tenantId: context.tenantId }),
+      handle: async ({ body, context }): Promise<AdminResponse> => {
+        const checked = await resolveStockTarget(admin.stockTargets, context.tenantId, body);
+        if (!checked.ok) return checked.response;
+        return admin.inventory.adjustStock(
+          context.principal,
+          toAdjustInput(body, {
+            tenantId: context.tenantId,
+            actorId: context.principal.id,
+            target: checked.target,
+          }),
+        );
+      },
     }),
     defineRoute({
       method: "POST",
@@ -2269,8 +2360,29 @@ export function adminRoutes(
       permission: "inventory:transfer",
       summary: "Transfer unreserved stock between warehouses",
       schema: { body: transferStockBody },
-      handle: ({ body, context }) =>
-        admin.inventory.transferStock(context.principal, { ...body, tenantId: context.tenantId }),
+      handle: async ({ body, context }): Promise<AdminResponse> => {
+        // BOTH locations must be real, active and owned by the tenant before any stock moves
+        const source = await resolveStockTarget(admin.stockTargets, context.tenantId, {
+          productId: body.productId,
+          variantId: body.variantId,
+          warehouseId: body.sourceWarehouseId,
+        });
+        if (!source.ok) return source.response;
+        const destination = await resolveStockTarget(admin.stockTargets, context.tenantId, {
+          productId: body.productId,
+          variantId: body.variantId,
+          warehouseId: body.destinationWarehouseId,
+        });
+        if (!destination.ok) return destination.response;
+        return admin.inventory.transferStock(
+          context.principal,
+          toTransferInput(body, {
+            tenantId: context.tenantId,
+            actorId: context.principal.id,
+            target: source.target,
+          }),
+        );
+      },
     }),
     defineRoute({
       method: "GET",
@@ -2328,6 +2440,7 @@ export function adminRoutes(
           tenantId: context.tenantId,
         }),
     }),
+    ...inventoryReadRoutes(admin),
     ...analyticsRoutes(admin),
     ...salesAnalyticsRoutes(admin),
     ...automationRoutes(admin),
