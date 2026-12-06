@@ -181,12 +181,14 @@ export function InventoryCard({
     !readOnly &&
     rows.some((row) => drafts.touched(stockIdentity("single", subject, row.id)));
 
+  // The scroll region is keyboard-focusable even when its controls lie beyond the viewport.
+  const scrollRegionFocus = { tabIndex: 0 };
   const quantityTable = (
     <>
       <div
+        {...scrollRegionFocus}
         role="region"
         aria-label={editor.inventoryCard}
-        tabIndex={0}
         className="border-border min-w-0 overflow-auto rounded-lg border"
       >
         <div data-stock-grid className="min-w-[34rem]">
