@@ -241,6 +241,15 @@ export const en = {
       /** Wave 2a: the server refused the saved address for a missing/blank field. */
       nameMissing: "Enter your full name.",
       line2Missing: "Enter your apartment, suite, etc.",
+      /** Complete order pressed with the field empty: shown under it, like Shopify. */
+      countryMissing: "Select a country/region",
+      provinceMissing: {
+        governorate: "Select a governorate",
+        region: "Select a region",
+        emirate: "Select an emirate",
+      },
+      line1Missing: "Enter an address",
+      cityMissing: "Enter a city",
       city: "City",
       postalCode: "Postal code (optional)",
       phone: "Phone",
@@ -255,6 +264,8 @@ export const en = {
     contact: {
       label: "Email address",
       hint: "We'll send your order confirmation here.",
+      emailMissing: "Enter an email",
+      emailInvalid: "Enter a valid email",
     },
     /** Wave 2a: the shop asks for marketing consent; the box is never ticked for the shopper unless the shop chose to. */
     marketing: {
@@ -269,6 +280,9 @@ export const en = {
     },
     shippingMethodHint: "Enter your shipping address to view available shipping methods.",
     noShippingRates: "Shipping isn't available for this address.",
+    /** Complete order pressed with no shipping method chosen / no payment method to use. */
+    shippingMethodMissing: "Choose a shipping method.",
+    paymentMethodMissing: "Choose a payment method.",
     noShippingDestinations: "This store doesn't ship anywhere yet, so orders can't be placed.",
     paymentSecure: "All transactions are secure and encrypted.",
     paymentDescription: {

@@ -409,18 +409,24 @@ describe("CheckoutView — payment methods", () => {
     expect(screen.getByRole("radio", { name: "fawry" })).toBeInTheDocument();
   });
 
-  it("fails closed, with the submit disabled, when the merchant enabled nothing", () => {
+  it("fails closed, and the submit says why instead of going on, when the merchant enabled nothing", () => {
     renderView({ paymentMethods: [] });
 
     expect(screen.getByRole("alert")).toHaveTextContent(en.checkout.paymentNoMethods);
-    expect(submit()).toBeDisabled();
+    fireEvent.click(submit());
+    expect(completeCheckout).not.toHaveBeenCalled();
+    expect(screen.getAllByRole("alert")[0]).toHaveTextContent(en.checkout.paymentNoMethods);
   });
 
   it("fails closed with a distinct message when the list could not be loaded", () => {
     renderView({ paymentMethods: null });
 
     expect(screen.getByRole("alert")).toHaveTextContent(en.checkout.paymentMethodsUnavailable);
-    expect(submit()).toBeDisabled();
+    fireEvent.click(submit());
+    expect(completeCheckout).not.toHaveBeenCalled();
+    expect(screen.getAllByRole("alert")[0]).toHaveTextContent(
+      en.checkout.paymentMethodsUnavailable,
+    );
   });
 
   it("labels the button Complete order for cash on delivery and Pay now for a card", () => {
@@ -825,18 +831,22 @@ describe("CheckoutView — where the shop ships (Plan 3C)", () => {
     expect(options).toHaveLength(COUNTRY_CODES.length);
   });
 
-  it("says the shop ships nowhere yet, and disables the order button", () => {
+  it("says the shop ships nowhere yet, and the order button says it again instead of going on", () => {
     renderView({ shippable: { countries: [], restOfWorld: false } });
 
     expect(screen.getByText(en.checkout.noShippingDestinations)).toBeInTheDocument();
-    expect(submit()).toBeDisabled();
+    fireEvent.click(submit());
+    expect(screen.getAllByText(en.checkout.noShippingDestinations)).toHaveLength(2);
+    expect(completeCheckout).not.toHaveBeenCalled();
   });
 
   it("fails closed the same way when the list of countries could not be loaded", () => {
     renderView({ shippable: null });
 
     expect(screen.getByText(en.checkout.noShippingDestinations)).toBeInTheDocument();
-    expect(submit()).toBeDisabled();
+    fireEvent.click(submit());
+    expect(screen.getAllByText(en.checkout.noShippingDestinations)).toHaveLength(2);
+    expect(completeCheckout).not.toHaveBeenCalled();
   });
 });
 
@@ -1038,7 +1048,7 @@ describe("CheckoutView — the shop's rates (Plan 3C)", () => {
     expect(free).toHaveAccessibleName(expect.stringContaining(en.checkout.summary.free));
   });
 
-  it("says shipping is not available, and disables the order button, when no rate fits the address", async () => {
+  it("says shipping is not available, and the order button says it again, when no rate fits the address", async () => {
     requestShippingQuote.mockResolvedValue({
       ok: true,
       checkoutSessionId: "checkout-1",
@@ -1051,7 +1061,9 @@ describe("CheckoutView — the shop's rates (Plan 3C)", () => {
     expect(
       await screen.findByText(en.checkout.noShippingRates, {}, { timeout: 3000 }),
     ).toBeInTheDocument();
-    expect(submit()).toBeDisabled();
+    fireEvent.click(submit());
+    expect(screen.getAllByText(en.checkout.noShippingRates)).toHaveLength(2);
+    expect(completeCheckout).not.toHaveBeenCalled();
   });
 });
 
