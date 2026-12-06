@@ -210,7 +210,7 @@ function issueMessages(
 }
 
 /** A plain shape check: something, an @, a domain with a dot. The server has the final say. */
-const EMAIL_SHAPE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const EMAIL_SHAPE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function emailIssue(value: string): "missing" | "invalid" | null {
   if (value === "") return "missing";
@@ -612,6 +612,10 @@ function CheckoutForm({
   // True from the first press of Complete order: from then on each input shows what is wrong with
   // it, live (a message goes the moment its input is right). Before it, nothing nags.
   const [attempted, setAttempted] = useState(false);
+  const [focusRequest, setFocusRequest] = useState<{ id: string } | null>(null);
+  useEffect(() => {
+    if (focusRequest !== null) focusField(focusRequest.id);
+  }, [focusRequest]);
   /** Wave 2a: what the server's 422 said about the saved address, shown at the input it names. */
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
 
@@ -1055,9 +1059,9 @@ function CheckoutForm({
     setAttempted(true);
     const firstInvalid = firstInvalidFieldId(emailValue);
     if (firstInvalid !== null) {
-      // Every wrong input now shows its message (see `attempted`); the page lands on the first one.
+      // Focus after React commits the messages; a fresh request also refocuses on repeat submits.
       clearError();
-      focusField(firstInvalid);
+      setFocusRequest({ id: firstInvalid });
       return;
     }
     startPlacing(emailValue);

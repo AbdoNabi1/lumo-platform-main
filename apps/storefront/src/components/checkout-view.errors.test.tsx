@@ -225,6 +225,32 @@ describe("Complete order: every missing field says so under itself", () => {
     expect(scrollIntoView).toHaveBeenCalled();
   });
 
+  it("commits error descriptions before focusing on every invalid submission", () => {
+    expect.hasAssertions();
+    renderView();
+    const email = field(en.checkout.contact.label);
+    const snapshots: { invalid: string | null; ids: string[]; text: string }[] = [];
+    email.addEventListener("focus", () => {
+      const ids = (email.getAttribute("aria-describedby") ?? "").split(/\s+/);
+      snapshots.push({
+        invalid: email.getAttribute("aria-invalid"),
+        ids,
+        text: ids.map((id) => document.getElementById(id)?.textContent ?? "").join(" "),
+      });
+    });
+
+    fireEvent.click(submit());
+    email.blur();
+    fireEvent.click(submit());
+
+    expect(snapshots).toHaveLength(2);
+    for (const snapshot of snapshots) {
+      expect(snapshot.invalid).toBe("true");
+      expect(snapshot.ids).toContain("contact-email-error");
+      expect(snapshot.text).toContain(en.checkout.contact.emailMissing);
+    }
+  });
+
   it("focuses the first invalid field in page order once the email is fine", () => {
     expect.hasAssertions();
     renderView();
@@ -233,6 +259,17 @@ describe("Complete order: every missing field says so under itself", () => {
     fireEvent.click(submit());
 
     expect(document.activeElement).toBe(field(en.checkout.address.governorate));
+  });
+
+  it("submits a server-accepted email with a one-character suffix", async () => {
+    expect.hasAssertions();
+    renderView();
+    fillEverything({ email: "a@b.c" });
+
+    fireEvent.click(submit());
+
+    await waitFor(() => expect(setContactEmail).toHaveBeenCalledWith(SESSION_ID, "a@b.c"));
+    await waitFor(() => expect(completeCheckout).toHaveBeenCalled());
   });
 
   it("says 'enter a valid email' for a typed address that is not one", () => {
