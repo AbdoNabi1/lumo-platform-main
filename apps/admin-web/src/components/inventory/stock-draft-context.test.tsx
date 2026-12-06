@@ -115,6 +115,23 @@ const entriesText = () =>
 const saved = (opKey: string): StockEntryOutcome => ({ opKey, outcome: "saved", available: 1 });
 
 describe("StockDraftProvider", () => {
+  it("uses a fresh key for direct retry after a rolled-back concurrency refusal", async () => {
+    mocks.save.mockImplementation(async ({ entries }: { entries: { opKey: string }[] }) => ({
+      status: "ok",
+      results: entries.map(({ opKey }) =>
+        opKey === "op-1"
+          ? { opKey, outcome: "refused", message: "Concurrency", rolledBack: true }
+          : saved(opKey),
+      ),
+    }));
+    mount();
+    fireEvent.click(screen.getByRole("button", { name: "add A" }));
+    fireEvent.click(screen.getByRole("button", { name: "save" }));
+    await waitFor(() => expect(entriesText()[0]).toContain("refused"));
+    fireEvent.click(screen.getByRole("button", { name: "save" }));
+    await waitFor(() => expect(entriesText()).toEqual([]));
+    expect(mocks.save.mock.calls[1]?.[0].entries[0].opKey).not.toBe("op-1");
+  });
   it("two locations keep separate entries", () => {
     mount();
     fireEvent.click(screen.getByRole("button", { name: "add A" }));

@@ -122,6 +122,13 @@ export function StockDraftProvider({
 
   const save = useCallback(async () => {
     if (store.getState().saving || store.getState().entries.size === 0) return;
+    // A definitive refusal resolved the old attempt; a new Save is a new operation.
+    // Unknown entries remain frozen and retain their original key and request.
+    for (const entry of store.getState().entries.values()) {
+      if (entry.attempt === "refused") {
+        store.dispatch({ type: "upsert", draft: entry, newOpKey: newOpKey() });
+      }
+    }
     store.dispatch({ type: "beginSave" });
     const batch = inFlightBatch(store.getState());
     if (batch.length === 0) {
