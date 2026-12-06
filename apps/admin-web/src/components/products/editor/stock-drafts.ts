@@ -206,10 +206,16 @@ export function useStockDrafts(initial?: InitialStockDrafts): StockDrafts {
             frozenText: _frozenText,
             ...settled
           } = entry;
+          // A retry the save never settled (stopped before the stock step, or failed validation
+          // first) leaves an earlier unknown outcome exactly as it was: still locked, same text.
+          const unsettledRetry =
+            entry.unresolved === true && (line === undefined || line.outcome === "notAttempted");
           let kept: StockDraftEntry =
             line?.unresolved === true
               ? { ...settled, unresolved: true, frozenText: sent.text }
-              : settled;
+              : unsettledRetry
+                ? { ...settled, unresolved: true, frozenText: entry.frozenText ?? sent.text }
+                : settled;
           let messages = next.errors;
           if (line?.outcome === "saved") {
             // What was submitted is what the server holds now. A draft typed over since is measured

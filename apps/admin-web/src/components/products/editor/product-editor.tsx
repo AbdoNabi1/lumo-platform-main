@@ -149,6 +149,12 @@ function openingDrafts(
   return Object.keys(entries).length === 0 ? undefined : { entries, errors };
 }
 
+/** One quantity send: its Idempotency-Key and the text it carries, frozen while its outcome is unknown. */
+interface StockAttempt {
+  readonly key: string;
+  readonly text: string;
+}
+
 export function ProductEditor(props: ProductEditorProps) {
   const {
     mode,
@@ -210,7 +216,12 @@ export function ProductEditor(props: ProductEditorProps) {
   // Unresolved stock intent counts as an unsaved change, at any location.
   const dirty = fieldsDirty || drafts.touchedIdentities.length > 0;
   const submitted = useRef<ReadonlyMap<string, StockSubmission> | null>(null);
-  const stockAttempts = useRef(new Map<string, { key: string; text: string; field: string }>());
+  // The quantity attempts still in doubt, by identity: the key and the exact text they were sent with.
+  // An entry lives only while its outcome is unresolved; a validation failure or a definitive answer
+  // removes it, so the next Save reads the input again and starts a new attempt with a new key.
+  const stockAttempts = useRef(new Map<string, StockAttempt>());
+  // What the Save in flight is sending, by identity (a retried attempt is the same object).
+  const sendingAttempts = useRef(new Map<string, StockAttempt>());
   // The location the variants table shows. It lives here, not in the table, which remounts when a
   // price or tracking is saved; `null` is the default location.
   const [chosenLocationId, setChosenLocationId] = useState<string | null>(null);
@@ -252,21 +263,27 @@ export function ProductEditor(props: ProductEditorProps) {
     const sent = submitted.current;
     submitted.current = null;
     const lines = state.stock;
+    const sending = sendingAttempts.current;
+    sendingAttempts.current = new Map();
     if (sent !== null) {
       for (const [field, item] of sent) {
         const line = lines?.find((entry) => entry.field === field);
-        if (line !== undefined && line.unresolved !== true)
-          stockAttempts.current.delete(item.identity);
-        else if (
-          line?.unresolved === true &&
-          item.identity.endsWith("@") &&
-          line.locationId !== null
-        ) {
-          const attempt = stockAttempts.current.get(item.identity);
-          if (attempt !== undefined) {
-            stockAttempts.current.delete(item.identity);
-            stockAttempts.current.set(`${item.identity}${line.locationId}`, attempt);
-          }
+        const attempt = sending.get(item.identity);
+        const retried = stockAttempts.current.has(item.identity);
+        // Still in doubt: the answer says so, or this was a retry the save never got to settle
+        // (stopped before the stock step, or failed validation first). Anything else is definitive
+        // about THIS send: saved, refused, or never sent at all, so nothing is kept.
+        const inDoubt =
+          line?.unresolved === true ||
+          (retried && (line === undefined || line.outcome === "notAttempted"));
+        stockAttempts.current.delete(item.identity);
+        if (inDoubt && attempt !== undefined) {
+          const registered =
+            line?.unresolved === true && item.identity.endsWith("@") && line.locationId !== null;
+          stockAttempts.current.set(
+            registered ? `${item.identity}${line.locationId}` : item.identity,
+            attempt,
+          );
         }
       }
       applyLines(lines ?? [], sent, state.status === "error" ? state.fieldErrors : {});
@@ -458,8 +475,8 @@ export function ProductEditor(props: ProductEditorProps) {
     const posted = new Map(prepareQuantities(form, data, drafts, mode));
     for (const [field, item] of posted) {
       const existing = stockAttempts.current.get(item.identity);
-      const attempt = existing ?? { key: crypto.randomUUID(), text: item.text, field };
-      stockAttempts.current.set(item.identity, attempt);
+      const attempt = existing ?? { key: crypto.randomUUID(), text: item.text };
+      sendingAttempts.current.set(item.identity, attempt);
       data.set(field, attempt.text);
       posted.set(field, { ...item, text: attempt.text });
       data.set(`stock-key-${field}`, attempt.key);

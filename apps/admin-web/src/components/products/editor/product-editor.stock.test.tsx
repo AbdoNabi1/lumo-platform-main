@@ -284,6 +284,164 @@ describe("ProductEditor posts only the quantities that were touched (R14)", () =
     expect(lastPosted().get("stock-retry-available-w1")).toBe("1");
     expect(lastPosted().get("available-w1")).toBe("7");
   });
+  describe("an unresolved quantity attempt survives a retry that never settles it (I7)", () => {
+    const inShop = () => screen.getByLabelText(`${t.quantity}: Shop`);
+    const unknownLine = savedLine({
+      value: 7,
+      outcome: "refused",
+      unresolved: true,
+      available: undefined,
+    });
+    /** Types 7, Saves into an unclear reply, and waits until the input is locked and Save is back. */
+    async function sendUnclear() {
+      saveProductAction.mockResolvedValueOnce({
+        status: "error",
+        message: "Unknown",
+        fieldErrors: {},
+        stock: [unknownLine],
+      });
+      renderEditor(single, stockOf(0));
+      fireEvent.change(inShop(), { target: { value: "7" } });
+      fireEvent.click(save());
+      await screen.findByRole("alert");
+      await waitFor(() => expect(inShop()).toHaveAttribute("readonly"));
+      await waitFor(() => expect(save()).toBeEnabled());
+      return lastPosted();
+    }
+    async function retryAndSettle(calls: number) {
+      fireEvent.click(save());
+      await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(calls));
+      await waitFor(() => expect(save()).toBeEnabled());
+    }
+    const sameAttempt = (first: FormData) => {
+      expect(lastPosted().get("stock-key-available-w1")).toBe(first.get("stock-key-available-w1"));
+      expect(lastPosted().get("stock-retry-available-w1")).toBe("1");
+      expect(lastPosted().get("available-w1")).toBe("7");
+    };
+
+    it("keeps the lock and key when the retry is refused before the stock was reached", async () => {
+      expect.hasAssertions();
+      const first = await sendUnclear();
+      saveProductAction.mockResolvedValueOnce({
+        status: "error",
+        message: "Still unclear",
+        fieldErrors: {},
+        stock: [unknownLine],
+      });
+      await retryAndSettle(2);
+      sameAttempt(first);
+      expect(inShop()).toHaveAttribute("readonly");
+      await retryAndSettle(3);
+      sameAttempt(first);
+    });
+
+    it("keeps the lock and key when an earlier step stopped the retry (not attempted)", async () => {
+      expect.hasAssertions();
+      const first = await sendUnclear();
+      saveProductAction.mockResolvedValueOnce({
+        status: "error",
+        message: "Handle taken",
+        fieldErrors: {},
+        stock: [savedLine({ value: 7, outcome: "notAttempted", available: undefined })],
+      });
+      rename("Plush Bear XL");
+      await retryAndSettle(2);
+      expect(inShop()).toHaveAttribute("readonly");
+      await retryAndSettle(3);
+      sameAttempt(first);
+    });
+
+    it("keeps the lock and key when the retry failed validation and returned no stock line", async () => {
+      expect.hasAssertions();
+      const first = await sendUnclear();
+      saveProductAction.mockResolvedValueOnce({
+        status: "error",
+        message: "Check the form",
+        fieldErrors: { title: "Required" },
+        stock: undefined,
+      });
+      await retryAndSettle(2);
+      expect(inShop()).toHaveAttribute("readonly");
+      await retryAndSettle(3);
+      sameAttempt(first);
+    });
+
+    it("renews the key only after a definitive rollback of the retry", async () => {
+      expect.hasAssertions();
+      const first = await sendUnclear();
+      saveProductAction.mockResolvedValueOnce({
+        status: "error",
+        message: "Refused",
+        fieldErrors: {},
+        stock: [savedLine({ value: 7, outcome: "refused", available: undefined })],
+      });
+      await retryAndSettle(2);
+      await waitFor(() => expect(inShop()).not.toHaveAttribute("readonly"));
+      fireEvent.change(inShop(), { target: { value: "8" } });
+      await retryAndSettle(3);
+      expect(lastPosted().get("stock-key-available-w1")).not.toBe(
+        first.get("stock-key-available-w1"),
+      );
+      expect(lastPosted().get("stock-retry-available-w1")).toBeNull();
+      expect(lastPosted().get("available-w1")).toBe("8");
+    });
+  });
+
+  describe("a validation failure keeps no stale quantity (R1)", () => {
+    const inShop = () => screen.getByLabelText(`${t.quantity}: Shop`);
+    async function settle(calls: number) {
+      await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(calls));
+      await waitFor(() => expect(save()).toBeEnabled());
+    }
+
+    it("submits a corrected quantity after an invalid one was rejected", async () => {
+      expect.hasAssertions();
+      saveProductAction.mockResolvedValueOnce({
+        status: "error",
+        message: "Check the form",
+        fieldErrors: { "available-w1": "Invalid" },
+      });
+      renderEditor(single, stockOf(0));
+      fireEvent.change(inShop(), { target: { value: "abc" } });
+      fireEvent.click(save());
+      await settle(1);
+      const first = lastPosted();
+      expect(first.get("available-w1")).toBe("abc");
+      expect(inShop()).not.toHaveAttribute("readonly");
+
+      fireEvent.change(inShop(), { target: { value: "7" } });
+      fireEvent.click(save());
+      await settle(2);
+      expect(lastPosted().get("available-w1")).toBe("7");
+      expect(lastPosted().get("stock-key-available-w1")).not.toBe(
+        first.get("stock-key-available-w1"),
+      );
+      expect(lastPosted().get("stock-retry-available-w1")).toBeNull();
+    });
+
+    it("posts the newly typed quantity after an unrelated validation failure", async () => {
+      expect.hasAssertions();
+      saveProductAction.mockResolvedValueOnce({
+        status: "error",
+        message: "Check the form",
+        fieldErrors: { title: "Required" },
+      });
+      renderEditor(single, stockOf(0));
+      fireEvent.change(inShop(), { target: { value: "7" } });
+      rename("");
+      fireEvent.click(save());
+      await settle(1);
+      expect(lastPosted().get("available-w1")).toBe("7");
+
+      rename("Plush Bear XL");
+      fireEvent.change(inShop(), { target: { value: "9" } });
+      fireEvent.click(save());
+      await settle(2);
+      expect(lastPosted().get("available-w1")).toBe("9");
+      expect(lastPosted().get("stock-retry-available-w1")).toBeNull();
+    });
+  });
+
   it("a typed single quantity is posted with tracking (T1)", async () => {
     expect.hasAssertions();
     renderEditor(single, stockOf(0));
