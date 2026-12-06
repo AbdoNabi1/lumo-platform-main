@@ -88,6 +88,10 @@ describe("ProductsBulkBar", () => {
     fireEvent.click(screen.getByRole("button", { name: "Set as active" }));
     await screen.findByRole("alert");
     expect(screen.getByRole("button", { name: "Set as draft" })).toBeDisabled();
+    // the alert is committed before the transition settles; a click while still pending is ignored
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Set as active" })).toBeEnabled(),
+    );
     fireEvent.click(screen.getByRole("button", { name: "Set as active" }));
     await waitFor(() => expect(mocks.run).toHaveBeenCalledTimes(2));
     expect(mocks.run.mock.calls[0]?.[0]).toEqual(mocks.run.mock.calls[1]?.[0]);
@@ -109,6 +113,10 @@ describe("ProductsBulkBar", () => {
     pick("Plush Bear");
     fireEvent.click(screen.getByRole("button", { name: "Set as active" }));
     await screen.findByText("refused", { exact: false });
+    // results render before the transition settles; a click while still pending is ignored
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Set as active" })).toBeEnabled(),
+    );
     fireEvent.click(screen.getByRole("button", { name: "Set as active" }));
     await waitFor(() => expect(mocks.run).toHaveBeenCalledTimes(2));
     expect(mocks.run.mock.calls[0]?.[0].attempts[0].key).not.toBe(
