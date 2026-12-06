@@ -696,4 +696,89 @@ describe("saveProductAction per-line stock outcomes (R14)", () => {
   });
 });
 
+describe("saveProductAction stock operation identity (I7)", () => {
+  const field = `available-${WAREHOUSE_1}`;
+  const keyed = (extra: Record<string, string> = {}, retry = false) =>
+    formFor(product(), {
+      [field]: "7",
+      [`stock-key-${field}`]: "op-1",
+      ...(retry ? { [`stock-retry-${field}`]: "1" } : {}),
+      ...extra,
+    });
+  const lineOf = (state: FormState) =>
+    state.status === "idle" ? undefined : (state.stock ?? [])[0];
+
+  it("never reuses a key for another resolved warehouse after the action response was lost", async () => {
+    use(product());
+    inventory.fetchWarehouses.mockResolvedValue({ outcome: "ok", items: [] });
+    inventory.registerWarehouse.mockResolvedValue({
+      outcome: "ok",
+      data: { warehouseId: WAREHOUSE_1 },
+    });
+    const unqualified = (retry: boolean) =>
+      formFor(product(), {
+        available: "7",
+        "stock-key-available": "op-1",
+        ...(retry ? { "stock-retry-available": "1" } : {}),
+      });
+    await saveProductAction(idle, unqualified(false));
+    // the reply is lost; meanwhile W1 was deactivated and W2 is the active location
+    inventory.fetchWarehouses.mockResolvedValue({
+      outcome: "ok",
+      items: [{ ...shop, status: "inactive" }, second],
+    });
+    const state = await saveProductAction(idle, unqualified(true));
+
+    const [firstCall, secondCall] = inventory.adjustStock.mock.calls;
+    expect(firstCall?.[0]).toMatchObject({ warehouseId: WAREHOUSE_1, available: 7 });
+    expect(secondCall?.[0]).toMatchObject({ warehouseId: WAREHOUSE_2, available: 7 });
+    expect(secondCall?.[1]).not.toBe(firstCall?.[1]);
+    expect(String(secondCall?.[1])).not.toBe("op-1");
+    expect(lineOf(state)).toMatchObject({ locationId: WAREHOUSE_2, outcome: "saved" });
+  });
+
+  it("derives one key per resolved body and the same key for the same body", async () => {
+    use(product());
+    await saveProductAction(idle, keyed());
+    await saveProductAction(idle, keyed({ [field]: "8" }, true));
+    await saveProductAction(idle, keyed({}, true));
+    const keys = inventory.adjustStock.mock.calls.map((call) => String(call[1]));
+    expect(keys[0]).toBe(keys[2]);
+    expect(keys[1]).not.toBe(keys[0]);
+  });
+
+  it("keeps a retry in doubt when its refusal does not prove the earlier write did not apply", async () => {
+    use(product());
+    const refuse = async (result: unknown, retry: boolean) => {
+      inventory.adjustStock.mockResolvedValueOnce(result);
+      return lineOf(await saveProductAction(idle, keyed({}, retry)));
+    };
+    const forbidden = { outcome: "forbidden" };
+    const invalid = { outcome: "invalid", message: "bad", fields: [] };
+    const rolledBack = { outcome: "conflict", code: "CONCURRENCY", message: "changed" };
+    expect(await refuse(forbidden, false)).toMatchObject({ outcome: "refused" });
+    expect(await refuse(forbidden, false)).not.toHaveProperty("unresolved");
+    expect(await refuse(forbidden, true)).toMatchObject({ outcome: "refused", unresolved: true });
+    expect(await refuse(invalid, true)).toMatchObject({ unresolved: true });
+    expect(await refuse(rolledBack, true)).not.toHaveProperty("unresolved");
+    expect(await refuse({ outcome: "not_found" }, true)).not.toHaveProperty("unresolved");
+  });
+
+  it("lets a retry reach a location that has since been deactivated", async () => {
+    use(product());
+    inventory.fetchWarehouses.mockResolvedValue({
+      outcome: "ok",
+      items: [{ ...shop, status: "inactive" }, second],
+    });
+    const first = await saveProductAction(idle, keyed());
+    expect(first).toMatchObject({ status: "error", fieldErrors: { [field]: expect.any(String) } });
+    expect(inventory.adjustStock).not.toHaveBeenCalled();
+    await saveProductAction(idle, keyed({}, true));
+    expect(inventory.adjustStock).toHaveBeenCalledWith(
+      expect.objectContaining({ warehouseId: WAREHOUSE_1, available: 7 }),
+      expect.any(String),
+    );
+  });
+});
+
 void second;

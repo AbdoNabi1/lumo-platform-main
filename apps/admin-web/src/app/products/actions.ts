@@ -56,6 +56,7 @@ import {
 import { highestRole, readSession } from "@/lib/auth/session";
 import { normalizeDigits, parseWholeQuantity } from "@/lib/digits";
 import { classifyStockWrite, provesNoStockEffect } from "@/lib/inventory/stock-batch";
+import { boundStockKey, MAX_STOCK_KEY_LENGTH } from "@/lib/products/stock-key";
 import {
   asProductStatus,
   bulkTransition,
@@ -458,6 +459,8 @@ interface StockEdit {
 interface PostedStock {
   readonly field: string;
   readonly posted: string | null;
+  /** A retry of an attempt that may already have been applied: its target must not be re-judged by today's list. */
+  readonly retry?: boolean;
 }
 
 type LocationOutcome =
@@ -484,7 +487,12 @@ async function resolveStockLocations(
   const fieldErrors: Record<string, string> = {};
   for (const input of inputs) {
     if (input.posted !== null) {
-      if (active.some((location) => location.id === input.posted)) {
+      // A retry replays its original request, so a location deactivated since is still where it goes:
+      // the API answers from the stored reply or refuses it itself, never this list.
+      if (
+        active.some((location) => location.id === input.posted) ||
+        (input.retry === true && warehouses.items.some((location) => location.id === input.posted))
+      ) {
         byField.set(input.field, input.posted);
       } else {
         fieldErrors[idField(input)] = invalid;
@@ -638,7 +646,14 @@ async function applyStockEdits(
           )
         : await adjustStock(
             { productId, variantId, warehouseId, available: change.available },
-            edit.key ?? newIdempotencyKey(),
+            edit.key === undefined
+              ? newIdempotencyKey()
+              : boundStockKey(edit.key, {
+                  productId,
+                  variantId,
+                  warehouseId,
+                  available: change.available,
+                }),
           );
     if (result.outcome !== "ok") {
       refuse(edit, variantId, warehouseId, result);
@@ -793,6 +808,13 @@ export async function saveProductAction(
     readonly desired: number;
     readonly rowIndex: number | null;
   })[] = [];
+  /** The attempt a field was posted with: its key, and whether an earlier send of it may have applied. */
+  const attemptOf = (field: string): { readonly key?: string; readonly retry?: boolean } => {
+    const key = stringField(formData, `stock-key-${field}`);
+    return /^[a-zA-Z0-9-]+$/.test(key) && key.length <= MAX_STOCK_KEY_LENGTH
+      ? { key, retry: stringField(formData, `stock-retry-${field}`) === "1" }
+      : {};
+  };
   if (rowMode) {
     rowAvailable.forEach((desired, index) => {
       const keptId = plan?.rows[index]?.variantId ?? null;
@@ -803,6 +825,7 @@ export async function saveProductAction(
         stockDrafts.push({
           field: `row-${index}-available`,
           posted: tableLocation === "" ? null : tableLocation,
+          retry: attemptOf(`row-${index}-available`).retry === true,
           desired,
           rowIndex: index,
         });
@@ -814,6 +837,7 @@ export async function saveProductAction(
         stockDrafts.push({
           field: input.field,
           posted: input.posted,
+          retry: attemptOf(input.field).retry === true,
           desired: input.value,
           rowIndex: null,
         });
@@ -998,10 +1022,7 @@ export async function saveProductAction(
   // 4. Stock: the quantities settled above, each to its own location.
   const stockEdits: StockEdit[] = stockDrafts.flatMap((draft) => {
     const locationId = stockAt.get(draft.field) ?? null;
-    const key = stringField(formData, `stock-key-${draft.field}`);
-    const identity = /^[a-zA-Z0-9-]{1,100}$/.test(key)
-      ? { key, retry: stringField(formData, `stock-retry-${draft.field}`) === "1" }
-      : {};
+    const identity = attemptOf(draft.field);
     if (draft.rowIndex !== null) {
       const index = draft.rowIndex;
       return [
@@ -1044,7 +1065,12 @@ export async function saveProductAction(
             locationId: line.locationId ?? known.locationId,
             outcome: line.outcome,
             ...(line.available === undefined ? {} : { available: line.available }),
-            ...(line.failure !== undefined && classifyStockWrite(line.failure) === "unknown"
+            // Still in doubt: the reply was unclear, or this was a retry whose refusal does not
+            // prove the earlier send did not apply (only the stock execution's own answer does).
+            ...(line.failure !== undefined &&
+            (classifyStockWrite(line.failure) === "unknown" ||
+              (stockEdits.find((edit) => edit.field === line.field)?.retry === true &&
+                !provesNoStockEffect(line.failure)))
               ? { unresolved: true }
               : {}),
           };
