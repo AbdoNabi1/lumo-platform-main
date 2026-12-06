@@ -1103,6 +1103,8 @@ export const en = {
     statusActive: "Active",
     statusInactive: "Inactive",
     confirmDeactivate: "Stock at this location will no longer be sold. Continue?",
+    deactivateTitle: "Deactivate location?",
+    deactivateCancel: "Cancel",
     locationsError: "Couldn't load your locations.",
     locationsUnauthorized: "You don't have permission to see locations.",
     advanced: "Advanced",

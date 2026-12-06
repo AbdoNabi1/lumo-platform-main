@@ -1030,6 +1030,8 @@ export const ar: Dictionary = {
     statusActive: "نشط",
     statusInactive: "موقوف",
     confirmDeactivate: "البضاعة في الموقع ده مش هتتباع تاني. تكمّل؟",
+    deactivateTitle: "توقف الموقع؟",
+    deactivateCancel: "إلغاء",
     locationsError: "تعذّر تحميل المواقع.",
     locationsUnauthorized: "مفيش عندك صلاحية تشوف المواقع.",
     advanced: "متقدم",

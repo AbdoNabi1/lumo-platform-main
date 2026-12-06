@@ -75,27 +75,36 @@ describe("LocationsCard", () => {
   });
 
   it("asks before deactivating, then posts that row's id", async () => {
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    expect.hasAssertions();
     render(<LocationsCard locations={locations} t={en} canManage />);
 
     fireEvent.click(
       within(screen.getAllByRole("listitem")[1]!).getByRole("button", { name: t.deactivate }),
     );
 
-    expect(confirm).toHaveBeenCalledWith(t.confirmDeactivate);
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    expect(deactivateLocationAction).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole("button", { name: t.deactivate }));
     await waitFor(() => expect(deactivateLocationAction).toHaveBeenCalledTimes(1));
     expect(deactivateLocationAction.mock.calls[0]![1].get("warehouseId")).toBe("wh-id-2222");
   });
 
   it("does nothing when the confirmation is declined", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(false);
+    expect.hasAssertions();
     render(<LocationsCard locations={locations} t={en} canManage />);
 
-    fireEvent.click(
-      within(screen.getAllByRole("listitem")[0]!).getByRole("button", { name: t.deactivate }),
-    );
-
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    const trigger = within(screen.getAllByRole("listitem")[0]!).getByRole("button", {
+      name: t.deactivate,
+    });
+    fireEvent.click(trigger);
+    const dialog = await screen.findByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await waitFor(() => expect(trigger).toHaveFocus());
+    fireEvent.click(trigger);
+    fireEvent.keyDown(await screen.findByRole("dialog"), { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(deactivateLocationAction).not.toHaveBeenCalled();
   });
 
