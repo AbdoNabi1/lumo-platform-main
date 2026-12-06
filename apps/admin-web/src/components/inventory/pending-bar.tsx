@@ -71,6 +71,10 @@ export function PendingBar({ locale }: { readonly locale: Locale }) {
           </div>
         )}
       </div>
+      {state.entries.size > 100 ||
+      [...state.entries.values()].some((entry) => entry.attempt === "notAttempted") ? (
+        <p className="text-muted-foreground mt-2 text-xs">{copy.bar.batchLimit}</p>
+      ) : null}
       {failed.length > 0 && (
         <ul className="text-destructive mt-2 flex flex-col gap-1 text-xs">
           {failed.map((entry) => (

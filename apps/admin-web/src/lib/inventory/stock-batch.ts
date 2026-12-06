@@ -18,7 +18,7 @@ export type StockDraftMode = "available" | "onHand" | "delta";
  * `never`: no attempt has reached the server. `inFlight`: sent, no answer yet. `unknown`: it may or may not
  * have been applied. `refused`: known to have had no stock effect.
  */
-export type StockAttemptState = "never" | "inFlight" | "unknown" | "refused";
+export type StockAttemptState = "never" | "notAttempted" | "inFlight" | "unknown" | "refused";
 
 /** `${productId}:${variantId}:${warehouseId}` — ONE draft per key across both columns. */
 export type StockDraftKey = `${string}:${string}:${string}`;

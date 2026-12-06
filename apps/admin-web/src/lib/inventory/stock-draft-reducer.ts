@@ -8,6 +8,7 @@
  * Results are applied by opKey, so a late reply never touches a newer draft of the same cell.
  */
 import { DEFAULT_STOCK_REASON, type StockAdjustmentReason } from "./stock-adjustment-reasons";
+import { MAX_STOCK_BATCH } from "./stock-batch";
 import type {
   FrozenStockRequest,
   StockAttemptState,
@@ -221,14 +222,31 @@ export function reduceStockDrafts(
     }
     case "beginSave": {
       if (state.saving || state.entries.size === 0) return state;
+      const priority = (entry: StockDraftEntry) =>
+        entry.attempt === "unknown" || entry.attempt === "notAttempted"
+          ? 0
+          : entry.attempt === "refused"
+            ? 2
+            : 1;
+      const selected = new Set(
+        [...state.entries.entries()]
+          .sort((a, b) => priority(a[1]) - priority(b[1]))
+          .slice(0, MAX_STOCK_BATCH)
+          .map(([key]) => key),
+      );
       return withEntries(
         state,
-        mapEntries(state, (entry) => ({
-          ...entry,
-          attempt: "inFlight",
-          error: null,
-          frozen: entry.frozen ?? requestFor(entry),
-        })),
+        mapEntries(state, (entry) => {
+          if (!selected.has(draftKey(entry))) {
+            return entry.attempt === "never" ? { ...entry, attempt: "notAttempted" } : entry;
+          }
+          return {
+            ...entry,
+            attempt: "inFlight",
+            error: null,
+            frozen: entry.frozen ?? requestFor(entry),
+          };
+        }),
         { saving: true, savedNotice: null },
       );
     }

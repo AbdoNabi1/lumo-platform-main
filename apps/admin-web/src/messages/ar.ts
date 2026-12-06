@@ -1131,6 +1131,7 @@ export const ar: Dictionary = {
       saved: "اتحفظ",
       savedCount: "اتحفظ {count}",
       blockedRetry: "لسه مقدرناش نتأكد من المحاولة اللي فاتت. احفظ تاني — مش هتتنفذ مرتين.",
+      batchLimit: "بنحفظ لحد ١٠٠ تعديل في المرة. التعديلات الباقية لسه محفوظة هنا؛ اضغط حفظ تاني.",
     },
     discardDialog: {
       title: "تتجاهل {count} تغيير لسه متحفظش؟",

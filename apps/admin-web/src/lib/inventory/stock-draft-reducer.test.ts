@@ -35,6 +35,29 @@ function upsert(state: StockDraftState, draft: StockDraftInput, newOpKey: string
 const BLOCKED = "Still unresolved — retry";
 
 describe("stock draft reducer", () => {
+  it("caps a save at 100 and keeps the remaining draft explicitly not attempted", () => {
+    let state = EMPTY_STOCK_DRAFTS;
+    for (let i = 0; i < 101; i++) {
+      state = upsert(state, { ...cell, variantId: String(i) }, `key-${i}`);
+    }
+    state = reduceStockDrafts(state, { type: "beginSave" });
+    expect(inFlightBatch(state)).toHaveLength(100);
+    expect(state.entries.get(draftKey({ ...cell, variantId: "100" }))).toMatchObject({
+      attempt: "notAttempted",
+      opKey: "key-100",
+      frozen: null,
+    });
+    const first = inFlightBatch(state);
+    state = reduceStockDrafts(state, {
+      type: "applyTopRefusal",
+      message: "Forbidden",
+      blockedMessage: BLOCKED,
+    });
+    expect(state.entries.get(draftKey({ ...cell, variantId: "100" }))?.attempt).toBe(
+      "notAttempted",
+    );
+    expect(first).toHaveLength(100);
+  });
   it("a second edit of the same cell in either column replaces the single entry", () => {
     let state = upsert(EMPTY_STOCK_DRAFTS, cell, "k1");
     state = upsert(state, { ...cell, mode: "onHand", value: 9 }, "k2");

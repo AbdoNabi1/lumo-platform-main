@@ -1216,6 +1216,8 @@ export const en = {
       savedCount: "Saved {count}",
       blockedRetry:
         "We couldn't confirm the earlier attempt yet. Save again — it won't be applied twice.",
+      batchLimit:
+        "Up to 100 changes are saved at a time. Remaining changes are kept here; save again.",
     },
     discardDialog: {
       title: "Discard {count} unsaved changes?",
