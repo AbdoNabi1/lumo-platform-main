@@ -1316,6 +1316,7 @@ export const ar: Dictionary = {
       dismiss: "إخفاء",
       reasons: {
         restoreUnavailable: "الاسترجاع مش متاح لسه",
+        scheduledDraftUnavailable: "تحويل المنتجات المجدولة لمسودة مش متاح لسه",
         invalid: "المنتج ده مينفعش يتغيّر بالشكل ده.",
         forbidden: "معندكش صلاحية تغيّر المنتج ده.",
         notFound: "المنتج ده مبقاش موجود.",

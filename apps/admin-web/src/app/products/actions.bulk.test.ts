@@ -132,7 +132,7 @@ describe("runBulkProductStatusAction (R17)", () => {
     expect(api.fetchProduct).not.toHaveBeenCalled();
   });
 
-  it("scheduled → draft and archived → active/draft → refused 'Restore isn't available yet'", async () => {
+  it("explains scheduled-to-draft separately from archived restoration", async () => {
     current({ s: "scheduled", x: "archived" });
 
     const toDraft = resultsOf(
@@ -143,7 +143,7 @@ describe("runBulkProductStatusAction (R17)", () => {
     expect(outcomeOf(toDraft, "s")).toEqual({
       id: "s",
       outcome: "refused",
-      message: "Restore isn't available yet",
+      message: "Scheduled products can't be set to draft yet",
     });
     expect(outcomeOf(toDraft, "x")).toMatchObject({
       outcome: "refused",

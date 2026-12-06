@@ -1626,7 +1626,13 @@ async function applyBulkStatus(
   if (from === undefined) return refused(copy.reasons.invalid);
   const transition = bulkTransition(from, target);
   if (transition === "noop") return { id, outcome: "noop" };
-  if (transition === "unsupported") return refused(copy.reasons.restoreUnavailable);
+  if (transition === "unsupported") {
+    return refused(
+      from === "scheduled"
+        ? copy.reasons.scheduledDraftUnavailable
+        : copy.reasons.restoreUnavailable,
+    );
+  }
 
   let result: MutationResult<unknown>;
   try {

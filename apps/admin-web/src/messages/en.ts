@@ -1412,6 +1412,7 @@ export const en = {
       dismiss: "Dismiss",
       reasons: {
         restoreUnavailable: "Restore isn't available yet",
+        scheduledDraftUnavailable: "Scheduled products can't be set to draft yet",
         invalid: "This product can't be changed that way.",
         forbidden: "You don't have permission to change this product.",
         notFound: "This product no longer exists.",
