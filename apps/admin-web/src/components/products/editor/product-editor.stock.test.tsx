@@ -387,6 +387,116 @@ describe("ProductEditor posts only the quantities that were touched (R14)", () =
     });
   });
 
+  describe("a draft and its retained attempt move together to the registered location (I7)", () => {
+    const lone = () => screen.getByLabelText(t.quantity);
+    const inShop = () => screen.getByLabelText(`${t.quantity}: ${t.shopLocation}`);
+    const registered: StockView = {
+      locations: [{ id: "w1", name: t.shopLocation }],
+      defaultLocationId: "w1",
+      readOnlyReason: null,
+      byLocation: { w1: { v1: level(0) } },
+    };
+    const stoppedAtShop = (extra: Partial<StockLineResult> = {}): FormState => ({
+      status: "error",
+      message: "Handle taken",
+      fieldErrors: {},
+      stock: [
+        savedLine({
+          field: "available",
+          locationId: "w1",
+          value: 7,
+          outcome: "notAttempted",
+          available: undefined,
+          ...extra,
+        }),
+      ],
+    });
+    async function settle(calls: number) {
+      await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(calls));
+      await waitFor(() => expect(save()).toBeEnabled());
+    }
+    /** The first send of the lone quantity is lost; the draft and its token stay unqualified. */
+    async function loseFirstReply() {
+      saveProductAction.mockRejectedValueOnce(new Error("network"));
+      const view = renderEditor(single, noLocation);
+      fireEvent.change(lone(), { target: { value: "7" } });
+      fireEvent.click(save());
+      await settle(1);
+      await waitFor(() => expect(lone()).toHaveAttribute("readonly"));
+      return { view, first: lastPosted() };
+    }
+
+    it("replays the original token and request through notAttempted at the new location", async () => {
+      expect.hasAssertions();
+      const { view, first } = await loseFirstReply();
+      expect(first.get("available")).toBe("7");
+
+      // an earlier step stops the retry; the answer names W1 for the stock line (not attempted)
+      saveProductAction.mockResolvedValueOnce(stoppedAtShop());
+      rename("Plush Bear XL");
+      fireEvent.click(save());
+      await settle(2);
+      expect(lastPosted().get("stock-key-available")).toBe(first.get("stock-key-available"));
+      expect(lastPosted().get("stock-retry-available")).toBe("1");
+
+      // the page still draws the unqualified input: its (migrated) draft must not be dropped
+      saveProductAction.mockResolvedValueOnce(stoppedAtShop());
+      fireEvent.click(save());
+      await settle(3);
+      expect(lastPosted().get("available")).toBe("7");
+      expect(lastPosted().get("stock-key-available")).toBe(first.get("stock-key-available"));
+      expect(lastPosted().get("stock-retry-available")).toBe("1");
+
+      // the refreshed page shows W1: the qualified input carries the same draft and token
+      view.refresh(single, registered);
+      await waitFor(() => expect(inShop()).toHaveValue("7"));
+      expect(inShop()).toHaveAttribute("readonly");
+      fireEvent.click(save());
+      await settle(4);
+      expect(lastPosted().get("available-w1")).toBe("7");
+      expect(lastPosted().get("stock-key-available-w1")).toBe(first.get("stock-key-available"));
+      expect(lastPosted().get("stock-retry-available-w1")).toBe("1");
+    });
+
+    it("keeps the original token when the registered location is named by a refused line", async () => {
+      expect.hasAssertions();
+      const { view, first } = await loseFirstReply();
+      saveProductAction.mockResolvedValueOnce(
+        stoppedAtShop({ outcome: "refused", unresolved: true }),
+      );
+      rename("Plush Bear XL");
+      fireEvent.click(save());
+      await settle(2);
+
+      view.refresh(single, registered);
+      await waitFor(() => expect(inShop()).toHaveValue("7"));
+      fireEvent.click(save());
+      await settle(3);
+      expect(lastPosted().get("stock-key-available-w1")).toBe(first.get("stock-key-available"));
+      expect(lastPosted().get("stock-retry-available-w1")).toBe("1");
+    });
+
+    it("starts a new attempt once the migrated line is saved", async () => {
+      expect.hasAssertions();
+      const { view, first } = await loseFirstReply();
+      saveProductAction.mockResolvedValueOnce({
+        status: "success",
+        stock: [savedLine({ field: "available", locationId: "w1", value: 7, available: 7 })],
+      });
+      fireEvent.click(save());
+      await settle(2);
+      expect(lastPosted().get("stock-key-available")).toBe(first.get("stock-key-available"));
+
+      view.refresh(single, { ...registered, byLocation: { w1: { v1: level(7) } } });
+      await waitFor(() => expect(inShop()).not.toHaveAttribute("readonly"));
+      fireEvent.change(inShop(), { target: { value: "9" } });
+      fireEvent.click(save());
+      await settle(3);
+      expect(lastPosted().get("stock-key-available-w1")).not.toBe(first.get("stock-key-available"));
+      expect(lastPosted().get("stock-retry-available-w1")).toBeNull();
+    });
+  });
+
   describe("a validation failure keeps no stale quantity (R1)", () => {
     const inShop = () => screen.getByLabelText(`${t.quantity}: Shop`);
     async function settle(calls: number) {

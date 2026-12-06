@@ -278,12 +278,13 @@ export function ProductEditor(props: ProductEditorProps) {
           (retried && (line === undefined || line.outcome === "notAttempted"));
         stockAttempts.current.delete(item.identity);
         if (inDoubt && attempt !== undefined) {
+          // The draft moves to the location the answer names (any outcome, a stopped line too), so
+          // the attempt moves with it: its key must still be found where the draft is sent from.
           const registered =
-            line?.unresolved === true && item.identity.endsWith("@") && line.locationId !== null;
-          stockAttempts.current.set(
-            registered ? `${item.identity}${line.locationId}` : item.identity,
-            attempt,
-          );
+            item.identity.endsWith("@") && line?.locationId != null
+              ? `${item.identity}${line.locationId}`
+              : item.identity;
+          stockAttempts.current.set(registered, attempt);
         }
       }
       applyLines(lines ?? [], sent, state.status === "error" ? state.fieldErrors : {});
