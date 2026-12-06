@@ -86,6 +86,35 @@ describe("runBulkProductStatusAction (R17)", () => {
     expect(api.publishProduct).toHaveBeenCalledWith("a", "op-1");
     expect(api.fetchProduct).not.toHaveBeenCalled();
   });
+  it("says whether a replay's refusal proves the earlier attempt did not apply", async () => {
+    const attempt = (id: string) => ({ id, from: "draft", transition: "publish", key: `op-${id}` });
+    const refusals: Readonly<Record<string, MutationResult<unknown>>> = {
+      a: { outcome: "forbidden" },
+      b: { outcome: "unauthorized" },
+      c: { outcome: "invalid", message: "bad", fields: [] },
+      d: { outcome: "not_found" },
+      e: { outcome: "conflict", code: "BUSINESS_RULE", message: "rule" },
+    };
+    api.publishProduct.mockImplementation((id: string) =>
+      Promise.resolve(refusals[id] ?? { outcome: "error", message: "x" }),
+    );
+    const results = resultsOf(
+      await runBulkProductStatusAction({
+        target: "active",
+        ids: ["a", "b", "c", "d", "e"],
+        attempts: ["a", "b", "c", "d", "e"].map(attempt),
+      }),
+    );
+    expect(
+      results.map((entry) => [entry.id, "provesNoEffect" in entry && entry.provesNoEffect]),
+    ).toEqual([
+      ["a", false],
+      ["b", false],
+      ["c", false],
+      ["d", true],
+      ["e", true],
+    ]);
+  });
   it("Set as draft over 3 ids → 3 unpublish calls with distinct keys, per-id results", async () => {
     current({ a: "published", b: "unlisted", c: "published" });
 
@@ -242,16 +271,19 @@ describe("runBulkProductStatusAction (R17)", () => {
       id: "b",
       outcome: "refused",
       message: reasons.invalid,
+      provesNoEffect: false,
     });
     expect(outcomeOf(results, "c")).toEqual({
       id: "c",
       outcome: "refused",
       message: reasons.forbidden,
+      provesNoEffect: false,
     });
     expect(outcomeOf(results, "d")).toEqual({
       id: "d",
       outcome: "refused",
       message: reasons.blocked,
+      provesNoEffect: expect.any(Boolean),
     });
   });
 

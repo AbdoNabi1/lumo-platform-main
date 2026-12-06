@@ -77,6 +77,8 @@ export function ProductsBulkBar({
     readonly count: number;
   } | null>(null);
   const opSequence = useRef(0);
+  /** Keys whose request may have reached the API without a definitive answer (a lost or unclear reply). */
+  const inDoubt = useRef(new Set<string>());
   const archiveRef = useRef<HTMLButtonElement>(null);
   const clearRef = useRef<HTMLButtonElement>(null);
   const dismissRef = useRef<HTMLButtonElement>(null);
@@ -89,6 +91,7 @@ export function ProductsBulkBar({
     startTransition(async () => {
       let result: BulkProductResult;
       let preparedResults: readonly BulkProductOutcome[] = [];
+      let sentAttempts: readonly BulkAttempt[] = [];
       try {
         let operation = frozen;
         if (operation === null) {
@@ -102,6 +105,7 @@ export function ProductsBulkBar({
           operation = { target, attempts: preparation.attempts };
           if (operation.attempts.length > 0) setFrozen(operation);
         }
+        sentAttempts = operation.attempts;
         result =
           operation.attempts.length === 0
             ? { status: "ok", results: [] }
@@ -111,17 +115,39 @@ export function ProductsBulkBar({
                 attempts: operation.attempts,
               });
         if (result.status === "ok") {
-          const answered = result.results;
-          const unresolved = operation.attempts.filter(
-            (attempt) =>
-              !answered.some((entry) => entry.id === attempt.id && entry.outcome !== "unknown"),
-          );
+          const answered = new Map(result.results.map((entry) => [entry.id, entry]));
+          // An attempt stays frozen until something resolves THAT attempt: a validated success, an
+          // unchanged product, or a refusal of its own execution. A refusal that may have been decided
+          // before the idempotency lookup (401/403/422) only resolves an attempt that was never sent
+          // before; for one already in doubt it proves nothing, so the same key and request stay.
+          const unresolved = operation.attempts.filter((attempt) => {
+            const entry = answered.get(attempt.id);
+            if (entry === undefined || entry.outcome === "unknown") return true;
+            return (
+              entry.outcome === "refused" &&
+              inDoubt.current.has(attempt.key) &&
+              entry.provesNoEffect !== true
+            );
+          });
+          for (const attempt of unresolved) inDoubt.current.add(attempt.key);
           setFrozen(unresolved.length === 0 ? null : { target, attempts: unresolved });
-          result = { status: "ok", results: [...preparedResults, ...result.results] };
+          result = {
+            status: "ok",
+            results: [
+              ...preparedResults,
+              ...result.results.map((entry) =>
+                entry.outcome === "refused" && unresolved.some((attempt) => attempt.id === entry.id)
+                  ? { ...entry, message: copy.reasons.unknown }
+                  : entry,
+              ),
+            ],
+          };
         } else if (frozen === null) {
           setFrozen(null);
         }
       } catch {
+        // The request may have reached the API: every attempt it carried is now in doubt.
+        for (const attempt of sentAttempts) inDoubt.current.add(attempt.key);
         result = { status: "invalid", message: copy.server.unexpected };
       }
       if (result.status === "ok") {

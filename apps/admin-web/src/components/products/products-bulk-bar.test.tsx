@@ -98,6 +98,75 @@ describe("ProductsBulkBar", () => {
     expect(mocks.run.mock.calls[0]?.[0].attempts).toEqual([attempt]);
     expect(mocks.prepare).toHaveBeenCalledTimes(1);
   });
+  it("keeps the unresolved attempt through a transport refusal of its replay, then releases it", async () => {
+    const attempt = { id: "p1", from: "draft", transition: "publish", key: "op-1" };
+    mocks.prepare.mockResolvedValue({ status: "ok", attempts: [attempt], results: [] });
+    const refusedOnReplay = {
+      status: "ok",
+      results: [{ id: "p1", outcome: "refused", message: "Not allowed" }],
+    };
+    mocks.run
+      .mockRejectedValueOnce(new Error("network"))
+      .mockResolvedValueOnce(refusedOnReplay)
+      .mockResolvedValueOnce(refusedOnReplay)
+      .mockResolvedValueOnce({
+        status: "ok",
+        results: [{ id: "p1", outcome: "saved", from: "draft", to: "active" }],
+      });
+    mount();
+    pick("Plush Bear");
+    const setActive = () => screen.getByRole("button", { name: "Set as active" });
+    const retry = async (calls: number) => {
+      await waitFor(() => expect(setActive()).toBeEnabled());
+      fireEvent.click(setActive());
+      await waitFor(() => expect(mocks.run).toHaveBeenCalledTimes(calls));
+      await waitFor(() => expect(setActive()).toBeEnabled());
+    };
+    fireEvent.click(setActive());
+    await waitFor(() => expect(mocks.run).toHaveBeenCalledTimes(1));
+    await retry(2);
+    // a 403 on the replay says nothing about whether op-1 committed: still the same attempt
+    expect(screen.getByRole("button", { name: "Set as draft" })).toBeDisabled();
+    await retry(3);
+    expect(mocks.prepare).toHaveBeenCalledTimes(1);
+    expect(mocks.run.mock.calls.map((call) => call[0].attempts)).toEqual([
+      [attempt],
+      [attempt],
+      [attempt],
+    ]);
+    await waitFor(() => expect(setActive()).toBeEnabled());
+    fireEvent.click(setActive());
+    await waitFor(() => expect(mocks.run).toHaveBeenCalledTimes(4));
+    // the validated success resolved it: the product left the selection and nothing stays frozen
+    await waitFor(() => expect(screen.getByTestId("ids")).toHaveTextContent(/^$/));
+    expect(screen.getByRole("button", { name: "Set as draft" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Set as active" })).toBeDisabled();
+  });
+  it("releases the attempt when the replay proves the earlier write did not apply", async () => {
+    let sequence = 0;
+    mocks.prepare.mockImplementation(async () => ({
+      status: "ok",
+      results: [],
+      attempts: [{ id: "p1", from: "draft", transition: "publish", key: `op-${++sequence}` }],
+    }));
+    mocks.run.mockRejectedValueOnce(new Error("network")).mockResolvedValue({
+      status: "ok",
+      results: [{ id: "p1", outcome: "refused", message: "Gone", provesNoEffect: true }],
+    });
+    mount();
+    pick("Plush Bear");
+    const setActive = () => screen.getByRole("button", { name: "Set as active" });
+    fireEvent.click(setActive());
+    await waitFor(() => expect(mocks.run).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(setActive()).toBeEnabled());
+    fireEvent.click(setActive());
+    await waitFor(() => expect(mocks.run).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(setActive()).toBeEnabled());
+    expect(screen.getByRole("button", { name: "Set as draft" })).toBeEnabled();
+    fireEvent.click(setActive());
+    await waitFor(() => expect(mocks.run).toHaveBeenCalledTimes(3));
+    expect(mocks.run.mock.calls[2]?.[0].attempts[0].key).toBe("op-2");
+  });
   it("prepares a new key after a definitive refusal", async () => {
     let sequence = 0;
     mocks.prepare.mockImplementation(async () => ({

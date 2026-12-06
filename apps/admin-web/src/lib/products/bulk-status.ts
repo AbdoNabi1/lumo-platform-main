@@ -35,7 +35,17 @@ export type BulkProductOutcome =
     }
   | { readonly id: string; readonly outcome: "noop" }
   /** Known to have changed nothing: an unsupported transition, a validation/permission/not-found refusal. */
-  | { readonly id: string; readonly outcome: "refused"; readonly message: string }
+  | {
+      readonly id: string;
+      readonly outcome: "refused";
+      readonly message: string;
+      /**
+       * Set by the lifecycle call itself: the refusal came out of the execution (the product is gone, or a
+       * rule rolled the change back), so an EARLIER attempt with the same key did not apply. A 401/403/422
+       * is decided before the idempotency lookup and proves nothing about a request that committed.
+       */
+      readonly provesNoEffect?: boolean;
+    }
   /** Network, 5xx or an in-flight key: may or may not have been applied. Still selected, safe to retry. */
   | { readonly id: string; readonly outcome: "unknown"; readonly message: string };
 

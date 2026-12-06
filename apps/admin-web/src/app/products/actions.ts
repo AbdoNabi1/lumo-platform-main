@@ -55,7 +55,7 @@ import {
 } from "@/lib/products/handles";
 import { highestRole, readSession } from "@/lib/auth/session";
 import { normalizeDigits, parseWholeQuantity } from "@/lib/digits";
-import { classifyStockWrite } from "@/lib/inventory/stock-batch";
+import { classifyStockWrite, provesNoStockEffect } from "@/lib/inventory/stock-batch";
 import {
   asProductStatus,
   bulkTransition,
@@ -1667,7 +1667,14 @@ async function applyBulkStatus(
   }
   const kind = classifyStockWrite(result);
   if (kind === "saved") return { id, outcome: "saved", from, to: target };
-  if (kind === "refused") return refused(bulkRefusal(result, copy));
+  if (kind === "refused") {
+    return {
+      id,
+      outcome: "refused",
+      message: bulkRefusal(result, copy),
+      provesNoEffect: provesNoStockEffect(result),
+    };
+  }
   return unresolved();
 }
 
