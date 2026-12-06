@@ -13,9 +13,17 @@ export const BULK_PRODUCT_TARGETS: readonly BulkProductTarget[] = ["active", "dr
 /** The API caps a bulk run at 50 products (the same ceiling as the Orders selection). */
 export const MAX_BULK_PRODUCTS = 50;
 
+export interface BulkAttempt {
+  readonly id: string;
+  readonly from: ProductStatusValue;
+  readonly transition: "publish" | "unpublish" | "archive";
+  readonly key: string;
+}
+
 export interface BulkProductStatusInput {
   readonly target: BulkProductTarget;
   readonly ids: readonly string[];
+  readonly attempts?: readonly BulkAttempt[];
 }
 
 export type BulkProductOutcome =
@@ -30,6 +38,14 @@ export type BulkProductOutcome =
   | { readonly id: string; readonly outcome: "refused"; readonly message: string }
   /** Network, 5xx or an in-flight key: may or may not have been applied. Still selected, safe to retry. */
   | { readonly id: string; readonly outcome: "unknown"; readonly message: string };
+
+export type BulkPreparation =
+  | {
+      readonly status: "ok";
+      readonly attempts: readonly BulkAttempt[];
+      readonly results: readonly BulkProductOutcome[];
+    }
+  | { readonly status: "invalid" | "forbidden"; readonly message: string };
 
 export type BulkProductResult =
   | { readonly status: "ok"; readonly results: readonly BulkProductOutcome[] }
@@ -55,7 +71,9 @@ export function validateBulkInput(
     return { ok: false, message: "The request must be an object" };
   }
   const record = raw as Record<string, unknown>;
-  const unknownKey = Object.keys(record).find((key) => key !== "target" && key !== "ids");
+  const unknownKey = Object.keys(record).find(
+    (key) => key !== "target" && key !== "ids" && key !== "attempts",
+  );
   if (unknownKey !== undefined) return { ok: false, message: `Unknown field ${unknownKey}` };
 
   const target = BULK_PRODUCT_TARGETS.find((candidate) => candidate === record["target"]);
@@ -76,7 +94,40 @@ export function validateBulkInput(
   if (seen.size > MAX_BULK_PRODUCTS) {
     return { ok: false, message: `At most ${MAX_BULK_PRODUCTS} products per request` };
   }
-  return { ok: true, value: { target, ids: [...seen] } };
+  const attempts: BulkAttempt[] = [];
+  if (record["attempts"] !== undefined) {
+    if (!Array.isArray(record["attempts"])) return { ok: false, message: "invalid attempts" };
+    const attempted = new Set<string>();
+    for (const rawAttempt of record["attempts"] as unknown[]) {
+      if (typeof rawAttempt !== "object" || rawAttempt === null || Array.isArray(rawAttempt))
+        return { ok: false, message: "invalid attempt" };
+      const item = rawAttempt as Record<string, unknown>;
+      const from = typeof item["from"] === "string" ? asProductStatus(item["from"]) : undefined;
+      const transition = from === undefined ? undefined : bulkTransition(from, target);
+      if (
+        Object.keys(item).some((key) => !["id", "from", "transition", "key"].includes(key)) ||
+        typeof item["id"] !== "string" ||
+        !seen.has(item["id"]) ||
+        attempted.has(item["id"]) ||
+        typeof item["key"] !== "string" ||
+        item["key"].length === 0 ||
+        item["key"].length > 200 ||
+        from === undefined ||
+        transition === "noop" ||
+        transition === "unsupported" ||
+        transition === undefined ||
+        item["transition"] !== transition
+      ) {
+        return { ok: false, message: "invalid attempt" };
+      }
+      attempted.add(item["id"]);
+      attempts.push({ id: item["id"], from, transition, key: item["key"] });
+    }
+  }
+  return {
+    ok: true,
+    value: { target, ids: [...seen], ...(record["attempts"] === undefined ? {} : { attempts }) },
+  };
 }
 
 /**

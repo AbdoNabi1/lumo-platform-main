@@ -74,6 +74,18 @@ beforeEach(() => {
 });
 
 describe("runBulkProductStatusAction (R17)", () => {
+  it("replays a frozen publish attempt without re-reading the changed status", async () => {
+    current({ a: "published" });
+    const attempt = { id: "a", from: "draft", transition: "publish", key: "op-1" };
+    const result = await runBulkProductStatusAction({
+      target: "active",
+      ids: ["a"],
+      attempts: [attempt],
+    });
+    expect(result.status).toBe("ok");
+    expect(api.publishProduct).toHaveBeenCalledWith("a", "op-1");
+    expect(api.fetchProduct).not.toHaveBeenCalled();
+  });
   it("Set as draft over 3 ids → 3 unpublish calls with distinct keys, per-id results", async () => {
     current({ a: "published", b: "unlisted", c: "published" });
 

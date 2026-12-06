@@ -10,9 +10,12 @@ import {
   useProductsSelection,
 } from "./products-selection";
 
-const mocks = vi.hoisted(() => ({ run: vi.fn(), search: "" }));
+const mocks = vi.hoisted(() => ({ run: vi.fn(), prepare: vi.fn(), search: "" }));
 
-vi.mock("@/app/products/actions", () => ({ runBulkProductStatusAction: mocks.run }));
+vi.mock("@/app/products/actions", () => ({
+  runBulkProductStatusAction: mocks.run,
+  prepareBulkProductStatusAction: mocks.prepare,
+}));
 vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(mocks.search),
 }));
@@ -27,6 +30,18 @@ const everyone = { canPublish: true, canArchive: true };
 beforeEach(() => {
   expect.hasAssertions();
   mocks.run.mockReset();
+  mocks.prepare
+    .mockReset()
+    .mockImplementation(async ({ target, ids }: { target: string; ids: string[] }) => ({
+      status: "ok",
+      results: [],
+      attempts: ids.map((id) => ({
+        id,
+        from: target === "draft" ? "published" : "draft",
+        transition: target === "draft" ? "unpublish" : target === "active" ? "publish" : "archive",
+        key: `op-${id}`,
+      })),
+    }));
   mocks.search = "";
 });
 afterEach(cleanup);
@@ -61,6 +76,45 @@ function deferred() {
 }
 
 describe("ProductsBulkBar", () => {
+  it("reuses the frozen attempt after a lost response and blocks conflicting targets", async () => {
+    const attempt = { id: "p1", from: "draft", transition: "publish", key: "op-1" };
+    mocks.prepare.mockResolvedValue({ status: "ok", attempts: [attempt], results: [] });
+    mocks.run.mockRejectedValueOnce(new Error("network")).mockResolvedValueOnce({
+      status: "ok",
+      results: [{ id: "p1", outcome: "refused", message: "refused" }],
+    });
+    mount();
+    pick("Plush Bear");
+    fireEvent.click(screen.getByRole("button", { name: "Set as active" }));
+    await screen.findByRole("alert");
+    expect(screen.getByRole("button", { name: "Set as draft" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Set as active" }));
+    await waitFor(() => expect(mocks.run).toHaveBeenCalledTimes(2));
+    expect(mocks.run.mock.calls[0]?.[0]).toEqual(mocks.run.mock.calls[1]?.[0]);
+    expect(mocks.run.mock.calls[0]?.[0].attempts).toEqual([attempt]);
+    expect(mocks.prepare).toHaveBeenCalledTimes(1);
+  });
+  it("prepares a new key after a definitive refusal", async () => {
+    let sequence = 0;
+    mocks.prepare.mockImplementation(async () => ({
+      status: "ok",
+      results: [],
+      attempts: [{ id: "p1", from: "draft", transition: "publish", key: `op-${++sequence}` }],
+    }));
+    mocks.run.mockResolvedValue({
+      status: "ok",
+      results: [{ id: "p1", outcome: "refused", message: "refused" }],
+    });
+    mount();
+    pick("Plush Bear");
+    fireEvent.click(screen.getByRole("button", { name: "Set as active" }));
+    await screen.findByText("refused", { exact: false });
+    fireEvent.click(screen.getByRole("button", { name: "Set as active" }));
+    await waitFor(() => expect(mocks.run).toHaveBeenCalledTimes(2));
+    expect(mocks.run.mock.calls[0]?.[0].attempts[0].key).not.toBe(
+      mocks.run.mock.calls[1]?.[0].attempts[0].key,
+    );
+  });
   it("renders nothing until something is selected", () => {
     mount();
     expect(screen.queryByRole("toolbar")).toBeNull();
@@ -99,7 +153,11 @@ describe("ProductsBulkBar", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Set as draft" }));
 
-    expect(mocks.run).toHaveBeenCalledWith({ target: "draft", ids: ["p1", "p2"] });
+    await waitFor(() =>
+      expect(mocks.run).toHaveBeenCalledWith(
+        expect.objectContaining({ target: "draft", ids: ["p1", "p2"] }),
+      ),
+    );
     await waitFor(() =>
       expect(screen.getByRole("status")).toHaveTextContent("1 updated · 1 unchanged"),
     );
@@ -242,7 +300,11 @@ describe("ProductsBulkBar archive dialog", () => {
     const dialog = await screen.findByRole("dialog");
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Archive" }));
-    expect(mocks.run).toHaveBeenCalledWith({ target: "archived", ids: ["p1", "p2"] });
+    await waitFor(() =>
+      expect(mocks.run).toHaveBeenCalledWith(
+        expect.objectContaining({ target: "archived", ids: ["p1", "p2"] }),
+      ),
+    );
 
     await waitFor(() =>
       expect(within(dialog).getByRole("button", { name: "Cancel" })).toBeDisabled(),

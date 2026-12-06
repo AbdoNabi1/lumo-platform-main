@@ -11,11 +11,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@platform/ui";
-import { runBulkProductStatusAction } from "@/app/products/actions";
+import { prepareBulkProductStatusAction, runBulkProductStatusAction } from "@/app/products/actions";
 import { formatNumber } from "@/lib/format";
 import type { Locale } from "@/lib/i18n";
 import {
   MAX_BULK_PRODUCTS,
+  type BulkAttempt,
   type BulkProductOutcome,
   type BulkProductResult,
   type BulkProductTarget,
@@ -63,6 +64,10 @@ export function ProductsBulkBar({
   const { ids, notice, remove, clear } = useProductsSelection();
   const [pending, startTransition] = useTransition();
   const [note, setNote] = useState<Note | null>(null);
+  const [frozen, setFrozen] = useState<{
+    target: BulkProductTarget;
+    attempts: readonly BulkAttempt[];
+  } | null>(null);
   /**
    * Which request opened the archive dialog (and how many products it names); a completion closes the
    * dialog only if it still owns it, so a late result can never close a dialog opened afterwards.
@@ -80,10 +85,42 @@ export function ProductsBulkBar({
 
   function run(target: BulkProductTarget, done?: () => void): void {
     const selected = [...ids];
+    if (frozen !== null && frozen.target !== target) return;
     startTransition(async () => {
       let result: BulkProductResult;
+      let preparedResults: readonly BulkProductOutcome[] = [];
       try {
-        result = await runBulkProductStatusAction({ target, ids: selected });
+        let operation = frozen;
+        if (operation === null) {
+          const preparation = await prepareBulkProductStatusAction({ target, ids: selected });
+          if (preparation.status !== "ok") {
+            setNote({ kind: "error", message: preparation.message });
+            done?.();
+            return;
+          }
+          preparedResults = preparation.results;
+          operation = { target, attempts: preparation.attempts };
+          if (operation.attempts.length > 0) setFrozen(operation);
+        }
+        result =
+          operation.attempts.length === 0
+            ? { status: "ok", results: [] }
+            : await runBulkProductStatusAction({
+                target,
+                ids: operation.attempts.map((attempt) => attempt.id),
+                attempts: operation.attempts,
+              });
+        if (result.status === "ok") {
+          const answered = result.results;
+          const unresolved = operation.attempts.filter(
+            (attempt) =>
+              !answered.some((entry) => entry.id === attempt.id && entry.outcome !== "unknown"),
+          );
+          setFrozen(unresolved.length === 0 ? null : { target, attempts: unresolved });
+          result = { status: "ok", results: [...preparedResults, ...result.results] };
+        } else if (frozen === null) {
+          setFrozen(null);
+        }
       } catch {
         result = { status: "invalid", message: copy.server.unexpected };
       }
@@ -111,8 +148,8 @@ export function ProductsBulkBar({
     run("archived", () => setArchiveOp((current) => (current?.op === owner ? null : current)));
   }
 
-  const canAct = ids.length > 0 && !pending;
-  const showBar = ids.length > 0 || note !== null;
+  const canAct = (ids.length > 0 || frozen !== null) && !pending;
+  const showBar = ids.length > 0 || note !== null || frozen !== null;
 
   const summary = (results: readonly BulkProductOutcome[]): string => {
     const count = (match: (entry: BulkProductOutcome) => boolean) => results.filter(match).length;
@@ -146,7 +183,7 @@ export function ProductsBulkBar({
                   type="button"
                   size="sm"
                   variant="outline"
-                  disabled={!canAct}
+                  disabled={!canAct || (frozen !== null && frozen.target !== "active")}
                   onClick={() => run("active")}
                 >
                   {copy.setActive}
@@ -155,7 +192,7 @@ export function ProductsBulkBar({
                   type="button"
                   size="sm"
                   variant="outline"
-                  disabled={!canAct}
+                  disabled={!canAct || (frozen !== null && frozen.target !== "draft")}
                   onClick={() => run("draft")}
                 >
                   {copy.setDraft}
@@ -168,7 +205,7 @@ export function ProductsBulkBar({
                 type="button"
                 size="sm"
                 variant="outline"
-                disabled={!canAct}
+                disabled={!canAct || (frozen !== null && frozen.target !== "archived")}
                 onClick={openArchive}
               >
                 {copy.archive}
@@ -179,7 +216,7 @@ export function ProductsBulkBar({
               type="button"
               size="sm"
               variant="ghost"
-              disabled={ids.length === 0 || pending}
+              disabled={ids.length === 0 || pending || frozen !== null}
               onClick={clear}
             >
               {copy.clear}

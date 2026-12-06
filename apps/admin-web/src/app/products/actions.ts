@@ -62,6 +62,8 @@ import {
   canRunBulkTarget,
   productBulkPermissionsFor,
   validateBulkInput,
+  type BulkAttempt,
+  type BulkPreparation,
   type BulkProductOutcome,
   type BulkProductResult,
   type BulkProductTarget,
@@ -1604,6 +1606,7 @@ async function applyBulkStatus(
   id: string,
   target: BulkProductTarget,
   copy: BulkCopy,
+  attempt?: BulkAttempt,
 ): Promise<BulkProductOutcome> {
   const unresolved = (): BulkProductOutcome => ({
     id,
@@ -1612,17 +1615,19 @@ async function applyBulkStatus(
   });
   const refused = (message: string): BulkProductOutcome => ({ id, outcome: "refused", message });
 
-  let read: FetchProductResult;
-  try {
-    read = await fetchProduct(id);
-  } catch {
-    return unresolved();
+  let from = attempt?.from;
+  if (from === undefined) {
+    let read: FetchProductResult;
+    try {
+      read = await fetchProduct(id);
+    } catch {
+      return unresolved();
+    }
+    if (read.outcome === "error") return unresolved();
+    if (read.outcome === "not_found") return refused(copy.reasons.notFound);
+    if (read.outcome === "unauthorized") return refused(copy.reasons.unauthorized);
+    from = asProductStatus(read.product.status);
   }
-  if (read.outcome === "error") return unresolved();
-  if (read.outcome === "not_found") return refused(copy.reasons.notFound);
-  if (read.outcome === "unauthorized") return refused(copy.reasons.unauthorized);
-
-  const from = asProductStatus(read.product.status);
   if (from === undefined) return refused(copy.reasons.invalid);
   const transition = bulkTransition(from, target);
   if (transition === "noop") return { id, outcome: "noop" };
@@ -1636,7 +1641,7 @@ async function applyBulkStatus(
 
   let result: MutationResult<unknown>;
   try {
-    const key = newIdempotencyKey();
+    const key = attempt?.key ?? newIdempotencyKey();
     result =
       transition === "publish"
         ? await publishProduct(id, key)
@@ -1659,6 +1664,62 @@ async function applyBulkStatus(
  * browser; and `/products` plus every touched `/products/<id>` is revalidated after the calls, whatever they
  * returned. One result per product: only `saved` and `noop` ever leave the merchant's selection.
  */
+export async function prepareBulkProductStatusAction(input: unknown): Promise<BulkPreparation> {
+  const copy = await bulkProductCopy();
+  const checked = validateBulkInput(input);
+  if (!checked.ok || checked.value.attempts !== undefined)
+    return { status: "invalid", message: copy.server.invalid };
+  const { ids, target } = checked.value;
+  const session = await readSession();
+  if (!canRunBulkTarget(productBulkPermissionsFor(highestRole(session?.roles ?? [])), target)) {
+    return { status: "forbidden", message: copy.server.forbidden };
+  }
+  const attempts: BulkAttempt[] = [];
+  const results: BulkProductOutcome[] = [];
+  for (const id of ids) {
+    try {
+      const read = await fetchProduct(id);
+      if (read.outcome === "error") {
+        results.push({ id, outcome: "unknown", message: copy.reasons.unknown });
+        continue;
+      }
+      if (read.outcome !== "ok") {
+        results.push({
+          id,
+          outcome: "refused",
+          message: read.outcome === "not_found" ? copy.reasons.notFound : copy.reasons.unauthorized,
+        });
+        continue;
+      }
+      const from = asProductStatus(read.product.status);
+      if (from === undefined) {
+        results.push({ id, outcome: "refused", message: copy.reasons.invalid });
+        continue;
+      }
+      const transition = bulkTransition(from, target);
+      if (transition === "noop") {
+        results.push({ id, outcome: "noop" });
+        continue;
+      }
+      if (transition === "unsupported") {
+        results.push({
+          id,
+          outcome: "refused",
+          message:
+            from === "scheduled"
+              ? copy.reasons.scheduledDraftUnavailable
+              : copy.reasons.restoreUnavailable,
+        });
+        continue;
+      }
+      attempts.push({ id, from, transition, key: newIdempotencyKey() });
+    } catch {
+      results.push({ id, outcome: "unknown", message: copy.reasons.unknown });
+    }
+  }
+  return { status: "ok", attempts, results };
+}
+
 export async function runBulkProductStatusAction(input: unknown): Promise<BulkProductResult> {
   const copy = await bulkProductCopy();
   const checked = validateBulkInput(input);
@@ -1673,7 +1734,15 @@ export async function runBulkProductStatusAction(input: unknown): Promise<BulkPr
 
   const results: BulkProductOutcome[] = [];
   try {
-    for (const id of ids) results.push(await applyBulkStatus(id, target, copy));
+    for (const id of ids)
+      results.push(
+        await applyBulkStatus(
+          id,
+          target,
+          copy,
+          checked.value.attempts?.find((item) => item.id === id),
+        ),
+      );
   } finally {
     revalidatePath("/products");
     for (const id of ids) revalidatePath(`/products/${id}`);
