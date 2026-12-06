@@ -6,6 +6,7 @@ import { resetStockDraftStores } from "@/lib/inventory/stock-draft-store";
 import { en } from "@/messages/en";
 import { PendingBar } from "./pending-bar";
 import Link from "next/link";
+import { StockCell } from "./stock-cell";
 import { StockDraftProvider, useStockDrafts } from "./stock-draft-context";
 
 const mocks = vi.hoisted(() => ({
@@ -115,6 +116,49 @@ const entriesText = () =>
 const saved = (opKey: string): StockEntryOutcome => ({ opKey, outcome: "saved", available: 1 });
 
 describe("StockDraftProvider", () => {
+  it("shows refreshed server stock without reapplying an unresolved delta and replays the key", async () => {
+    mocks.save.mockImplementation(async ({ entries }: { entries: { opKey: string }[] }) => ({
+      status: "ok",
+      results: [{ opKey: entries[0]!.opKey, outcome: "unknown", message: "Lost" }],
+    }));
+    const view = (onHand: number) => (
+      <StockDraftProvider sessionKey="delta-test" copy={en.stockAdjust}>
+        <Harness />
+        <table>
+          <tbody>
+            <tr>
+              <StockCell
+                column="onHand"
+                value={onHand}
+                locale="en"
+                editable
+                target={{
+                  productId: "p1",
+                  variantId: "v2",
+                  warehouseId: "w1",
+                  productTitle: "Linen Tee",
+                  variantTitle: "Blue",
+                  locationName: "Main shop",
+                  current: { onHand, reserved: 0 },
+                }}
+              />
+            </tr>
+          </tbody>
+        </table>
+      </StockDraftProvider>
+    );
+    const rendered = render(view(10));
+    fireEvent.click(screen.getByRole("button", { name: "add B" }));
+    fireEvent.click(screen.getByRole("button", { name: "save" }));
+    await waitFor(() => expect(entriesText()[0]).toContain("unknown"));
+    rendered.rerender(view(8));
+    expect(document.querySelector('[data-stock-cell="onHand"]')).toHaveTextContent("8");
+    fireEvent.click(screen.getByRole("button", { name: "save" }));
+    await waitFor(() => expect(mocks.save).toHaveBeenCalledTimes(2));
+    expect(mocks.save.mock.calls[1]?.[0].entries[0].opKey).toBe(
+      mocks.save.mock.calls[0]?.[0].entries[0].opKey,
+    );
+  });
   it("uses a fresh key for direct retry after a rolled-back concurrency refusal", async () => {
     mocks.save.mockImplementation(async ({ entries }: { entries: { opKey: string }[] }) => ({
       status: "ok",

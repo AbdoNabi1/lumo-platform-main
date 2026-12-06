@@ -44,7 +44,10 @@ export function StockCell({
 
   const copy = drafts.copy;
   const entry = drafts.state.entries.get(draftKey(target));
-  const preview = entry === undefined ? null : previewOf(entry, target.current);
+  // Once sent, refreshed server numbers may already include the change. A refused
+  // draft is also only a proposal; neither should masquerade as confirmed stock.
+  const preview =
+    entry === undefined || entry.attempt !== "never" ? null : previewOf(entry, target.current);
   const shown =
     preview === null ? value : column === "available" ? preview.available : preview.onHand;
   const name = `${target.productTitle}${target.variantTitle === null ? "" : ` / ${target.variantTitle}`}`;
