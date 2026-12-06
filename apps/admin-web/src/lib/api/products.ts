@@ -253,6 +253,14 @@ function isUnknown(_value: unknown): _value is unknown {
   return true;
 }
 
+function lifecycleResponse(productId: string, field: "id" | "productId") {
+  return (value: unknown): value is Record<string, unknown> =>
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    (value as Record<string, unknown>)[field] === productId;
+}
+
 /** Updates a product's name/slug and details (`POST /products/:productId`, `idempotent: true`). */
 export function updateProduct(
   productId: string,
@@ -293,10 +301,9 @@ export async function fetchProductInventory(
 }
 
 /**
- * T5.1 — the 15 product write routes below (`admin-routes.ts` lines ~707-938) all follow
- * `updateProduct`'s lead: none of their handlers map the response through a DTO (several return
- * the `Product` aggregate directly), so every one of these reads nothing off the response body —
- * `isUnknown` only checks the call succeeded. Callers `revalidatePath` the detail page afterwards,
+ * T5.1 write routes generally return unmapped/aggregate responses. Publish, unpublish, and archive
+ * validate the returned product identifier; the other writes retain their existing permissive handling.
+ * Callers `revalidatePath` the detail page afterwards,
  * which re-fetches the real, DTO-mapped state via `fetchProduct`. This is deliberate, not an
  * oversight: typing fields off an unmapped aggregate response would risk encoding the same
  * `props`/`_id` leak `docs/plans/BLOCKERS.md`'s T0.6 entry found and fixed for Analytics.
@@ -311,7 +318,11 @@ export function publishProduct(
   productId: string,
   idempotencyKey: string,
 ): Promise<MutationResult<unknown>> {
-  return mutateAdminApi(path(productId, "/publish"), { method: "POST", idempotencyKey }, isUnknown);
+  return mutateAdminApi(
+    path(productId, "/publish"),
+    { method: "POST", idempotencyKey },
+    lifecycleResponse(productId, "id"),
+  );
 }
 
 /** `POST /products/:productId/unlist` (`idempotent: true`, `products:publish`) — Plan 2C-1. */
@@ -343,7 +354,7 @@ export function unpublishProduct(
   return mutateAdminApi(
     path(productId, "/unpublish"),
     { method: "POST", idempotencyKey },
-    isUnknown,
+    lifecycleResponse(productId, "productId"),
   );
 }
 
@@ -352,7 +363,11 @@ export function archiveProduct(
   productId: string,
   idempotencyKey: string,
 ): Promise<MutationResult<unknown>> {
-  return mutateAdminApi(path(productId, "/archive"), { method: "POST", idempotencyKey }, isUnknown);
+  return mutateAdminApi(
+    path(productId, "/archive"),
+    { method: "POST", idempotencyKey },
+    lifecycleResponse(productId, "productId"),
+  );
 }
 
 /** `POST /products/:productId/delete` (`idempotent: true`, `products:delete`) — soft-delete. */

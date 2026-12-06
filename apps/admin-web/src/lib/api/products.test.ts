@@ -153,6 +153,24 @@ describe("updateProduct", () => {
  * `updateProduct`'s own tests already use above.
  */
 describe("T5.1 write functions", () => {
+  it("rejects malformed and wrong-product lifecycle success bodies", async () => {
+    expect.hasAssertions();
+    const id = "00000000-0000-4000-8000-000000000001";
+    for (const [write, field] of [
+      [publishProduct, "id"],
+      [unpublishProduct, "productId"],
+      [archiveProduct, "productId"],
+    ] as const) {
+      for (const body of [{}, { [field]: "00000000-0000-4000-8000-000000000002" }, null]) {
+        vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse(200, body)));
+        expect((await write(id, "key")).outcome).toBe("error");
+      }
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("not json", { status: 200 })));
+      expect((await write(id, "key")).outcome).toBe("error");
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse(200, { [field]: id })));
+      expect((await write(id, "key")).outcome).toBe("ok");
+    }
+  });
   function stubOk(body: unknown = {}): ReturnType<typeof vi.fn> {
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse(200, body));
     vi.stubGlobal("fetch", fetchMock);
@@ -165,7 +183,7 @@ describe("T5.1 write functions", () => {
   }
 
   it("publishProduct posts to /publish with no body", async () => {
-    const fetchMock = stubOk();
+    const fetchMock = stubOk({ id: "product-1" });
     const result = await publishProduct("product-1", "key-1");
     expect(result.outcome).toBe("ok");
     const [url, init] = requestOf(fetchMock);
