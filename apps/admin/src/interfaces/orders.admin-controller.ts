@@ -222,6 +222,24 @@ export class OrdersAdminController {
     return this.orders.getOrder(input);
   }
 
+  async orderRefunds(
+    principal: Principal,
+    input: Parameters<OrderController["orderRefunds"]>[0],
+  ): Promise<AdminResponse> {
+    const denied = await this.guard.ensure(principal, "orders:read");
+    if (denied) return denied;
+    return this.orders.orderRefunds(input);
+  }
+
+  async refundTotalsOf(
+    principal: Principal,
+    input: Parameters<OrderController["refundTotals"]>[0],
+  ): Promise<AdminResponse> {
+    const denied = await this.guard.ensure(principal, "orders:read");
+    if (denied) return denied;
+    return this.orders.refundTotals(input);
+  }
+
   async listOrders(
     principal: Principal,
     input: Parameters<OrderController["listOrders"]>[0],

@@ -64,12 +64,27 @@ import type {
   RecordCheckoutPaymentInput,
 } from "../application/record-checkout-payment.use-case";
 import type { RefundOrder, RefundOrderInput } from "../application/refund-order.use-case";
+import type {
+  RecordOrderRefund,
+  RecordOrderRefundInput,
+} from "../application/record-order-refund.use-case";
+import type {
+  ListOrderRefunds,
+  ListOrderRefundsInput,
+} from "../application/list-order-refunds.use-case";
+import type {
+  GetOrderRefundTotals,
+  GetOrderRefundTotalsInput,
+} from "../application/get-order-refund-totals.use-case";
 import { type ControllerResponse, present } from "./presenter";
 
 export interface OrderControllerDeps {
   readonly placeOrder: PlaceOrder;
   readonly markOrderPaid: MarkOrderPaid;
   readonly refundOrder: RefundOrder;
+  readonly recordOrderRefund: RecordOrderRefund;
+  readonly listOrderRefunds: ListOrderRefunds;
+  readonly getOrderRefundTotals: GetOrderRefundTotals;
   readonly createOrderFromCheckout: CreateOrderFromCheckout;
   readonly advanceOrder: AdvanceOrder;
   readonly requestPaymentCapture: RequestPaymentCapture;
@@ -118,6 +133,18 @@ export class OrderController {
 
   async refund(input: RefundOrderInput): Promise<ControllerResponse> {
     return present(await this.deps.refundOrder.execute(input), 200);
+  }
+
+  async recordRefund(input: RecordOrderRefundInput): Promise<ControllerResponse> {
+    return present(await this.deps.recordOrderRefund.execute(input), 200);
+  }
+
+  async orderRefunds(input: ListOrderRefundsInput): Promise<ControllerResponse> {
+    return present(await this.deps.listOrderRefunds.execute(input), 200);
+  }
+
+  async refundTotals(input: GetOrderRefundTotalsInput): Promise<ControllerResponse> {
+    return present(await this.deps.getOrderRefundTotals.execute(input), 200);
   }
 
   async createFromCheckout(input: CreateOrderFromCheckoutInput): Promise<ControllerResponse> {

@@ -1,4 +1,23 @@
 export { wireOrders } from "./composition";
+export {
+  RecordOrderRefund,
+  type RecordOrderRefundDeps,
+  type RecordOrderRefundInput,
+  type RecordOrderRefundOutput,
+} from "./application/record-order-refund.use-case";
+export {
+  ListOrderRefunds,
+  type ListOrderRefundsInput,
+} from "./application/list-order-refunds.use-case";
+export {
+  GetOrderRefundTotals,
+  type GetOrderRefundTotalsInput,
+} from "./application/get-order-refund-totals.use-case";
+export {
+  OrdersRefundCompletedConsumer,
+  type OrdersRefundCompletedConsumerDeps,
+  type RefundCompletedPayload,
+} from "./interfaces/refund-completed.consumer";
 export type { OrdersWiringDeps, WiredOrders } from "./composition";
 export { OrderController } from "./interfaces/order.controller";
 export type { ControllerResponse } from "./interfaces/presenter";

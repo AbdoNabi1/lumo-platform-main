@@ -58,6 +58,23 @@ function controller(
 }
 
 describe("OrdersAdminController", () => {
+  it("guards refund facts with orders:read and forwards the exact tenant", async () => {
+    const { guard, asked } = guardAnswering(true);
+    const orderRefunds = vi.fn().mockResolvedValue({ status: 200, body: [] });
+    const refundTotals = vi.fn().mockResolvedValue({ status: 200, body: new Map() });
+    const target = controller(guard, {
+      orders: { orderRefunds, refundTotals } as unknown as OrderController,
+    });
+    expect((await target.orderRefunds(staff, { tenantId: "t-1", orderId: "o-1" })).status).toBe(
+      200,
+    );
+    expect(
+      (await target.refundTotalsOf(staff, { tenantId: "t-1", orderIds: ["o-1"] })).status,
+    ).toBe(200);
+    expect(asked).toEqual(["orders:read", "orders:read"]);
+    expect(orderRefunds).toHaveBeenCalledWith({ tenantId: "t-1", orderId: "o-1" });
+    expect(refundTotals).toHaveBeenCalledWith({ tenantId: "t-1", orderIds: ["o-1"] });
+  });
   // Every action authorizes before it delegates (ADR-0007). Walks the PROTOTYPE rather than a hand
   // written list, so a method added later is covered the day it lands.
   it("every method authorizes first: a denied caller never reaches Orders, Fulfillment or Payments", async () => {
