@@ -16,12 +16,20 @@ export function merchantId(n: number): string {
   return `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 }
 
+/**
+ * A lettered low-entropy UUID, for tests that must see case handling (`.toUpperCase()` changes it).
+ * The decimal `merchantId(n)` ids contain no letters, so upper-casing them is a no-op.
+ */
+export const LETTERED_MERCHANT_ID = "00000000-0000-4000-8000-00000000000a";
+
 export function isoAt(day: number, ms = 0): Date {
   return new Date(Date.UTC(2026, 0, day, 0, 0, 0, ms));
 }
 
 export interface MerchantFixtureInput {
   readonly n: number;
+  /** Overrides the decimal `merchantId(n)` (e.g. {@link LETTERED_MERCHANT_ID}). */
+  readonly id?: string;
   readonly name: string;
   readonly slug?: string;
   readonly status?: TenantStatus;
@@ -50,7 +58,7 @@ export function merchantHarness() {
     current = input.createdAt;
     await tenants.save(
       Tenant.reconstitute(
-        UniqueEntityId.from(merchantId(input.n)),
+        UniqueEntityId.from(input.id ?? merchantId(input.n)),
         slug.value,
         input.name,
         input.status ?? "active",

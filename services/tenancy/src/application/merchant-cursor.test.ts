@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { LETTERED_MERCHANT_ID } from "../testing/merchant-fixtures";
 import { decodeMerchantCursor, encodeMerchantCursor, isTenantUuid } from "./merchant-cursor";
 
 beforeEach(() => {
@@ -23,9 +24,24 @@ describe("merchant cursor codec", () => {
     expect(raw).toMatch(/^[A-Za-z0-9_-]+$/);
   });
 
-  it("lower-cases the id on decode", () => {
-    const decoded = decodeMerchantCursor(b64(["2026-01-01T00:00:00.000Z", ID.toUpperCase()]));
-    expect(decoded?.id).toBe(ID);
+  it("lower-cases the id on decode (the fixture really has letters)", () => {
+    const upper = LETTERED_MERCHANT_ID.toUpperCase();
+    expect(upper).not.toBe(LETTERED_MERCHANT_ID);
+    const decoded = decodeMerchantCursor(b64(["2026-01-01T00:00:00.000Z", upper]));
+    expect(decoded).toEqual({
+      createdAt: new Date("2026-01-01T00:00:00.000Z"),
+      id: LETTERED_MERCHANT_ID,
+    });
+  });
+
+  it("re-encodes a decoded upper-case cursor to the lower-case spelling", () => {
+    const decoded = decodeMerchantCursor(
+      b64(["2026-01-01T00:00:00.000Z", LETTERED_MERCHANT_ID.toUpperCase()]),
+    );
+    if (decoded === null) throw new Error("fixture cursor must decode");
+    expect(encodeMerchantCursor(decoded)).toBe(
+      b64(["2026-01-01T00:00:00.000Z", LETTERED_MERCHANT_ID]),
+    );
   });
 
   it.each([
@@ -49,6 +65,10 @@ describe("isTenantUuid", () => {
   it("accepts UUID shapes in either case and refuses everything else", () => {
     expect(isTenantUuid(ID)).toBe(true);
     expect(isTenantUuid(ID.toUpperCase())).toBe(true);
+    expect(LETTERED_MERCHANT_ID.toUpperCase()).not.toBe(LETTERED_MERCHANT_ID);
+    expect(isTenantUuid(LETTERED_MERCHANT_ID)).toBe(true);
+    expect(isTenantUuid(LETTERED_MERCHANT_ID.toUpperCase())).toBe(true);
+    expect(isTenantUuid(`${LETTERED_MERCHANT_ID.slice(0, -1)}g`)).toBe(false);
     expect(isTenantUuid("tenant-local")).toBe(false);
     expect(isTenantUuid("platform")).toBe(false);
     expect(isTenantUuid(`${ID} `)).toBe(false);

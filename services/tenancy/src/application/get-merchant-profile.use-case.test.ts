@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { isoAt, merchantHarness, merchantId } from "../testing/merchant-fixtures";
+import {
+  LETTERED_MERCHANT_ID,
+  isoAt,
+  merchantHarness,
+  merchantId,
+} from "../testing/merchant-fixtures";
 import { GetMerchantProfile } from "./get-merchant-profile.use-case";
 
 beforeEach(() => {
@@ -52,13 +57,38 @@ describe("GetMerchantProfile", () => {
   });
 
   it("accepts an upper-case uuid, looks it up lower-case and reads the owner by the stored id", async () => {
-    const { h, useCase } = await profileUseCase();
+    const h = merchantHarness();
+    await h.addMerchant({
+      n: 10,
+      id: LETTERED_MERCHANT_ID,
+      name: "Lettered Store",
+      slug: "lettered-store",
+      createdAt: isoAt(1),
+    });
+    await h.addStaff({
+      email: "owner@lettered.test",
+      shopId: LETTERED_MERCHANT_ID,
+      createdAt: isoAt(1),
+    });
+    const useCase = new GetMerchantProfile({
+      tenants: h.tenants,
+      staffDirectory: h.staffDirectory,
+    });
+    const requested = LETTERED_MERCHANT_ID.toUpperCase();
+    // The fixture really differs by case, so a missing lower-casing cannot hide.
+    expect(requested).not.toBe(LETTERED_MERCHANT_ID);
     const findRecord = vi.spyOn(h.tenants, "findRecord");
     const owners = vi.spyOn(h.staffDirectory, "ownerEmailsOf");
-    const result = await useCase.execute({ merchantId: merchantId(1).toUpperCase() });
-    expect(result.ok && result.value.id).toBe(merchantId(1));
-    expect(findRecord).toHaveBeenCalledWith(merchantId(1));
-    expect(owners).toHaveBeenCalledWith([merchantId(1)]);
+
+    const result = await useCase.execute({ merchantId: requested });
+
+    if (!result.ok) throw new Error(`unexpected error: ${result.error.message}`);
+    expect(result.value.id).toBe(LETTERED_MERCHANT_ID);
+    expect(result.value.ownerEmail).toBe("owner@lettered.test");
+    expect(findRecord).toHaveBeenCalledTimes(1);
+    expect(findRecord).toHaveBeenCalledWith(LETTERED_MERCHANT_ID);
+    expect(owners).toHaveBeenCalledTimes(1);
+    expect(owners).toHaveBeenCalledWith([result.value.id]);
   });
 
   it("reports a null owner email when the shop has no staff row", async () => {

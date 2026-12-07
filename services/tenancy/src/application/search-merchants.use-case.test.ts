@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { isoAt, merchantHarness, merchantId } from "../testing/merchant-fixtures";
 import { encodeMerchantCursor } from "./merchant-cursor";
 import { SearchMerchants } from "./search-merchants.use-case";
@@ -107,8 +107,21 @@ describe("SearchMerchants", () => {
   it("treats a non-uuid shop id of a directory row as no match (never reaches Prisma)", async () => {
     const h = merchantHarness();
     await h.addStaff({ email: "odd@x.test", shopId: "not-a-uuid", createdAt: isoAt(1) });
+    const searchSpy = vi.spyOn(h.tenants, "search").mockImplementation(() => {
+      throw new Error("tenants.search must not be reached for a malformed shop id");
+    });
+    const ownersSpy = vi.spyOn(h.staffDirectory, "ownerEmailsOf");
     const search = new SearchMerchants({ tenants: h.tenants, staffDirectory: h.staffDirectory });
-    expect((await run(search, { q: "odd@x.test" })).total).toBe(0);
+
+    const page = await run(search, { q: "odd@x.test" });
+
+    expect(searchSpy).not.toHaveBeenCalled();
+    expect(ownersSpy).not.toHaveBeenCalled();
+    expect(page).toEqual({
+      items: [],
+      pageInfo: { hasNextPage: false, endCursor: null },
+      total: 0,
+    });
   });
 
   it("returns an empty page with a null cursor when nothing matches", async () => {
