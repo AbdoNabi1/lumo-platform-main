@@ -172,3 +172,24 @@ model OrderNumberCounter {
   @@map("order_number_counters")
   @@schema("orders")
 }
+
+/// Completed order-associated refunds, deduplicated by the Payments refund ID.
+/// Refund and intent IDs are bare cross-context references. refundedAt may be a reservation
+/// time for route/backfill records or completion time for consumer records.
+model OrderRefund {
+  id              String   @id @db.Uuid
+  tenantId        String   @map("tenant_id")
+  orderId         String   @map("order_id") @db.Uuid
+  paymentIntentId String?  @map("payment_intent_id") @db.Uuid
+  paymentRefundId String?  @map("payment_refund_id") @db.Uuid
+  source          String
+  amountMinor     Int      @map("amount_minor")
+  currency        String
+  refundedAt      DateTime @map("refunded_at")
+  recordedAt      DateTime @default(now()) @map("recorded_at")
+
+  @@unique([tenantId, paymentRefundId], map: "order_refunds_tenant_payment_refund_key")
+  @@index([tenantId, orderId, refundedAt], map: "order_refunds_tenant_order_idx")
+  @@map("order_refunds")
+  @@schema("orders")
+}

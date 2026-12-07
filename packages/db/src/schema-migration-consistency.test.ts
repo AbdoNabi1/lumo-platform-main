@@ -2297,3 +2297,120 @@ describe("inventory.inventory_adjustments — migration matches the Prisma model
     );
   });
 });
+
+describe("orders.order_refunds — migration matches the Prisma model", () => {
+  const name = "20261212000000_order_refunds";
+  it("matches the columns, constraints, tenant policy and backfill", () => {
+    expect.hasAssertions();
+    const sql = readFileSync(join(migrationsDir, name, "migration.sql"), "utf-8").replace(
+      /\r\n/g,
+      "\n",
+    );
+    const schema = readFileSync(
+      join(import.meta.dirname, "..", "prisma", "schema", "orders.prisma"),
+      "utf-8",
+    ).replace(/\r\n/g, "\n");
+    const model = /model OrderRefund \{([\s\S]*?)\n\}/.exec(schema)?.[1] ?? "";
+    const fields = model.split("\n").flatMap((line) => {
+      const field = /^\s+(\w+)\s+[A-Za-z]+[?]?(\s|$)/.exec(line);
+      return field?.[1] === undefined ? [] : [/@map\("(\w+)"\)/.exec(line)?.[1] ?? field[1]];
+    });
+    expect([...columnsEverAddedTo("orders", "order_refunds", sql)].sort()).toEqual(fields.sort());
+    expect(fields).toHaveLength(10);
+    for (const col of [
+      "id",
+      "tenant_id",
+      "order_id",
+      "source",
+      "amount_minor",
+      "currency",
+      "refunded_at",
+      "recorded_at",
+    ]) {
+      expect(sql).toMatch(new RegExp(`"${col}"\\s+[^\\n]*NOT NULL`));
+    }
+    for (const col of ["payment_intent_id", "payment_refund_id"]) {
+      expect(sql).not.toMatch(new RegExp(`"${col}"\\s+[^\\n]*NOT NULL`));
+    }
+    expect(model).toMatch(/paymentIntentId\s+String\?/);
+    expect(model).toMatch(/paymentRefundId\s+String\?/);
+    expect(model).toMatch(/orderId\s+String\s/);
+    expect(model).toMatch(/recordedAt\s+DateTime\s+@default\(now\(\)\)/);
+    expect(sql).toMatch(/"recorded_at"\s+TIMESTAMP\(3\) NOT NULL DEFAULT CURRENT_TIMESTAMP/);
+    expect(sql).toContain(
+      `CONSTRAINT "order_refunds_source_check" CHECK ("source" IN ('order_route', 'returns', 'payments_route', 'backfill'))`,
+    );
+    expect(sql).toContain(
+      `CONSTRAINT "order_refunds_amount_positive_check" CHECK ("amount_minor" > 0)`,
+    );
+    expect(sql).toContain(
+      `CONSTRAINT "order_refunds_currency_length_check" CHECK (char_length("currency") = 3)`,
+    );
+    expect(sql.match(/CONSTRAINT "\w+" CHECK \(/g)).toHaveLength(3);
+    expect(sql.match(/CREATE (UNIQUE )?INDEX/g)).toHaveLength(2);
+    expect(sql).toContain(
+      'CREATE UNIQUE INDEX "order_refunds_tenant_payment_refund_key"\n  ON "orders"."order_refunds" ("tenant_id", "payment_refund_id");',
+    );
+    expect(sql).toContain(
+      'CREATE INDEX "order_refunds_tenant_order_idx"\n  ON "orders"."order_refunds" ("tenant_id", "order_id", "refunded_at");',
+    );
+    expect(sql).toContain(`WHEN r."idempotency_key" IS NULL THEN 'backfill'`);
+    expect(sql).toContain(
+      `WHEN left(r."idempotency_key", length(o."id"::text || ':order-refund')) = o."id"::text || ':order-refund' THEN 'order_route'`,
+    );
+    expect(sql).toContain(
+      `WHEN r."idempotency_key" ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:refund$'\n      AND lower(left(r."idempotency_key", 36)) <> o."id"::text THEN 'returns'`,
+    );
+    expect(sql).toContain(`ELSE 'payments_route'`);
+    expect(model).toContain(
+      '@@unique([tenantId, paymentRefundId], map: "order_refunds_tenant_payment_refund_key")',
+    );
+    expect(model).toContain(
+      '@@index([tenantId, orderId, refundedAt], map: "order_refunds_tenant_order_idx")',
+    );
+    expect(model).toContain('@@map("order_refunds")');
+    expect(model).toContain('@@schema("orders")');
+    const statements = sql
+      .split("\n")
+      .filter((line) => !line.startsWith("--"))
+      .join("\n")
+      .trim();
+    expect(statements).not.toMatch(/FOREIGN KEY|REFERENCES/i);
+    expect(model).not.toContain("@relation");
+    expect(sql).toContain('ALTER TABLE "orders"."order_refunds" ENABLE ROW LEVEL SECURITY;');
+    expect(sql).toContain('ALTER TABLE "orders"."order_refunds" FORCE ROW LEVEL SECURITY;');
+    expect(sql).toContain('DROP POLICY IF EXISTS tenant_isolation ON "orders"."order_refunds";');
+    expect(sql).toContain('CREATE POLICY tenant_isolation ON "orders"."order_refunds" FOR ALL');
+    expect(sql).toContain("USING (tenant_id = current_setting('app.tenant_id', true))");
+    expect(sql).toContain("WITH CHECK (tenant_id = current_setting('app.tenant_id', true))");
+    expect(sql.match(/CREATE POLICY/g)).toHaveLength(1);
+    expect(sql).not.toMatch(/USING \(true\)/);
+    expect(statements.startsWith("SET row_security = off;")).toBe(true);
+    expect(statements.endsWith("RESET row_security;")).toBe(true);
+    expect(sql.match(/INSERT INTO/g)).toHaveLength(1);
+    for (const fragment of [
+      'INSERT INTO "orders"."order_refunds"',
+      'ON CONFLICT ("tenant_id", "payment_refund_id") DO NOTHING',
+      'FROM "payments"."refunds"',
+      'JOIN "payments"."payment_intents"',
+      'JOIN "orders"."orders"',
+      `r."status" = 'completed'`,
+      'o."id"::text = lower(pi."order_ref")',
+    ])
+      expect(sql).toContain(fragment);
+    expect(statements).not.toMatch(
+      /\b(UPDATE|DELETE|TRUNCATE)\b|\bDROP (TABLE|COLUMN|INDEX|SCHEMA)\b/i,
+    );
+    expect(sql).not.toMatch(/ALTER TABLE "(?!orders"\."order_refunds")/);
+    expect(sql.match(/CREATE TABLE/g)).toHaveLength(1);
+    expect(sql).not.toMatch(/^--.*\$\$/m);
+    const dirs = readdirSync(migrationsDir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .sort();
+    expect(dirs.filter((dir) => dir.startsWith("20261212000000"))).toEqual([name]);
+    expect(dirs.indexOf(name)).toBeGreaterThan(
+      dirs.indexOf("20261211000000_inventory_adjustments"),
+    );
+  });
+});
