@@ -330,6 +330,15 @@ describe("a self-signed-up merchant under the real role table (native auth)", ()
     expect((await as("POST", "/platform/kpis", { "x-tenant-id": PLATFORM })).statusCode).toBe(404);
   });
 
+  it("is refused GET /platform/merchants and GET /platform/overview (403): *:* grants the permission, the pin refuses the tenant", async () => {
+    for (const url of ["/platform/merchants", "/platform/overview"]) {
+      const plain = await as("GET", url);
+      expect(plain.statusCode).toBe(403);
+      expect(plain.json()).toMatchObject({ code: "FORBIDDEN" });
+      expect((await as("GET", url, { "x-tenant-id": PLATFORM })).statusCode).toBe(403);
+    }
+  });
+
   it("is refused the process-wide security telemetry reads (403)", async () => {
     expect((await as("GET", "/security/console/analytics")).statusCode).toBe(403);
     expect((await as("GET", "/security/console/risk-explorer")).statusCode).toBe(403);
