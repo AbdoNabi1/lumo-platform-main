@@ -98,6 +98,11 @@ export type {
   OrderRefundSource,
 } from "./domain/order-refund-record";
 export type { OrderRefundRepository } from "./domain/order-refund-repository";
+export { InMemoryOrderRefundRepository } from "./infrastructure/in-memory-order-refund-repository";
+export {
+  PrismaOrderRefundRepository,
+  type PrismaOrderRefundRepositoryDeps,
+} from "./infrastructure/prisma-order-refund-repository";
 export type { OrderRefundTotals } from "./domain/order-statuses";
 export { CANCELLED_EVENT_TYPE, REFUNDED_EVENT_TYPES } from "./domain/order-statuses";
 export {
