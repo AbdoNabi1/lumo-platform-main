@@ -111,7 +111,6 @@ import {
   type PaymentProviderResolver,
   type ProviderRegistration,
 } from "@platform/payments";
-import { wirePlatformConsole } from "@platform/platform-console";
 import { wirePricing, type PriceController } from "@platform/pricing";
 import { wirePromotions } from "@platform/promotions";
 import { wireRecommendations } from "@platform/recommendations";
@@ -266,7 +265,6 @@ import { OnlineStoreAdminController } from "./interfaces/online-store.admin-cont
 import { DraftOrdersAdminController } from "./interfaces/draft-orders.admin-controller";
 import { PagesAdminController } from "./interfaces/pages.admin-controller";
 import { PaymentsAdminController } from "./interfaces/payments.admin-controller";
-import { PlatformConsoleAdminController } from "./interfaces/platform-console.admin-controller";
 import { PricingAdminController } from "./interfaces/pricing.admin-controller";
 import { ProductsAdminController } from "./interfaces/products.admin-controller";
 import { CollectionsAdminController } from "./interfaces/collections.admin-controller";
@@ -710,7 +708,7 @@ export interface WiredAdmin {
    * Customer 360 screen → Customer-360's read side (Sprint S1 — Customer-360's first
    * admin-transport wiring). Read-only, no outbox exposed beyond a no-op drain (in-memory slice
    * only, same as `wireIdentity`/`wireFinance` — the Prisma slice is drained by CDC) — same reason
-   * `analytics`/`platformConsole` below are excluded from the `contexts` drain array.
+   * `analytics` below is excluded from the `contexts` drain array.
    */
   readonly customer360: Customer360AdminController;
   /** Users/Organizations/Memberships screens → Identity's Access slice (Sprint 4.1). */
@@ -719,7 +717,7 @@ export interface WiredAdmin {
   readonly automation: AutomationAdminController;
   /**
    * Analytics screen → Analytics' semantic-layer catalog (Sprint S1 — Analytics' first
-   * admin-transport wiring). Read-only, no outbox — same minimal shape as `platformConsole` below,
+   * admin-transport wiring). Read-only, no outbox,
    * so it is intentionally excluded from the `contexts` drain array.
    */
   readonly analytics: AnalyticsAdminController;
@@ -851,8 +849,6 @@ export interface WiredAdmin {
   readonly findStoreForEmail: (
     email: string,
   ) => Promise<{ readonly shopId: string; readonly status: string } | null>;
-  /** Platform Console screen → Platform Console (Sprint 5.6, ADR-0018 addendum-2 §J — read-model only). */
-  readonly platformConsole: PlatformConsoleAdminController;
   /** Wishlist screen → Wishlist (Sprint S1 — Wishlist's first admin-transport wiring). */
   readonly wishlist: WishlistAdminController;
   /** Leads inbox screens → Leads (Lead Site Part C). */
@@ -1506,7 +1502,6 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
     ),
   });
   const licensing = deps.licensing ?? wireLicensing(deps);
-  const platformConsole = wirePlatformConsole();
   const wishlist = wireWishlist(deps);
   const liveAccessControl = new LiveStaffAccessControl({
     inner: deps.accessControl ?? new AllowAllAccessControl(),
@@ -1946,10 +1941,6 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
       const entry = await tenancy.tenancy.findStaffDirectoryEntry(email.trim().toLowerCase());
       return entry === null ? null : { shopId: entry.shopId, status: entry.status };
     },
-    platformConsole: new PlatformConsoleAdminController({
-      platformConsole: platformConsole.platformConsole,
-      guard,
-    }),
     wishlist: new WishlistAdminController({ wishlist: wishlist.wishlist, guard }),
     leads: new LeadsAdminController({ leads: leads.controller, guard }),
     adPlatforms: new AdPlatformsAdminController({ connections: adPlatforms.controller, guard }),

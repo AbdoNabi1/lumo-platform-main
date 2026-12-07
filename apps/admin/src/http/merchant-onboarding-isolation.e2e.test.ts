@@ -325,9 +325,9 @@ describe("a self-signed-up merchant under the real role table (native auth)", ()
     expect(res.json()).toMatchObject({ storeName: "Gamma Store" });
   });
 
-  it("is refused the platform-wide KPIs (403), with or without a header naming the platform", async () => {
-    expect((await as("POST", "/platform/kpis")).statusCode).toBe(403);
-    expect((await as("POST", "/platform/kpis", { "x-tenant-id": PLATFORM })).statusCode).toBe(403);
+  it("the retired POST /platform/kpis route is gone: 404, with or without a header naming the platform", async () => {
+    expect((await as("POST", "/platform/kpis")).statusCode).toBe(404);
+    expect((await as("POST", "/platform/kpis", { "x-tenant-id": PLATFORM })).statusCode).toBe(404);
   });
 
   it("is refused the process-wide security telemetry reads (403)", async () => {
