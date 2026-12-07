@@ -150,6 +150,7 @@ describe("startWorker under EVENT_TRANSPORT=postgres", () => {
     expect(handedOver).toEqual(
       expect.arrayContaining([
         "orders.payment-captured@payments.payment_intent.captured.v1",
+        "orders.refund-completed@payments.refund.completed.v1",
         "finance.orders-paid@orders.order.paid.v1",
         "loyalty.orders-paid@orders.order.paid.v1",
         "licensing.usage-recorded-consumer@platform.usage.recorded.v1",
@@ -196,6 +197,8 @@ describe("startWorker under EVENT_TRANSPORT=postgres", () => {
 
     expect(deliveryStarts).toEqual([]);
     expect(started).toContain("orders.order.paid.v1");
+    expect(started).toContain("payments.refund.completed.v1");
+    expect(supervisor.status().map((s) => s.consumerGroup)).toContain("orders.refund-completed");
     // Tracking P2-D3: ingest is on by default, so the five order consumers subscribe too.
     expect(started).toEqual(expect.arrayContaining(TRACKING_BUSINESS_TOPICS));
     expect(supervisor.status().every((status) => status.running)).toBe(true);

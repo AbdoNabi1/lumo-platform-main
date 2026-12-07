@@ -286,7 +286,9 @@ payments.payment_intent.failed.v1 base 220752000000 single
 payments.payment_intent.refunded.v1 base 220752000000 full
 payments.payment_intent.refunded.v1.dlq dlq 34128000000 single
 payments.payment_intent.refunded.v1.retry retry 2592000000 full
-payments.refund.completed.v1 base 220752000000 single
+payments.refund.completed.v1 base 220752000000 full
+payments.refund.completed.v1.dlq dlq 34128000000 single
+payments.refund.completed.v1.retry retry 2592000000 full
 payments.refund.failed.v1 base 220752000000 single
 payments.refund.requested.v1 base 220752000000 single
 payments.webhook.received.v1 base 220752000000 single

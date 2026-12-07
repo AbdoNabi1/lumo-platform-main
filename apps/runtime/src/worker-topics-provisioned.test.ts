@@ -72,6 +72,7 @@ describe("every topic the worker subscribes to is provisioned", () => {
   it("found a real consumer list", () => {
     // Guards the guard: an emptied builder would make every check below vacuous.
     expect(subscribedTopics()).toContain("orders.order.paid.v1");
+    expect(subscribedTopics()).toContain("payments.refund.completed.v1");
     expect(subscribedTopics().length).toBeGreaterThanOrEqual(10);
   });
 

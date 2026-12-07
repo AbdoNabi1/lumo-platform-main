@@ -13,6 +13,7 @@ import {
 import { buildDunningNotificationsConsumerRuntimes } from "./consumers/dunning-notifications.consumers";
 import { buildFinanceSettlementConsumerRuntimes } from "./consumers/finance-settlement.consumers";
 import { buildOrdersPaidConsumerRuntimes } from "./consumers/orders-paid.consumers";
+import { buildOrdersRefundCompletedConsumerRuntimes } from "./consumers/orders-refund-completed.consumers";
 import { buildTrackingBusinessConsumerRuntimes } from "./consumers/tracking-business.consumers";
 import { buildUsageRecordedConsumerRuntimes } from "./consumers/usage-recorded.consumers";
 import { assertWorkerTenantModeSupported } from "./tenant-mode-guard";
@@ -72,6 +73,9 @@ export function buildAlwaysOnConsumerRuntimes(runtime: RuntimeCore): readonly Su
     // entry, silently. Registered unconditionally, same reasoning as `buildOrdersPaidConsumerRuntimes`
     // just above: needs only Kafka + Prisma, always present wherever the worker runs at all.
     ...buildFinanceSettlementConsumerRuntimes(runtime, runtime.metrics),
+
+    // Record completed refunds atomically with the consumer inbox.
+    ...buildOrdersRefundCompletedConsumerRuntimes(runtime, runtime.metrics),
 
     // G-79 (usage metering, link 2): `platform.usage.recorded` had a producer path (`CreateProduct`) and a
     // writer (`RecordUsage`) with nothing between them, so `GET /usage-counters` could never return a
