@@ -342,7 +342,9 @@ export function wireOrders(deps: OrdersWiringDeps): WiredOrders {
   });
   const context = rootEventContext(deps.idGenerator);
 
-  const orders = new InMemoryOrderRepository({ outbox: outboxWriter, context });
+  const refunds = new InMemoryOrderRefundRepository({ clock: deps.clock });
+  const refundSumFor = (tenantId: string, orderId: string) => refunds.sumFor(tenantId, orderId);
+  const orders = new InMemoryOrderRepository({ outbox: outboxWriter, context, refundSumFor });
   const unitOfWork = new InMemoryUnitOfWork();
   const controller = buildController(
     orders,
@@ -350,11 +352,12 @@ export function wireOrders(deps: OrdersWiringDeps): WiredOrders {
     new InMemoryOrderNumberAllocator(),
     new InMemorySalesSummaryQuery({
       ordersOf: (tenantId) => orders.ordersOf(tenantId),
+      refundSumFor,
       isArchived: (orderId, tenantId) => orders.archivedAtOf(orderId, tenantId) !== null,
     }),
     new InMemoryOrderAnnotationRepository({ orders }),
     new InMemoryOrderTimelineRepository(),
-    new InMemoryOrderRefundRepository({ clock: deps.clock }),
+    refunds,
     new InMemoryDraftOrderRepository(),
     new InMemoryDraftNumberAllocator(),
     deps,

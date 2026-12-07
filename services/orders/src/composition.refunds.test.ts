@@ -1,6 +1,8 @@
 import { expect, it } from "vitest";
 import { InMemoryEventSerializer } from "@platform/domain-events/testing";
 import { wireOrders } from "./composition";
+import { derivePaymentStatus } from "./domain/order-statuses";
+import type { Order } from "./domain/order";
 
 it("shares refund facts between recording, list and totals without mutating the order or outbox", async () => {
   expect.hasAssertions();
@@ -40,7 +42,92 @@ it("shares refund facts between recording, list and totals without mutating the 
   expect((await graph.orders.refundTotals({ tenantId, orderIds: [orderId] })).body).toEqual(
     new Map([[orderId, 250]]),
   );
+  const listed = (await graph.orders.listOrders({ tenantId })).body as { items: readonly Order[] };
+  expect(listed.items).toHaveLength(1);
+  expect(
+    derivePaymentStatus(listed.items[0]!.history, {
+      completedMinor: 250,
+      paidMinor: listed.items[0]!.totalAmount().amountMinor,
+    }),
+  ).toBe("partially_refunded");
+  const pending = await graph.orders.listOrders({ tenantId, paymentStatus: "pending" });
+  expect((pending.body as { items: readonly unknown[] }).items).toHaveLength(0);
+  const summary = await graph.orders.salesSummary({
+    tenantId,
+    from: "2026-10-19",
+    to: "2026-10-20",
+    timezone: "UTC",
+    currency: "EGP",
+  });
+  expect(summary.body).toMatchObject({ totalSalesMinor: 750 });
   expect(JSON.stringify(await graph.orders.getOrder({ tenantId, orderId }))).toEqual(before);
   expect(await graph.drainOutbox()).toBe(0);
   expect(graph.deliveredEventTypes).toHaveLength(eventsBefore);
+  expect((await graph.orders.orderRefunds({ tenantId: "other", orderId })).body).toEqual([]);
+  expect(
+    (await graph.orders.refundTotals({ tenantId: "other", orderIds: [orderId] })).body,
+  ).toEqual(new Map());
+  expect(
+    ((await graph.orders.listOrders({ tenantId: "other" })).body as { items: unknown[] }).items,
+  ).toEqual([]);
+  expect(
+    (
+      await graph.orders.salesSummary({
+        tenantId: "other",
+        from: "2026-10-19",
+        to: "2026-10-20",
+        timezone: "UTC",
+        currency: "EGP",
+      })
+    ).body,
+  ).toMatchObject({ totalSalesMinor: 0, ordersCount: 0 });
+  expect(
+    (
+      await graph.orders.recordRefund({
+        tenantId,
+        orderId,
+        paymentIntentId: "00000000-0000-4000-8000-000000000090",
+        paymentRefundId: "00000000-0000-4000-8000-000000000092",
+        amountMinor: 750,
+        currency: "EGP",
+        refundedAt: new Date(),
+        source: "returns",
+      })
+    ).status,
+  ).toBe(200);
+  const total = (await graph.orders.refundTotals({ tenantId, orderIds: [orderId] })).body as Map<
+    string,
+    number
+  >;
+  expect(total.get(orderId)).toBe(1000);
+  expect(
+    derivePaymentStatus(listed.items[0]!.history, {
+      completedMinor: total.get(orderId)!,
+      paidMinor: 1000,
+    }),
+  ).toBe("refunded");
+  expect(
+    (
+      await graph.orders.salesSummary({
+        tenantId,
+        from: "2026-10-19",
+        to: "2026-10-20",
+        timezone: "UTC",
+        currency: "EGP",
+      })
+    ).body,
+  ).toMatchObject({ totalSalesMinor: 0 });
+  expect((await graph.orders.markPaid({ tenantId, orderId, paymentRef: "pay" })).status).toBe(200);
+  expect((await graph.orders.refund({ tenantId, orderId })).status).toBe(200);
+  expect(
+    (
+      await graph.orders.salesSummary({
+        tenantId,
+        from: "2026-10-19",
+        to: "2026-10-20",
+        timezone: "UTC",
+        currency: "EGP",
+      })
+    ).body,
+  ).toMatchObject({ totalSalesMinor: 0 });
 });

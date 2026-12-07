@@ -102,9 +102,40 @@ describe("RecordOrderRefund", () => {
     });
     expect(await refunds.listByOrder("a", orderId)).toHaveLength(0);
   });
-  it.each([0, -1, 1.5])("rejects invalid amount %s", async (amountMinor) => {
-    const { useCase, findById } = fixture();
-    expect((await useCase.execute({ ...input, amountMinor })).ok).toBe(false);
-    expect(findById).not.toHaveBeenCalled();
+  it.each([
+    { amountMinor: 0 },
+    { amountMinor: -1 },
+    { amountMinor: 1.5 },
+    { tenantId: "" },
+    { orderId: "" },
+    { paymentIntentId: "" },
+    { paymentRefundId: "" },
+    { currency: "EG" },
+    { currency: "1GP" },
+    { source: "invalid" as "returns" },
+    { refundedAt: new Date("invalid") },
+  ])(
+    "rejects invalid input %o with the validation contract before reads or writes",
+    async (invalid) => {
+      const { useCase, findById, refunds } = fixture();
+      const insert = vi.spyOn(refunds, "insertIfAbsent");
+      const result = await useCase.execute({ ...input, ...invalid });
+      expect(result.ok).toBe(false);
+      if (!result.ok)
+        expect(result.error).toMatchObject({
+          code: "VALIDATION",
+          message: "Invalid order refund",
+          fields: [{ field: "refund", message: "Invalid refund data" }],
+        });
+      expect(findById).not.toHaveBeenCalled();
+      expect(insert).not.toHaveBeenCalled();
+    },
+  );
+  it("treats lowercase valid currency as a mismatch", async () => {
+    const { useCase } = fixture();
+    expect(await useCase.execute({ ...input, currency: "usd" })).toEqual({
+      ok: true,
+      value: { recorded: false, reason: "currency_mismatch" },
+    });
   });
 });

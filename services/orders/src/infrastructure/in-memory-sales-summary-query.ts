@@ -1,5 +1,10 @@
 import type { Order } from "../domain/order";
-import { CANCELLED_EVENT_TYPE, isOpenOrder, REFUNDED_EVENT_TYPES } from "../domain/order-statuses";
+import {
+  CANCELLED_EVENT_TYPE,
+  isOpenOrder,
+  netSalesMinor,
+  REFUNDED_EVENT_TYPES,
+} from "../domain/order-statuses";
 import {
   assembleSalesSummary,
   localDay,
@@ -13,6 +18,7 @@ import {
 export interface InMemorySalesSummaryQueryDeps {
   /** Every order of ONE shop; the query never sees another shop's orders. */
   readonly ordersOf: (tenantId: string) => readonly Order[];
+  readonly refundSumFor?: (tenantId: string, orderId: string) => number;
   /** Order operations Part 1: whether an order is archived (archived orders are not "to fulfill"). Absent = none are. */
   readonly isArchived?: (orderId: string, tenantId: string) => boolean;
 }
@@ -60,7 +66,11 @@ export class InMemorySalesSummaryQuery implements SalesSummaryQuery {
       const date = localDay(placedAt(order), input.timezone);
       const day = days.get(date) ?? { salesMinor: 0, orders: 0 };
       day.orders += 1;
-      day.salesMinor += isRefunded(order) ? 0 : order.totalAmount().amountMinor;
+      day.salesMinor += netSalesMinor({
+        totalMinor: order.totalAmount().amountMinor,
+        completedMinor: this.deps.refundSumFor?.(input.tenantId, order.id.toString()) ?? 0,
+        hasLegacyRefundEvent: isRefunded(order),
+      });
       days.set(date, day);
     }
     const measuredDays: MeasuredDay[] = [...days].map(([date, day]) => ({ date, ...day }));
