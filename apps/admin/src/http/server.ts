@@ -160,14 +160,6 @@ export async function createAdminHttpApi(deps: AdminHttpDeps): Promise<FastifyIn
     // scope the tenancy routes are pinned to). Missing there ⇒ "" ⇒ no tenant qualifies: fail closed.
     platformTenantId,
   });
-  if (deps.bootstrapOwner !== undefined && deps.tenantId !== undefined) {
-    await bootstrapStaffOwner(admin, {
-      tenantId: deps.tenantId,
-      email: deps.bootstrapOwner.email,
-      password: deps.bootstrapOwner.password,
-      logger,
-    });
-  }
   // Wave 1d (D13): the HTTP guard decides through the SAME live access control the facade guard uses
   // (one instance, the one `StaffAdminController` invalidates), never through `deps.accessControl` directly.
   const guard = new AdminGuard({
@@ -183,6 +175,17 @@ export async function createAdminHttpApi(deps: AdminHttpDeps): Promise<FastifyIn
     ? [claimTenantResolver, publicHeaderTenantResolver]
     : [singleTenantGuardedResolver(deps.tenantId)];
   if (multi) assertMultiTenantReady({ resolvers: tenantResolvers, graph: admin });
+  // After the multi-tenant boot check: the bootstrap writes the owner's events (stamped with the
+  // deployment tenant) into the composed graph, which an in-memory outbox would hold and the check would
+  // then report as a construction-time tenant. Production's outbox is a table, never in the graph.
+  if (deps.bootstrapOwner !== undefined && deps.tenantId !== undefined) {
+    await bootstrapStaffOwner(admin, {
+      tenantId: deps.tenantId,
+      email: deps.bootstrapOwner.email,
+      password: deps.bootstrapOwner.password,
+      logger,
+    });
+  }
 
   // T10.6 (Gap 1): under multi, every request's tenant is checked for lifecycle status where the tenant is
   // resolved. Single mode has one deployment tenant with no lifecycle row, so no gate is mounted there.
