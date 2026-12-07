@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { refundKeyCases, refundKeyOrderId } from "./order-refund-key-fixture";
 import {
   assertOrderRefundInsert,
   classifyRefundSource,
@@ -41,6 +42,12 @@ describe("order refund record", () => {
     expect.hasAssertions();
     expect(sumCompletedMinor([])).toBe(0);
     expect(sumCompletedMinor([{ amountMinor: 100 }, { amountMinor: 250 }])).toBe(350);
+  });
+  it("classifies every shared migration key family", () => {
+    expect.hasAssertions();
+    for (const item of refundKeyCases) {
+      expect(classifyRefundSource(item.key, refundKeyOrderId)).toBe(item.live);
+    }
   });
   it("classifies keys with SQL-equivalent UUID and case semantics", () => {
     expect.hasAssertions();

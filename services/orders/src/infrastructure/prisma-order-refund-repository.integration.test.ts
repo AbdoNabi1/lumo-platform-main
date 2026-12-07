@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { Database } from "@platform/db";
 import { createTestPrismaClient, runWithRlsEnforced } from "@platform/db/testing";
+import { refundKeyCases, refundKeyOrderId } from "../domain/order-refund-key-fixture";
 import { id, refund } from "../testing/order-refund-fixture";
 import { PrismaOrderRefundRepository } from "./prisma-order-refund-repository";
 
@@ -80,7 +81,7 @@ describe.runIf(Boolean(url))("order refund repository (Postgres)", () => {
     const rollback = new Error("rollback integration seed");
     await expect(
       prisma.$transaction(async (tx) => {
-        const orderId = id(50),
+        const orderId = refundKeyOrderId,
           intentId = id(51),
           orphanId = id(52);
         await tx.order.create({
@@ -118,33 +119,15 @@ describe.runIf(Boolean(url))("order refund repository (Postgres)", () => {
         });
         await tx.refund.createMany({
           data: [
-            {
-              id: id(60),
+            ...refundKeyCases.map((item, index) => ({
+              id: id(70 + index),
               tenantId: tenant,
               intentId,
               amountMinor: 100,
               status: "completed",
               occurredAt: new Date(),
-              idempotencyKey: `${orderId}:order-refund`,
-            },
-            {
-              id: id(61),
-              tenantId: tenant,
-              intentId,
-              amountMinor: 200,
-              status: "completed",
-              occurredAt: new Date(),
-              idempotencyKey: null,
-            },
-            {
-              id: id(65),
-              tenantId: tenant,
-              intentId,
-              amountMinor: 50,
-              status: "completed",
-              occurredAt: new Date(),
-              idempotencyKey: "direct-refund",
-            },
+              idempotencyKey: item.key,
+            })),
             {
               id: id(62),
               tenantId: tenant,
@@ -171,17 +154,17 @@ describe.runIf(Boolean(url))("order refund repository (Postgres)", () => {
             },
           ],
         });
-        expect(await tx.$executeRawUnsafe(statement as string)).toBeGreaterThanOrEqual(3);
+        expect(await tx.$executeRawUnsafe(statement as string)).toBeGreaterThanOrEqual(
+          refundKeyCases.length,
+        );
         const rows = await tx.orderRefund.findMany({ where: { tenantId: tenant, orderId } });
-        expect(rows).toHaveLength(3);
+        expect(rows).toHaveLength(refundKeyCases.length);
         expect(await tx.$executeRawUnsafe(statement as string)).toBe(0);
-        expect(rows.map((row) => row.source).sort()).toEqual([
-          "backfill",
-          "order_route",
-          "payments_route",
-        ]);
+        expect(new Map(rows.map((row) => [row.paymentRefundId, row.source]))).toEqual(
+          new Map(refundKeyCases.map((item, index) => [id(70 + index), item.backfill])),
+        );
         expect(await repo.sumCompletedByOrders(tenant, [orderId], tx)).toEqual(
-          new Map([[orderId, 350]]),
+          new Map([[orderId, refundKeyCases.length * 100]]),
         );
         throw rollback;
       }),
