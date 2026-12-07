@@ -591,6 +591,11 @@ export interface RefundPaymentLifecycleInput extends PaymentIntentIdInput {
   readonly idempotencyKey?: string;
 }
 
+export interface RefundPaymentLifecycleOutput extends PaymentIntentStatusOutput {
+  /** The Refund entity id this call reserved / resumed / settled — identical on a replay with the same idempotency key. */
+  readonly refundId: string;
+}
+
 interface RefundReservation {
   readonly refundId: string;
   readonly provider: PaymentProviderKey;
@@ -639,7 +644,7 @@ interface RefundReservation {
  */
 export class RefundPaymentLifecycle implements UseCase<
   RefundPaymentLifecycleInput,
-  PaymentIntentStatusOutput,
+  RefundPaymentLifecycleOutput,
   DomainError
 > {
   private readonly deps: PaymentLifecycleDeps;
@@ -651,7 +656,7 @@ export class RefundPaymentLifecycle implements UseCase<
 
   async execute(
     input: RefundPaymentLifecycleInput,
-  ): Promise<Result<PaymentIntentStatusOutput, DomainError>> {
+  ): Promise<Result<RefundPaymentLifecycleOutput, DomainError>> {
     const amount = Money.create(input.amountMinor, input.currency);
     if (!amount.ok) return err(amount.error);
 
@@ -668,7 +673,7 @@ export class RefundPaymentLifecycle implements UseCase<
     // confirmed by a prior attempt — never call it again under the same identity, and never
     // re-run `settle()` (it would re-emit a `completed` domain event for money that already moved).
     if (alreadyCompleted) {
-      return ok({ paymentIntentId: input.paymentIntentId, status });
+      return ok({ paymentIntentId: input.paymentIntentId, status, refundId });
     }
 
     // Cash on delivery (G-127): the cash was handed over out of band, so it is returned out of band —
@@ -754,9 +759,9 @@ export class RefundPaymentLifecycle implements UseCase<
     tenantId: string,
     refundId: string,
     outcome: { readonly succeeded: true } | { readonly succeeded: false; readonly reason: string },
-  ): Promise<Result<PaymentIntentStatusOutput, DomainError>> {
+  ): Promise<Result<RefundPaymentLifecycleOutput, DomainError>> {
     return withConcurrencyRetry(RefundPaymentLifecycle.MAX_CONCURRENCY_RETRIES, () =>
-      this.deps.unitOfWork.run<Result<PaymentIntentStatusOutput, DomainError>>(async (tx) => {
+      this.deps.unitOfWork.run<Result<RefundPaymentLifecycleOutput, DomainError>>(async (tx) => {
         const intent = await this.deps.intents.findById(paymentIntentId, tenantId, tx);
         if (intent === null) {
           return err(new NotFoundError("Payment intent not found"));
@@ -810,7 +815,7 @@ export class RefundPaymentLifecycle implements UseCase<
             );
           }
         }
-        return ok({ paymentIntentId: intent.id.toString(), status: intent.status.value });
+        return ok({ paymentIntentId: intent.id.toString(), status: intent.status.value, refundId });
       }),
     );
   }

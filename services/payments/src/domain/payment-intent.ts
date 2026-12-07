@@ -435,6 +435,9 @@ export class PaymentIntent extends AggregateRoot<PaymentIntentProps> {
           amountMinor: amount.amountMinor,
           currency: amount.currency,
           state: "requested",
+          refundId: refund.id.toString(),
+          paymentIntentId: this.id.toString(),
+          ...(refund.idempotencyKey !== undefined ? { refundKey: refund.idempotencyKey } : {}),
         },
       ),
     );
@@ -465,6 +468,9 @@ export class PaymentIntent extends AggregateRoot<PaymentIntentProps> {
           amountMinor: refund.amount.amountMinor,
           currency: refund.amount.currency,
           state: "completed",
+          refundId: refund.id.toString(),
+          paymentIntentId: this.id.toString(),
+          ...(refund.idempotencyKey !== undefined ? { refundKey: refund.idempotencyKey } : {}),
         },
       ),
     );
@@ -483,6 +489,9 @@ export class PaymentIntent extends AggregateRoot<PaymentIntentProps> {
           amountMinor: refund.amount.amountMinor,
           currency: refund.amount.currency,
           state: "failed",
+          refundId: refund.id.toString(),
+          paymentIntentId: this.id.toString(),
+          ...(refund.idempotencyKey !== undefined ? { refundKey: refund.idempotencyKey } : {}),
         },
       ),
     );
@@ -513,6 +522,11 @@ export class PaymentIntent extends AggregateRoot<PaymentIntentProps> {
     return this.props.refunds
       .filter((refund) => refund.status !== "failed")
       .reduce((acc, refund) => acc.minus(refund.amount), captured);
+  }
+
+  /** Captured − non-failed refunds (pending reservations count), in minor units. Public twin of the private remaining(). */
+  get refundableMinor(): number {
+    return this.remaining().amountMinor;
   }
 
   private recordAttempt(

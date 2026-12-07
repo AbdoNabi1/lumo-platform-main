@@ -260,6 +260,10 @@ describe("Task 8/13/14 — Phase A.5 fix: idempotencyKey makes a full-request re
       idempotencyKey,
     });
     expect(second.ok).toBe(true);
+    // The replay short-circuit returns the SAME refund id as the first (settled) call.
+    if (!first.ok || !second.ok) throw new Error("expected both refund calls to succeed");
+    expect(first.value.refundId).toBeTruthy();
+    expect(second.value.refundId).toBe(first.value.refundId);
 
     // Only ONE PSP call was ever made — the retry was recognized as the same logical refund and
     // short-circuited domain-side (the reservation was already `completed`) before reaching the PSP.
@@ -309,6 +313,8 @@ describe("Task 8/13/14 — Phase A.5 fix: idempotencyKey makes a full-request re
       idempotencyKey,
     });
     expect(retried.ok).toBe(true);
+    if (!retried.ok) throw new Error("expected the resumed refund to succeed");
+    expect(retried.value.refundId).toBe(refund.id.toString());
 
     // The retry resumed the SAME reservation (same refund id) and therefore presented the PSP the
     // SAME idempotency key as the original (pre-crash) call — exactly what lets a real PSP

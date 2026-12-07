@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { BusinessRuleError, Money, UniqueEntityId } from "@platform/domain";
+import { RefundTransitioned } from "./events/refund-transitioned.event";
 import { PaymentIntent } from "./payment-intent";
 import { PaymentMethod, PspReference } from "./value-objects/payment-references";
 import { PspToken } from "./value-objects/psp-token";
@@ -100,6 +101,82 @@ describe("PaymentIntent", () => {
 
     const events = pi.pullDomainEvents();
     expect(events.some((e) => e.eventName === "refund.transitioned")).toBe(true);
+  });
+
+  it("stamps the Refund id, payment intent id and key on requested/completed/failed events (refund id, not the event id)", () => {
+    const pi = PaymentIntent.create(
+      UniqueEntityId.from("pi-refund-ids"),
+      "order-5",
+      usd(5000),
+      "stripe",
+    );
+    pi.capture(token(), "evt-1", new Date(0));
+    pi.pullDomainEvents();
+
+    pi.requestRefund(usd(2000), "evt-5", new Date(0), "return-9:refund");
+    pi.completeRefund("evt-5", "evt-6", new Date(0));
+    pi.requestRefund(usd(1000), "evt-7", new Date(0));
+    pi.failRefund("evt-7", "evt-8", new Date(0), "psp down");
+
+    const refundEvents = pi
+      .pullDomainEvents()
+      .filter((e): e is RefundTransitioned => e instanceof RefundTransitioned);
+    expect(refundEvents.map((e) => e.data.state)).toEqual([
+      "requested",
+      "completed",
+      "requested",
+      "failed",
+    ]);
+    const [requested, completed, requestedNoKey, failed] = refundEvents;
+    expect(requested?.data.refundId).toBe("evt-5");
+    expect(completed?.data.refundId).toBe("evt-5"); // the refund id, not the completion event id "evt-6"
+    expect(completed?.eventId).toBe("evt-6");
+    expect(requested?.data.refundKey).toBe("return-9:refund");
+    expect(completed?.data.refundKey).toBe("return-9:refund");
+    expect(requestedNoKey?.data.refundId).toBe("evt-7");
+    expect(failed?.data.refundId).toBe("evt-7");
+    expect(failed?.data.refundKey).toBeUndefined();
+    expect(Object.hasOwn(failed?.data ?? {}, "refundKey")).toBe(false);
+    for (const event of refundEvents) {
+      expect(event.data.paymentIntentId).toBe(pi.id.toString());
+    }
+  });
+
+  it("an idempotency-key resume returns the existing refund and emits no new event", () => {
+    const pi = PaymentIntent.create(
+      UniqueEntityId.from("pi-resume"),
+      "order-6",
+      usd(5000),
+      "stripe",
+    );
+    pi.capture(token(), "evt-1", new Date(0));
+    pi.pullDomainEvents();
+
+    const first = pi.requestRefund(usd(500), "evt-2", new Date(0), "return-1:refund");
+    expect(pi.pullDomainEvents()).toHaveLength(1);
+    const replay = pi.requestRefund(usd(500), "evt-3", new Date(0), "return-1:refund");
+    expect(replay.isNew).toBe(false);
+    expect(replay.refund.id.toString()).toBe(first.refund.id.toString());
+    expect(pi.pullDomainEvents()).toHaveLength(0);
+  });
+
+  it("refundableMinor is captured minus non-failed refunds (pending counts, failed does not)", () => {
+    const pi = PaymentIntent.create(
+      UniqueEntityId.from("pi-refundable"),
+      "order-7",
+      usd(5000),
+      "stripe",
+    );
+    pi.capture(token(), "evt-1", new Date(0));
+    expect(pi.refundableMinor).toBe(5000);
+    pi.requestRefund(usd(1200), "evt-2", new Date(0));
+    expect(pi.refundableMinor).toBe(3800); // pending reservation counts
+    pi.completeRefund("evt-2", "evt-3", new Date(0));
+    expect(pi.refundableMinor).toBe(3800);
+    pi.requestRefund(usd(800), "evt-4", new Date(0));
+    expect(pi.refundableMinor).toBe(3000);
+    pi.failRefund("evt-4", "evt-5", new Date(0), "declined");
+    expect(pi.refundableMinor).toBe(3800); // failed reservation released
   });
 
   it("rejects an illegal transition (e.g. created -> captured directly, 409)", () => {
