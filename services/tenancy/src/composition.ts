@@ -245,11 +245,15 @@ export function wireTenancy(deps: TenancyWiringDeps): WiredTenancy {
   const context = rootEventContext(deps.idGenerator, deps.tenantId ?? IN_MEMORY_TENANT_ID);
 
   const repos: TenancyRepos = {
-    tenants: new InMemoryTenantRepository({ outbox: outboxWriter, context }),
+    tenants: new InMemoryTenantRepository({
+      outbox: outboxWriter,
+      context,
+      now: () => deps.clock.now(),
+    }),
     workspaces: new InMemoryWorkspaceRepository({ outbox: outboxWriter, context }),
     domains: new InMemoryShopDomainRepository(),
     storeSettings: new InMemoryStoreSettingsRepository(),
-    staffDirectory: new InMemoryStaffDirectoryRepository(),
+    staffDirectory: new InMemoryStaffDirectoryRepository({ now: () => deps.clock.now() }),
   };
   const unitOfWork = new InMemoryUnitOfWork();
   const controller = buildController(repos, unitOfWork, deps);

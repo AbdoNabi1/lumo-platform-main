@@ -10,10 +10,14 @@ import type { CursorPage, Paginated } from "@platform/types";
 import { ConcurrencyError, ConflictError } from "@platform/utils";
 import type { Prisma } from "@prisma/client";
 import type {
+  MerchantRecord,
+  MerchantSearchQuery,
+  MerchantSearchResult,
   ShopDomainRepository,
   StaffDirectoryRepository,
   StoreSettingsRepository,
   TenantRepository,
+  TenantStatusCounts,
   WorkspaceRepository,
 } from "../domain/repositories";
 import type { ShopDomain } from "../domain/shop-domain";
@@ -97,6 +101,97 @@ export class PrismaTenantRepository implements TenantRepository {
       limit,
       (t) => t.id.toString(),
     );
+  }
+
+  async search(query: MerchantSearchQuery, tx?: unknown): Promise<MerchantSearchResult> {
+    const client = (tx as TransactionClient | undefined) ?? this.deps.prisma;
+    const tenantId = this.deps.tenantId;
+    const { status, ids, after, limit } = query;
+    if (ids !== undefined && ids.length === 0) return { items: [], hasNextPage: false, total: 0 };
+    // Wildcards are escaped here, in the adapter only (OQ-9); the in-memory twin matches the raw text.
+    const text = query.text === undefined ? undefined : escapeLikePattern(query.text);
+    const rows = await client.tenant.findMany({
+      where: {
+        tenantId,
+        ...(status === undefined ? {} : { status }),
+        ...(ids === undefined ? {} : { id: { in: [...ids] } }),
+        ...(text === undefined
+          ? {}
+          : {
+              OR: [
+                { name: { contains: text, mode: "insensitive" as const } },
+                { slug: { contains: text, mode: "insensitive" as const } },
+              ],
+            }),
+        ...(after === undefined
+          ? {}
+          : {
+              AND: [
+                {
+                  OR: [
+                    { createdAt: { lt: after.createdAt } },
+                    { AND: [{ createdAt: after.createdAt }, { id: { lt: after.id } }] },
+                  ],
+                },
+              ],
+            }),
+      },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: limit + 1,
+    });
+    const total = await client.tenant.count({
+      where: {
+        tenantId,
+        ...(status === undefined ? {} : { status }),
+        ...(ids === undefined ? {} : { id: { in: [...ids] } }),
+        ...(text === undefined
+          ? {}
+          : {
+              OR: [
+                { name: { contains: text, mode: "insensitive" as const } },
+                { slug: { contains: text, mode: "insensitive" as const } },
+              ],
+            }),
+      },
+    });
+    const hasNextPage = rows.length > limit;
+    const page = hasNextPage ? rows.slice(0, limit) : rows;
+    return {
+      items: page.map((row) => ({
+        tenant: TenantMapper.toDomain(row as TenantRow),
+        createdAt: row.createdAt,
+      })),
+      hasNextPage,
+      total,
+    };
+  }
+
+  async findRecord(id: string, tx?: unknown): Promise<MerchantRecord | null> {
+    const client = (tx as TransactionClient | undefined) ?? this.deps.prisma;
+    const row = await client.tenant.findFirst({ where: { id, tenantId: this.deps.tenantId } });
+    return row === null
+      ? null
+      : { tenant: TenantMapper.toDomain(row as TenantRow), createdAt: row.createdAt };
+  }
+
+  async countByStatus(tx?: unknown): Promise<TenantStatusCounts> {
+    const client = (tx as TransactionClient | undefined) ?? this.deps.prisma;
+    const groups = await client.tenant.groupBy({
+      by: ["status"],
+      where: { tenantId: this.deps.tenantId },
+      _count: { _all: true },
+    });
+    const counts = { active: 0, suspended: 0, cancelled: 0 };
+    for (const group of groups) {
+      if (
+        group.status === "active" ||
+        group.status === "suspended" ||
+        group.status === "cancelled"
+      ) {
+        counts[group.status] = group._count._all;
+      }
+    }
+    return counts;
   }
 
   private requireTx(tx: unknown): TransactionClient {
@@ -243,6 +338,11 @@ export class PrismaShopDomainRepository implements ShopDomainRepository {
     });
     return rows.map((row) => ShopDomainMapper.toDomain(row as ShopDomainRow));
   }
+}
+
+/** Escapes `\`, `%` and `_` so user text is matched literally by Postgres `ILIKE` (backslash is its default escape). */
+function escapeLikePattern(text: string): string {
+  return text.replace(/[\\%_]/g, (char) => `\\${char}`);
 }
 
 /** ADR-0014: reuse the caller's `tx` if given, else scope the read via `runReadScoped`. */
@@ -404,6 +504,33 @@ export class PrismaStaffDirectoryRepository implements StaffDirectoryRepository 
       removed = result.count;
     });
     return removed > 0;
+  }
+
+  /** Owner = the earliest row of the shop (`created_at` ASC, `email` ASC); one owner-only read per shop. */
+  async ownerEmailsOf(
+    shopIds: readonly string[],
+    tx?: unknown,
+  ): Promise<ReadonlyMap<string, string>> {
+    const owners = new Map<string, string>();
+    if (shopIds.length === 0) return owners;
+    const tenantId = this.deps.tenantId;
+    const distinct = [...new Set(shopIds)];
+    const rows = await readScoped(this.deps.prisma, tenantId, tx, (client) =>
+      Promise.all(
+        distinct.map((id) =>
+          client.staffDirectoryEntry.findFirst({
+            where: { tenantId, shopRef: id },
+            orderBy: [{ createdAt: "asc" }, { email: "asc" }],
+            select: { email: true },
+          }),
+        ),
+      ),
+    );
+    distinct.forEach((id, index) => {
+      const row = rows[index];
+      if (row !== null && row !== undefined) owners.set(id, row.email);
+    });
+    return owners;
   }
 
   /** Reuse the caller's transaction; without one, open our own so `app.tenant_id` is set for RLS. */
