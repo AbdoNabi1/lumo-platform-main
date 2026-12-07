@@ -1,8 +1,10 @@
+import type { OrderPaymentStatus } from "@platform/orders";
+
 export interface ShippableOrder {
   readonly orderId: string;
   readonly orderNumber: string;
   readonly open: boolean;
-  readonly paymentStatus: "pending" | "paid" | "refunded" | "voided";
+  readonly paymentStatus: OrderPaymentStatus;
   readonly totalMinor: number;
   readonly currency: string;
   readonly paymentRef?: string;

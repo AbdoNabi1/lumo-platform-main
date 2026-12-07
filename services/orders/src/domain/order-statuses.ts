@@ -5,7 +5,20 @@ import type { OrderEventType } from "./order-event";
  * itself). `refunded` wins over `paid` (a refunded order was paid first); `voided` is an order that
  * was cancelled before any payment arrived.
  */
-export type OrderPaymentStatus = "pending" | "paid" | "refunded" | "voided";
+export type OrderPaymentStatus = "pending" | "paid" | "partially_refunded" | "refunded" | "voided";
+export const ORDER_PAYMENT_STATUSES: readonly OrderPaymentStatus[] = [
+  "pending",
+  "paid",
+  "partially_refunded",
+  "refunded",
+  "voided",
+];
+export const PARTIALLY_REFUNDED_PAYMENT_STATUS = "partially_refunded" as const;
+export const LISTABLE_PAYMENT_STATUSES = ["pending", "partially_refunded"] as const;
+export interface OrderRefundTotals {
+  readonly completedMinor: number;
+  readonly paidMinor: number;
+}
 
 /**
  * Shopify's fulfillment status, derived from the Fulfillment context's fulfillment order for the
@@ -64,12 +77,48 @@ export function isOpenOrder(history: readonly { readonly type: OrderEventType }[
   );
 }
 
+export function refundTotalsOf(
+  order: { totalAmount(): { amountMinor: number } },
+  completedMinor: number,
+): OrderRefundTotals {
+  return { paidMinor: order.totalAmount().amountMinor, completedMinor };
+}
+
+export function netSalesMinor(input: {
+  totalMinor: number;
+  completedMinor: number;
+  hasLegacyRefundEvent: boolean;
+}): number {
+  return input.hasLegacyRefundEvent ? 0 : Math.max(input.totalMinor - input.completedMinor, 0);
+}
+
+export function refundableBalanceMinor(input: {
+  paymentStatus: OrderPaymentStatus;
+  hasPaymentRef: boolean;
+  totalMinor: number;
+  completedMinor: number;
+  intentRemainingMinor: number | null;
+}): number {
+  if (input.paymentStatus !== "paid" && input.paymentStatus !== "partially_refunded") return 0;
+  return input.hasPaymentRef
+    ? Math.max(input.intentRemainingMinor ?? 0, 0)
+    : Math.max(input.totalMinor - input.completedMinor, 0);
+}
+
+export function canRefundOrder(balanceMinor: number, paymentStatus: OrderPaymentStatus): boolean {
+  return balanceMinor > 0 && (paymentStatus === "paid" || paymentStatus === "partially_refunded");
+}
+
 /** Pure: the payment status an order's append-only history implies. */
 export function derivePaymentStatus(
   history: readonly { readonly type: OrderEventType }[],
+  refunds?: OrderRefundTotals,
 ): OrderPaymentStatus {
   const types = history.map((entry) => entry.type);
   if (types.some((type) => REFUNDED.has(type))) return "refunded";
+  if (refunds !== undefined && refunds.completedMinor > 0) {
+    return refunds.completedMinor >= refunds.paidMinor ? "refunded" : "partially_refunded";
+  }
   if (types.some((type) => PAID.has(type))) return "paid";
   if (types.includes(CANCELLED_EVENT_TYPE)) return "voided";
   return "pending";

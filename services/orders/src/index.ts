@@ -72,7 +72,33 @@ export type {
   StockReleasePort,
 } from "./application/ports";
 export { ORDERS_PUBLISHED_EVENTS } from "./infrastructure/order-event-translator";
-export { derivePaymentStatus, isOpenOrder } from "./domain/order-statuses";
+export {
+  canRefundOrder,
+  derivePaymentStatus,
+  isOpenOrder,
+  netSalesMinor,
+  ORDER_PAYMENT_STATUSES,
+  refundableBalanceMinor,
+  refundTotalsOf,
+  PAID_EVENT_TYPES,
+  PAYMENT_DECIDED_EVENT_TYPES,
+  LISTABLE_PAYMENT_STATUSES,
+  PARTIALLY_REFUNDED_PAYMENT_STATUS,
+} from "./domain/order-statuses";
+export {
+  ORDER_REFUND_SOURCES,
+  assertOrderRefundInsert,
+  sumCompletedMinor,
+  classifyRefundSource,
+  isOrderRefundUuid,
+} from "./domain/order-refund-record";
+export type {
+  OrderRefundRecord,
+  OrderRefundInsert,
+  OrderRefundSource,
+} from "./domain/order-refund-record";
+export type { OrderRefundRepository } from "./domain/order-refund-repository";
+export type { OrderRefundTotals } from "./domain/order-statuses";
 export { CANCELLED_EVENT_TYPE, REFUNDED_EVENT_TYPES } from "./domain/order-statuses";
 export {
   isSalesRangePreset,
