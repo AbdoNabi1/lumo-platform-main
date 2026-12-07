@@ -8,6 +8,7 @@ import {
   ARCHIVED_FIXTURE_KEYS,
   buildListFixture,
   ORDER_LIST_CASES,
+  REFUND_FIXTURE,
   TAGGED_FIXTURE,
   type ListFixtureKey,
 } from "./order-list-fixture";
@@ -18,6 +19,7 @@ const TENANT = "tenant-views";
 async function seeded() {
   let n = 0;
   const nextId = () => `00000000-0000-7000-8000-${(n++).toString().padStart(12, "0")}`;
+  const refundSums = new Map<string, number>();
   const repository = new InMemoryOrderRepository({
     outbox: new OutboxWriter({
       store: new InMemoryOutboxStore(),
@@ -27,6 +29,7 @@ async function seeded() {
       producer: "orders",
     }),
     context: rootEventContext({ generate: nextId }),
+    refundSumFor: (tenantId, orderId) => (tenantId === TENANT ? (refundSums.get(orderId) ?? 0) : 0),
   });
   const fixture = buildListFixture(nextId);
   for (const { order } of fixture) await repository.save(order, TENANT);
@@ -45,6 +48,9 @@ async function seeded() {
     const parsed = parseTags(tags);
     if (!parsed.ok) throw new Error("fixture tags");
     repository.writeTags(idOf(key), TENANT, parsed.value);
+  }
+  for (const [key, amount] of Object.entries(REFUND_FIXTURE) as [ListFixtureKey, number][]) {
+    refundSums.set(idOf(key), amount);
   }
   const keyOf = (id: string) => fixture.find((entry) => entry.order.id.toString() === id)?.key;
   return { repository, idOf, keyOf };

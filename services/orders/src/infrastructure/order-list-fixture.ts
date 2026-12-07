@@ -19,7 +19,10 @@ export type ListFixtureKey =
   | "refunded"
   | "cancelled"
   | "closedUnpaid"
-  | "archivedUnpaid";
+  | "archivedUnpaid"
+  | "partial"
+  | "fullRefundViaRecord"
+  | "refundedWithRecord";
 
 interface PlannedOrder {
   readonly key: ListFixtureKey;
@@ -48,7 +51,20 @@ const PLAN: readonly PlannedOrder[] = [
   { key: "cancelled", events: ["placed", "cancelled"] },
   { key: "closedUnpaid", events: ["created", "confirmed", "closed"] },
   { key: "archivedUnpaid", events: ["created", "confirmed", "awaiting_payment"] },
+  // Wave 3b-1a: the order's money record decides these (appended, so earlier orders keep their dates).
+  { key: "partial", events: ["placed", "paid"] },
+  // Money received before the paid event was recorded: created-only history, fully covered by records.
+  { key: "fullRefundViaRecord", events: ["created", "confirmed", "awaiting_payment"] },
+  // The legacy refunded event wins: a backfilled record next to it must not make it partial.
+  { key: "refundedWithRecord", events: ["placed", "paid", "refunded"] },
 ];
+
+/** Recorded completed refunds per fixture order, in minor units (every fixture order totals 1000 EGP). */
+export const REFUND_FIXTURE: Readonly<Partial<Record<ListFixtureKey, number>>> = {
+  partial: 250,
+  fullRefundViaRecord: 1000,
+  refundedWithRecord: 400,
+};
 
 export const ARCHIVED_FIXTURE_KEYS: readonly ListFixtureKey[] = ["archivedUnpaid"];
 
@@ -139,7 +155,17 @@ export const ORDER_LIST_CASES: readonly OrderListCase[] = [
   {
     name: "open: true drops cancelled and closed orders",
     query: () => ({ open: true }),
-    expected: ["openUnpaid", "codPending", "paid", "paymentReceived", "refunded", "archivedUnpaid"],
+    expected: [
+      "openUnpaid",
+      "codPending",
+      "paid",
+      "paymentReceived",
+      "refunded",
+      "archivedUnpaid",
+      "partial",
+      "fullRefundViaRecord",
+      "refundedWithRecord",
+    ],
   },
   {
     name: "paymentStatus pending is derivePaymentStatus's pending (closed-but-unpaid included)",
@@ -154,7 +180,42 @@ export const ORDER_LIST_CASES: readonly OrderListCase[] = [
   {
     name: "the Open tab: open, not archived",
     query: () => ({ open: true, archived: false }),
-    expected: ["openUnpaid", "codPending", "paid", "paymentReceived", "refunded"],
+    expected: [
+      "openUnpaid",
+      "codPending",
+      "paid",
+      "paymentReceived",
+      "refunded",
+      "partial",
+      "fullRefundViaRecord",
+      "refundedWithRecord",
+    ],
+  },
+  {
+    name: "paymentStatus partially_refunded returns only the order whose records do not cover its total",
+    query: () => ({ paymentStatus: "partially_refunded" }),
+    expected: ["partial"],
+  },
+  {
+    name: "partially_refunded combines with a tab's predicates",
+    query: () => ({ open: true, archived: false, paymentStatus: "partially_refunded" }),
+    expected: ["partial"],
+  },
+  {
+    name: "partially_refunded never lists a fully refunded order (record or legacy event)",
+    query: (idOf) => ({
+      paymentStatus: "partially_refunded",
+      ids: [idOf("fullRefundViaRecord"), idOf("refunded"), idOf("refundedWithRecord")],
+    }),
+    expected: [],
+  },
+  {
+    name: "pending excludes an order with a recorded refund even when no payment event exists",
+    query: (idOf) => ({
+      paymentStatus: "pending",
+      ids: [idOf("fullRefundViaRecord"), idOf("openUnpaid")],
+    }),
+    expected: ["openUnpaid"],
   },
   {
     name: "ids narrows to the selection",

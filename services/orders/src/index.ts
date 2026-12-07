@@ -175,3 +175,11 @@ export type {
   SetDraftCheckoutInput,
   UpdateDraftOrderInput,
 } from "./application/draft-orders.use-cases";
+export {
+  ORDER_REFUNDED_MINOR_SQL,
+  ORDER_TOTAL_MINOR_SQL,
+  orderRefundedMinorSqlText,
+  orderTotalMinorSqlText,
+  PARTIALLY_REFUNDED_ORDER_IDS_SQL,
+  REFUND_RECORDED_ORDER_IDS_SQL,
+} from "./infrastructure/order-refund-sql";

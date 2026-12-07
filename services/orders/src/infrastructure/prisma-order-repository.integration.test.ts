@@ -17,6 +17,7 @@ import {
   ARCHIVED_FIXTURE_KEYS,
   buildListFixture,
   ORDER_LIST_CASES,
+  REFUND_FIXTURE,
   TAGGED_FIXTURE,
   type ListFixtureKey,
 } from "./order-list-fixture";
@@ -263,10 +264,59 @@ describe.runIf(Boolean(databaseUrl))(
           data: parsed.value.map((tag) => ({ tenantId, orderId: idOf(key), ...tag })),
         });
       }
+      // The order's money record (wave 3b-1a): one completed refund per planned order.
+      await prisma.orderRefund.createMany({
+        data: (Object.entries(REFUND_FIXTURE) as [ListFixtureKey, number][]).map(
+          ([key, amountMinor]) => ({
+            id: nextId(),
+            tenantId,
+            orderId: idOf(key),
+            source: "payments_route",
+            amountMinor,
+            currency: "EGP",
+            refundedAt: new Date(),
+          }),
+        ),
+      });
     });
 
     afterAll(async () => {
+      await prisma.orderRefund.deleteMany({ where: { tenantId } });
       await prisma.$disconnect();
+    });
+
+    it("another shop's recorded refund never marks this shop's order (tenant-owned id queries)", async () => {
+      expect.hasAssertions();
+      const other = `${tenantId}-other`;
+      await prisma.orderRefund.create({
+        data: {
+          id: nextId(),
+          tenantId: other,
+          orderId: idOf("paid"),
+          source: "payments_route",
+          amountMinor: 100,
+          currency: "EGP",
+          refundedAt: new Date(),
+        },
+      });
+      try {
+        const page = await repository.list(
+          { paymentStatus: "partially_refunded", first: 100 },
+          tenantId,
+        );
+        expect(page.items.map((order) => keyOf(order.id.toString()))).toEqual(["partial"]);
+      } finally {
+        await prisma.orderRefund.deleteMany({ where: { tenantId: other } });
+      }
+    });
+
+    it("partially_refunded pages correctly through the status-filtered scan too", async () => {
+      expect.hasAssertions();
+      const page = await repository.list(
+        { paymentStatus: "partially_refunded", status: "paid", first: 100 },
+        tenantId,
+      );
+      expect(page.items.map((order) => keyOf(order.id.toString()))).toEqual(["partial"]);
     });
 
     for (const listCase of ORDER_LIST_CASES) {

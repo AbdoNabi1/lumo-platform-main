@@ -52,6 +52,16 @@ it("shares refund facts between recording, list and totals without mutating the 
   ).toBe("partially_refunded");
   const pending = await graph.orders.listOrders({ tenantId, paymentStatus: "pending" });
   expect((pending.body as { items: readonly unknown[] }).items).toHaveLength(0);
+  const partial = await graph.orders.listOrders({ tenantId, paymentStatus: "partially_refunded" });
+  expect(
+    (partial.body as { items: readonly Order[] }).items.map((order) => order.id.toString()),
+  ).toEqual([orderId]);
+  expect(
+    (
+      (await graph.orders.listOrders({ tenantId: "other", paymentStatus: "partially_refunded" }))
+        .body as { items: readonly unknown[] }
+    ).items,
+  ).toEqual([]);
   const summary = await graph.orders.salesSummary({
     tenantId,
     from: "2026-10-19",
@@ -100,6 +110,21 @@ it("shares refund facts between recording, list and totals without mutating the 
     number
   >;
   expect(total.get(orderId)).toBe(1000);
+  // Fully covered by records: no longer partial, and still not pending.
+  expect(
+    (
+      (await graph.orders.listOrders({ tenantId, paymentStatus: "partially_refunded" })).body as {
+        items: readonly unknown[];
+      }
+    ).items,
+  ).toEqual([]);
+  expect(
+    (
+      (await graph.orders.listOrders({ tenantId, paymentStatus: "pending" })).body as {
+        items: readonly unknown[];
+      }
+    ).items,
+  ).toEqual([]);
   expect(
     derivePaymentStatus(listed.items[0]!.history, {
       completedMinor: total.get(orderId)!,

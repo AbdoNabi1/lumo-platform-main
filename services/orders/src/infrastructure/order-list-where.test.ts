@@ -48,6 +48,54 @@ describe("orderListWhere (order operations Part 1)", () => {
     });
   });
 
+  it("paymentStatus pending also excludes every order with a recorded refund (R3: no pending-only exemption)", () => {
+    expect.hasAssertions();
+    const where = orderListWhere({ paymentStatus: "pending" }, "t-1", undefined, [], {
+      recordedOrderIds: [UUID_A, "not-a-uuid", UUID_B],
+      partialOrderIds: [],
+    });
+    expect(where.AND).toEqual([
+      {
+        events: {
+          none: {
+            type: { in: ["paid", "payment_received", "refunded", "refund_requested", "cancelled"] },
+          },
+        },
+      },
+      { id: { notIn: [UUID_A, UUID_B] } },
+    ]);
+  });
+
+  it("paymentStatus pending with no recorded refunds is exactly today's predicate", () => {
+    expect.hasAssertions();
+    const where = orderListWhere({ paymentStatus: "pending" }, "t-1", undefined, [], {
+      recordedOrderIds: [],
+      partialOrderIds: [],
+    });
+    expect(where.AND).toHaveLength(1);
+  });
+
+  it("paymentStatus partially_refunded → id IN the partial ids AND no legacy refunded event", () => {
+    expect.hasAssertions();
+    const where = orderListWhere({ paymentStatus: "partially_refunded" }, "t-1", undefined, [], {
+      recordedOrderIds: [UUID_B],
+      partialOrderIds: [UUID_A],
+    });
+    expect(where).toEqual({
+      tenantId: "t-1",
+      AND: [
+        { id: { in: [UUID_A] } },
+        { events: { none: { type: { in: ["refunded", "refund_requested"] } } } },
+      ],
+    });
+  });
+
+  it("partially_refunded with no partial ids matches nothing (an empty IN), never everything", () => {
+    expect.hasAssertions();
+    const where = orderListWhere({ paymentStatus: "partially_refunded" }, "t-1", undefined, []);
+    expect(where.AND).toContainEqual({ id: { in: [] } });
+  });
+
   it("the Unpaid tab combines both NOT EXISTS predicates with archived = null", () => {
     const where = orderListWhere(
       { open: true, paymentStatus: "pending", archived: false },

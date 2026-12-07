@@ -220,6 +220,54 @@ describe("InMemorySalesSummaryQuery", () => {
     ]);
   });
 
+  it("nets recorded refunds per order: 10000 - 2500 = 7500, a legacy refunded event stays 0 (no double subtraction), never negative", async () => {
+    expect.hasAssertions();
+    const sums = new Map([
+      ["partial", 2500],
+      ["legacy-and-record", 8000],
+      ["over", 12000],
+    ]);
+    const summary = await new InMemorySalesSummaryQuery({
+      ordersOf: (tenantId) =>
+        tenantId === "tenant-a"
+          ? [
+              order({ id: "partial", createdAt: "2026-10-10T09:00:00Z", totalMinor: 10000 }),
+              order({
+                id: "legacy-and-record",
+                createdAt: "2026-10-10T09:00:00Z",
+                totalMinor: 8000,
+                events: ["placed", "paid", "refunded"],
+              }),
+              order({ id: "over", createdAt: "2026-10-11T09:00:00Z", totalMinor: 9000 }),
+              order({ id: "untouched", createdAt: "2026-10-11T09:00:00Z", totalMinor: 1000 }),
+            ]
+          : [],
+      refundSumFor: (tenantId, orderId) => (tenantId === "tenant-a" ? (sums.get(orderId) ?? 0) : 0),
+    }).summarize(RANGE);
+
+    expect(summary.ordersCount).toBe(4);
+    expect(summary.totalSalesMinor).toBe(7500 + 0 + 0 + 1000);
+  });
+
+  it("pins that top products are NOT netted by recorded refunds (D10: regression, follow-up 3b-2)", async () => {
+    expect.hasAssertions();
+    const summary = await new InMemorySalesSummaryQuery({
+      ordersOf: () => [
+        order({
+          id: "fully-refunded-by-record",
+          createdAt: "2026-10-10T09:00:00Z",
+          totalMinor: 1000,
+        }),
+      ],
+      refundSumFor: () => 1000,
+    }).summarize(RANGE);
+
+    expect(summary.totalSalesMinor).toBe(0);
+    expect(summary.topProducts).toEqual([
+      expect.objectContaining({ productRef: "p-1", quantity: 1, salesMinor: 1000 }),
+    ]);
+  });
+
   it("excludes another currency from the sums and counts it in otherCurrencyOrders", async () => {
     const summary = await queryOver({
       "tenant-a": [
