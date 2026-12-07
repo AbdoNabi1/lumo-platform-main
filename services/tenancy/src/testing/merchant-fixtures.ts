@@ -63,13 +63,15 @@ export function merchantHarness() {
 
   async function addStaff(input: {
     readonly email: string;
-    readonly shopN: number;
+    readonly shopN?: number;
+    /** Overrides `shopN` (a deliberately malformed shop id). */
+    readonly shopId?: string;
     readonly createdAt: Date;
     readonly ownerExternalId?: string;
   }): Promise<void> {
     const created = StaffDirectoryEntry.createActive({
       email: input.email,
-      shopId: merchantId(input.shopN),
+      shopId: input.shopId ?? merchantId(input.shopN ?? 0),
       ownerExternalId: input.ownerExternalId ?? `ext-${input.email}`,
     });
     if (!created.ok) throw new Error("fixture: invalid staff entry");
