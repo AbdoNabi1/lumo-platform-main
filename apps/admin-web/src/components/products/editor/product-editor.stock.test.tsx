@@ -161,6 +161,17 @@ const save = () => screen.getByRole("button", { name: t.save });
 const rename = (name: string) =>
   fireEvent.change(screen.getByLabelText(t.title), { target: { value: name } });
 const lastPosted = () => saveProductAction.mock.calls.at(-1)![1];
+/**
+ * Waits until the editor has APPLIED the last answer, not just drawn it. The editor records what an
+ * answer said about each quantity attempt (the key and text still in doubt) in a passive effect after
+ * the answer's render; Save is enabled and the alert is on screen at that render, BEFORE the effect
+ * has run, and a test that clicks Save in that gap sends a fresh key instead of the retained one.
+ * `findBy*` / `waitFor` resolve off the render (MutationObserver) and drain with a `setTimeout(0)`,
+ * which can fire before React's own `setImmediate` flush under load — that was the CI-only flake.
+ * `act` always yields one more `setImmediate` queued AFTER React's pending effects task, so awaiting
+ * it runs those effects first, deterministically (no sleep, no longer timeout).
+ */
+const answerApplied = () => act(() => Promise.resolve());
 const quantityNames = (data: FormData) =>
   Array.from(data.keys()).filter((name) => /^(available(-.+)?|row-\d+-available)$/.test(name));
 /** The Edit button of one variant's row (the options editor has an Edit button of its own). */
@@ -239,6 +250,7 @@ describe("ProductEditor posts only the quantities that were touched (R14)", () =
     fireEvent.change(screen.getByLabelText(`${t.quantity}: Shop`), { target: { value: "7" } });
     fireEvent.click(save());
     await screen.findByRole("alert");
+    await answerApplied();
     await waitFor(() =>
       expect(screen.getByLabelText(`${t.quantity}: Shop`)).not.toHaveAttribute("readonly"),
     );
@@ -260,6 +272,7 @@ describe("ProductEditor posts only the quantities that were touched (R14)", () =
     await waitFor(() =>
       expect(screen.getByLabelText(`${t.quantity}: Shop`)).toHaveAttribute("readonly"),
     );
+    await answerApplied();
     fireEvent.click(save());
     await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(2));
     expect(lastPosted().get("stock-key-available-w1")).toBe(first.get("stock-key-available-w1"));
@@ -277,6 +290,10 @@ describe("ProductEditor posts only the quantities that were touched (R14)", () =
     fireEvent.change(screen.getByLabelText(`${t.quantity}: Shop`), { target: { value: "7" } });
     fireEvent.click(save());
     await screen.findByRole("alert");
+    await waitFor(() =>
+      expect(screen.getByLabelText(`${t.quantity}: Shop`)).toHaveAttribute("readonly"),
+    );
+    await answerApplied();
     const first = lastPosted();
     fireEvent.click(save());
     await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(2));
@@ -306,12 +323,14 @@ describe("ProductEditor posts only the quantities that were touched (R14)", () =
       await screen.findByRole("alert");
       await waitFor(() => expect(inShop()).toHaveAttribute("readonly"));
       await waitFor(() => expect(save()).toBeEnabled());
+      await answerApplied();
       return lastPosted();
     }
     async function retryAndSettle(calls: number) {
       fireEvent.click(save());
       await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(calls));
       await waitFor(() => expect(save()).toBeEnabled());
+      await answerApplied();
     }
     const sameAttempt = (first: FormData) => {
       expect(lastPosted().get("stock-key-available-w1")).toBe(first.get("stock-key-available-w1"));
@@ -414,6 +433,7 @@ describe("ProductEditor posts only the quantities that were touched (R14)", () =
     async function settle(calls: number) {
       await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(calls));
       await waitFor(() => expect(save()).toBeEnabled());
+      await answerApplied();
     }
     /** The first send of the lone quantity is lost; the draft and its token stay unqualified. */
     async function loseFirstReply() {
@@ -502,6 +522,7 @@ describe("ProductEditor posts only the quantities that were touched (R14)", () =
     async function settle(calls: number) {
       await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(calls));
       await waitFor(() => expect(save()).toBeEnabled());
+      await answerApplied();
     }
 
     it("submits a corrected quantity after an invalid one was rejected", async () => {
