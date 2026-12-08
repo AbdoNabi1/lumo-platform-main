@@ -254,6 +254,7 @@ describe("admin-web route contract (T6.2)", () => {
 const EXPECTED_CALLS: readonly string[] = [
   "GET /api/v1/platform/overview",
   "GET /api/v1/platform/merchants",
+  "GET /api/v1/platform/merchants/PARAM",
 ];
 it("captures every expected platform call", async () => {
   expect.hasAssertions();
@@ -269,4 +270,5 @@ it("the real route table contains the /platform/ family these calls target", () 
     .filter((routePath) => routePath.startsWith("/platform/"));
   expect(platformPaths).toContain("/platform/overview");
   expect(platformPaths).toContain("/platform/merchants");
+  expect(platformPaths).toContain("/platform/merchants/:merchantId");
 });

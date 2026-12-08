@@ -10,12 +10,15 @@ vi.mock("jose", () => ({ createRemoteJWKSet: mocks.jwks, jwtVerify: mocks.verify
 
 import { isPlatformModeOff } from "./client";
 import {
+  getMerchant360,
   getOverview,
+  isPlatformMerchant360,
   isPlatformMerchantPage,
   isPlatformMerchantRow,
   isPlatformOverview,
   listMerchants,
 } from "./platform";
+import { FACTS, MERCHANT_ID, merchant360, SETUP } from "@/test/merchant-360-fixture";
 
 const TENANT = "00000000-0000-4000-8000-000000000001";
 
@@ -202,5 +205,173 @@ describe("validators", () => {
     );
     expect(isPlatformMerchantPage(null)).toBe(false);
     expect(isPlatformMerchantPage([])).toBe(false);
+  });
+});
+
+describe("getMerchant360", () => {
+  const body = merchant360();
+
+  it("calls exactly GET /api/v1/platform/merchants/<id> and returns the DTO", async () => {
+    const fetcher = stubFetch(body);
+    expect(await getMerchant360(MERCHANT_ID)).toEqual({ outcome: "ok", data: body });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(requestedUrl(fetcher)).toBe(
+      `https://runtime.test/api/v1/platform/merchants/${MERCHANT_ID}`,
+    );
+    expect(fetcher.mock.calls[0]?.[1].method).toBeUndefined();
+  });
+
+  it("encodes the id so a hand-typed address cannot change the path", async () => {
+    const fetcher = stubFetch(body);
+    await getMerchant360("a b/../overview?x=1");
+    expect(requestedUrl(fetcher)).toBe(
+      "https://runtime.test/api/v1/platform/merchants/a%20b%2F..%2Foverview%3Fx%3D1",
+    );
+  });
+
+  it("allows the route's ~15 reads 15 seconds, not the 8 second default", async () => {
+    stubFetch(body);
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    await getMerchant360(MERCHANT_ID);
+    expect(timers).toHaveBeenCalledWith(expect.any(Function), 15_000);
+    timers.mockRestore();
+  });
+
+  it("maps 404 to not_found", async () => {
+    stubFetch({ code: "NOT_FOUND" }, 404);
+    expect(await getMerchant360(MERCHANT_ID)).toEqual({ outcome: "not_found" });
+  });
+
+  it("surfaces a 422 (malformed id) with its status and code", async () => {
+    stubFetch({ code: "VALIDATION", fields: [{ field: "merchantId", message: "bad" }] }, 422);
+    expect(await getMerchant360("a b")).toMatchObject({
+      outcome: "error",
+      status: 422,
+      code: "VALIDATION",
+    });
+  });
+
+  it("passes PLATFORM_MODE_OFF through isPlatformModeOff", async () => {
+    stubFetch({ code: "PLATFORM_MODE_OFF", message: "off", retryable: false, fields: [] }, 503);
+    expect(isPlatformModeOff(await getMerchant360(MERCHANT_ID))).toBe(true);
+  });
+
+  it("returns unauthorized for 401 and 403", async () => {
+    stubFetch({}, 401);
+    expect(await getMerchant360(MERCHANT_ID)).toEqual({ outcome: "unauthorized", status: 401 });
+  });
+
+  it("turns a half-formed body into the error outcome, never data", async () => {
+    const missingFact: Record<string, unknown> = { ...FACTS };
+    delete missingFact["ordersPlaced"];
+    stubFetch({ ...body, facts: missingFact });
+    expect(await getMerchant360(MERCHANT_ID)).toMatchObject({
+      outcome: "error",
+      message: "Platform API returned an unexpected response shape",
+    });
+  });
+});
+
+describe("isPlatformMerchant360", () => {
+  const valid = merchant360();
+
+  it("accepts the c5 DTO, including a null owner, unavailable facts and an unreadable layout", () => {
+    expect(isPlatformMerchant360(valid)).toBe(true);
+    expect(isPlatformMerchant360(merchant360({ owner: null }))).toBe(true);
+    expect(
+      isPlatformMerchant360(
+        merchant360({ domains: { status: "unavailable", reason: "read_failed" } }),
+      ),
+    ).toBe(true);
+    expect(
+      isPlatformMerchant360(
+        merchant360({
+          facts: {
+            ordersPlaced: { status: "unavailable", reason: "read_failed" },
+            lastOrderAt: { status: "unavailable", reason: "read_failed" },
+            enabledPaymentMethods: { status: "unavailable", reason: "not_configured" },
+            lastStaffSignInAt: { status: "ok", value: null },
+          },
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isPlatformMerchant360(
+        merchant360({ setup: { siteType: null, steps: [], done: 0, total: 0 } }),
+      ),
+    ).toBe(true);
+  });
+
+  it.each(Object.keys(FACTS))("rejects a payload missing the fact key %s", (key) => {
+    const facts: Record<string, unknown> = { ...FACTS };
+    delete facts[key];
+    expect(isPlatformMerchant360({ ...valid, facts })).toBe(false);
+  });
+
+  it("rejects an unknown reason, a wrong fact status and a wrong value type", () => {
+    const withFact = (key: string, fact: unknown) => ({
+      ...valid,
+      facts: { ...FACTS, [key]: fact },
+    });
+    expect(
+      isPlatformMerchant360(withFact("productCount", { status: "unavailable", reason: "later" })),
+    ).toBe(false);
+    expect(isPlatformMerchant360(withFact("productCount", { status: "pending" }))).toBe(false);
+    expect(isPlatformMerchant360(withFact("productCount", { status: "ok", value: "5" }))).toBe(
+      false,
+    );
+    expect(isPlatformMerchant360(withFact("productCount", { status: "ok", value: -1 }))).toBe(
+      false,
+    );
+    expect(isPlatformMerchant360(withFact("ordersPlaced", { status: "ok", value: null }))).toBe(
+      false,
+    );
+    expect(isPlatformMerchant360(withFact("themePublished", { status: "ok", value: "yes" }))).toBe(
+      false,
+    );
+    expect(
+      isPlatformMerchant360(withFact("siteType", { status: "ok", value: "marketplace" })),
+    ).toBe(false);
+    expect(isPlatformMerchant360(withFact("lastOrderAt", { status: "ok", value: 5 }))).toBe(false);
+    expect(isPlatformMerchant360(withFact("enabledCarriers", { status: "ok", value: [1] }))).toBe(
+      false,
+    );
+  });
+
+  it("rejects a bad profile, owner, domain or setup block", () => {
+    expect(
+      isPlatformMerchant360({ ...valid, profile: { ...valid.profile, status: "paused" } }),
+    ).toBe(false);
+    expect(isPlatformMerchant360({ ...valid, profile: { ...valid.profile, name: 5 } })).toBe(false);
+    expect(isPlatformMerchant360({ ...valid, owner: { email: 5 } })).toBe(false);
+    expect(isPlatformMerchant360({ ...valid, owner: undefined })).toBe(false);
+    expect(
+      isPlatformMerchant360({
+        ...valid,
+        domains: {
+          status: "ok",
+          value: [{ host: "a.test", primary: true, verified: true, kind: "other" }],
+        },
+      }),
+    ).toBe(false);
+    expect(isPlatformMerchant360({ ...valid, domains: { status: "ok", value: "none" } })).toBe(
+      false,
+    );
+    expect(isPlatformMerchant360({ ...valid, setup: { ...SETUP, done: "5" } })).toBe(false);
+    expect(
+      isPlatformMerchant360({
+        ...valid,
+        setup: { ...SETUP, steps: [{ id: "launch", state: "done", reason: null }] },
+      }),
+    ).toBe(false);
+    expect(
+      isPlatformMerchant360({
+        ...valid,
+        setup: { ...SETUP, steps: [{ id: "theme", state: "maybe", reason: null }] },
+      }),
+    ).toBe(false);
+    expect(isPlatformMerchant360({ ...valid, setup: { ...SETUP, siteType: "kiosk" } })).toBe(false);
+    expect(isPlatformMerchant360(null)).toBe(false);
+    expect(isPlatformMerchant360([])).toBe(false);
   });
 });
