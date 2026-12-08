@@ -19,6 +19,10 @@ export {
   type RefundCompletedPayload,
 } from "./interfaces/refund-completed.consumer";
 export type { OrdersWiringDeps, WiredOrders } from "./composition";
+export {
+  REFUND_FACTS_UNAVAILABLE_CODE,
+  RefundFactsUnavailableError,
+} from "./domain/refund-facts-unavailable.error";
 export { OrderController } from "./interfaces/order.controller";
 export type { ControllerResponse } from "./interfaces/presenter";
 export { Order } from "./domain/order";

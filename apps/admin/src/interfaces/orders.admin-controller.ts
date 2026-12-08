@@ -40,6 +40,9 @@ export interface OrdersAdminControllerDeps {
  */
 export type OrderEntryPrecondition = () => Promise<AdminResponse | undefined>;
 
+/** What a predicate list passes on unchanged: the caller is not allowed, or there is nothing to list. */
+const LIST_REFUSALS_PASSED_ON: ReadonlySet<number> = new Set([401, 403, 404]);
+
 /** Granted only by an admin's `*:*` (operators' `orders:*` does not match): delete anyone's comment (spec §2.2). */
 export const COMMENT_MODERATION_PERMISSION = "comments:moderate";
 
@@ -432,7 +435,27 @@ export class OrdersAdminController {
   ): Promise<AdminResponse> {
     const denied = await this.guard.ensure(principal, "orders:read");
     if (denied) return denied;
-    return this.orders.listOrders(input);
+    // The Unpaid / partially-refunded predicates REQUIRE the recorded refunds (R4): every entry that lists
+    // orders (the list, its views, the Unfulfilled scan, exports, bulk, slips) comes through here, so a
+    // failed refund read — a named error `Result` (503), any other non-200, or a rejection — is one
+    // generic flat 503 with no rows and no cause. Never an empty or zero-id fallback.
+    const refundFactsRequired =
+      input.paymentStatus === "pending" || input.paymentStatus === "partially_refunded";
+    let response: AdminResponse;
+    try {
+      response = await this.orders.listOrders(input);
+    } catch (error) {
+      if (!refundFactsRequired) throw error;
+      logger.error("order list: required refund facts read rejected", {
+        tenantId: input.tenantId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return refundFactsUnavailable();
+    }
+    if (response.status === 200 || !refundFactsRequired) {
+      return response.status === 503 ? refundFactsUnavailable() : response;
+    }
+    return LIST_REFUSALS_PASSED_ON.has(response.status) ? response : refundFactsUnavailable();
   }
 
   /** Order operations Part 1: Shopify's Archive. The order's lifecycle and version are untouched. */

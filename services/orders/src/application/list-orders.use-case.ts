@@ -1,9 +1,10 @@
 import type { UseCase } from "@platform/application";
 import type { Paginated } from "@platform/types";
-import { ok, type Result } from "@platform/types";
+import { err, ok, type Result } from "@platform/types";
 import type { DomainError } from "@platform/utils";
 import type { Order } from "../domain/order";
 import type { OrderListQuery, OrderRepository } from "../domain/order-repository";
+import { RefundFactsUnavailableError } from "../domain/refund-facts-unavailable.error";
 
 export interface ListOrdersInput extends OrderListQuery {
   /** ADR-0014 (WP-10, T10.3): per-call tenant scope. */
@@ -24,6 +25,13 @@ export class ListOrders implements UseCase<ListOrdersInput, Paginated<Order>, Do
 
   async execute(input: ListOrdersInput): Promise<Result<Paginated<Order>, DomainError>> {
     const { tenantId, ...query } = input;
-    return ok(await this.deps.orders.list(query, tenantId));
+    try {
+      return ok(await this.deps.orders.list(query, tenantId));
+    } catch (error) {
+      // The one failure with a name: the predicate's refund facts could not be read. Everything else
+      // is unexpected and keeps propagating.
+      if (error instanceof RefundFactsUnavailableError) return err(error);
+      throw error;
+    }
   }
 }

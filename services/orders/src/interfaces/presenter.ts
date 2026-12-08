@@ -1,5 +1,6 @@
 import type { Result } from "@platform/types";
 import { type DomainError, toErrorEnvelope } from "@platform/utils";
+import { REFUND_FACTS_UNAVAILABLE_CODE } from "../domain/refund-facts-unavailable.error";
 
 export interface ControllerResponse {
   readonly status: number;
@@ -14,6 +15,7 @@ const STATUS_BY_CODE: Readonly<Record<string, number>> = {
   BUSINESS_RULE: 409,
   UNAUTHENTICATED: 401,
   FORBIDDEN: 403,
+  [REFUND_FACTS_UNAVAILABLE_CODE]: 503,
 };
 
 /** Maps a use-case `Result` to a transport-neutral response (framework-agnostic; no HTTP server). */

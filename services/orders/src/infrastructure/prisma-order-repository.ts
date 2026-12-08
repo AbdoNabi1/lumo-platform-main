@@ -2,7 +2,7 @@ import { runReadScoped, type Database, type TransactionClient } from "@platform/
 import type { EventContext, OutboxWriter } from "@platform/messaging";
 import { buildPaginatedPage, decodeCursor } from "@platform/repository";
 import type { Paginated } from "@platform/types";
-import { ConcurrencyError, UnexpectedError } from "@platform/utils";
+import { ConcurrencyError, logger, UnexpectedError } from "@platform/utils";
 import { Prisma } from "@prisma/client";
 import type { Order } from "../domain/order";
 import type {
@@ -21,6 +21,7 @@ import {
   PARTIALLY_REFUNDED_ORDER_IDS_SQL,
   REFUND_RECORDED_ORDER_IDS_SQL,
 } from "./order-refund-sql";
+import { RefundFactsUnavailableError } from "../domain/refund-facts-unavailable.error";
 import { OrderMapper } from "./order.mapper";
 
 /**
@@ -240,18 +241,44 @@ export class PrismaOrderRepository implements OrderRepository, CheckoutOrderLook
     query: OrderListQuery,
   ): Promise<OrderRefundFacts> {
     if (query.paymentStatus === "pending") {
-      const rows = await client.$queryRaw<{ readonly id: string }[]>(
+      const rows = await this.requiredRefundIds(
+        client,
         REFUND_RECORDED_ORDER_IDS_SQL(tenantId),
+        tenantId,
       );
-      return { recordedOrderIds: rows.map((row) => row.id), partialOrderIds: [] };
+      return { recordedOrderIds: rows, partialOrderIds: [] };
     }
     if (query.paymentStatus === "partially_refunded") {
-      const rows = await client.$queryRaw<{ readonly id: string }[]>(
+      const rows = await this.requiredRefundIds(
+        client,
         PARTIALLY_REFUNDED_ORDER_IDS_SQL(tenantId),
+        tenantId,
       );
-      return { recordedOrderIds: [], partialOrderIds: rows.map((row) => row.id) };
+      return { recordedOrderIds: [], partialOrderIds: rows };
     }
     return { recordedOrderIds: [], partialOrderIds: [] };
+  }
+
+  /**
+   * The refund-ID query is a REQUIRED fact of the predicate: when it fails the list fails with the named
+   * {@link RefundFactsUnavailableError} (cause logged here, never attached) — it is never answered with an
+   * empty id set, which would list refunded orders as unpaid or hide partially refunded ones.
+   */
+  private async requiredRefundIds(
+    client: Database | TransactionClient,
+    statement: Prisma.Sql,
+    tenantId: string,
+  ): Promise<string[]> {
+    try {
+      const rows = await client.$queryRaw<{ readonly id: string }[]>(statement);
+      return rows.map((row) => row.id);
+    } catch (error) {
+      logger.error("order list: refund id query failed", {
+        tenantId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      throw new RefundFactsUnavailableError();
+    }
   }
 
   /** Step one of the recipient search (spec §1.3): the orders whose shipping recipient name or phone matches, capped. */
