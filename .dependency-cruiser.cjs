@@ -146,7 +146,9 @@ module.exports = {
   options: {
     tsPreCompilationDeps: "specify",
     doNotFollow: { path: "node_modules" },
-    exclude: { path: "\\.(test|spec)\\.ts$" },
+    // Build output is not source. CI runs `pnpm arch` after `pnpm build`, and each Next app's
+    // `.next/standalone` holds a traced copy of the workspace; cruising those copies ran out of memory.
+    exclude: { path: ["\\.(test|spec)\\.ts$", "(^|/)(\\.next|dist|coverage)/"] },
     enhancedResolveOptions: {
       exportsFields: ["exports"],
       conditionNames: ["import", "require", "types", "default"],
