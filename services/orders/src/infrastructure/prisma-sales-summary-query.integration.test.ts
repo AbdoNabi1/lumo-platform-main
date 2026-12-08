@@ -59,6 +59,23 @@ describe.runIf(Boolean(databaseUrl))("PrismaSalesSummaryQuery net sales (integra
       await unitOfWork.run((tx) => repository.save(order, tenantA, tx));
     for (const { order } of fixtureB)
       await unitOfWork.run((tx) => repository.save(order, tenantB, tx));
+    // The sales SQL buckets orders by `orders.created_at`, which the repository never writes (the column
+    // defaults to the database's now()), so a saved fixture lands on the CI run's date, far outside the
+    // fixture's 2026-10 range. Production stamps `created_at` at placement (≈ the entry event), so
+    // the fixture states the same fact: created_at = the order's first event time.
+    for (const [tenantId, fixture] of [
+      [tenantA, fixtureA],
+      [tenantB, fixtureB],
+    ] as const) {
+      for (const { order } of fixture) {
+        const placedAt = order.history[0]?.occurredAt;
+        if (placedAt === undefined) throw new Error("fixture order without history");
+        await prisma.order.updateMany({
+          where: { id: order.id.toString(), tenantId },
+          data: { createdAt: placedAt },
+        });
+      }
+    }
     await prisma.orderRefund.createMany({
       data: [
         ...(Object.entries(REFUND_FIXTURE) as [ListFixtureKey, number][]).map(
