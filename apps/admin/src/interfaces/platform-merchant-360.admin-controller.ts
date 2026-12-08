@@ -15,7 +15,7 @@ export interface PlatformMerchant360AdminControllerDeps {
 
 export interface GetMerchant360Input {
   readonly merchantId: string;
-  /** The platform tenant id: the route passes `context.tenantId`, which the strict pin has just proven equals it. */
+  /** The platform's own id: the route passes the request context's tenant, which the strict pin has just proven equals it. */
   readonly platformTenantId: string;
 }
 
