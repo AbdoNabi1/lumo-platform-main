@@ -251,11 +251,22 @@ describe("admin-web route contract (T6.2)", () => {
   });
 });
 
-const EXPECTED_CALLS: readonly string[] = [];
+const EXPECTED_CALLS: readonly string[] = [
+  "GET /api/v1/platform/overview",
+  "GET /api/v1/platform/merchants",
+];
 it("captures every expected platform call", async () => {
   expect.hasAssertions();
   if (captures.length === 0) await callEveryExportedFunction();
   const called = captures.map((item) => `${item.method} ${item.path}`);
   for (const entry of EXPECTED_CALLS) expect(called).toContain(entry);
-  expect(called.length).toBeGreaterThanOrEqual(0);
+  expect(called.length).toBeGreaterThanOrEqual(EXPECTED_CALLS.length);
+});
+it("the real route table contains the /platform/ family these calls target", () => {
+  expect.hasAssertions();
+  const platformPaths = loadRealRoutes()
+    .map((route) => route.path)
+    .filter((routePath) => routePath.startsWith("/platform/"));
+  expect(platformPaths).toContain("/platform/overview");
+  expect(platformPaths).toContain("/platform/merchants");
 });

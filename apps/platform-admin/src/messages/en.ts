@@ -105,6 +105,13 @@ export const en = {
     previous: "Previous",
     next: "Next",
   },
+  merchants: {
+    status: {
+      active: "Active",
+      suspended: "Suspended",
+      cancelled: "Cancelled",
+    },
+  },
   notFound: {
     title: "Page not found",
     body: "There is no page at this address. Check the link, or go back to the overview.",

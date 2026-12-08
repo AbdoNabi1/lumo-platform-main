@@ -105,6 +105,13 @@ export const ar: Dictionary = {
     previous: "السابق",
     next: "التالي",
   },
+  merchants: {
+    status: {
+      active: "نشط",
+      suspended: "موقوف",
+      cancelled: "ملغي",
+    },
+  },
   notFound: {
     title: "الصفحة غير موجودة",
     body: "لا توجد صفحة على هذا العنوان. تحقق من الرابط، أو ارجع إلى النظرة العامة.",
