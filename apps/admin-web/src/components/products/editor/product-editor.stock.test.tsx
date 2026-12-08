@@ -161,6 +161,34 @@ const save = () => screen.getByRole("button", { name: t.save });
 const rename = (name: string) =>
   fireEvent.change(screen.getByLabelText(t.title), { target: { value: name } });
 const lastPosted = () => saveProductAction.mock.calls.at(-1)![1];
+/**
+ * Waits until the editor has APPLIED the last answer, not just drawn it. The editor records what an
+ * answer said about each quantity attempt (the key and text still in doubt) in a passive effect after
+ * the answer's render; Save is enabled and the alert is on screen at that render, BEFORE the effect
+ * has run, and a test that clicks Save in that gap sends a fresh key instead of the retained one.
+ * `findBy*` / `waitFor` resolve off the render (MutationObserver) and drain with a `setTimeout(0)`,
+ * which can fire before React's own `setImmediate` flush under load — that was the CI-only flake.
+ * `act` always yields one more `setImmediate` queued AFTER React's pending effects task, so awaiting
+ * it runs those effects first, deterministically (no sleep, no longer timeout).
+ */
+const answerApplied = () => act(() => Promise.resolve());
+/**
+ * Waits until the `calls`-th Save has been ANSWERED and drawn: the editor is no longer pending
+ * ("Saving…") and the answer has rendered, then lets the effects of that render run. `calledTimes`
+ * alone is satisfied while the action is still in flight, and an enabled Save is satisfied before
+ * the pending label has drawn; under a slow (coverage) run a test that clicks Save in either gap
+ * finds "Saving…" instead of Save. The action's own result is awaited inside `act`, so this has no
+ * timeout of its own to tune.
+ */
+async function answered(calls: number) {
+  await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(calls));
+  const result = saveProductAction.mock.results[calls - 1]!.value as Promise<FormState>;
+  await act(async () => {
+    await result.catch(() => undefined);
+  });
+  await screen.findByRole("button", { name: t.save });
+  await answerApplied();
+}
 const quantityNames = (data: FormData) =>
   Array.from(data.keys()).filter((name) => /^(available(-.+)?|row-\d+-available)$/.test(name));
 /** The Edit button of one variant's row (the options editor has an Edit button of its own). */
@@ -204,10 +232,9 @@ describe("ProductEditor saved status (T4)", () => {
 
     rename("Plush Bear XL");
     fireEvent.click(save());
+    await answered(1);
 
-    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(t.saved), {
-      timeout: 5000,
-    });
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(t.saved));
 
     rename("Plush Bear XXL");
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(""));
@@ -220,8 +247,9 @@ describe("ProductEditor saved status (T4)", () => {
 
     rename("Plush Bear XL");
     fireEvent.click(save());
+    await answered(1);
 
-    expect(await screen.findByRole("alert", {}, { timeout: 5000 })).toHaveTextContent("No.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("No.");
     expect(screen.getByRole("status")).toHaveTextContent("");
   });
 });
@@ -239,6 +267,7 @@ describe("ProductEditor posts only the quantities that were touched (R14)", () =
     fireEvent.change(screen.getByLabelText(`${t.quantity}: Shop`), { target: { value: "7" } });
     fireEvent.click(save());
     await screen.findByRole("alert");
+    await answerApplied();
     await waitFor(() =>
       expect(screen.getByLabelText(`${t.quantity}: Shop`)).not.toHaveAttribute("readonly"),
     );
@@ -260,6 +289,7 @@ describe("ProductEditor posts only the quantities that were touched (R14)", () =
     await waitFor(() =>
       expect(screen.getByLabelText(`${t.quantity}: Shop`)).toHaveAttribute("readonly"),
     );
+    await answerApplied();
     fireEvent.click(save());
     await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(2));
     expect(lastPosted().get("stock-key-available-w1")).toBe(first.get("stock-key-available-w1"));
@@ -277,6 +307,10 @@ describe("ProductEditor posts only the quantities that were touched (R14)", () =
     fireEvent.change(screen.getByLabelText(`${t.quantity}: Shop`), { target: { value: "7" } });
     fireEvent.click(save());
     await screen.findByRole("alert");
+    await waitFor(() =>
+      expect(screen.getByLabelText(`${t.quantity}: Shop`)).toHaveAttribute("readonly"),
+    );
+    await answerApplied();
     const first = lastPosted();
     fireEvent.click(save());
     await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(2));
@@ -303,6 +337,7 @@ describe("ProductEditor posts only the quantities that were touched (R14)", () =
       renderEditor(single, stockOf(0));
       fireEvent.change(inShop(), { target: { value: "7" } });
       fireEvent.click(save());
+      await answered(1);
       await screen.findByRole("alert");
       await waitFor(() => expect(inShop()).toHaveAttribute("readonly"));
       await waitFor(() => expect(save()).toBeEnabled());
@@ -310,7 +345,7 @@ describe("ProductEditor posts only the quantities that were touched (R14)", () =
     }
     async function retryAndSettle(calls: number) {
       fireEvent.click(save());
-      await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(calls));
+      await answered(calls);
       await waitFor(() => expect(save()).toBeEnabled());
     }
     const sameAttempt = (first: FormData) => {
@@ -412,7 +447,7 @@ describe("ProductEditor posts only the quantities that were touched (R14)", () =
       ],
     });
     async function settle(calls: number) {
-      await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(calls));
+      await answered(calls);
       await waitFor(() => expect(save()).toBeEnabled());
     }
     /** The first send of the lone quantity is lost; the draft and its token stay unqualified. */
@@ -484,7 +519,10 @@ describe("ProductEditor posts only the quantities that were touched (R14)", () =
         stock: [savedLine({ field: "available", locationId: "w1", value: 7, available: 7 })],
       });
       fireEvent.click(save());
-      await settle(2);
+      // The saved quantity leaves nothing unsaved, so Save stays off: "Saved" is the settled signal.
+      await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(t.saved));
+      await answerApplied();
       expect(lastPosted().get("stock-key-available")).toBe(first.get("stock-key-available"));
 
       view.refresh(single, { ...registered, byLocation: { w1: { v1: level(7) } } });
@@ -502,6 +540,7 @@ describe("ProductEditor posts only the quantities that were touched (R14)", () =
     async function settle(calls: number) {
       await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(calls));
       await waitFor(() => expect(save()).toBeEnabled());
+      await answerApplied();
     }
 
     it("submits a corrected quantity after an invalid one was rejected", async () => {
@@ -1198,12 +1237,15 @@ describe("F5: a refused line keeps its error until it is resolved", () => {
     renderEditor(multi, twoLocations);
     fireEvent.change(rowInput("S"), { target: { value: "7" } });
     fireEvent.click(save());
+    await answered(1);
     await waitFor(() => expect(rowInput("S")).toHaveAttribute("aria-invalid", "true"));
 
     atLocation("w2");
     fireEvent.change(rowInput("S"), { target: { value: "51" } });
     fireEvent.click(save());
-    await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(2));
+    // w2 never had an error, so a missing `aria-invalid` says nothing about the save: wait for the
+    // answer itself (Save is back from "Saving…") before looking at the other location.
+    await answered(2);
     await waitFor(() => expect(rowInput("S")).not.toHaveAttribute("aria-invalid"));
 
     atLocation("w1");
@@ -1212,11 +1254,64 @@ describe("F5: a refused line keeps its error until it is resolved", () => {
     expect(screen.getByText(t.stockSaveFailed, { selector: "p.text-xs" })).toBeInTheDocument();
 
     fireEvent.click(save());
-    await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(3));
+    await answered(3);
     await waitFor(() => expect(rowInput("S")).not.toHaveAttribute("aria-invalid"));
     expect(
       screen.queryByText(t.stockSaveFailed, { selector: "p.text-xs" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("shows the refused line when the location is switched while another save is still pending", async () => {
+    expect.hasAssertions();
+    const gate = deferred<FormState>();
+    saveProductAction
+      .mockResolvedValueOnce({
+        status: "error",
+        message: t.stockSaveFailed,
+        fieldErrors: { "row-0-available": t.stockSaveFailed },
+        stock: [refusedRow()],
+      })
+      .mockReturnValueOnce(gate.promise);
+    renderEditor(multi, twoLocations);
+    fireEvent.change(rowInput("S"), { target: { value: "7" } });
+    fireEvent.click(save());
+    await answered(1);
+    await waitFor(() => expect(rowInput("S")).toHaveAttribute("aria-invalid", "true"));
+    expect(save()).toBeEnabled();
+
+    atLocation("w2");
+    fireEvent.change(rowInput("S"), { target: { value: "51" } });
+    fireEvent.click(save());
+    await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(2));
+    // The save at w2 is still running: the button says so.
+    expect(screen.getByRole("button", { name: t.saving })).toBeDisabled();
+
+    atLocation("w1");
+
+    expect(rowInput("S")).toHaveValue("7");
+    expect(rowInput("S")).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByText(t.stockSaveFailed, { selector: "p.text-xs" })).toBeInTheDocument();
+
+    await act(async () => {
+      gate.release({
+        status: "success",
+        stock: [
+          savedLine({
+            field: "row-0-available",
+            rowKey: "Size=S",
+            locationId: "w2",
+            value: 51,
+            available: 51,
+          }),
+        ],
+      });
+    });
+
+    expect(await screen.findByRole("button", { name: t.save })).toBeEnabled();
+    expect(screen.getByLabelText(t.location)).toHaveValue("w1");
+    expect(rowInput("S")).toHaveValue("7");
+    expect(rowInput("S")).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByText(t.stockSaveFailed, { selector: "p.text-xs" })).toBeInTheDocument();
   });
 });
 
@@ -1308,5 +1403,126 @@ describe("F6: opening-stock failures reach the new product's inputs", () => {
     await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(1));
     expect(quantityNames(lastPosted())).toEqual(["available-w2"]);
     expect(lastPosted().get("available-w2")).toBe("3");
+  });
+});
+
+describe("Save pressed before the answer settles keeps the stock request identity (T5 hotfix)", () => {
+  /**
+   * Presses the REAL Save button with a native `.click()` at the first DOM commit in which the
+   * answer's alert is on screen and Save is enabled, from a MutationObserver and OUTSIDE `act`, so
+   * nothing flushes React's passive effects first. That is the earliest moment a person (or a
+   * queued or assistive activation) can retry; the retry must still carry the attempt's identity.
+   */
+  async function pressSaveAtFirstEnabledCommit(alertText: string, settleAnswer: () => void) {
+    const button = document.querySelector<HTMLButtonElement>('button[form="product-editor"]')!;
+    expect(button.disabled).toBe(true);
+    const reactEnv = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+    const previousAct = reactEnv.IS_REACT_ACT_ENVIRONMENT;
+    reactEnv.IS_REACT_ACT_ENVIRONMENT = false;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          observer.disconnect();
+          reject(new Error("Save was never enabled with the answer on screen"));
+        }, 5000);
+        const observer = new MutationObserver(() => {
+          if (button.disabled) return;
+          if (document.querySelector('[role="alert"]')?.textContent !== alertText) return;
+          observer.disconnect();
+          clearTimeout(timer);
+          button.click();
+          resolve();
+        });
+        observer.observe(document.body, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          characterData: true,
+        });
+        settleAnswer();
+      });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    } finally {
+      reactEnv.IS_REACT_ACT_ENVIRONMENT = previousAct;
+    }
+    await answerApplied();
+  }
+
+  it("retries an ambiguous answer with the same key, quantity and retry marker", async () => {
+    expect.hasAssertions();
+    const gate = deferred<FormState>();
+    saveProductAction.mockReturnValueOnce(gate.promise);
+    renderEditor(single, stockOf(0));
+    fireEvent.change(screen.getByLabelText(`${t.quantity}: Shop`), { target: { value: "7" } });
+    fireEvent.click(save());
+    await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(1));
+    const first = lastPosted();
+
+    await pressSaveAtFirstEnabledCommit("Unknown", () =>
+      gate.release({
+        status: "error",
+        message: "Unknown",
+        fieldErrors: {},
+        stock: [
+          savedLine({ value: 7, outcome: "refused", unresolved: true, available: undefined }),
+        ],
+      }),
+    );
+
+    expect(saveProductAction).toHaveBeenCalledTimes(2);
+    expect(lastPosted().get("available-w1")).toBe("7");
+    expect(lastPosted().get("stock-key-available-w1")).toBe(first.get("stock-key-available-w1"));
+    expect(lastPosted().get("stock-retry-available-w1")).toBe("1");
+  });
+
+  it("retries a lost reply with the same key, quantity and retry marker", async () => {
+    expect.hasAssertions();
+    let lose!: () => void;
+    saveProductAction.mockReturnValueOnce(
+      new Promise<FormState>((_resolve, reject) => {
+        lose = () => reject(new Error("network"));
+      }),
+    );
+    renderEditor(single, stockOf(0));
+    fireEvent.change(screen.getByLabelText(`${t.quantity}: Shop`), { target: { value: "7" } });
+    fireEvent.click(save());
+    await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(1));
+    const first = lastPosted();
+
+    await pressSaveAtFirstEnabledCommit(en.formErrors.unexpected, () => lose());
+
+    expect(saveProductAction).toHaveBeenCalledTimes(2);
+    expect(lastPosted().get("available-w1")).toBe("7");
+    expect(lastPosted().get("stock-key-available-w1")).toBe(first.get("stock-key-available-w1"));
+    expect(lastPosted().get("stock-retry-available-w1")).toBe("1");
+  });
+
+  it("keeps the original key when the answer stopped before the stock step", async () => {
+    expect.hasAssertions();
+    saveProductAction.mockRejectedValueOnce(new Error("network"));
+    renderEditor(single, stockOf(0));
+    fireEvent.change(screen.getByLabelText(`${t.quantity}: Shop`), { target: { value: "7" } });
+    fireEvent.click(save());
+    await screen.findByRole("alert");
+    await answerApplied();
+    const first = lastPosted();
+
+    const gate = deferred<FormState>();
+    saveProductAction.mockReturnValueOnce(gate.promise);
+    fireEvent.click(save());
+    await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(2));
+    await pressSaveAtFirstEnabledCommit("Handle taken", () =>
+      gate.release({
+        status: "error",
+        message: "Handle taken",
+        fieldErrors: {},
+        stock: [savedLine({ value: 7, outcome: "notAttempted", available: undefined })],
+      }),
+    );
+
+    expect(saveProductAction).toHaveBeenCalledTimes(3);
+    expect(lastPosted().get("available-w1")).toBe("7");
+    expect(lastPosted().get("stock-key-available-w1")).toBe(first.get("stock-key-available-w1"));
+    expect(lastPosted().get("stock-retry-available-w1")).toBe("1");
   });
 });
