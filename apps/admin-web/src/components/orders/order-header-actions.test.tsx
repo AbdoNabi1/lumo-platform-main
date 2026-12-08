@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ar } from "@/messages/ar";
 import { en } from "@/messages/en";
 import { OrderMoreActions, OrderRefundButton } from "./order-header-actions";
+import { describeRefundDialogContract } from "./order-refund-dialog.contract";
 
 const actions = vi.hoisted(() => ({
   advanceOrderAction: vi.fn(),
@@ -107,33 +108,39 @@ describe("OrderMoreActions", () => {
 });
 
 describe("OrderRefundButton", () => {
-  it("is enabled when the order can be refunded, and asks before refunding", async () => {
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
-    render(
-      <OrderRefundButton
-        orderId="order-1"
-        enabled
-        confirmMessage="Refund $39.98 to the customer?"
-        t={en}
-      />,
-    );
-    const button = screen.getByRole("button", { name: "Refund" });
-    expect(button).toBeEnabled();
-
-    fireEvent.click(button);
-
-    expect(confirm).toHaveBeenCalledWith("Refund $39.98 to the customer?");
-    await vi.waitFor(() => expect(actions.refundOrderAction).toHaveBeenCalledTimes(1));
-    expect((actions.refundOrderAction.mock.calls[0]?.[1] as FormData).get("orderId")).toBe(
-      "order-1",
-    );
-  });
-
   it("is disabled, with the reason, when the order cannot be refunded", () => {
+    expect.hasAssertions();
     render(<OrderRefundButton orderId="order-1" enabled={false} confirmMessage="unused" t={en} />);
 
     const button = screen.getByRole("button", { name: "Refund" });
     expect(button).toBeDisabled();
     expect(button).toHaveAttribute("title", en.orderPage.refundUnavailable);
   });
+
+  it("is enabled when the order can be refunded", () => {
+    expect.hasAssertions();
+    render(<OrderRefundButton orderId="order-1" enabled confirmMessage="unused" t={en} />);
+
+    expect(screen.getByRole("button", { name: "Refund" })).toBeEnabled();
+  });
+});
+
+describeRefundDialogContract("OrderRefundButton (header)", {
+  mount: (t) =>
+    render(
+      <OrderRefundButton
+        orderId="order-1"
+        enabled
+        confirmMessage={`${t.orderPage.confirmRefund.replace("{amount}", "39.98")}
+
+${t.orderPage.confirmRefundCash}`}
+        t={t}
+      />,
+    ),
+  trigger: (t) => t.orderPage.refund,
+  description: (t) =>
+    `${t.orderPage.confirmRefund.replace("{amount}", "39.98")}
+
+${t.orderPage.confirmRefundCash}`,
+  action: actions.refundOrderAction,
 });

@@ -940,6 +940,12 @@ export const en = {
     submit: "Create order",
     submitting: "Creating…",
   },
+  /** The refund confirmation dialog, shared by the order header's Refund and the Advanced Refund. */
+  orderRefundDialog: {
+    title: "Refund order",
+    cancel: "Cancel",
+    confirm: "Refund",
+  },
   orderLifecycle: {
     title: "Actions",
     advanceToLabel: "Advance to…",

@@ -3,6 +3,7 @@ import { render, screen } from "@testing-library/react";
 import { en } from "@/messages/en";
 import type { FormState } from "@/lib/api/mutation";
 import { OrderLifecycleActions } from "./order-lifecycle-actions";
+import { describeRefundDialogContract } from "./order-refund-dialog.contract";
 
 const advanceOrderAction = vi.fn<(previous: FormState, formData: FormData) => Promise<FormState>>();
 const markOrderPaidAction =
@@ -108,4 +109,11 @@ describe("OrderLifecycleActions — Refund follows the API's canRefund (wave 3b-
     render(<OrderLifecycleActions orderId="order-1" status="placed" t={en} />);
     expect(refundButton()).toBeNull();
   });
+});
+
+describeRefundDialogContract("OrderLifecycleActions (Advanced Refund)", {
+  mount: (t) => render(<OrderLifecycleActions orderId="order-1" status="paid" t={t} />),
+  trigger: (t) => t.orderLifecycle.refund,
+  description: (t) => t.orderLifecycle.confirmRefund,
+  action: refundOrderAction,
 });

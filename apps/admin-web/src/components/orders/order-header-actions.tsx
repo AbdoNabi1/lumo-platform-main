@@ -3,20 +3,16 @@
 import { useActionState } from "react";
 import { ChevronDownIcon } from "lucide-react";
 import { Button } from "@platform/ui";
-import {
-  advanceOrderAction,
-  archiveOrderAction,
-  refundOrderAction,
-  unarchiveOrderAction,
-} from "@/app/orders/actions";
+import { advanceOrderAction, archiveOrderAction, unarchiveOrderAction } from "@/app/orders/actions";
 import type { FormState } from "@/lib/api/mutation";
 import type { Dictionary } from "@/messages/en";
+import { OrderRefundDialog } from "./order-refund-dialog";
 
 const INITIAL_STATE: FormState = { status: "idle" };
 
 /**
- * "Refund" in the order page header — the existing refund flow (`refundOrderAction`) behind a
- * confirmation that names the amount ("Refund $39.98 to the customer?"). The money moves through
+ * "Refund" in the order page header — the existing refund flow (`refundOrderAction`) behind the real
+ * confirm `Dialog` (`OrderRefundDialog`) that names the amount ("Refund $39.98 to the customer?"). The money moves through
  * Payments on the backend; this button only asks. `enabled` is the backend's own answer
  * (`order.canRefund ?? order.refundable`); otherwise the button is shown but disabled, with the reason as its tooltip, so
  * it is never a button that can only fail.
@@ -29,35 +25,19 @@ export function OrderRefundButton({
 }: {
   readonly orderId: string;
   readonly enabled: boolean;
-  /** What the confirm dialog says, built by the page (amount, and the cash line for cash on delivery). */
+  /** What the confirm dialog describes, built by the page (amount, and the cash line for cash on delivery). */
   readonly confirmMessage: string;
   readonly t: Dictionary;
 }) {
-  const [state, formAction, isPending] = useActionState(refundOrderAction, INITIAL_STATE);
   return (
-    <form
-      action={formAction}
-      onSubmit={(event) => {
-        if (!window.confirm(confirmMessage)) event.preventDefault();
-      }}
-      className="flex flex-col items-start gap-1"
-    >
-      <input type="hidden" name="orderId" value={orderId} />
-      <Button
-        type="submit"
-        variant="outline"
-        loading={isPending}
-        disabled={!enabled || isPending}
-        title={enabled ? undefined : t.orderPage.refundUnavailable}
-      >
-        {isPending ? t.orderLifecycle.refunding : t.orderPage.refund}
-      </Button>
-      {state.status === "error" && (
-        <p role="alert" className="text-destructive text-xs">
-          {state.message}
-        </p>
-      )}
-    </form>
+    <OrderRefundDialog
+      orderId={orderId}
+      description={confirmMessage}
+      enabled={enabled}
+      triggerLabel={t.orderPage.refund}
+      disabledReason={t.orderPage.refundUnavailable}
+      t={t}
+    />
   );
 }
 

@@ -904,6 +904,11 @@ export const ar: Dictionary = {
     submit: "إنشاء الطلب",
     submitting: "جارٍ الإنشاء…",
   },
+  orderRefundDialog: {
+    title: "استرداد الطلب",
+    cancel: "إلغاء",
+    confirm: "استرداد",
+  },
   orderLifecycle: {
     title: "الإجراءات",
     advanceToLabel: "الانتقال إلى…",
