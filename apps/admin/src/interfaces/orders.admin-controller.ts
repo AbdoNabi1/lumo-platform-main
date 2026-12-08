@@ -33,6 +33,13 @@ export interface OrdersAdminControllerDeps {
   readonly guard: AdminGuard;
 }
 
+/**
+ * A refusal the HTTP layer computes from facts only it can read (the refunded-order preflight): run AFTER
+ * the facade authorized the principal and BEFORE the use case, so an unauthorized caller gets the 403 and
+ * a refused entry reaches no outbound port. `undefined` lets the call proceed.
+ */
+export type OrderEntryPrecondition = () => Promise<AdminResponse | undefined>;
+
 /** Granted only by an admin's `*:*` (operators' `orders:*` does not match): delete anyone's comment (spec §2.2). */
 export const COMMENT_MODERATION_PERMISSION = "comments:moderate";
 
@@ -362,9 +369,12 @@ export class OrdersAdminController {
   async advanceOrder(
     principal: Principal,
     input: Parameters<OrderController["advance"]>[0],
+    precondition?: OrderEntryPrecondition,
   ): Promise<AdminResponse> {
     const denied = await this.guard.ensure(principal, "orders:advance");
     if (denied) return denied;
+    const refused = await precondition?.();
+    if (refused !== undefined) return refused;
     return this.orders.advance(input);
   }
 
@@ -380,9 +390,12 @@ export class OrdersAdminController {
   async requestFulfillment(
     principal: Principal,
     input: Parameters<OrderController["requestFulfillment"]>[0],
+    precondition?: OrderEntryPrecondition,
   ): Promise<AdminResponse> {
     const denied = await this.guard.ensure(principal, "orders:request_fulfillment");
     if (denied) return denied;
+    const refused = await precondition?.();
+    if (refused !== undefined) return refused;
     return this.orders.requestFulfillment(input);
   }
 

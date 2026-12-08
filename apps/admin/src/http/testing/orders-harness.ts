@@ -5,8 +5,10 @@ import { JsonEventSerializer } from "@platform/domain-events";
 import type { RouteDefinition } from "@platform/http";
 import {
   InMemoryStaffDirectory,
+  type InventoryPort,
   type OrderController,
   type OrderRefundSource,
+  type ShippingPort,
 } from "@platform/orders";
 import { wireAdmin, type WiredAdmin } from "../../composition";
 
@@ -40,6 +42,9 @@ export function buildOrdersAdmin(
     readonly clock?: Clock;
     /** Order operations Part 4: replaces Checkout's report to Orders (a stub that throws, say). */
     readonly draftCompletion?: DraftOrderCompletionPort;
+    /** Fulfilment's outbound ports (a recording fake, say) — Orders' defaults when absent. */
+    readonly inventoryPort?: InventoryPort;
+    readonly shippingPort?: ShippingPort;
   } = {},
 ): WiredAdmin {
   let n = 0;
@@ -57,6 +62,8 @@ export function buildOrdersAdmin(
       ? {}
       : { staffDirectory: new InMemoryStaffDirectory(options.staffNames) }),
     ...(options.draftCompletion === undefined ? {} : { draftCompletion: options.draftCompletion }),
+    ...(options.inventoryPort === undefined ? {} : { inventoryPort: options.inventoryPort }),
+    ...(options.shippingPort === undefined ? {} : { shippingPort: options.shippingPort }),
   });
 }
 
@@ -74,6 +81,51 @@ export async function placeTestOrder(
   });
   if (response.status !== 201) throw new Error(`placeOrder answered ${response.status}`);
   return (response.body as { orderId: string }).orderId;
+}
+
+/**
+ * A lifecycle order (`createFromCheckout`, total 1000) advanced and paid up to `ready_for_fulfillment` —
+ * the state an old-web "Request fulfillment" button is offered in. Returns its id.
+ */
+export async function placeReadyOrder(admin: WiredAdmin): Promise<string> {
+  const controller = (admin.orders as unknown as { readonly orders: OrderController }).orders;
+  const address = { line1: "1 Main St", city: "Cairo", postalCode: "11511", country: "EG" };
+  const created = await controller.createFromCheckout({
+    tenantId: HARNESS_TENANT,
+    checkoutRef: "checkout-ready",
+    customerRef: "customer-1",
+    currency: "EGP",
+    items: [{ productId: "p-1", name: "Toy Wagon", unitPriceAmountMinor: 1000, quantity: 1 }],
+    billingAddress: address,
+    shippingAddress: address,
+    totals: {
+      subtotalMinor: 1000,
+      taxMinor: 0,
+      shippingMinor: 0,
+      discountMinor: 0,
+      totalMinor: 1000,
+    },
+  });
+  if (created.status !== 201) throw new Error(`createFromCheckout answered ${created.status}`);
+  const orderId = (created.body as { orderId: string }).orderId;
+  const step = async (toStatus: string): Promise<void> => {
+    const response = await admin.orders.advanceOrder(adminStaff, {
+      tenantId: HARNESS_TENANT,
+      orderId,
+      toStatus: toStatus as Parameters<typeof admin.orders.advanceOrder>[1]["toStatus"],
+    });
+    if (response.status !== 200) throw new Error(`advance ${toStatus} answered ${response.status}`);
+  };
+  for (const toStatus of ["confirmed", "awaiting_payment", "payment_requested"])
+    await step(toStatus);
+  const paid = await admin.orders.markOrderPaid(adminStaff, {
+    tenantId: HARNESS_TENANT,
+    orderId,
+    paymentRef: "pay-1",
+  });
+  if (paid.status !== 200) throw new Error(`markOrderPaid answered ${paid.status}`);
+  await step("ready_for_fulfillment");
+  return orderId;
 }
 
 /** Runs a route's handler directly (the route-level guard is the server's; controllers still authorize). */

@@ -69,6 +69,7 @@ import { experimentationRoutes } from "./experimentation-routes";
 import { featureFlagsRoutes } from "./feature-flags-routes";
 import { featureRegistryRoutes } from "./feature-registry-routes";
 import { fulfillmentRoutes } from "./fulfillment-routes";
+import { refusalForRefundedOrder } from "./refunded-order-guard";
 import { licensingRoutes } from "./licensing-routes";
 import { localizationRoutes } from "./localization-routes";
 import { loyaltyRoutes } from "./loyalty-routes";
@@ -1664,11 +1665,25 @@ export function adminRoutes(
         "Advance an order to an explicit, validated lifecycle status (payment completion excluded — see /mark-paid)",
       schema: { params: orderIdParams, body: advanceOrderBody },
       handle: ({ params, body, context }) =>
-        admin.orders.advanceOrder(context.principal, {
-          orderId: params.orderId,
-          tenantId: context.tenantId,
-          toStatus: body.toStatus as Parameters<typeof admin.orders.advanceOrder>[1]["toStatus"],
-        }),
+        admin.orders.advanceOrder(
+          context.principal,
+          {
+            orderId: params.orderId,
+            tenantId: context.tenantId,
+            toStatus: body.toStatus as Parameters<typeof admin.orders.advanceOrder>[1]["toStatus"],
+          },
+          // Starting fulfilment by a bare status change skips the ports but not the refund (R12).
+          body.toStatus === "fulfillment_requested"
+            ? () =>
+                refusalForRefundedOrder(
+                  admin,
+                  context.principal,
+                  context.tenantId,
+                  params.orderId,
+                  { exemptAlreadyRequested: true },
+                )
+            : undefined,
+        ),
     }),
     defineRoute({
       method: "POST",
@@ -1707,10 +1722,16 @@ export function adminRoutes(
       summary: "Request fulfillment via the Inventory/Shipping ports",
       schema: { params: orderIdParams },
       handle: ({ params, context }) =>
-        admin.orders.requestFulfillment(context.principal, {
-          orderId: params.orderId,
-          tenantId: context.tenantId,
-        }),
+        admin.orders.requestFulfillment(
+          context.principal,
+          { orderId: params.orderId, tenantId: context.tenantId },
+          // The same refunded-order preflight as POST /fulfillments, before any Inventory/Shipping call;
+          // an order that already carries its request keeps its idempotent answer (R12, BC-I1).
+          () =>
+            refusalForRefundedOrder(admin, context.principal, context.tenantId, params.orderId, {
+              exemptAlreadyRequested: true,
+            }),
+        ),
     }),
     defineRoute({
       method: "GET",
