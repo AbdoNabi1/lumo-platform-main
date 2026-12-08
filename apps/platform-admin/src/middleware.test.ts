@@ -89,6 +89,12 @@ it("gates forbidden by tenant", async () => {
     "error=not_platform",
   );
 });
+it("lets an admin visit forbidden without clearing the cookie", async () => {
+  const response = await middleware(request("/forbidden", "jwt"));
+  expect(response.status).toBe(200);
+  expect(response.cookies.get("morbeh_platform_session")).toBeUndefined();
+});
+
 it("accepts admin and pins ES256", async () => {
   expect((await middleware(request("/orders", "jwt"))).status).toBe(200);
   expect(mocks.verify).toHaveBeenCalledWith(

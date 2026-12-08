@@ -83,6 +83,11 @@ it.each([
   expect(response.cookies.get(cookie)?.value).toBe("signed");
   expect(response.cookies.get("morbeh_platform_mfa_via")?.value).toBe("staff");
 });
+it("reports a network failure as unavailable", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
+  expect((await POST(request())).headers.get("location")).toContain("error=unavailable");
+});
+
 it("reports an mfa response without challenge", async () => {
   vi.stubGlobal(
     "fetch",
