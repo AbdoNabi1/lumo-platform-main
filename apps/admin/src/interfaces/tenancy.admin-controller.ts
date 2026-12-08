@@ -97,6 +97,30 @@ export class TenancyAdminController {
     return this.tenancy.listTenants(input);
   }
 
+  async searchMerchants(
+    principal: Principal,
+    input: Parameters<TenancyController["searchMerchants"]>[0],
+  ): Promise<AdminResponse> {
+    const denied = await this.guard.ensure(principal, "platform:read");
+    if (denied) return denied;
+    return this.tenancy.searchMerchants(input);
+  }
+
+  async platformOverview(principal: Principal): Promise<AdminResponse> {
+    const denied = await this.guard.ensure(principal, "platform:read");
+    if (denied) return denied;
+    return this.tenancy.platformOverview();
+  }
+
+  async getMerchantProfile(
+    principal: Principal,
+    input: Parameters<TenancyController["getMerchantProfile"]>[0],
+  ): Promise<AdminResponse> {
+    const denied = await this.guard.ensure(principal, "platform:read");
+    if (denied) return denied;
+    return this.tenancy.getMerchantProfile(input);
+  }
+
   async getTenant(
     principal: Principal,
     input: Parameters<TenancyController["getTenant"]>[0],

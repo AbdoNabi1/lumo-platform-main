@@ -8,7 +8,7 @@
 // Extracts every environment-variable NAME two ways and diffs them:
 //   - "required by code": zod schema keys (multi-line-safe) from the four schema files that
 //     validate process.env, plus `requireProdEnv("X", …)` / `optionalEnv("X", …)` /
-//     `process.env["X"]` reads in the two Next.js apps (which don't go through a zod schema).
+//     `process.env["X"]` reads in the three Next.js apps (which don't go through a zod schema).
 //   - "documented": `KEY=` lines in .env.example, plus its prose convention for secret-bearing
 //     vars that are deliberately never given an `=` line (`# KEY comes from the secret manager`).
 //
@@ -154,7 +154,11 @@ function collectRequiredByCode() {
   for (const key of envReads(readText("apps", "collector", "src", "main.ts"))) required.add(key);
   for (const key of prismaEnvKeys()) required.add(key);
 
-  for (const dir of [join("apps", "admin-web", "src"), join("apps", "storefront", "src")]) {
+  for (const dir of [
+    join("apps", "admin-web", "src"),
+    join("apps", "platform-admin", "src"),
+    join("apps", "storefront", "src"),
+  ]) {
     const files = [];
     walk(dir, files);
     for (const file of files) {

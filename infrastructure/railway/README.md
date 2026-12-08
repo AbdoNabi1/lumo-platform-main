@@ -7,12 +7,13 @@
 
 Each service sets two things in Railway:
 
-| Service       | Variable `RAILWAY_DOCKERFILE_PATH`           | Start command (Settings → Deploy)                                 |
-| ------------- | -------------------------------------------- | ----------------------------------------------------------------- |
-| `runtime-api` | `infrastructure/docker/runtime.Dockerfile`   | none — the image default is the API                               |
-| `worker`      | `infrastructure/docker/runtime.Dockerfile`   | `sh -c "cd /app/apps/runtime && node --import tsx src/worker.ts"` |
-| `storefront`  | `infrastructure/docker/web.Dockerfile`       | none — the image default is the storefront server                 |
-| `admin-web`   | `infrastructure/docker/admin-web.Dockerfile` | none — the image default is the merchant dashboard server         |
+| Service          | Variable `RAILWAY_DOCKERFILE_PATH`                | Start command (Settings → Deploy)                                 |
+| ---------------- | ------------------------------------------------- | ----------------------------------------------------------------- |
+| `runtime-api`    | `infrastructure/docker/runtime.Dockerfile`        | none — the image default is the API                               |
+| `worker`         | `infrastructure/docker/runtime.Dockerfile`        | `sh -c "cd /app/apps/runtime && node --import tsx src/worker.ts"` |
+| `storefront`     | `infrastructure/docker/web.Dockerfile`            | none — the image default is the storefront server                 |
+| `admin-web`      | `infrastructure/docker/admin-web.Dockerfile`      | none — the image default is the merchant dashboard server         |
+| `platform-admin` | `infrastructure/docker/platform-admin.Dockerfile` | none — the image default is the Morbeh team dashboard server      |
 
 `RAILWAY_DOCKERFILE_PATH` is Railway's documented service variable for "the path to the file"
 (Dockerfiles guide). Without it a service falls back to Railpack, which fails on this monorepo with
@@ -533,6 +534,33 @@ address is shared by thousands of real shoppers.
   `GET/POST /tracking/blocked-ips`, `POST /tracking/blocked-ips/exclude-this-device`, `DELETE
 /tracking/blocked-ips/:id` (admin level). It is manual only, never blocks an order or a lead, and an unreadable
   list blocks nothing. The same migration adds a lookup index on the cookieless id.
+
+### 4j. Environment variables — `platform-admin` service (the Morbeh team dashboard)
+
+The separate staff app provides read-only overview, merchant search and Merchant 360. It uses the
+runtime's native staff login, so the runtime needs `AUTH_MODE=native` (§4b). Its host-only session
+cookie is `morbeh_platform_session`; it does not read cookie-domain settings. Under
+`TENANT_MODE=single` it shows "multi-store mode is off". Changing that mode is an owner decision,
+not an agent step. This service has not been deployed.
+
+Railway injects `PORT=8080`; the image's `ENV PORT=3300` is a default. Point the domain at port
+8080, set Healthcheck Path to `/api/healthz`, and leave the start command empty. The JSON file is
+only a record; set the Dockerfile path on the service as described above.
+
+| Variable                   | Value                                                                               |
+| -------------------------- | ----------------------------------------------------------------------------------- |
+| `APP_ENV`                  | `production` on this app; runtime constraints remain as in §1                       |
+| `PLATFORM_ADMIN_TENANT_ID` | the API's `TENANT_DEFAULT_ID` (platform tenant); required, no production default    |
+| `PLATFORM_ADMIN_ORIGIN`    | this service's public origin, e.g. `https://<name>.up.railway.app`                  |
+| `AUTH_ISSUER_URL`          | the API's exact issuer, including its trailing slash                                |
+| `AUTH_JWKS_URL`            | `https://<api public domain>/api/v1/public/auth/jwks`                               |
+| `AUTH_AUDIENCE`            | unset (default `morbeh-admin`) or the API's value                                   |
+| `RUNTIME_API_URL`          | runtime API URL without a trailing slash; private networking works as for admin-web |
+
+Platform staff password reset and invitation pages are not in PA-1: the API's single
+`ADMIN_PUBLIC_URL` points to admin-web. Bootstrap the first platform admin on the API (§4b); invite
+further platform staff via admin-web signed in to the platform tenant, accept there, then sign in to
+this app. Platform-specific flows are a PA-3 follow-up.
 
 ## 5. Deploy order
 

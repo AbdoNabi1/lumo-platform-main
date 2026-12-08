@@ -128,11 +128,27 @@ module.exports = {
         pathNot: ["^apps/$1/"],
       },
     },
+    {
+      name: "platform-admin-no-other-apps",
+      severity: "error",
+      comment: "Platform admin communicates with other apps over HTTP, not imports.",
+      from: { path: "^apps/platform-admin/" },
+      to: { path: "^apps/([^/]+)/", pathNot: ["^apps/platform-admin/"] },
+    },
+    {
+      name: "apps-no-platform-admin",
+      severity: "error",
+      comment: "No app, package, or service outside platform admin may import it.",
+      from: { pathNot: ["^apps/platform-admin/"] },
+      to: { path: "^apps/platform-admin/" },
+    },
   ],
   options: {
     tsPreCompilationDeps: "specify",
     doNotFollow: { path: "node_modules" },
-    exclude: { path: "\\.(test|spec)\\.ts$" },
+    // Build output is not source. CI runs `pnpm arch` after `pnpm build`, and each Next app's
+    // `.next/standalone` holds a traced copy of the workspace; cruising those copies ran out of memory.
+    exclude: { path: ["\\.(test|spec)\\.ts$", "(^|/)(\\.next|dist|coverage)/"] },
     enhancedResolveOptions: {
       exportsFields: ["exports"],
       conditionNames: ["import", "require", "types", "default"],

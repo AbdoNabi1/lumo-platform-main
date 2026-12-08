@@ -15,6 +15,9 @@ import type { DnsVerifier } from "./domain/dns-verifier";
 import { GetCurrentWorkspace } from "./application/get-current-workspace.use-case";
 import { GetTenant } from "./application/get-tenant.use-case";
 import { GetWorkspace } from "./application/get-workspace.use-case";
+import { GetMerchantProfile } from "./application/get-merchant-profile.use-case";
+import { GetPlatformOverview } from "./application/merchant-overview.use-case";
+import { SearchMerchants } from "./application/search-merchants.use-case";
 import { ListTenants } from "./application/list-tenants.use-case";
 import { ListWorkspaces } from "./application/list-workspaces.use-case";
 import {
@@ -148,6 +151,18 @@ function buildController(
     archiveWorkspace: new ArchiveWorkspace(tenancyDeps),
     configureWorkspace: new ConfigureWorkspace(tenancyDeps),
     listTenants: new ListTenants({ tenants: repos.tenants }),
+    searchMerchants: new SearchMerchants({
+      tenants: repos.tenants,
+      staffDirectory: repos.staffDirectory,
+    }),
+    getPlatformOverview: new GetPlatformOverview({
+      tenants: repos.tenants,
+      staffDirectory: repos.staffDirectory,
+    }),
+    getMerchantProfile: new GetMerchantProfile({
+      tenants: repos.tenants,
+      staffDirectory: repos.staffDirectory,
+    }),
     getTenant: new GetTenant({ tenants: repos.tenants }),
     listWorkspaces: new ListWorkspaces({ workspaces: repos.workspaces }),
     getWorkspace: new GetWorkspace({ workspaces: repos.workspaces }),
@@ -245,11 +260,15 @@ export function wireTenancy(deps: TenancyWiringDeps): WiredTenancy {
   const context = rootEventContext(deps.idGenerator, deps.tenantId ?? IN_MEMORY_TENANT_ID);
 
   const repos: TenancyRepos = {
-    tenants: new InMemoryTenantRepository({ outbox: outboxWriter, context }),
+    tenants: new InMemoryTenantRepository({
+      outbox: outboxWriter,
+      context,
+      now: () => deps.clock.now(),
+    }),
     workspaces: new InMemoryWorkspaceRepository({ outbox: outboxWriter, context }),
     domains: new InMemoryShopDomainRepository(),
     storeSettings: new InMemoryStoreSettingsRepository(),
-    staffDirectory: new InMemoryStaffDirectoryRepository(),
+    staffDirectory: new InMemoryStaffDirectoryRepository({ now: () => deps.clock.now() }),
   };
   const unitOfWork = new InMemoryUnitOfWork();
   const controller = buildController(repos, unitOfWork, deps);
