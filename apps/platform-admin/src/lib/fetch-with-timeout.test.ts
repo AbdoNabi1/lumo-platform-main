@@ -12,10 +12,8 @@ afterEach(() => {
 });
 
 it("times out while reading an unfinished response body", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn().mockResolvedValue({ status: 200, ok: true, text: () => new Promise(() => undefined) }),
-  );
+  const stream = new ReadableStream<Uint8Array>({ start() {} });
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(stream)));
   const pending = fetchJsonWithTimeout("https://runtime.test/slow-body", {}, 1_000);
   const assertion = expect(pending).rejects.toMatchObject({ name: "AbortError" });
   await vi.advanceTimersByTimeAsync(1_000);
