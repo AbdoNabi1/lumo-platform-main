@@ -1,8 +1,12 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { formatNumber, formatUtcDate, formatUtcDateTime } from "./format";
 
 beforeEach(() => {
   expect.hasAssertions();
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 describe("formatNumber", () => {
@@ -11,12 +15,34 @@ describe("formatNumber", () => {
   });
 
   it("follows the Arabic locale's own digits and separators (whatever this ICU build ships)", () => {
-    // Some ICU builds default `ar` to Arabic-Indic digits, others to Latin: assert what the locale
-    // yields, plus that it is five digits with a grouping separator and not the English string's shape.
+    // Some ICU builds default `ar` to Arabic-Indic digits, others to Latin, so this only pins the
+    // portable facts: the output is what the locale itself yields, in five digits with one grouping
+    // separator. It cannot tell `ar` from `en` on a Latin-digit ICU; the spy test below does that.
     const arabic = formatNumber("ar", 12345);
     expect(arabic).toBe(new Intl.NumberFormat("ar").format(12345));
     expect(arabic).toMatch(/^[\d\u0660-\u0669]{2}[^\d\u0660-\u0669][\d\u0660-\u0669]{3}$/);
   });
+
+  it.each(["en", "ar"] as const)(
+    "constructs Intl.NumberFormat with the requested locale (%s) and formats the number",
+    (locale) => {
+      const format = vi.fn(() => "formatted");
+      const construct = vi.fn();
+      vi.spyOn(Intl, "NumberFormat").mockImplementation(function (
+        this: unknown,
+        ...args: unknown[]
+      ) {
+        construct(...args);
+        return { format } as unknown as Intl.NumberFormat;
+      } as unknown as typeof Intl.NumberFormat);
+
+      expect(formatNumber(locale, 12345)).toBe("formatted");
+      expect(construct).toHaveBeenCalledTimes(1);
+      expect(construct.mock.calls[0]![0]).toBe(locale);
+      expect(format).toHaveBeenCalledTimes(1);
+      expect(format).toHaveBeenCalledWith(12345);
+    },
+  );
 
   it("formats zero as a real zero (a number, not a placeholder)", () => {
     expect(formatNumber("en", 0)).toBe("0");

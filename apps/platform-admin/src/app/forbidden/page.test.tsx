@@ -2,7 +2,10 @@ import { render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ar } from "@/messages/ar";
 import { en } from "@/messages/en";
+import { expectPlainSignOutAnchors, linkSpy } from "@/test/next-link-mock";
 import ForbiddenPage from "./page";
+
+vi.mock("next/link", () => import("@/test/next-link-mock"));
 
 const store = vi.hoisted(() => ({ locale: undefined as string | undefined }));
 
@@ -19,6 +22,7 @@ vi.mock("next/headers", () => ({
 beforeEach(() => {
   expect.hasAssertions();
   store.locale = undefined;
+  linkSpy.mockClear();
 });
 
 describe("ForbiddenPage", () => {
@@ -28,6 +32,7 @@ describe("ForbiddenPage", () => {
     expect(screen.getByText(en.forbidden.body)).toBeVisible();
     const signOut = screen.getByRole("link", { name: en.forbidden.signOut });
     expect(signOut).toHaveAttribute("href", "/logout");
+    expectPlainSignOutAnchors(document.body, 1);
     expect(screen.queryByRole("navigation")).toBeNull();
   });
 
@@ -40,6 +45,7 @@ describe("ForbiddenPage", () => {
       "href",
       "/logout",
     );
+    expectPlainSignOutAnchors(document.body, 1);
   });
 
   it("falls back to English for an unknown locale cookie", async () => {

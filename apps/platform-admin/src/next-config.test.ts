@@ -1,5 +1,6 @@
 // @vitest-environment node
 import type { NextConfig } from "next";
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
 
 /**
@@ -93,5 +94,16 @@ describe("platform-admin next.config", () => {
     expect.hasAssertions();
     const config = await loadConfig();
     expect(config.headers!()).toBeInstanceOf(Promise);
+  });
+
+  it("declares headers() without the async modifier (a plain method returning Promise.resolve)", () => {
+    expect.hasAssertions();
+    const source = readFileSync(new URL("../next.config.ts", import.meta.url), "utf8").replace(
+      /\r\n/g,
+      "\n",
+    );
+    expect(source).toMatch(/\bheaders\s*\(\s*\)\s*\{\s*return\s+Promise\.resolve\(/);
+    expect(source).not.toMatch(/\basync\s+headers\b/);
+    expect(source).not.toMatch(/\bheaders\s*:\s*async\b/);
   });
 });

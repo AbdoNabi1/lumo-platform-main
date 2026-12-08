@@ -1,30 +1,15 @@
-import type { ReactNode } from "react";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ar } from "@/messages/ar";
 import { en, type Dictionary } from "@/messages/en";
+import { expectPlainSignOutAnchors, linkSpy } from "@/test/next-link-mock";
 import { AppShell } from "./app-shell";
 
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), prefetch: vi.fn() }),
   usePathname: () => "/",
 }));
-vi.mock("next/link", () => ({
-  default: ({
-    children,
-    href,
-    ...rest
-  }: {
-    children: ReactNode;
-    href: string;
-    "aria-current"?: "page";
-    className?: string;
-  }) => (
-    <a href={href} {...rest}>
-      {children}
-    </a>
-  ),
-}));
+vi.mock("next/link", () => import("@/test/next-link-mock"));
 
 const user = { name: "owner@morbeh.example", role: "Platform admin", initials: "OW" };
 
@@ -38,6 +23,7 @@ function renderShell(activeNavId = "overview", t: Dictionary = en, locale: "en" 
 
 beforeEach(() => {
   expect.hasAssertions();
+  linkSpy.mockClear();
 });
 
 afterEach(() => {
@@ -111,5 +97,30 @@ describe("AppShell", () => {
     expect(html).not.toMatch(/(^|[ "'])(left|right)-\d/);
     expect(html).not.toMatch(/text-(left|right)/);
     expect(html).toContain("ms-auto");
+  });
+
+  it("keeps navigation as real next/link Links but sign-out as plain anchors (menu and drawer)", async () => {
+    const { container } = renderShell();
+    const navLinks = within(container.querySelector("aside")!).getAllByRole("link");
+    expect(navLinks).toHaveLength(2);
+    for (const link of navLinks) expect(link).toHaveAttribute("data-next-link");
+    expect(linkSpy.mock.calls.map(([props]) => props.href)).toEqual(
+      expect.arrayContaining(["/", "/merchants"]),
+    );
+
+    // Open the topbar account menu: its sign-out item is the first presentation.
+    fireEvent.keyDown(screen.getByRole("button", { name: en.topbar.account }), { key: "Enter" });
+    await within(document.body).findByRole("menu");
+    expectPlainSignOutAnchors(document.body, 1);
+
+    // Close it, then open the mobile drawer: its footer sign-out is the second presentation.
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    fireEvent.click(screen.getByRole("button", { name: en.nav.openMenu }));
+    const drawer = await within(document.body).findByRole("dialog");
+    expect(within(drawer).getAllByRole("link", { name: /Overview|Merchants/ })).toHaveLength(2);
+    expectPlainSignOutAnchors(drawer, 1);
+    expect(within(drawer).getByRole("link", { name: en.topbar.signOut })).not.toHaveAttribute(
+      "data-next-link",
+    );
   });
 });

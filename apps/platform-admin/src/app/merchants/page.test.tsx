@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ar } from "@/messages/ar";
 import { en } from "@/messages/en";
@@ -56,6 +56,10 @@ describe("MerchantsPage", () => {
   it("uses the inert signed-out user until sign-in lands (Task 6)", async () => {
     render(await MerchantsPage());
     expect(screen.getByRole("button", { name: en.topbar.account })).toHaveTextContent("·");
+    fireEvent.keyDown(screen.getByRole("button", { name: en.topbar.account }), { key: "Enter" });
+    const menu = await within(document.body).findByRole("menu");
+    expect(within(menu).getByText("—", { selector: "span[dir=auto]" })).toBeInTheDocument();
+    expect(within(menu).getAllByText("—")).toHaveLength(2);
   });
 
   it("renders the Arabic heading for the ar cookie", async () => {

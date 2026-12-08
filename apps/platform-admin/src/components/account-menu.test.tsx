@@ -1,8 +1,11 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ar } from "@/messages/ar";
 import { en, type Dictionary } from "@/messages/en";
+import { expectPlainSignOutAnchors, linkSpy } from "@/test/next-link-mock";
 import { AccountMenu } from "./account-menu";
+
+vi.mock("next/link", () => import("@/test/next-link-mock"));
 
 const USER = { name: "me@morbeh.example", role: "Platform admin", initials: "ME" };
 
@@ -15,6 +18,7 @@ async function open(t: Dictionary): Promise<HTMLElement> {
 beforeEach(() => {
   expect.hasAssertions();
   cleanup();
+  linkSpy.mockClear();
 });
 
 describe("AccountMenu", () => {
@@ -26,6 +30,12 @@ describe("AccountMenu", () => {
       "href",
       "/logout",
     );
+  });
+
+  it("renders sign-out as a plain anchor, never a next/link Link (Link would prefetch /logout)", async () => {
+    const menu = await open(en);
+    expectPlainSignOutAnchors(menu, 1);
+    expect(within(menu).getByRole("menuitem", { name: en.topbar.signOut }).tagName).toBe("A");
   });
 
   it("offers nothing but sign-out (no password or two-step items in PA-1)", async () => {
