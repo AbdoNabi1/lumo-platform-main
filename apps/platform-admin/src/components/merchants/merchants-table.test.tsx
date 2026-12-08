@@ -38,6 +38,12 @@ beforeEach(() => {
 });
 
 describe("MerchantsTable", () => {
+  it("takes its accessible name from the label prop when one is given", () => {
+    render(<MerchantsTable items={[ALPHA]} locale="en" t={en} label="Newest merchants" />);
+    expect(screen.getByRole("table", { name: "Newest merchants" })).toBeInTheDocument();
+    expect(screen.queryByRole("table", { name: en.merchants.table.label })).toBeNull();
+  });
+
   it("is a labelled table with the five column headers", () => {
     render(<MerchantsTable items={[ALPHA]} locale="en" t={en} />);
     const table = screen.getByRole("table", { name: en.merchants.table.label });

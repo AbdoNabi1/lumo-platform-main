@@ -105,6 +105,17 @@ export const en = {
     previous: "Previous",
     next: "Next",
   },
+  overview: {
+    description: "Merchants on the platform by status, and the newest ones.",
+    statsLabel: "Merchants by status",
+    total: "Total merchants",
+    active: "Active",
+    suspended: "Suspended",
+    cancelled: "Cancelled",
+    newestTitle: "Newest merchants",
+    newestEmpty: "No merchants yet.",
+    viewAll: "View all merchants",
+  },
   merchants: {
     description: "Every merchant on the platform. Search by name, slug or account holder email.",
     total: "Merchants: {count}",

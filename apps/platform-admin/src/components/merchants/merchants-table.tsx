@@ -19,14 +19,17 @@ export function MerchantsTable({
   items,
   locale,
   t,
+  label,
 }: {
   readonly items: readonly PlatformMerchantRow[];
   readonly locale: Locale;
   readonly t: Dictionary;
+  /** The table's accessible name when it is not the plain merchants list (e.g. "Newest merchants"). */
+  readonly label?: string;
 }): ReactElement {
   const labels = t.merchants.table;
   return (
-    <Table aria-label={labels.label}>
+    <Table aria-label={label ?? labels.label}>
       <TableHeader>
         <TableRow>
           <TableHead>{labels.name}</TableHead>

@@ -105,6 +105,17 @@ export const ar: Dictionary = {
     previous: "السابق",
     next: "التالي",
   },
+  overview: {
+    description: "المتاجر على المنصة حسب الحالة، وأحدث المتاجر.",
+    statsLabel: "المتاجر حسب الحالة",
+    total: "إجمالي المتاجر",
+    active: "نشط",
+    suspended: "موقوف",
+    cancelled: "ملغي",
+    newestTitle: "أحدث المتاجر",
+    newestEmpty: "لا توجد متاجر بعد.",
+    viewAll: "عرض كل المتاجر",
+  },
   merchants: {
     description: "كل المتاجر على المنصة. ابحث بالاسم أو المعرّف أو بريد صاحب الحساب.",
     total: "المتاجر: {count}",
