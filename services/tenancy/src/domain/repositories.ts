@@ -2,14 +2,51 @@ import type { CursorPage, Paginated } from "@platform/types";
 import type { ShopDomain } from "./shop-domain";
 import type { StaffDirectoryEntry } from "./staff-directory";
 import type { SiteType, StoreSettings } from "./store-settings";
-import type { Tenant } from "./tenant";
+import type { Tenant, TenantStatus } from "./tenant";
 import type { Workspace } from "./workspace";
+
+/** A merchant row as platform staff reads it: the aggregate plus the column it does not carry. */
+export interface MerchantRecord {
+  readonly tenant: Tenant;
+  readonly createdAt: Date;
+}
+
+export interface MerchantCursor {
+  readonly createdAt: Date;
+  readonly id: string; // UUID, lower-case
+}
+
+export interface MerchantSearchQuery {
+  /** Already trimmed + NFC-normalised, non-empty; matched case-insensitively as a substring of `name` OR `slug`. */
+  readonly text?: string;
+  readonly status?: TenantStatus;
+  /** Restrict to exactly these tenant ids (the owner-email path). An empty array matches nothing. */
+  readonly ids?: readonly string[];
+  /** Keyset: only rows strictly older than this (createdAt DESC, id DESC). */
+  readonly after?: MerchantCursor;
+  /** 1..100; the repository fetches `limit + 1` rows to compute `hasNextPage`. */
+  readonly limit: number;
+}
+
+export interface MerchantSearchResult {
+  readonly items: readonly MerchantRecord[]; // at most `limit`
+  readonly hasNextPage: boolean;
+  /** Count of rows matching text/status/ids, ignoring `after` and `limit`. */
+  readonly total: number;
+}
+
+export type TenantStatusCounts = Readonly<Record<TenantStatus, number>>;
 
 export interface TenantRepository {
   save(tenant: Tenant, tx?: unknown): Promise<void>;
   findById(id: string, tx?: unknown): Promise<Tenant | null>;
   findBySlug(slug: string, tx?: unknown): Promise<Tenant | null>;
   list(page: CursorPage, tx?: unknown): Promise<Paginated<Tenant>>;
+  /** Platform search: newest first (`createdAt` DESC, `id` DESC), keyset-paged, `total` ignores the cursor. */
+  search(query: MerchantSearchQuery, tx?: unknown): Promise<MerchantSearchResult>;
+  /** One merchant with its `createdAt`; `id` must be a UUID (callers refuse anything else first). */
+  findRecord(id: string, tx?: unknown): Promise<MerchantRecord | null>;
+  countByStatus(tx?: unknown): Promise<TenantStatusCounts>;
 }
 
 export interface WorkspaceRepository {
@@ -66,4 +103,9 @@ export interface StaffDirectoryRepository {
    * returns whether a row was removed.
    */
   delete(entry: StaffDirectoryEntry, tx?: unknown): Promise<boolean>;
+  /**
+   * Owner email per shop: the earliest row (`created_at` ASC, `email` ASC) of each shop in `shopIds`.
+   * Shops without a row are absent from the map; an empty input makes no read at all.
+   */
+  ownerEmailsOf(shopIds: readonly string[], tx?: unknown): Promise<ReadonlyMap<string, string>>;
 }

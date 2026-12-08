@@ -21,6 +21,14 @@ export type { ShopDomainKind, ShopDomainStatus } from "./domain/shop-domain";
 export type { DnsVerifier } from "./domain/dns-verifier";
 export { NodeDnsVerifier } from "./infrastructure/node-dns-verifier";
 export type { ResolvedHost, ShopDomainView } from "./application/shop-domains.use-cases";
+export type {
+  PlatformMerchantPage,
+  PlatformMerchantRow,
+  PlatformOverview,
+} from "./application/merchant-directory";
+export type { SearchMerchantsInput } from "./application/search-merchants.use-case";
+export type { GetMerchantProfileInput } from "./application/get-merchant-profile.use-case";
+export { isTenantUuid } from "./application/merchant-cursor";
 export { normaliseEmail } from "./domain/staff-directory";
 export type { StaffDirectoryEntryView, StaffDirectoryStatus } from "./domain/staff-directory";
 export { SITE_TYPES, StoreSettings, WEIGHT_UNITS, isSiteType } from "./domain/store-settings";

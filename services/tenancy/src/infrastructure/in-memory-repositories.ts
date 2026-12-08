@@ -3,10 +3,14 @@ import { buildPaginatedPage, decodeCursor, normalizePageSize } from "@platform/r
 import type { CursorPage, Paginated } from "@platform/types";
 import { ConflictError } from "@platform/utils";
 import type {
+  MerchantRecord,
+  MerchantSearchQuery,
+  MerchantSearchResult,
   ShopDomainRepository,
   StaffDirectoryRepository,
   StoreSettingsRepository,
   TenantRepository,
+  TenantStatusCounts,
   WorkspaceRepository,
 } from "../domain/repositories";
 import type { ShopDomain } from "../domain/shop-domain";
@@ -31,20 +35,27 @@ function paginate<T extends { readonly id: { toString(): string } }>(
 export interface InMemoryTenancyRepositoriesDeps {
   readonly outbox: OutboxWriter;
   readonly context: EventContext;
+  /** Stamps `createdAt` on the first save of a tenant (the Prisma column default). */
+  readonly now?: () => Date;
 }
 
 export class InMemoryTenantRepository implements TenantRepository {
   private readonly store = new Map<string, Tenant>();
+  private readonly createdAt = new Map<string, Date>();
   private readonly outbox: OutboxWriter;
   private readonly context: EventContext;
+  private readonly now: () => Date;
 
   constructor(deps: InMemoryTenancyRepositoriesDeps) {
     this.outbox = deps.outbox;
     this.context = deps.context;
+    this.now = deps.now ?? (() => new Date());
   }
 
   async save(tenant: Tenant, tx?: unknown): Promise<void> {
-    this.store.set(tenant.id.toString(), tenant);
+    const id = tenant.id.toString();
+    this.store.set(id, tenant);
+    if (!this.createdAt.has(id)) this.createdAt.set(id, this.now());
     await this.outbox.write(tenant.pullDomainEvents(), this.context, tx);
   }
 
@@ -62,6 +73,69 @@ export class InMemoryTenantRepository implements TenantRepository {
   async list(page: CursorPage): Promise<Paginated<Tenant>> {
     return paginate([...this.store.values()], page);
   }
+
+  search(query: MerchantSearchQuery): Promise<MerchantSearchResult> {
+    const needle = query.text === undefined ? undefined : foldCase(query.text);
+    const ids = query.ids === undefined ? undefined : new Set(query.ids);
+    const matching = [...this.store.values()]
+      .filter((tenant) => query.status === undefined || tenant.status === query.status)
+      .filter((tenant) => ids === undefined || ids.has(tenant.id.toString()))
+      .filter(
+        (tenant) =>
+          needle === undefined ||
+          foldCase(tenant.name).includes(needle) ||
+          foldCase(tenant.slug.value).includes(needle),
+      )
+      .map((tenant): MerchantRecord => ({ tenant, createdAt: this.createdAtOf(tenant) }))
+      .sort(newestFirst);
+    const { after } = query;
+    const keyset =
+      after === undefined
+        ? matching
+        : matching.filter((record) => isOlderThan(record, after.createdAt, after.id));
+    return Promise.resolve({
+      items: keyset.slice(0, query.limit),
+      hasNextPage: keyset.length > query.limit,
+      total: matching.length,
+    });
+  }
+
+  findRecord(id: string): Promise<MerchantRecord | null> {
+    const tenant = this.store.get(id);
+    return Promise.resolve(
+      tenant === undefined ? null : { tenant, createdAt: this.createdAtOf(tenant) },
+    );
+  }
+
+  countByStatus(): Promise<TenantStatusCounts> {
+    const counts = { active: 0, suspended: 0, cancelled: 0 };
+    for (const tenant of this.store.values()) counts[tenant.status] += 1;
+    return Promise.resolve(counts);
+  }
+
+  private createdAtOf(tenant: Tenant): Date {
+    return this.createdAt.get(tenant.id.toString()) ?? new Date(0);
+  }
+}
+
+/** NFC + locale-aware lower-casing on both sides, as the contract's matching rule says. */
+function foldCase(value: string): string {
+  return value.normalize("NFC").toLocaleLowerCase();
+}
+
+function newestFirst(a: MerchantRecord, b: MerchantRecord): number {
+  const byTime = b.createdAt.getTime() - a.createdAt.getTime();
+  if (byTime !== 0) return byTime;
+  const left = a.tenant.id.toString();
+  const right = b.tenant.id.toString();
+  return left < right ? 1 : left > right ? -1 : 0;
+}
+
+function isOlderThan(record: MerchantRecord, createdAt: Date, id: string): boolean {
+  const time = record.createdAt.getTime();
+  return (
+    time < createdAt.getTime() || (time === createdAt.getTime() && record.tenant.id.toString() < id)
+  );
 }
 
 export class InMemoryWorkspaceRepository implements WorkspaceRepository {
@@ -133,6 +207,12 @@ export class InMemoryShopDomainRepository implements ShopDomainRepository {
 
 export class InMemoryStaffDirectoryRepository implements StaffDirectoryRepository {
   private readonly store = new Map<string, StaffDirectoryEntry>();
+  private readonly createdAt = new Map<string, Date>();
+  private readonly now: () => Date;
+
+  constructor(deps: { readonly now?: () => Date } = {}) {
+    this.now = deps.now ?? (() => new Date());
+  }
 
   findByEmail(email: string): Promise<StaffDirectoryEntry | null> {
     return Promise.resolve(this.store.get(email) ?? null);
@@ -144,6 +224,7 @@ export class InMemoryStaffDirectoryRepository implements StaffDirectoryRepositor
       return Promise.reject(new ConflictError("Email already has a store"));
     }
     this.store.set(entry.email, entry);
+    this.createdAt.set(entry.email, this.now());
     return Promise.resolve();
   }
 
@@ -165,7 +246,29 @@ export class InMemoryStaffDirectoryRepository implements StaffDirectoryRepositor
       return Promise.resolve(false);
     }
     this.store.delete(entry.email);
+    this.createdAt.delete(entry.email);
     return Promise.resolve(true);
+  }
+
+  /** The entry with the smallest `(createdAt, email)` per shop — never insertion order. */
+  ownerEmailsOf(shopIds: readonly string[]): Promise<ReadonlyMap<string, string>> {
+    const wanted = new Set(shopIds);
+    const earliest = new Map<string, { readonly email: string; readonly createdAt: number }>();
+    for (const entry of this.store.values()) {
+      if (!wanted.has(entry.shopId)) continue;
+      const createdAt = (this.createdAt.get(entry.email) ?? new Date(0)).getTime();
+      const best = earliest.get(entry.shopId);
+      if (
+        best === undefined ||
+        createdAt < best.createdAt ||
+        (createdAt === best.createdAt && entry.email < best.email)
+      ) {
+        earliest.set(entry.shopId, { email: entry.email, createdAt });
+      }
+    }
+    const owners = new Map<string, string>();
+    for (const [shopId, { email }] of earliest) owners.set(shopId, email);
+    return Promise.resolve(owners);
   }
 }
 

@@ -3,6 +3,15 @@ import type { DomainError } from "@platform/utils";
 import type { GetCurrentWorkspace } from "../application/get-current-workspace.use-case";
 import type { GetTenant } from "../application/get-tenant.use-case";
 import type { GetWorkspace } from "../application/get-workspace.use-case";
+import type {
+  GetMerchantProfile,
+  GetMerchantProfileInput,
+} from "../application/get-merchant-profile.use-case";
+import type { GetPlatformOverview } from "../application/merchant-overview.use-case";
+import type {
+  SearchMerchants,
+  SearchMerchantsInput,
+} from "../application/search-merchants.use-case";
 import type { ListTenants } from "../application/list-tenants.use-case";
 import type { ListWorkspaces } from "../application/list-workspaces.use-case";
 import type {
@@ -61,6 +70,9 @@ export interface TenancyControllerDeps {
   readonly archiveWorkspace: ArchiveWorkspace;
   readonly configureWorkspace: ConfigureWorkspace;
   readonly listTenants: ListTenants;
+  readonly searchMerchants: SearchMerchants;
+  readonly getPlatformOverview: GetPlatformOverview;
+  readonly getMerchantProfile: GetMerchantProfile;
   readonly getTenant: GetTenant;
   readonly listWorkspaces: ListWorkspaces;
   readonly getWorkspace: GetWorkspace;
@@ -208,6 +220,18 @@ export class TenancyController {
 
   async listTenants(input: CursorPage): Promise<ControllerResponse> {
     return present(await this.deps.listTenants.execute(input), 200);
+  }
+
+  async searchMerchants(input: SearchMerchantsInput): Promise<ControllerResponse> {
+    return present(await this.deps.searchMerchants.execute(input), 200);
+  }
+
+  async platformOverview(): Promise<ControllerResponse> {
+    return present(await this.deps.getPlatformOverview.execute(), 200);
+  }
+
+  async getMerchantProfile(input: GetMerchantProfileInput): Promise<ControllerResponse> {
+    return present(await this.deps.getMerchantProfile.execute(input), 200);
   }
 
   async getTenant(input: TenantIdInput): Promise<ControllerResponse> {

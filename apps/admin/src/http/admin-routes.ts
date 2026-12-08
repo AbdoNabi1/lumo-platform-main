@@ -85,7 +85,6 @@ import { publicCarrierWebhookRoutes } from "./public-carrier-webhook-routes";
 import { platformBillingRoutes } from "./platform-billing-routes";
 import { pagesRoutes } from "./pages-routes";
 import { notificationsRoutes } from "./notifications-routes";
-import { platformConsoleRoutes } from "./platform-console-routes";
 import { discountsRoutes } from "./discounts-routes";
 import { promotionsRoutes } from "./promotions-routes";
 import {
@@ -143,6 +142,8 @@ import { checkoutSettingsRoutes } from "./checkout-settings-routes";
 import { notificationSettingsRoutes } from "./notification-settings-routes";
 import { emailConnectionRoutes } from "./email-connection-routes";
 import { pinRoutesToTenant, tenancyRoutes } from "./tenancy-routes";
+import { platformMerchantsRoutes } from "./platform-merchants-routes";
+import { platformOnlyStrict } from "./platform-only";
 import { themeRoutes } from "./theme-routes";
 import { wishlistRoutes } from "./wishlist-routes";
 
@@ -1138,6 +1139,9 @@ export function adminRoutes(
     routes.flatMap((route) =>
       PROCESS_WIDE_SECURITY_READS.has(route.path) ? platformOperatorOnly([route]) : [route],
     );
+  // Every platform-staff route is strictly pinned, including in single mode.
+  const platformRoutes = (): readonly RouteDefinition[] =>
+    platformOnlyStrict([...platformMerchantsRoutes(admin)], pinned);
   return [
     defineRoute({
       method: "POST",
@@ -2573,7 +2577,7 @@ export function adminRoutes(
     ...storeDomainsRoutes(admin),
     ...storeBillingRoutes(admin),
     ...licensingRoutes(admin),
-    ...platformOperatorOnly(platformConsoleRoutes(admin)),
+    ...platformRoutes(),
     ...discountsRoutes(admin),
     ...promotionsRoutes(admin),
     ...publicAuthRoutes(admin, options.rateLimiter),
