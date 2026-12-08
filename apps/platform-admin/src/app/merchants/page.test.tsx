@@ -1,7 +1,8 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ApiResult } from "@/lib/api/client";
 import type { PlatformMerchantPage, PlatformMerchantRow } from "@/lib/api/platform";
+import type * as FormatModule from "@/lib/format";
 import { formatNumber } from "@/lib/format";
 import { ar } from "@/messages/ar";
 import { en } from "@/messages/en";
@@ -13,7 +14,15 @@ const mocks = vi.hoisted(() => ({
   refresh: vi.fn(),
   push: vi.fn(),
   query: "",
+  formatNumber: vi.fn(),
 }));
+
+// Records every (locale, value) the page formats, then delegates to the real formatter.
+vi.mock("@/lib/format", async (importOriginal) => {
+  const actual = await importOriginal<typeof FormatModule>();
+  mocks.formatNumber.mockImplementation(actual.formatNumber);
+  return { ...actual, formatNumber: mocks.formatNumber };
+});
 
 vi.mock("@/lib/auth/current-user", () => ({
   getCurrentUser: () =>
@@ -90,7 +99,12 @@ beforeEach(() => {
   mocks.listMerchants.mockReset();
   mocks.refresh.mockReset();
   mocks.push.mockReset();
+  mocks.formatNumber.mockClear();
   respond({ outcome: "ok", data: pageOf([merchant(1), merchant(2), merchant(3)], { total: 3 }) });
+});
+
+afterEach(() => {
+  mocks.formatNumber.mockClear();
 });
 
 describe("MerchantsPage shell", () => {
@@ -221,6 +235,23 @@ describe("MerchantsPage with rows", () => {
     expect(
       screen.getByText(ar.merchants.total.replace("{count}", formatNumber("ar", 1234))),
     ).toBeInTheDocument();
+  });
+
+  it("hands the ar locale and the raw DTO total to the formatter", async () => {
+    // The ICU build may render `ar` and `en` identically, so output cannot show which locale the
+    // page passed: the spy on the formatter does.
+    respond({ outcome: "ok", data: pageOf([merchant(1)], { total: 1234 }) });
+    mocks.locale = "ar";
+    await renderPage();
+    const calls = mocks.formatNumber.mock.calls.map(([locale, value]) => [locale, value]);
+    expect(calls).toEqual([["ar", 1234]]);
+  });
+
+  it("hands the en locale to the formatter when there is no locale cookie", async () => {
+    respond({ outcome: "ok", data: pageOf([merchant(1)], { total: 57 }) });
+    await renderPage();
+    const calls = mocks.formatNumber.mock.calls.map(([locale, value]) => [locale, value]);
+    expect(calls).toEqual([["en", 57]]);
   });
 
   it("shows Next on page 1 when there is a next page, with Previous disabled", async () => {
@@ -355,5 +386,41 @@ describe("MerchantsPage failure states", () => {
       "/merchants",
     );
     expect(within(main).queryByRole("button", { name: en.states.tryAgain })).toBeNull();
+  });
+
+  describe("the 422 back-to-first-page link", () => {
+    beforeEach(() => {
+      respond({ outcome: "error", message: "bad", status: 422, code: "VALIDATION" });
+    });
+
+    async function firstPageHref(searchParams: SearchParams): Promise<string | null> {
+      const { main } = await renderPage(searchParams);
+      expect(within(main).getByText(en.merchants.badRequest)).toBeVisible();
+      return within(main).getByRole("link", { name: en.merchants.firstPage }).getAttribute("href");
+    }
+
+    it("keeps a valid q and status and drops after and stack", async () => {
+      expect(await firstPageHref({ q: "acme", status: "active", after: "x", stack: "y" })).toBe(
+        "/merchants?q=acme&status=active",
+      );
+    });
+
+    it("keeps q alone when there is no status", async () => {
+      expect(await firstPageHref({ q: "  acme  ", after: "x" })).toBe("/merchants?q=acme");
+    });
+
+    it("drops an invalid status, so the link cannot loop into the same 422", async () => {
+      expect(await firstPageHref({ status: "bogus", after: "x" })).toBe("/merchants");
+    });
+
+    it("drops a blank q", async () => {
+      expect(await firstPageHref({ q: "  ", after: "x" })).toBe("/merchants");
+    });
+
+    it("encodes q so the link stays one valid query string", async () => {
+      expect(await firstPageHref({ q: "a&b=c d", status: "cancelled" })).toBe(
+        "/merchants?q=a%26b%3Dc+d&status=cancelled",
+      );
+    });
   });
 });

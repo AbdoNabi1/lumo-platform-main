@@ -42,6 +42,19 @@ function readQuery(raw: RawParams): ListMerchantsParams {
   };
 }
 
+/**
+ * The first page of the list the reader was on: the same search and status filter, but no cursor
+ * (`after`, `stack`). Only the sanitised values are kept, so an invalid status or blank search
+ * is dropped and this address can never take the reader back into the same refusal.
+ */
+function firstPageHref(params: ListMerchantsParams): string {
+  const query = new URLSearchParams();
+  if (params.q !== undefined) query.set("q", params.q);
+  if (params.status !== undefined) query.set("status", params.status);
+  const search = query.toString();
+  return search === "" ? "/merchants" : `/merchants?${search}`;
+}
+
 function MerchantsContent({
   params,
   page,
@@ -126,14 +139,15 @@ export default async function MerchantsPage({
       />
     );
   } else if (result.outcome === "error" && result.status === 422) {
-    // A hand-edited or truncated cursor: retrying the same address cannot help.
+    // The runtime refused the address (for example a hand-edited cursor): retrying the same address
+    // cannot help, so offer page 1 of the same filters instead.
     body = (
       <Card>
         <CardContent className="text-muted-foreground flex flex-col items-center gap-3 px-4 py-12 text-center text-base sm:px-5">
           <AlertTriangleIcon aria-hidden="true" className="size-5" />
           <p role="note">{t.merchants.badRequest}</p>
           <Button asChild variant="outline" size="sm">
-            <Link href="/merchants">{t.merchants.firstPage}</Link>
+            <Link href={firstPageHref(params)}>{t.merchants.firstPage}</Link>
           </Button>
         </CardContent>
       </Card>

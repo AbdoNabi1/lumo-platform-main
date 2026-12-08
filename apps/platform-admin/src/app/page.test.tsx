@@ -1,7 +1,8 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ApiResult } from "@/lib/api/client";
 import type { PlatformMerchantRow, PlatformOverview } from "@/lib/api/platform";
+import type * as FormatModule from "@/lib/format";
 import { formatNumber } from "@/lib/format";
 import { ar } from "@/messages/ar";
 import { en } from "@/messages/en";
@@ -11,8 +12,15 @@ const mocks = vi.hoisted(() => ({
   locale: undefined as string | undefined,
   getOverview: vi.fn(),
   refresh: vi.fn(),
+  formatNumber: vi.fn(),
 }));
 
+// Records every (locale, value) the page formats, then delegates to the real formatter.
+vi.mock("@/lib/format", async (importOriginal) => {
+  const actual = await importOriginal<typeof FormatModule>();
+  mocks.formatNumber.mockImplementation(actual.formatNumber);
+  return { ...actual, formatNumber: mocks.formatNumber };
+});
 vi.mock("@/lib/auth/current-user", () => ({
   getCurrentUser: () =>
     Promise.resolve({ name: "Staff User", role: "Platform admin", initials: "ST" }),
@@ -72,7 +80,12 @@ beforeEach(() => {
   mocks.locale = undefined;
   mocks.getOverview.mockReset();
   mocks.refresh.mockReset();
+  mocks.formatNumber.mockClear();
   respond({ outcome: "ok", data: OVERVIEW });
+});
+
+afterEach(() => {
+  mocks.formatNumber.mockClear();
 });
 
 describe("OverviewPage shell", () => {
@@ -139,6 +152,38 @@ describe("OverviewPage with data", () => {
       const group = screen.getByRole("group", { name: label });
       expect(within(group).getByText(formatNumber("ar", value))).toBeInTheDocument();
     }
+  });
+
+  it("hands the ar locale and each raw DTO count to the formatter", async () => {
+    // The ICU build may render `ar` and `en` identically, so output cannot show which locale the
+    // page passed: the spy on the formatter does.
+    mocks.locale = "ar";
+    await renderPage();
+    const calls = mocks.formatNumber.mock.calls.map(([locale, value]) => [locale, value]);
+    expect(calls).toEqual([
+      ["ar", 1234],
+      ["ar", 1000],
+      ["ar", 200],
+      ["ar", 34],
+    ]);
+  });
+
+  it("hands the en locale to the formatter when there is no locale cookie", async () => {
+    await renderPage();
+    const locales = mocks.formatNumber.mock.calls.map(([locale]) => locale);
+    expect(locales).toEqual(["en", "en", "en", "en"]);
+  });
+
+  it("shows the total exactly as the DTO reports it, never recomputed from the statuses", async () => {
+    respond({
+      outcome: "ok",
+      data: { ...OVERVIEW, total: 79, byStatus: { active: 11, suspended: 22, cancelled: 33 } },
+    });
+    await renderPage();
+    const total = screen.getByRole("group", { name: en.overview.total });
+    expect(within(total).getByText("79")).toBeInTheDocument();
+    expect(screen.queryByText("66")).toBeNull();
+    expect(mocks.formatNumber.mock.calls.map(([, value]) => value)).toEqual([79, 11, 22, 33]);
   });
 
   it("shows zero counts as zero when the platform really has no merchants", async () => {

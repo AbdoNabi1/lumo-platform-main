@@ -1,15 +1,33 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { Children, isValidElement, type ComponentProps } from "react";
 import { render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type * as UiModule from "@platform/ui";
 import { ar } from "@/messages/ar";
 import { en } from "@/messages/en";
 import { MerchantsToolbar } from "./merchants-toolbar";
 
+/** Every set of props the status control was rendered with, through `@platform/ui`'s NativeSelect. */
+const nativeSelectProps = vi.hoisted(() => [] as Array<ComponentProps<"select">>);
+
 vi.mock("next/link", () => import("@/test/next-link-mock"));
+vi.mock("@platform/ui", async (importOriginal) => {
+  const actual = await importOriginal<typeof UiModule>();
+  const { createElement: h } = await import("react");
+  return {
+    ...actual,
+    // Records the props, then renders the real primitive unchanged.
+    NativeSelect: (props: ComponentProps<typeof actual.NativeSelect>) => {
+      nativeSelectProps.push(props);
+      return h(actual.NativeSelect, props);
+    },
+  };
+});
 
 beforeEach(() => {
   expect.hasAssertions();
+  nativeSelectProps.length = 0;
 });
 
 function searchForm(): HTMLFormElement {
@@ -59,6 +77,27 @@ describe("MerchantsToolbar", () => {
       ["cancelled", en.merchants.status.cancelled],
     ]);
     expect(select).toHaveValue("");
+  });
+
+  it("renders the status control through @platform/ui's NativeSelect", () => {
+    render(<MerchantsToolbar t={en} status="suspended" />);
+    expect(nativeSelectProps).toHaveLength(1);
+    const props = nativeSelectProps[0];
+    expect(props).toMatchObject({
+      id: "merchants-status",
+      name: "status",
+      defaultValue: "suspended",
+    });
+    const options = Children.toArray(props?.children)
+      .filter(isValidElement<ComponentProps<"option">>)
+      .map((option) => [option.props.value, option.props.children]);
+    expect(options).toEqual([
+      ["", en.merchants.toolbar.allStatuses],
+      ["active", en.merchants.status.active],
+      ["suspended", en.merchants.status.suspended],
+      ["cancelled", en.merchants.status.cancelled],
+    ]);
+    expect(screen.getByRole("combobox")).toHaveValue("suspended");
   });
 
   it("keeps the current search text and status selected", () => {
