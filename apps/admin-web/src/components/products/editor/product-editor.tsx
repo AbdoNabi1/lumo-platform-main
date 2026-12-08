@@ -155,6 +155,47 @@ interface StockAttempt {
   readonly text: string;
 }
 
+/** What one Save sent, taken at submit time: the quantities it posted and the attempt behind each. */
+interface StockSend {
+  readonly posted: ReadonlyMap<string, StockSubmission>;
+  readonly attempts: ReadonlyMap<
+    string,
+    {
+      readonly attempt: StockAttempt;
+      /** The attempt was still in doubt from an earlier send (this send is its retry). */
+      readonly retried: boolean;
+      /** Where the held attempt was registered, when that differs from the submitted identity. */
+      readonly heldAt: string | null;
+    }
+  >;
+}
+
+/**
+ * The attempt still in doubt for an identity. An unqualified identity (`...@`) whose draft the page
+ * has not yet moved to the registered location also finds the attempt registered at that location:
+ * the draft and its key must meet whichever of the two the page is showing.
+ */
+function heldAttempt(
+  attempts: ReadonlyMap<string, StockAttempt>,
+  identity: string,
+): { attempt: StockAttempt; registeredAt: string | null } | undefined {
+  const exact = attempts.get(identity);
+  if (exact !== undefined) return { attempt: exact, registeredAt: null };
+  if (!identity.endsWith("@")) return undefined;
+  const base = parseStockIdentity(identity);
+  for (const [registered, attempt] of attempts) {
+    const target = parseStockIdentity(registered);
+    if (
+      target.locationId !== null &&
+      target.scope === base.scope &&
+      target.subject === base.subject
+    ) {
+      return { attempt, registeredAt: registered };
+    }
+  }
+  return undefined;
+}
+
 export function ProductEditor(props: ProductEditorProps) {
   const {
     mode,
@@ -171,31 +212,6 @@ export function ProductEditor(props: ProductEditorProps) {
     slots,
   } = props;
   const action = mode === "create" ? createProductAction : saveProductAction;
-  const [state, formAction, isPending] = useActionState(
-    async (previous: FormState, data: FormData): Promise<FormState> => {
-      try {
-        return await action(previous, data);
-      } catch (error) {
-        if (mode === "create") throw error;
-        const lines = [...(submitted.current ?? new Map<string, StockSubmission>())].map(
-          ([field, item]) => {
-            const identity = parseStockIdentity(item.identity);
-            return {
-              field,
-              variantId: identity.scope === "single" ? identity.subject : null,
-              rowKey: identity.scope === "row" ? identity.subject : null,
-              locationId: identity.locationId,
-              value: Number(item.text),
-              outcome: "refused" as const,
-              unresolved: true,
-            };
-          },
-        );
-        return { status: "error", message: t.formErrors.unexpected, fieldErrors: {}, stock: lines };
-      }
-    },
-    INITIAL_STATE,
-  );
   // Whether the page's other fields differ from what was loaded or last saved. The quantities are
   // counted apart, through the drafts, so that a refresh can never make an unsaved one look saved.
   const [fieldsDirty, setFieldsDirty] = useState(false);
@@ -215,13 +231,78 @@ export function ProductEditor(props: ProductEditorProps) {
   const pruneDrafts = drafts.prune;
   // Unresolved stock intent counts as an unsaved change, at any location.
   const dirty = fieldsDirty || drafts.touchedIdentities.length > 0;
-  const submitted = useRef<ReadonlyMap<string, StockSubmission> | null>(null);
   // The quantity attempts still in doubt, by identity: the key and the exact text they were sent with.
   // An entry lives only while its outcome is unresolved; a validation failure or a definitive answer
   // removes it, so the next Save reads the input again and starts a new attempt with a new key.
   const stockAttempts = useRef(new Map<string, StockAttempt>());
-  // What the Save in flight is sending, by identity (a retried attempt is the same object).
-  const sendingAttempts = useRef(new Map<string, StockAttempt>());
+  // What each Save sent, found again by the very FormData it posted.
+  const stockSends = useRef(new WeakMap<FormData, StockSend>());
+  // The action wrapper settles a send's stock outcome BEFORE it hands the answer to React: once the
+  // answer renders, Save is enabled, and a press then must already find the attempt (key, frozen
+  // text, location) the answer left in doubt. Nothing here waits for an effect.
+  const settleStock = (send: StockSend, result: FormState): void => {
+    const lines = result.status === "idle" ? undefined : result.stock;
+    for (const [field, item] of send.posted) {
+      const line = lines?.find((entry) => entry.field === field);
+      const sent = send.attempts.get(item.identity);
+      // Still in doubt: the answer says so, or this was a retry the save never got to settle
+      // (stopped before the stock step, or failed validation first). Anything else is definitive
+      // about THIS send: saved, refused, or never sent at all, so nothing is kept.
+      const inDoubt =
+        line?.unresolved === true ||
+        (sent?.retried === true && (line === undefined || line.outcome === "notAttempted"));
+      stockAttempts.current.delete(item.identity);
+      if (sent?.heldAt != null) stockAttempts.current.delete(sent.heldAt);
+      if (inDoubt && sent !== undefined) {
+        // The draft moves to the location the answer names (any outcome, a stopped line too), so
+        // the attempt moves with it: its key must still be found where the draft is sent from.
+        const registered =
+          item.identity.endsWith("@") && line?.locationId != null
+            ? `${item.identity}${line.locationId}`
+            : item.identity;
+        stockAttempts.current.set(registered, sent.attempt);
+      }
+    }
+    // The drafts follow in the transition the answer itself belongs to (an update after an `await`
+    // in an Action must be one), so the lock, the messages and the answer draw in one render.
+    const fieldErrors = result.status === "error" ? result.fieldErrors : {};
+    startTransition(() => applyLines(lines ?? [], send.posted, fieldErrors));
+  };
+  const [state, formAction, isPending] = useActionState(
+    async (previous: FormState, data: FormData): Promise<FormState> => {
+      const send = stockSends.current.get(data);
+      stockSends.current.delete(data);
+      let result: FormState;
+      try {
+        result = await action(previous, data);
+      } catch (error) {
+        if (mode === "create") throw error;
+        const lines = [...(send?.posted ?? new Map<string, StockSubmission>())].map(
+          ([field, item]) => {
+            const identity = parseStockIdentity(item.identity);
+            return {
+              field,
+              variantId: identity.scope === "single" ? identity.subject : null,
+              rowKey: identity.scope === "row" ? identity.subject : null,
+              locationId: identity.locationId,
+              value: Number(item.text),
+              outcome: "refused" as const,
+              unresolved: true,
+            };
+          },
+        );
+        result = {
+          status: "error",
+          message: t.formErrors.unexpected,
+          fieldErrors: {},
+          stock: lines,
+        };
+      }
+      if (send !== undefined && send.posted.size > 0) settleStock(send, result);
+      return result;
+    },
+    INITIAL_STATE,
+  );
   // The location the variants table shows. It lives here, not in the table, which remounts when a
   // price or tracking is saved; `null` is the default location.
   const [chosenLocationId, setChosenLocationId] = useState<string | null>(null);
@@ -255,45 +336,17 @@ export function ProductEditor(props: ProductEditorProps) {
     setFieldsDirty(false);
   }, [state, product]);
 
-  // What the save did with each quantity it was given: the typed ones that were written become
-  // the baseline, the ones that were not stay typed with their message, and the first refused one
-  // gets the focus. An answer without lines (a number that failed validation) settles them too.
+  // The first refused quantity gets the focus. Purely visual: what the answer means for each
+  // quantity (its retry key, frozen text, drafts) was recorded by the action wrapper before the
+  // answer reached this render, and nothing here reads or writes it again.
   useEffect(() => {
     if (state.status === "idle") return;
-    const sent = submitted.current;
-    submitted.current = null;
     const lines = state.stock;
-    const sending = sendingAttempts.current;
-    sendingAttempts.current = new Map();
-    if (sent !== null) {
-      for (const [field, item] of sent) {
-        const line = lines?.find((entry) => entry.field === field);
-        const attempt = sending.get(item.identity);
-        const retried = stockAttempts.current.has(item.identity);
-        // Still in doubt: the answer says so, or this was a retry the save never got to settle
-        // (stopped before the stock step, or failed validation first). Anything else is definitive
-        // about THIS send: saved, refused, or never sent at all, so nothing is kept.
-        const inDoubt =
-          line?.unresolved === true ||
-          (retried && (line === undefined || line.outcome === "notAttempted"));
-        stockAttempts.current.delete(item.identity);
-        if (inDoubt && attempt !== undefined) {
-          // The draft moves to the location the answer names (any outcome, a stopped line too), so
-          // the attempt moves with it: its key must still be found where the draft is sent from.
-          const registered =
-            item.identity.endsWith("@") && line?.locationId != null
-              ? `${item.identity}${line.locationId}`
-              : item.identity;
-          stockAttempts.current.set(registered, attempt);
-        }
-      }
-      applyLines(lines ?? [], sent, state.status === "error" ? state.fieldErrors : {});
-    }
     if (lines === undefined) return;
     const refused = lines.find((line) => line.outcome === "refused");
     const identity = refused === undefined ? null : identityOfLine(refused);
     if (identity !== null) setFocusRequest({ kind: "identity", identity });
-  }, [state, applyLines]);
+  }, [state]);
 
   const errors: Readonly<Record<string, string>> =
     state.status === "error" ? state.fieldErrors : {};
@@ -474,16 +527,25 @@ export function ProductEditor(props: ProductEditorProps) {
     const form = event.currentTarget;
     const data = new FormData(form);
     const posted = new Map(prepareQuantities(form, data, drafts, mode));
+    const attempts = new Map<
+      string,
+      { attempt: StockAttempt; retried: boolean; heldAt: string | null }
+    >();
     for (const [field, item] of posted) {
-      const existing = stockAttempts.current.get(item.identity);
+      const held = heldAttempt(stockAttempts.current, item.identity);
+      const existing = held?.attempt;
       const attempt = existing ?? { key: crypto.randomUUID(), text: item.text };
-      sendingAttempts.current.set(item.identity, attempt);
+      attempts.set(item.identity, {
+        attempt,
+        retried: existing !== undefined,
+        heldAt: held?.registeredAt ?? null,
+      });
       data.set(field, attempt.text);
       posted.set(field, { ...item, text: attempt.text });
       data.set(`stock-key-${field}`, attempt.key);
       if (existing !== undefined) data.set(`stock-retry-${field}`, "1");
     }
-    submitted.current = posted;
+    stockSends.current.set(data, { posted, attempts });
     beginSubmission(posted);
     trackingVariant.current = null;
     setFocusRequest(null);

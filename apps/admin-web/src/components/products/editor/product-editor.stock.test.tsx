@@ -504,7 +504,10 @@ describe("ProductEditor posts only the quantities that were touched (R14)", () =
         stock: [savedLine({ field: "available", locationId: "w1", value: 7, available: 7 })],
       });
       fireEvent.click(save());
-      await settle(2);
+      // The saved quantity leaves nothing unsaved, so Save stays off: "Saved" is the settled signal.
+      await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(2));
+      await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(t.saved));
+      await answerApplied();
       expect(lastPosted().get("stock-key-available")).toBe(first.get("stock-key-available"));
 
       view.refresh(single, { ...registered, byLocation: { w1: { v1: level(7) } } });
@@ -1329,5 +1332,126 @@ describe("F6: opening-stock failures reach the new product's inputs", () => {
     await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(1));
     expect(quantityNames(lastPosted())).toEqual(["available-w2"]);
     expect(lastPosted().get("available-w2")).toBe("3");
+  });
+});
+
+describe("Save pressed before the answer settles keeps the stock request identity (T5 hotfix)", () => {
+  /**
+   * Presses the REAL Save button with a native `.click()` at the first DOM commit in which the
+   * answer's alert is on screen and Save is enabled, from a MutationObserver and OUTSIDE `act`, so
+   * nothing flushes React's passive effects first. That is the earliest moment a person (or a
+   * queued or assistive activation) can retry; the retry must still carry the attempt's identity.
+   */
+  async function pressSaveAtFirstEnabledCommit(alertText: string, settleAnswer: () => void) {
+    const button = document.querySelector<HTMLButtonElement>('button[form="product-editor"]')!;
+    expect(button.disabled).toBe(true);
+    const reactEnv = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+    const previousAct = reactEnv.IS_REACT_ACT_ENVIRONMENT;
+    reactEnv.IS_REACT_ACT_ENVIRONMENT = false;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          observer.disconnect();
+          reject(new Error("Save was never enabled with the answer on screen"));
+        }, 5000);
+        const observer = new MutationObserver(() => {
+          if (button.disabled) return;
+          if (document.querySelector('[role="alert"]')?.textContent !== alertText) return;
+          observer.disconnect();
+          clearTimeout(timer);
+          button.click();
+          resolve();
+        });
+        observer.observe(document.body, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          characterData: true,
+        });
+        settleAnswer();
+      });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    } finally {
+      reactEnv.IS_REACT_ACT_ENVIRONMENT = previousAct;
+    }
+    await answerApplied();
+  }
+
+  it("retries an ambiguous answer with the same key, quantity and retry marker", async () => {
+    expect.hasAssertions();
+    const gate = deferred<FormState>();
+    saveProductAction.mockReturnValueOnce(gate.promise);
+    renderEditor(single, stockOf(0));
+    fireEvent.change(screen.getByLabelText(`${t.quantity}: Shop`), { target: { value: "7" } });
+    fireEvent.click(save());
+    await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(1));
+    const first = lastPosted();
+
+    await pressSaveAtFirstEnabledCommit("Unknown", () =>
+      gate.release({
+        status: "error",
+        message: "Unknown",
+        fieldErrors: {},
+        stock: [
+          savedLine({ value: 7, outcome: "refused", unresolved: true, available: undefined }),
+        ],
+      }),
+    );
+
+    expect(saveProductAction).toHaveBeenCalledTimes(2);
+    expect(lastPosted().get("available-w1")).toBe("7");
+    expect(lastPosted().get("stock-key-available-w1")).toBe(first.get("stock-key-available-w1"));
+    expect(lastPosted().get("stock-retry-available-w1")).toBe("1");
+  });
+
+  it("retries a lost reply with the same key, quantity and retry marker", async () => {
+    expect.hasAssertions();
+    let lose!: () => void;
+    saveProductAction.mockReturnValueOnce(
+      new Promise<FormState>((_resolve, reject) => {
+        lose = () => reject(new Error("network"));
+      }),
+    );
+    renderEditor(single, stockOf(0));
+    fireEvent.change(screen.getByLabelText(`${t.quantity}: Shop`), { target: { value: "7" } });
+    fireEvent.click(save());
+    await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(1));
+    const first = lastPosted();
+
+    await pressSaveAtFirstEnabledCommit(en.formErrors.unexpected, () => lose());
+
+    expect(saveProductAction).toHaveBeenCalledTimes(2);
+    expect(lastPosted().get("available-w1")).toBe("7");
+    expect(lastPosted().get("stock-key-available-w1")).toBe(first.get("stock-key-available-w1"));
+    expect(lastPosted().get("stock-retry-available-w1")).toBe("1");
+  });
+
+  it("keeps the original key when the answer stopped before the stock step", async () => {
+    expect.hasAssertions();
+    saveProductAction.mockRejectedValueOnce(new Error("network"));
+    renderEditor(single, stockOf(0));
+    fireEvent.change(screen.getByLabelText(`${t.quantity}: Shop`), { target: { value: "7" } });
+    fireEvent.click(save());
+    await screen.findByRole("alert");
+    await answerApplied();
+    const first = lastPosted();
+
+    const gate = deferred<FormState>();
+    saveProductAction.mockReturnValueOnce(gate.promise);
+    fireEvent.click(save());
+    await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(2));
+    await pressSaveAtFirstEnabledCommit("Handle taken", () =>
+      gate.release({
+        status: "error",
+        message: "Handle taken",
+        fieldErrors: {},
+        stock: [savedLine({ value: 7, outcome: "notAttempted", available: undefined })],
+      }),
+    );
+
+    expect(saveProductAction).toHaveBeenCalledTimes(3);
+    expect(lastPosted().get("available-w1")).toBe("7");
+    expect(lastPosted().get("stock-key-available-w1")).toBe(first.get("stock-key-available-w1"));
+    expect(lastPosted().get("stock-retry-available-w1")).toBe("1");
   });
 });
