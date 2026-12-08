@@ -1,7 +1,22 @@
+import type { OrderPaymentStatusFilter, OrderRefundSource } from "@/lib/orders/payment-filter";
 import { getAdminApi, mutateAdminApi, type MutationResult } from "./client";
 
-/** Plan 3B: Shopify's payment status, derived on the server from the order's history (never stored). */
-export type OrderPaymentStatus = "pending" | "paid" | "refunded" | "voided";
+// Wave 3b-1a: the client-safe values live in `lib/orders/payment-filter.ts` (a `"use client"` file may
+// not take values from this server-only module); they are re-exported here for server callers.
+export {
+  ORDER_REFUND_SOURCES,
+  PAYMENT_STATUS_FILTER,
+  PAYMENT_STATUS_PARAM,
+  parsePaymentStatusFilter,
+  type OrderPaymentStatusFilter,
+  type OrderRefundSource,
+} from "@/lib/orders/payment-filter";
+
+/**
+ * Plan 3B: Shopify's payment status, derived on the server from the order's history and, since wave
+ * 3b-1a, from the order's recorded refunds (never stored). `partially_refunded`: money went back, not all.
+ */
+export type OrderPaymentStatus = "pending" | "paid" | "partially_refunded" | "refunded" | "voided";
 
 /** Plan 3B: Shopify's fulfillment status, derived on the server from the Fulfillment context. */
 export type OrderFulfillmentStatus = "unfulfilled" | "in_progress" | "fulfilled" | "delivered";
@@ -41,6 +56,11 @@ export interface OrdersPageInfo {
 interface OrdersPageDto {
   readonly items: readonly OrderListItemDto[];
   readonly pageInfo: OrdersPageInfo;
+  /**
+   * Wave 3b-1a: `true` from an API that understands `?paymentStatus=`. Absent from an older API, whose
+   * non-strict query schema would silently drop the parameter and answer with unfiltered rows.
+   */
+  readonly supportsPaymentStatusFilter?: boolean;
 }
 
 export type FetchOrdersResult =
@@ -49,11 +69,13 @@ export type FetchOrdersResult =
   | { readonly outcome: "error"; readonly message: string };
 
 function isOrdersPageDto(value: unknown): value is OrdersPageDto {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    Array.isArray((value as { items?: unknown }).items)
-  );
+  if (typeof value !== "object" || value === null) return false;
+  const body = value as { items?: unknown; supportsPaymentStatusFilter?: unknown };
+  if (!Array.isArray(body.items)) return false;
+  // A marker that is present must be a boolean; a malformed one is an unexpected response, never "supported".
+  return body.supportsPaymentStatusFilter === undefined
+    ? true
+    : typeof body.supportsPaymentStatusFilter === "boolean";
 }
 
 /** Fetches the `first` most-recently-placed orders (Dashboard's Recent Orders widget). Never throws — every failure mode is a typed outcome. */
@@ -80,6 +102,8 @@ export interface OrdersListQuery {
   readonly view?: OrderView;
   /** Order operations Part 2: only orders carrying every one of these tags. */
   readonly tags?: readonly string[];
+  /** Wave 3b-1a: only partially refunded orders (the one value the API accepts). */
+  readonly paymentStatus?: OrderPaymentStatusFilter;
 }
 
 export type FetchOrdersPageResult =
@@ -87,6 +111,8 @@ export type FetchOrdersPageResult =
       readonly outcome: "ok";
       readonly items: readonly OrderListItemDto[];
       readonly pageInfo: OrdersPageInfo;
+      /** Forwarded from the response; absent when the API did not say (an older API). */
+      readonly supportsPaymentStatusFilter?: boolean;
     }
   | { readonly outcome: "unauthorized" }
   | { readonly outcome: "error"; readonly message: string };
@@ -100,10 +126,18 @@ export async function fetchOrdersPage(query: OrdersListQuery): Promise<FetchOrde
   if (query.search !== undefined) params.set("search", query.search);
   if (query.view !== undefined && query.view !== "all") params.set("view", query.view);
   for (const tag of query.tags ?? []) params.append("tag", tag);
+  if (query.paymentStatus !== undefined) params.set("paymentStatus", query.paymentStatus);
 
   const result = await getAdminApi(`/api/v1/orders?${params.toString()}`, isOrdersPageDto);
   if (result.outcome === "ok") {
-    return { outcome: "ok", items: result.data.items, pageInfo: result.data.pageInfo };
+    return {
+      outcome: "ok",
+      items: result.data.items,
+      pageInfo: result.data.pageInfo,
+      ...(result.data.supportsPaymentStatusFilter === undefined
+        ? {}
+        : { supportsPaymentStatusFilter: result.data.supportsPaymentStatusFilter }),
+    };
   }
   if (result.outcome === "unauthorized") {
     return { outcome: "unauthorized" };
@@ -315,6 +349,15 @@ export interface OrderTagUsageDto {
   readonly count: number;
 }
 
+/** One refund recorded on the order (wave 3b-1a). `amountMinor` is in the ORDER's currency. */
+export interface OrderRefundDto {
+  readonly id: string;
+  readonly amountMinor: number;
+  readonly currency: string;
+  readonly source: OrderRefundSource;
+  readonly refundedAt: string;
+}
+
 export interface OrderDetailDto {
   readonly id: string;
   readonly orderNumber: string;
@@ -339,6 +382,12 @@ export interface OrderDetailDto {
   readonly shippingMethod: string | null;
   /** G-127: whether Refund can succeed right now — decided by the backend, never guessed from the status. */
   readonly refundable: boolean;
+  /** Wave 3b-1a — the order's money record; all absent from an older API (every reader falls back). */
+  readonly refundedMinor?: number;
+  readonly refundableBalanceMinor?: number;
+  /** Decided by the API (= `refundable` there); the page falls back to `refundable` when absent. */
+  readonly canRefund?: boolean;
+  readonly refunds?: readonly OrderRefundDto[];
   /** Order operations Part 1: when the order was archived; null/absent when not (an older API omits it). */
   readonly archivedAt?: string | null;
   /** Order operations Part 2 — absent from an older API. */

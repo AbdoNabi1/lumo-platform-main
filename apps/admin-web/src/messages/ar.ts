@@ -132,6 +132,12 @@ export const ar: Dictionary = {
     searchPlaceholder: "ابحث برقم الطلب أو العميل",
     statusFilterLabel: "الحالة",
     allStatuses: "كل الحالات",
+    paymentStatusFilterLabel: "حالة الدفع",
+    allPaymentStatuses: "كل حالات الدفع",
+    paymentFilterUnpaidHint: "غير متاح في تبويب غير المدفوعة.",
+    paymentFilterUnavailable:
+      "التصفية حسب حالة الدفع غير متاحة بعد، لذلك لا تُعرض هذه الطلبات. امسح عامل التصفية لعرض كل الطلبات.",
+    paymentFilterClear: "مسح عامل التصفية",
     columns: {
       order: "الطلب",
       date: "التاريخ",
@@ -290,6 +296,15 @@ export const ar: Dictionary = {
     refund: "استرداد",
     refundUnavailable: "لا يمكن استرداد هذا الطلب حاليًا.",
     confirmRefund: "هل تريد رد {amount} للعميل؟",
+    confirmRefundRemaining: "هل تريد رد المبلغ المتبقي {amount} للعميل؟",
+    paymentRefundsTitle: "المبالغ المستردة",
+    refundSource: {
+      order_route: "من الطلب",
+      returns: "من مرتجع",
+      payments: "من المدفوعات",
+      earlier: "استرداد سابق",
+    },
+    netPayment: "صافي الدفع",
     confirmRefundCash: "ستعيد النقود للعميل بنفسك؛ هذا الإجراء يسجّل ذلك فقط.",
     confirmRefundManual:
       "رجّع الفلوس للعميل بنفس الطريقة اللي استلمتها بيها؛ ده بيسجّل الاسترداد بس.",
@@ -681,6 +696,7 @@ export const ar: Dictionary = {
   orderPaymentStatus: {
     pending: "في انتظار الدفع",
     paid: "مدفوع",
+    partially_refunded: "مسترد جزئياً",
     refunded: "مسترد",
     voided: "ملغي",
   },

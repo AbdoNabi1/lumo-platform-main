@@ -149,6 +149,7 @@ describe("OrdersTable — like Shopify's orders list (Plan 3B)", () => {
     it.each([
       ["pending", "Payment pending"],
       ["paid", "Paid"],
+      ["partially_refunded", "Partially refunded"],
       ["refunded", "Refunded"],
       ["voided", "Voided"],
     ] as const)("%s reads %s", (status, label) => {
@@ -612,6 +613,34 @@ describe("OrdersTable selection and bulk bar (order operations Part 1)", () => {
     fireEvent.click(screen.getByRole("checkbox", { name: "Select order 1001" }));
     fireEvent.click(screen.getByRole("button", { name: "Export selected" }));
     expect(screen.getByRole("radio", { name: "Selected: 1 orders" })).toBeChecked();
+  });
+
+  it("under the payment filter, Export selected offers only the Selected scope and carries the filter (R6)", () => {
+    expect.hasAssertions();
+    render(
+      <OrdersTable
+        orders={two()}
+        t={en}
+        locale="en"
+        now={NOW}
+        exportContext={{ view: "all", paymentStatus: "partially_refunded", hasFilters: true }}
+      />,
+    );
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select order 1001" }));
+    fireEvent.click(screen.getByRole("button", { name: "Export selected" }));
+
+    expect(screen.getAllByRole("radio")).toHaveLength(1);
+    expect(screen.getByRole("radio", { name: "Selected: 1 orders" })).toBeChecked();
+    expect(document.body.querySelector("input[name=paymentStatus]")).toHaveValue(
+      "partially_refunded",
+    );
+  });
+
+  it("renders the partially refunded badge in Arabic", () => {
+    expect.hasAssertions();
+    renderTable([order({ paymentStatus: "partially_refunded" })], "ar");
+
+    expect(screen.getByText("مسترد جزئياً")).toBeInTheDocument();
   });
 
   it("has no Export selected without the export context", () => {

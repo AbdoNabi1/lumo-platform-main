@@ -72,3 +72,59 @@ describe("OrdersExportDialog (Shopify's Export orders)", () => {
     expect(container.ownerDocument.querySelector('input[name="tag"]')).toHaveValue("vip,urgent");
   });
 });
+
+describe("OrdersExportDialog under the payment filter (wave 3b-1a R6)", () => {
+  const filtered: OrdersExportContext = {
+    view: "all",
+    paymentStatus: "partially_refunded",
+    hasFilters: true,
+  };
+
+  it("offers ONLY the explicit Selected scope: no Current page, All, Matching or Dates", () => {
+    expect.hasAssertions();
+    renderDialog({ context: filtered, selectedIds: ["o-1", "o-2"], defaultScope: "selected" });
+
+    expect(screen.getAllByRole("radio")).toHaveLength(1);
+    expect(screen.getByRole("radio", { name: "Selected: 2 orders" })).toBeChecked();
+    for (const name of [
+      "Current page",
+      "All orders",
+      "Orders matching your search",
+      "Orders by date",
+    ]) {
+      expect(screen.queryByRole("radio", { name })).toBeNull();
+    }
+  });
+
+  it("submits the selected ids with the filter in a hidden field, and never offers date inputs", () => {
+    expect.hasAssertions();
+    const { container } = renderDialog({ context: filtered, selectedIds: ["o-1", "o-2"] });
+    const form = container.ownerDocument.querySelector("form");
+    const hidden = Object.fromEntries(
+      [...(form?.querySelectorAll("input[type=hidden]") ?? [])].map((input) => [
+        input.getAttribute("name"),
+        input.getAttribute("value"),
+      ]),
+    );
+
+    expect(hidden).toEqual({ view: "all", paymentStatus: "partially_refunded", ids: "o-1,o-2" });
+    expect(screen.queryByLabelText("From")).toBeNull();
+    expect(screen.getByRole("button", { name: "Export orders" })).toBeEnabled();
+  });
+
+  it("cannot submit without a selection", () => {
+    expect.hasAssertions();
+    renderDialog({ context: filtered, selectedIds: [] });
+
+    expect(screen.getByRole("radio", { name: "Selected: 0 orders" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Export orders" })).toBeDisabled();
+  });
+
+  it("without the filter the five scopes are back and no filter field is sent", () => {
+    expect.hasAssertions();
+    const { container } = renderDialog({ context: { view: "all", hasFilters: true } });
+
+    expect(screen.getAllByRole("radio")).toHaveLength(5);
+    expect(container.ownerDocument.querySelector("input[name=paymentStatus]")).toBeNull();
+  });
+});

@@ -4,6 +4,7 @@ import type {
   OrderExportRowDto,
 } from "@/lib/api/orders";
 import { parseTagFilter } from "./order-tags";
+import { PAYMENT_STATUS_PARAM } from "./payment-filter";
 import { ORDERS_PAGE_SIZE, parseOrderIds, parseOrderView } from "./order-views";
 import { isCalendarDay, nextDay, startOfZonedDay } from "./zoned-time";
 
@@ -30,7 +31,13 @@ export function parseExportRequest(params: URLSearchParams, timeZone: string): E
   const view = parseOrderView({ view: text("view") });
   const tags = parseTagFilter(text("tag"));
   const tagged = tags.length > 0 ? { tags } : {};
-  switch (params.get("scope")) {
+  const scope = params.get("scope");
+  // Wave 3b-1a (R6): the export API has no payment-status predicate, so Current page / Matching / All /
+  // Dates would contain different orders than the filtered list shows. Only the explicit ids of
+  // "Selected" are safe; anything else carrying the parameter (a crafted URL included) is refused
+  // before a single row is fetched. Present-but-empty counts as present.
+  if (params.has(PAYMENT_STATUS_PARAM) && scope !== "selected") return null;
+  switch (scope) {
     case "current_page":
       return {
         singlePage: true,

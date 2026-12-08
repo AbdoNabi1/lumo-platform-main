@@ -128,6 +128,15 @@ export const en = {
     searchPlaceholder: "Search order number or customer",
     statusFilterLabel: "Status",
     allStatuses: "All statuses",
+    /** Wave 3b-1a: the payment-status filter (one option: partially refunded). */
+    paymentStatusFilterLabel: "Payment status",
+    allPaymentStatuses: "All payment statuses",
+    /** Shown in place of the select on the Unpaid tab, which owns pending payments. */
+    paymentFilterUnpaidHint: "Not available on the Unpaid tab.",
+    /** The API is older than the filter, so it would answer with unfiltered rows; none are shown. */
+    paymentFilterUnavailable:
+      "Filtering by payment status isn't available yet, so these orders aren't shown. Clear the filter to see all orders.",
+    paymentFilterClear: "Clear filter",
     columns: {
       order: "Order",
       date: "Date",
@@ -304,6 +313,18 @@ export const en = {
     refundUnavailable: "This order can't be refunded yet.",
     /** The Refund button's confirmation; `{amount}` is the whole order total, formatted. */
     confirmRefund: "Refund {amount} to the customer?",
+    /** Wave 3b-1a: the confirmation once the order has a refundable balance; `{amount}` is what is left. */
+    confirmRefundRemaining: "Refund the remaining {amount} to the customer?",
+    /** The payment card's recorded refunds (wave 3b-1a). */
+    paymentRefundsTitle: "Refunds",
+    refundSource: {
+      order_route: "From the order",
+      returns: "From a return",
+      payments: "From payments",
+      earlier: "Earlier refund",
+    },
+    /** Order total minus the recorded refunds, never below zero. */
+    netPayment: "Net payment",
     /** Added under the confirmation for cash on delivery: the platform only records the cash refund. */
     confirmRefundCash: "You'll return the cash yourself; this records it.",
     /** Added for a payment recorded with "Mark as paid" (manual): the money went back outside Morbeh. */
@@ -703,6 +724,7 @@ export const en = {
   orderPaymentStatus: {
     pending: "Payment pending",
     paid: "Paid",
+    partially_refunded: "Partially refunded",
     refunded: "Refunded",
     voided: "Voided",
   },

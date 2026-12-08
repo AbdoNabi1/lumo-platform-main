@@ -6,6 +6,7 @@ const payments = vi.hoisted(() => ({
   confirmCodCollection: vi.fn(),
 }));
 const orders = vi.hoisted(() => ({
+  refundOrder: vi.fn(),
   bulkOrders: vi.fn(),
   archiveOrder: vi.fn(),
   unarchiveOrder: vi.fn(),
@@ -20,7 +21,7 @@ vi.mock("@/lib/api/orders", () => ({
   advanceOrder: vi.fn(),
   createOrderFromCheckout: vi.fn(),
   markOrderPaid: vi.fn(),
-  refundOrder: vi.fn(),
+  refundOrder: orders.refundOrder,
   requestFulfillment: vi.fn(),
   requestPaymentCapture: vi.fn(),
   bulkOrders: orders.bulkOrders,
@@ -42,8 +43,13 @@ vi.mock("next/headers", () => ({
   cookies: () => Promise.resolve({ get: () => undefined }),
 }));
 
-const { archiveOrderAction, confirmCodCollectionAction, runBulkOrderAction, unarchiveOrderAction } =
-  await import("./actions");
+const {
+  archiveOrderAction,
+  confirmCodCollectionAction,
+  refundOrderAction,
+  runBulkOrderAction,
+  unarchiveOrderAction,
+} = await import("./actions");
 
 const idle: FormState = { status: "idle" };
 
@@ -291,5 +297,82 @@ describe("runBulkOrderAction with tags (order operations Part 2)", () => {
     const many = Array.from({ length: 21 }, (_, i) => `t${i}`);
     expect((await runBulkOrderAction("remove_tags", ["o-1"], many)).status).toBe("error");
     expect(orders.bulkOrders).not.toHaveBeenCalled();
+  });
+});
+
+describe("refundOrderAction revalidation (wave 3b-1a R11)", () => {
+  const refund = () => refundOrderAction(idle, form({ orderId: "order-1" }));
+  const bothPaths = () => {
+    expect(revalidatePath).toHaveBeenCalledTimes(2);
+    expect(revalidatePath).toHaveBeenCalledWith("/orders");
+    expect(revalidatePath).toHaveBeenCalledWith("/orders/order-1");
+  };
+
+  beforeEach(() => {
+    orders.refundOrder.mockReset();
+  });
+
+  it("success: revalidates the list and the order, and reports success", async () => {
+    expect.hasAssertions();
+    orders.refundOrder.mockResolvedValue({ outcome: "ok", data: {} });
+
+    expect(await refund()).toEqual({ status: "success" });
+    expect(orders.refundOrder).toHaveBeenCalledWith("order-1", expect.any(String));
+    bothPaths();
+  });
+
+  it("a resolved 5xx (error after the payment may have moved): revalidates both paths and shows an error, never success", async () => {
+    expect.hasAssertions();
+    orders.refundOrder.mockResolvedValue({
+      outcome: "error",
+      message: "Admin API responded with status 500",
+      status: 500,
+      code: "REFUND_NOT_RECORDED",
+    });
+
+    const state = await refund();
+
+    expect(state.status).toBe("error");
+    expect(JSON.stringify(state)).not.toContain("REFUND_NOT_RECORDED");
+    bothPaths();
+  });
+
+  it.each([
+    ["conflict", { outcome: "conflict", message: "This order has nothing left to refund." }],
+    ["forbidden", { outcome: "forbidden" }],
+    ["not_found", { outcome: "not_found" }],
+    ["unauthorized", { outcome: "unauthorized" }],
+    ["invalid", { outcome: "invalid", fields: [] }],
+  ])("a %s answer: revalidates both paths and shows an error", async (_name, result) => {
+    expect.hasAssertions();
+    orders.refundOrder.mockResolvedValue(result);
+
+    expect((await refund()).status).toBe("error");
+    bothPaths();
+  });
+
+  it("a rejection after dispatch: revalidates both paths and returns the generic safe error", async () => {
+    expect.hasAssertions();
+    orders.refundOrder.mockRejectedValue(new Error("socket hang up at 10.0.0.3:5432 hunter2"));
+
+    const state = await refund();
+
+    expect(state).toEqual({
+      status: "error",
+      message: "Something went wrong. Try again.",
+      fieldErrors: {},
+    });
+    expect(JSON.stringify(state)).not.toContain("hunter2");
+    bothPaths();
+  });
+
+  it("an empty order id: no API call, no revalidation, and a visible error", async () => {
+    expect.hasAssertions();
+
+    const state = await refundOrderAction(idle, form({ orderId: "" }));
+
+    expect(state.status).toBe("error");
+    expect(orders.refundOrder).not.toHaveBeenCalled();
+    expect(revalidatePath).not.toHaveBeenCalled();
   });
 });
