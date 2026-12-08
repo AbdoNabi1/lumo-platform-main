@@ -18,7 +18,7 @@ const INITIAL_STATE: FormState = { status: "idle" };
  * "Refund" in the order page header — the existing refund flow (`refundOrderAction`) behind a
  * confirmation that names the amount ("Refund $39.98 to the customer?"). The money moves through
  * Payments on the backend; this button only asks. `enabled` is the backend's own answer
- * (`order.refundable`); otherwise the button is shown but disabled, with the reason as its tooltip, so
+ * (`order.canRefund ?? order.refundable`); otherwise the button is shown but disabled, with the reason as its tooltip, so
  * it is never a button that can only fail.
  */
 export function OrderRefundButton({

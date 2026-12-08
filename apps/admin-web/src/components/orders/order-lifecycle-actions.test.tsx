@@ -5,7 +5,8 @@ import type { FormState } from "@/lib/api/mutation";
 import { OrderLifecycleActions } from "./order-lifecycle-actions";
 
 const advanceOrderAction = vi.fn<(previous: FormState, formData: FormData) => Promise<FormState>>();
-const markOrderPaidAction = vi.fn<(previous: FormState, formData: FormData) => Promise<FormState>>();
+const markOrderPaidAction =
+  vi.fn<(previous: FormState, formData: FormData) => Promise<FormState>>();
 const refundOrderAction = vi.fn<(previous: FormState, formData: FormData) => Promise<FormState>>();
 const requestPaymentCaptureAction =
   vi.fn<(previous: FormState, formData: FormData) => Promise<FormState>>();
@@ -74,11 +75,37 @@ describe("OrderLifecycleActions", () => {
 
   it("excludes payment_received from the advance dropdown for payment_requested", () => {
     render(<OrderLifecycleActions orderId="order-1" status="payment_requested" t={en} />);
-    expect(
-      screen.getByRole("option", { name: en.orderStatus.payment_failed }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: en.orderStatus.payment_failed })).toBeInTheDocument();
     expect(
       screen.queryByRole("option", { name: en.orderStatus.payment_received }),
     ).not.toBeInTheDocument();
+  });
+});
+
+describe("OrderLifecycleActions — Refund follows the API's canRefund (wave 3b-1a)", () => {
+  const refundButton = () => screen.queryByRole("button", { name: en.orderLifecycle.refund });
+
+  it("canRefund false hides Refund even for a status that used to allow it", () => {
+    expect.hasAssertions();
+    render(<OrderLifecycleActions orderId="order-1" status="paid" canRefund={false} t={en} />);
+
+    expect(refundButton()).toBeNull();
+  });
+
+  it("canRefund true shows Refund even where the status list would not", () => {
+    expect.hasAssertions();
+    render(<OrderLifecycleActions orderId="order-1" status="payment_received" canRefund t={en} />);
+
+    expect(refundButton()).toBeInTheDocument();
+  });
+
+  it("canRefund absent keeps the status allowlist", () => {
+    expect.hasAssertions();
+    const view = render(<OrderLifecycleActions orderId="order-1" status="returned" t={en} />);
+    expect(refundButton()).toBeInTheDocument();
+    view.unmount();
+
+    render(<OrderLifecycleActions orderId="order-1" status="placed" t={en} />);
+    expect(refundButton()).toBeNull();
   });
 });

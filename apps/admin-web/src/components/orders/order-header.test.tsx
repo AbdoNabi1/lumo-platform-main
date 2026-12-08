@@ -193,3 +193,153 @@ describe("OrderHeader (Plan 3B)", () => {
     expect(screen.queryByRole("button", { name: "Archive" })).toBeNull();
   });
 });
+
+describe("OrderHeader — the money record (wave 3b-1a)", () => {
+  const refundButton = () => screen.getByRole("button", { name: "Refund" });
+
+  it("canRefund wins over refundable, both ways", () => {
+    expect.hasAssertions();
+    const { rerender } = render(
+      <OrderHeader order={order({ canRefund: false, refundable: true })} t={en} locale="en" />,
+    );
+    expect(refundButton()).toBeDisabled();
+
+    rerender(
+      <OrderHeader order={order({ canRefund: true, refundable: false })} t={en} locale="en" />,
+    );
+    expect(refundButton()).toBeEnabled();
+  });
+
+  it("with canRefund absent (an older API) refundable decides, as before", () => {
+    expect.hasAssertions();
+    const { rerender } = render(
+      <OrderHeader order={order({ refundable: true })} t={en} locale="en" />,
+    );
+    expect(refundButton()).toBeEnabled();
+
+    rerender(<OrderHeader order={order({ refundable: false })} t={en} locale="en" />);
+    expect(refundButton()).toBeDisabled();
+  });
+
+  it("a fully refunded order that is still `paid` by lifecycle status is not refundable", () => {
+    expect.hasAssertions();
+    render(
+      <OrderHeader
+        order={order({
+          status: "paid",
+          paymentStatus: "refunded",
+          canRefund: false,
+          refundable: false,
+          refundableBalanceMinor: 0,
+        })}
+        t={en}
+        locale="en"
+      />,
+    );
+
+    expect(refundButton()).toBeDisabled();
+    expect(screen.getByText("Refunded")).toBeInTheDocument();
+  });
+
+  it("a delivered, collected cash-on-delivery order with canRefund true is refundable", () => {
+    expect.hasAssertions();
+    render(
+      <OrderHeader
+        order={order({
+          status: "delivered",
+          paymentStatus: "paid",
+          fulfillmentStatus: "delivered",
+          paymentProvider: "cod",
+          canRefund: true,
+          refundable: false,
+        })}
+        t={en}
+        locale="en"
+      />,
+    );
+
+    expect(refundButton()).toBeEnabled();
+  });
+
+  it("shows the Partially refunded badge in the header", () => {
+    expect.hasAssertions();
+    render(
+      <OrderHeader order={order({ paymentStatus: "partially_refunded" })} t={en} locale="en" />,
+    );
+
+    expect(screen.getByText("Partially refunded")).toBeInTheDocument();
+  });
+
+  describe("the confirmation names what is left", () => {
+    function confirmFor(
+      overrides: Partial<OrderDetailDto>,
+      t: Dictionary = en,
+      locale: "en" | "ar" = "en",
+    ) {
+      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+      render(
+        <OrderHeader
+          order={order({ canRefund: true, refundable: true, ...overrides })}
+          t={t}
+          locale={locale}
+        />,
+      );
+      fireEvent.click(screen.getByRole("button", { name: t.orderPage.refund }));
+      const message = String(confirm.mock.calls[0]?.[0]);
+      confirm.mockRestore();
+      return message;
+    }
+
+    it("'Refund the remaining {amount}' with the API's balance, in the order currency", () => {
+      expect.hasAssertions();
+      expect(
+        confirmFor({
+          paymentProvider: "stripe",
+          totalMinor: 3998,
+          currency: "USD",
+          refundableBalanceMinor: 2500,
+        }),
+      ).toBe("Refund the remaining $25.00 to the customer?");
+    });
+
+    it("keeps the cash line after the remaining-amount sentence", () => {
+      expect.hasAssertions();
+      expect(
+        confirmFor({ paymentProvider: "cod", currency: "USD", refundableBalanceMinor: 1000 }),
+      ).toBe(
+        "Refund the remaining $10.00 to the customer?\n\nYou'll return the cash yourself; this records it.",
+      );
+    });
+
+    it("keeps the manual-payment line after the remaining-amount sentence", () => {
+      expect.hasAssertions();
+      expect(
+        confirmFor({ paymentProvider: "manual", currency: "USD", refundableBalanceMinor: 1000 }),
+      ).toBe(
+        "Refund the remaining $10.00 to the customer?\n\nReturn the money the way you received it; this records it.",
+      );
+    });
+
+    it("an older API (no balance) keeps today's copy with the whole total", () => {
+      expect.hasAssertions();
+      expect(confirmFor({ paymentProvider: "stripe", totalMinor: 3998, currency: "USD" })).toBe(
+        "Refund $39.98 to the customer?",
+      );
+    });
+
+    it("says it in Arabic with the amount filled in", () => {
+      expect.hasAssertions();
+      const message = confirmFor(
+        { paymentProvider: "stripe", currency: "EGP", refundableBalanceMinor: 2500 },
+        ar,
+        "ar",
+      );
+
+      expect(message).not.toContain("{amount}");
+      expect(message).toContain("المتبقي");
+      expect(ar.orderPage.confirmRefundRemaining).toBe(
+        "هل تريد رد المبلغ المتبقي {amount} للعميل؟",
+      );
+    });
+  });
+});

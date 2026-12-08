@@ -111,3 +111,20 @@ describe("buildOrdersCsv", () => {
     expect(body).toContain(",القاهرة,");
   });
 });
+
+describe("the payment status column (wave 3b-1a)", () => {
+  it.each([
+    ["en", en, "Partially refunded"],
+    ["ar", ar, "مسترد جزئياً"],
+  ] as const)("writes partially_refunded as its %s label", (locale, t, label) => {
+    expect.hasAssertions();
+    const csv = buildOrdersCsv([row({ paymentStatus: "partially_refunded" })], {
+      t,
+      locale,
+      timeZone: "Asia/Riyadh",
+    });
+
+    expect(lines(csv)[1]).toContain(label);
+    expect(lines(csv)[1]).not.toContain("partially_refunded");
+  });
+});

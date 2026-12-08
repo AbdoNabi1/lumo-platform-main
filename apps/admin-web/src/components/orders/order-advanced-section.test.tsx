@@ -54,3 +54,51 @@ describe("OrderAdvancedSection (Plan 3B)", () => {
     expect(screen.getByText("shipment card")).toBeInTheDocument();
   });
 });
+
+describe("OrderAdvancedSection — the Refund button follows canRefund ?? refundable (wave 3b-1a)", () => {
+  const refundButton = () => screen.queryByRole("button", { name: en.orderLifecycle.refund });
+  const advanced = (fields: Record<string, unknown>) =>
+    ({ id: "order-1", status: "paid", ...fields }) as unknown as OrderDetailDto;
+
+  it("a fully refunded order that is still `paid` by status gets no Refund (canRefund false)", () => {
+    expect.hasAssertions();
+    render(
+      <OrderAdvancedSection
+        order={advanced({ paymentStatus: "refunded", canRefund: false, refundable: false })}
+        t={en}
+        locale="en"
+      />,
+    );
+
+    expect(refundButton()).toBeNull();
+  });
+
+  it("canRefund true offers Refund; absent canRefund falls back to refundable", () => {
+    expect.hasAssertions();
+    const view = render(
+      <OrderAdvancedSection
+        order={advanced({ canRefund: true, refundable: false })}
+        t={en}
+        locale="en"
+      />,
+    );
+    expect(refundButton()).toBeInTheDocument();
+    view.unmount();
+
+    const older = render(
+      <OrderAdvancedSection order={advanced({ refundable: false })} t={en} locale="en" />,
+    );
+    expect(refundButton()).toBeNull();
+    older.unmount();
+
+    render(<OrderAdvancedSection order={advanced({ refundable: true })} t={en} locale="en" />);
+    expect(refundButton()).toBeInTheDocument();
+  });
+
+  it("a stub order with neither field keeps the status allowlist", () => {
+    expect.hasAssertions();
+    render(<OrderAdvancedSection order={advanced({})} t={en} locale="en" />);
+
+    expect(refundButton()).toBeInTheDocument();
+  });
+});

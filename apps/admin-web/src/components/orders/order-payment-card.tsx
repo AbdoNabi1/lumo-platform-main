@@ -2,8 +2,9 @@ import type { ReactNode } from "react";
 import { Card, CardContent, CardHeader, CardTitle, Skeleton } from "@platform/ui";
 import type { OrderDetailDto } from "@/lib/api/orders";
 import { fetchPaymentIntent } from "@/lib/api/payments";
-import { formatCurrency, formatNumber } from "@/lib/format";
+import { formatCurrency, formatLongDate, formatNumber } from "@/lib/format";
 import type { Locale } from "@/lib/i18n";
+import { refundSourceLabel } from "@/lib/orders/refund-source-label";
 import { paymentMethodLabel } from "@/lib/payment-method-label";
 import type { Dictionary } from "@/messages/en";
 import { CodCollectionForm } from "./cod-collection-form";
@@ -50,6 +51,7 @@ export async function OrderPaymentCard({
   t,
   locale,
   canMarkCashReceived = false,
+  timeZone,
 }: {
   readonly order: OrderDetailDto;
   readonly t: Dictionary;
@@ -59,6 +61,8 @@ export async function OrderPaymentCard({
    * payment: a draft's "Mark as paid" whose settling step failed is finished here (Task 9 I-1).
    */
   readonly canMarkCashReceived?: boolean;
+  /** The shop's time zone, so a refund's date is the shop's calendar day; the runtime's own when absent. */
+  readonly timeZone?: string;
 }) {
   const intent = order.paymentRef === null ? null : await fetchPaymentIntent(order.paymentRef);
   const payment = intent?.outcome === "ok" ? intent.paymentIntent : null;
@@ -81,7 +85,9 @@ export async function OrderPaymentCard({
 
   // What the customer has paid: the captured amount when Payments says so; a legacy paid order with no
   // intent to ask was paid in full; otherwise nothing.
-  const paid = payment?.capturedAmountMinor ?? (order.paymentStatus === "paid" ? total : 0);
+  const paid =
+    payment?.capturedAmountMinor ??
+    (order.paymentStatus === "paid" || order.paymentStatus === "partially_refunded" ? total : 0);
   const pending = order.paymentStatus === "pending";
   const balance = Math.max(total - paid, 0);
 
@@ -94,6 +100,16 @@ export async function OrderPaymentCard({
     payment.capturedAmountMinor < payment.amountMinor &&
     !CLOSED_PAYMENT_STATUSES.has(payment.status);
   const canMarkWithReference = pending && order.paymentRef === null && order.status === "placed";
+
+  // Wave 3b-1a: the order's own money record. Net payment is the ORDER's total minus what its recorded
+  // refunds sum to (never below zero) — independent of the linked Payments fetch and of "Paid by
+  // customer", because records can span more than the one linked intent. Absent fields (an older API)
+  // or no records: no section, no net line, and the Payments-sourced "Refunded" line below stays.
+  const refunds = order.refunds ?? [];
+  const hasRefunds = refunds.length > 0;
+  const refundedMinor =
+    order.refundedMinor ?? refunds.reduce((sum, refund) => sum + refund.amountMinor, 0);
+  const netPayment = Math.max(total - refundedMinor, 0);
 
   return (
     <Card>
@@ -149,12 +165,42 @@ export async function OrderPaymentCard({
           {pending && <Line label={t.orderPage.balance} value={money(balance)} strong />}
         </dl>
 
+        {hasRefunds && (
+          <section
+            aria-labelledby={`order-refunds-${order.id}`}
+            className="border-border flex flex-col gap-2 border-t pt-4 text-sm"
+          >
+            <h3 id={`order-refunds-${order.id}`} className="font-medium">
+              {t.orderPage.paymentRefundsTitle}
+            </h3>
+            <dl className="flex flex-col gap-2">
+              {refunds.map((refund) => (
+                <Line
+                  key={refund.id}
+                  label={<bdi dir="auto">{refundSourceLabel(refund.source, t)}</bdi>}
+                  note={
+                    <time dateTime={refund.refundedAt} dir="ltr">
+                      {formatLongDate(locale, refund.refundedAt, timeZone)}
+                    </time>
+                  }
+                  value={<span dir="ltr">{money(refund.amountMinor)}</span>}
+                />
+              ))}
+              <Line
+                label={t.orderPage.netPayment}
+                value={<span dir="ltr">{money(netPayment)}</span>}
+                strong
+              />
+            </dl>
+          </section>
+        )}
+
         <dl className="border-border flex flex-col gap-2 border-t pt-4 text-sm">
           <Line
             label={t.orderPage.paymentMethodLine}
             value={paymentMethodLabel(order.paymentProvider, t)}
           />
-          {payment !== null && payment.refundedAmountMinor > 0 && (
+          {!hasRefunds && payment !== null && payment.refundedAmountMinor > 0 && (
             <Line
               label={t.orderDetail.paymentRefunded}
               value={money(payment.refundedAmountMinor)}
@@ -194,8 +240,8 @@ function Line({
   value,
   strong = false,
 }: {
-  readonly label: string;
-  readonly note?: string | null;
+  readonly label: ReactNode;
+  readonly note?: ReactNode;
   readonly value: ReactNode;
   readonly strong?: boolean;
 }) {

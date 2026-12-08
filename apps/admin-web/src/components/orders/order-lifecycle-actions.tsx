@@ -174,14 +174,21 @@ function MarkPaidForm({ orderId, t }: { readonly orderId: string; readonly t: Di
 export function OrderLifecycleActions({
   orderId,
   status,
+  canRefund,
   t,
 }: {
   readonly orderId: string;
   readonly status: string;
+  /**
+   * Wave 3b-1a: the API's own answer (`order.canRefund ?? order.refundable`). A fully refunded order no
+   * longer flips to the `refunded` status, so the status list alone would keep offering a refund the API
+   * refuses. Absent: the status allowlist, as before.
+   */
+  readonly canRefund?: boolean | undefined;
   readonly t: Dictionary;
 }) {
   const advanceTargets = advanceableStatusesFrom(status);
-  const showRefund = canRefundFrom(status);
+  const showRefund = canRefund ?? canRefundFrom(status);
 
   return (
     <div className="flex flex-col gap-4">

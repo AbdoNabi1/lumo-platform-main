@@ -115,6 +115,7 @@ export default async function OrderDetailPage({ params }: OrderDetailPageProps) 
                 t={t}
                 locale={locale}
                 canMarkCashReceived={permissions.canMarkCashReceived}
+                timeZone={settings.timezone}
               />
             </Suspense>
 

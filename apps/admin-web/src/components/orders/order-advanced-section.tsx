@@ -39,7 +39,12 @@ export function OrderAdvancedSection({
       <div className="flex flex-col gap-6 px-4 pb-4 sm:px-5 sm:pb-5">
         <Card>
           <CardContent>
-            <OrderLifecycleActions orderId={order.id} status={order.status} t={t} />
+            <OrderLifecycleActions
+              orderId={order.id}
+              status={order.status}
+              canRefund={order.canRefund ?? order.refundable}
+              t={t}
+            />
           </CardContent>
         </Card>
         <Suspense fallback={<OrderShippingCardSkeleton t={t} />}>
