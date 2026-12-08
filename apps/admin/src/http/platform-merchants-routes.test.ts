@@ -12,6 +12,13 @@ import type {
 import { InMemoryEventSerializer } from "@platform/domain-events/testing";
 import type { WiredLicensing } from "@platform/licensing";
 import type { PlatformMerchantPage, PlatformOverview } from "@platform/tenancy";
+import {
+  ok,
+  unavailable,
+  type PlatformMerchantFactsPort,
+  type StoreFacts,
+} from "../application/platform/merchant-facts";
+import type { PlatformMerchant360 } from "../application/platform/merchant-360";
 import { PLATFORM_ONLY_FORBIDDEN_MESSAGE } from "./platform-only";
 import { createAdminHttpApi, type AdminHttpDeps } from "./server";
 import {
@@ -32,6 +39,42 @@ import { signUpFixtureStore } from "./testing/platform-signup-fixture";
 
 const OPS_EMAIL = "ops@morbeh.test";
 const sent: { to: string; subject: string; text: string }[] = [];
+const UNKNOWN_ID = "00000000-0000-4000-8000-0000000000ff";
+const NOT_FOUND_BODY = {
+  code: "NOT_FOUND",
+  message: "Merchant not found",
+  retryable: false,
+  fields: [],
+};
+
+/** A fake facts port: every merchant gets its own product count, and each call is recorded. */
+function recordingFacts(): { readonly port: PlatformMerchantFactsPort; readonly calls: string[] } {
+  const calls: string[] = [];
+  const seen: string[] = [];
+  const port: PlatformMerchantFactsPort = {
+    read: (merchantId): Promise<StoreFacts> => {
+      calls.push(merchantId);
+      if (!seen.includes(merchantId)) seen.push(merchantId);
+      return Promise.resolve({
+        siteType: ok("store"),
+        currency: ok("EGP"),
+        timezone: ok("Africa/Cairo"),
+        staffCount: ok(1),
+        lastStaffSignInAt: ok(null),
+        ordersPlaced: ok(0),
+        lastOrderAt: ok(null),
+        productCount: ok(seen.indexOf(merchantId) + 1),
+        customerCount: ok(0),
+        enabledPaymentMethods: unavailable("not_configured"),
+        enabledCarriers: ok([]),
+        themePublished: ok(false),
+        shippingZoneCount: ok(0),
+      });
+    },
+  };
+  return { port, calls };
+}
+const facts = recordingFacts();
 
 describe("platform merchants and overview (real sign-up, real role table)", () => {
   let app: FastifyInstance;
@@ -71,6 +114,7 @@ describe("platform merchants and overview (real sign-up, real role table)", () =
       accessControl: new RoleTableAccessControl(),
       extraDeps: {
         bootstrapOwner: { email: OPS_EMAIL, password: PASSWORD },
+        platformMerchantFacts: facts.port,
         staffInviteEmailSender: {
           send: (message) => {
             sent.push({ to: message.to, subject: message.subject, text: message.text });
@@ -309,6 +353,83 @@ describe("platform merchants and overview (real sign-up, real role table)", () =
     expect(overview.newest.map((row) => row.id)).toEqual(ids(await merchants()));
     expect(overview.newest.find((row) => row.id === beta.tenantId)?.status).toBe("suspended");
   });
+
+  it("H1: the platform admin reads one merchant's 360 with that merchant's own facts", async () => {
+    expect.hasAssertions();
+    const before = facts.calls.length;
+    const res = await get(platformToken, `/platform/merchants/${alpha.tenantId}`);
+    expect(res.statusCode).toBe(200);
+    const body = res.json<PlatformMerchant360>();
+    expect(body.profile).toMatchObject({
+      id: alpha.tenantId,
+      name: "Alpha Store",
+      status: "active",
+    });
+    expect(body.owner).toEqual({ email: "owner@alpha.test" });
+    expect(body.domains.status).toBe("ok");
+    expect(body.facts.productCount.status).toBe("ok");
+    expect(body.facts.customDomainVerified).toEqual({ status: "ok", value: false });
+    expect(body.setup.siteType).toBe("store");
+    expect(facts.calls.slice(before)).toEqual([alpha.tenantId]);
+  });
+
+  it("H2: the platform tenant id as the merchant is a 404, not a 422 or a 403", async () => {
+    expect.hasAssertions();
+    const before = facts.calls.length;
+    const res = await get(platformToken, `/platform/merchants/${PLATFORM}`);
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toEqual(NOT_FOUND_BODY);
+    expect(facts.calls).toHaveLength(before);
+  });
+
+  it("H3 and H4: an unknown UUID and a non-UUID are the same 404", async () => {
+    expect.hasAssertions();
+    const before = facts.calls.length;
+    for (const id of [UNKNOWN_ID, "not-a-uuid"]) {
+      const res = await get(platformToken, `/platform/merchants/${id}`);
+      expect(res.statusCode, id).toBe(404);
+      expect(res.json(), id).toEqual(NOT_FOUND_BODY);
+    }
+    expect(facts.calls).toHaveLength(before);
+  });
+
+  it("H5: ids that could be probes are refused by the schema with 422 VALIDATION", async () => {
+    expect.hasAssertions();
+    const probes = ["a%20b", "'%3B%20DROP", "a".repeat(65)];
+    for (const id of probes) {
+      const res = await get(platformToken, `/platform/merchants/${id}`);
+      expect(res.statusCode, id).toBe(422);
+      expect(res.json<{ code: string }>().code).toBe("VALIDATION");
+    }
+  });
+
+  it("H6: a merchant admin is 403 on any merchant id, with or without a forged header", async () => {
+    expect.hasAssertions();
+    const before = facts.calls.length;
+    for (const target of [beta.tenantId, alpha.tenantId]) {
+      const variants: Record<string, string>[] = [
+        {},
+        { "x-tenant-id": PLATFORM },
+        { "x-tenant-id": beta.tenantId },
+      ];
+      for (const extra of variants) {
+        const res = await get(alpha.token, `/platform/merchants/${target}`, extra);
+        expect(res.statusCode, `${target} ${JSON.stringify(extra)}`).toBe(403);
+        expect(res.json<{ message: string }>().message).toBe(PLATFORM_ONLY_FORBIDDEN_MESSAGE);
+      }
+    }
+    expect(facts.calls).toHaveLength(before);
+  });
+
+  it("H9: no token is 401", async () => {
+    expect.hasAssertions();
+    const res = await app.inject({
+      method: "GET",
+      url: `${API}/platform/merchants/${alpha.tenantId}`,
+      headers: { "x-tenant-id": PLATFORM },
+    });
+    expect(res.statusCode).toBe(401);
+  });
 });
 
 describe("P10: more than five stores (own boot, own population)", () => {
@@ -472,6 +593,34 @@ describe("claimed principals: viewers and single mode", () => {
       const res = await call(app, "merchant-admin", "/platform/merchants", extra);
       expect(res.statusCode).toBe(403);
     }
+  });
+
+  it("H8: a platform viewer and a merchant viewer are 403 on the 360", async () => {
+    expect.hasAssertions();
+    const app = await boot(true);
+    for (const token of ["platform-viewer", "merchant-viewer", "merchant-admin"]) {
+      const res = await call(app, token, `/platform/merchants/${UNKNOWN_ID}`);
+      expect(res.statusCode, token).toBe(403);
+      expect(res.json<{ code: string }>().code).toBe("FORBIDDEN");
+    }
+  });
+
+  it("the platform admin gets a 404 for an unknown merchant on the 360", async () => {
+    expect.hasAssertions();
+    const app = await boot(true);
+    const res = await call(app, "platform-admin", `/platform/merchants/${UNKNOWN_ID}`);
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toEqual(NOT_FOUND_BODY);
+  });
+
+  it("H7: single mode answers 503 PLATFORM_MODE_OFF on the 360 before any read", async () => {
+    expect.hasAssertions();
+    const app = await boot(false);
+    const res = await call(app, "platform-admin", `/platform/merchants/${UNKNOWN_ID}`, {
+      "x-tenant-id": TENANT,
+    });
+    expect(res.statusCode).toBe(503);
+    expect(res.json<{ code: string }>().code).toBe("PLATFORM_MODE_OFF");
   });
 
   it("the platform admin reads an empty directory: 200 with zero counts", async () => {

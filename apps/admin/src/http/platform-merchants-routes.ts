@@ -53,5 +53,19 @@ export function platformMerchantsRoutes(admin: WiredAdmin): readonly RouteDefini
       schema: {},
       handle: ({ context }) => admin.tenancy.platformOverview(context.principal),
     }),
+    defineRoute({
+      method: "GET",
+      path: "/platform/merchants/:merchantId",
+      version: 1,
+      permission: "platform:read",
+      summary:
+        "Platform staff: one merchant's profile, owner, domains, store facts and setup progress (read-only)",
+      schema: { params: merchantIdParams },
+      handle: ({ params, context }) =>
+        admin.platformMerchant360.get(context.principal, {
+          merchantId: params.merchantId,
+          platformTenantId: context.tenantId,
+        }),
+    }),
   ] as readonly RouteDefinition[];
 }

@@ -144,11 +144,13 @@ import type { DistributedLock } from "@platform/contracts";
 import {
   wireTenancy,
   type DnsVerifier,
+  type PlatformMerchantRow,
+  type ShopDomainView,
   type SiteType,
   type TenancyController,
   type TenantAvailability,
 } from "@platform/tenancy";
-import { ConflictError, logger as adminLogger } from "@platform/utils";
+import { ConflictError, logger as adminLogger, type Logger } from "@platform/utils";
 import type { ShopDomainLike } from "./http/shop-link-url";
 import { TenantProvisioner } from "./tenant-provisioning";
 import { MerchantOnboarding } from "./merchant-onboarding/merchant-onboarding";
@@ -165,6 +167,10 @@ import {
   UnavailableCustomerSegmentQuery,
   type CustomerSegmentQuery,
 } from "./infrastructure/cross-context/customer-segment-query";
+import {
+  PrismaPlatformMerchantFactsQuery,
+  UnavailablePlatformMerchantFacts,
+} from "./infrastructure/cross-context/platform-merchant-facts-query";
 import { InventoryValidationAdapter } from "./infrastructure/cross-context/inventory-validation.adapter";
 import {
   mediaImageRefs,
@@ -291,6 +297,9 @@ import { CarrierFulfillmentAdapter } from "./carrier-shipping/carrier-fulfillmen
 import { ShipOrderWithCarrier } from "./carrier-shipping/ship-order-with-carrier";
 // type-only WiredAdmin import inside; no runtime cycle (preflight F23)
 import { resolveLineImages } from "./http/product-images";
+import type { PlatformMerchant360Ports } from "./application/platform/merchant-360";
+import type { PlatformMerchantFactsPort } from "./application/platform/merchant-facts";
+import { PlatformMerchant360AdminController } from "./interfaces/platform-merchant-360.admin-controller";
 import { TenancyAdminController } from "./interfaces/tenancy.admin-controller";
 import { ThemeAdminController } from "./interfaces/theme.admin-controller";
 import { AdPlatformsAdminController } from "./interfaces/ad-platforms.admin-controller";
@@ -360,6 +369,11 @@ export interface AdminWiringDeps {
    * `prisma` is set, else the explicit "unavailable" one (503) — never an empty list.
    */
   readonly customerSegmentQuery?: CustomerSegmentQuery;
+  /**
+   * PA-1: the per-merchant store facts behind the platform Merchant 360. Absent ⇒ the Prisma query when
+   * `prisma` is set, else every fact `unavailable / not_configured` (never zero). Tests inject a fake.
+   */
+  readonly platformMerchantFacts?: PlatformMerchantFactsPort;
   /** Required alongside `prisma` (ADR-0008) by every context that reads it. */
   readonly tenantId?: string;
   /**
@@ -815,6 +829,11 @@ export interface WiredAdmin {
   readonly mediaImages: ResolveMediaImages;
   /** Tenancy screen → Tenancy (Sprint 5.5/5.6 — Tenancy's first admin-transport wiring). */
   readonly tenancy: TenancyAdminController;
+  /**
+   * PA-1: platform staff's read-only Merchant 360 (profile, owner, domains, store facts, setup progress).
+   * Closures only — see `PlatformMerchant360Ports`; the tenant-mode guard walks this graph.
+   */
+  readonly platformMerchant360: PlatformMerchant360AdminController;
   /** Plan 3C: relabels the shop's variant prices when the store currency changes. */
   readonly storeCurrency: StoreCurrencyRelabelAdapter;
   /** T10.6: a tenant's lifecycle status straight from the source of truth (the gate caches it). */
@@ -1727,6 +1746,15 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
   storeProfileCells.tenancy = tenancy.tenancy;
   storeProfileCells.onlineStore = onlineStore.controller;
   const tenancyAdmin = new TenancyAdminController({ tenancy: tenancy.tenancy, guard });
+  const platformMerchantFacts: PlatformMerchantFactsPort =
+    deps.platformMerchantFacts ??
+    (deps.prisma === undefined
+      ? new UnavailablePlatformMerchantFacts()
+      : new PrismaPlatformMerchantFactsQuery({
+          prisma: deps.prisma,
+          clock: deps.clock,
+          logger: adminLogger,
+        }));
   return {
     collections: new CollectionsAdminController({
       collections: catalog.collections,
@@ -1925,6 +1953,14 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
     }),
     mediaImages: mediaLibrary.images,
     tenancy: tenancyAdmin,
+    platformMerchant360: new PlatformMerchant360AdminController({
+      guard,
+      ports: buildPlatformMerchant360Ports({
+        tenancy: tenancy.tenancy,
+        facts: platformMerchantFacts,
+        logger: adminLogger,
+      }),
+    }),
     storeCurrency: new StoreCurrencyRelabelAdapter(catalog.products),
     tenantAvailability: tenancy.tenantAvailability,
     shopDomains: async (tenantId) => {
@@ -2019,6 +2055,32 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
       cname: deps.storefrontDnsTarget?.cname ?? null,
       ipv4: [...(deps.storefrontDnsTarget?.ipv4 ?? [])],
     },
+  };
+}
+
+/**
+ * PA-1: the Merchant 360's ports over the RAW tenancy controller (the route's own guard has already
+ * authorised). Every port is a closure, so the tenant-mode guard's graph walk finds nothing under it.
+ */
+function buildPlatformMerchant360Ports(input: {
+  readonly tenancy: Pick<TenancyController, "getMerchantProfile" | "listShopDomains">;
+  readonly facts: PlatformMerchantFactsPort;
+  readonly logger: Pick<Logger, "error">;
+}): PlatformMerchant360Ports {
+  return {
+    findMerchant: async (merchantId) => {
+      const response = await input.tenancy.getMerchantProfile({ merchantId });
+      if (response.status === 404) return null;
+      expectSuccess(response, "getMerchantProfile");
+      return response.body as PlatformMerchantRow;
+    },
+    listDomains: async (merchantId) => {
+      const response = await input.tenancy.listShopDomains({ shopId: merchantId });
+      expectSuccess(response, "listShopDomains");
+      return (response.body as { readonly items: readonly ShopDomainView[] }).items;
+    },
+    readStoreFacts: (merchantId) => input.facts.read(merchantId),
+    logger: input.logger,
   };
 }
 

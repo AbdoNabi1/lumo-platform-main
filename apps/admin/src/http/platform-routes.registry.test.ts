@@ -49,5 +49,17 @@ describe("platform route registry", () => {
         .filter((route) => isPlatformPath(route.path))
         .every((route) => route.permission === "platform:read"),
     ).toBe(true));
+  it("registers exactly the three platform reads, each once, in both modes", () => {
+    expect.hasAssertions();
+    const expected = [
+      "GET /platform/merchants",
+      "GET /platform/merchants/:merchantId",
+      "GET /platform/overview",
+    ];
+    for (const routes of [single, multi]) {
+      const platform = routes.filter((route) => isPlatformPath(route.path));
+      expect(platform.map((route) => `${route.method} ${route.path}`).sort()).toEqual(expected);
+    }
+  });
   it("does not wire the retired controller", () => expect("platformConsole" in admin).toBe(false));
 });
