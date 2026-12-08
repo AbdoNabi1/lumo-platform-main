@@ -22,6 +22,21 @@ describe("claim parsing", () => {
     expect(readRolesClaim({ roles: ["admin", 1] })).toEqual(["admin"]);
     expect(readStringClaim({ kind: 1 }, "kind")).toBeUndefined();
   });
+  it("reads roles from ext and handles absent or malformed roles", () => {
+    expect(readRolesClaim({ ext: { roles: ["admin", "operator"] } })).toEqual([
+      "admin",
+      "operator",
+    ]);
+    expect(readRolesClaim({})).toEqual([]);
+    expect(readRolesClaim({ roles: "admin" })).toEqual([]);
+    expect(readRolesClaim({ roles: ["admin", 3, null, "viewer"] })).toEqual(["admin", "viewer"]);
+    expect(readTokenClaim({ sub: "x" }, "roles")).toBeUndefined();
+    expect(readTokenClaim({ roles: ["admin"] }, "roles")).toEqual(["admin"]);
+    expect(readTokenClaim({ ext: { roles: ["admin"] } }, "roles")).toEqual(["admin"]);
+    for (const ext of ["nonsense", null, ["a"], 7]) {
+      expect(readTokenClaim({ ext }, "roles")).toBeUndefined();
+    }
+  });
   it("ignores unknown role strings", () => {
     expect(highestRole(["unknown", "viewer", "operator"])).toBe("operator");
     expect(highestRole(["platform-admin"])).toBeUndefined();

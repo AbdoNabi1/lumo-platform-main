@@ -18,7 +18,12 @@ export function NativeLoginForm({
     expired: t.errors.expired,
     not_platform: t.errors.notPlatform,
   };
-  const message = error === undefined ? undefined : errors[error];
+  const message =
+    error !== undefined &&
+    Object.prototype.hasOwnProperty.call(errors, error) &&
+    typeof errors[error] === "string"
+      ? errors[error]
+      : undefined;
   return (
     <main className="lumo-canvas flex min-h-dvh items-center justify-center px-4">
       <Card className="w-full max-w-sm">

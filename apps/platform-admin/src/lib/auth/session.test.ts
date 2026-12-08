@@ -11,6 +11,8 @@ beforeEach(() => {
   expect.hasAssertions();
   vi.clearAllMocks();
   vi.stubEnv("PLATFORM_ADMIN_TENANT_ID", "tenant-local");
+  vi.stubEnv("AUTH_ISSUER_URL", "https://issuer.example/");
+  vi.stubEnv("AUTH_AUDIENCE", "platform-audience");
   mocks.cookies.mockResolvedValue({ get: () => ({ value: "jwt" }) });
 });
 it("returns null for absent cookies", async () => {
@@ -55,8 +57,8 @@ it("verifies ES256 and returns platform admin identity", async () => {
     expect.anything(),
     expect.objectContaining({
       algorithms: ["ES256"],
-      issuer: expect.any(String),
-      audience: expect.any(String),
+      issuer: "https://issuer.example/",
+      audience: "platform-audience",
     }),
   );
 });

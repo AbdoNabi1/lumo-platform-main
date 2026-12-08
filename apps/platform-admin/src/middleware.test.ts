@@ -9,6 +9,8 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.stubEnv("APP_ENV", "local");
   vi.stubEnv("PLATFORM_ADMIN_TENANT_ID", "tenant-local");
+  vi.stubEnv("AUTH_ISSUER_URL", "https://issuer.example/");
+  vi.stubEnv("AUTH_AUDIENCE", "platform-audience");
   mocks.verify.mockResolvedValue({ payload: admin });
 });
 function request(path: string, token?: string) {
@@ -100,7 +102,11 @@ it("accepts admin and pins ES256", async () => {
   expect(mocks.verify).toHaveBeenCalledWith(
     "jwt",
     expect.anything(),
-    expect.objectContaining({ algorithms: ["ES256"] }),
+    expect.objectContaining({
+      algorithms: ["ES256"],
+      issuer: "https://issuer.example/",
+      audience: "platform-audience",
+    }),
   );
   expect(config.matcher).toEqual(["/((?!_next/static|_next/image|favicon.ico).*)"]);
 });
