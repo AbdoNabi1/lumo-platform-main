@@ -1,6 +1,11 @@
 import { runReadScoped, type Database, type TransactionClient } from "@platform/db";
 import { tagKeyOf, type SegmentCondition } from "@platform/identity";
-import { CANCELLED_EVENT_TYPE, REFUNDED_EVENT_TYPES } from "@platform/orders";
+import {
+  CANCELLED_EVENT_TYPE,
+  orderRefundedMinorSqlText,
+  orderTotalMinorSqlText,
+  REFUNDED_EVENT_TYPES,
+} from "@platform/orders";
 import { AppError } from "@platform/utils";
 
 /**
@@ -10,9 +15,10 @@ import { AppError } from "@platform/utils";
  *
  * Rules shared with the rest of the platform (and pinned by tests):
  *  - orders count / amount spent / last order: orders in the SHOP currency that never got a
- *    `cancelled` event; a refunded order counts as an order but spends 0; the total is
- *    `totals->>'totalMinor'` else the item sum with the bigint cast BEFORE the multiplication —
- *    exactly `services/orders/src/infrastructure/prisma-sales-summary-query.ts`;
+ *    `cancelled` event; a legacy-refunded order counts as an order but spends 0, any other order spends
+ *    its total minus its recorded completed refunds (never below 0); the total and the refund sum are
+ *    the shared fragments of `services/orders/src/infrastructure/order-refund-sql.ts` (rendered with the
+ *    fixed tenant placeholder `$1`) — exactly the sales summary's definition;
  *  - subscription = the latest `identity.consent_records` row of the scope (`occurred_at DESC,
  *    id DESC`); no record = not subscribed;
  *  - day windows are rolling durations in UTC (`now` bound as `timestamp` holding UTC), calendar
@@ -256,9 +262,7 @@ export function compileSegmentQuery(input: SegmentMembersInput): CompiledSegment
     `count(*)::int AS "orders_count", ` +
     `COALESCE(SUM(CASE WHEN EXISTS (SELECT 1 FROM "orders"."order_events" xr ` +
     `WHERE xr."order_id" = o."id" AND xr."tenant_id" = $1 AND xr."type" = ANY($4::text[])) ` +
-    `THEN 0 ELSE COALESCE((o."totals"->>'totalMinor')::bigint, ` +
-    `(SELECT COALESCE(SUM(i."unit_price_amount_minor"::bigint * i."quantity"), 0) ` +
-    `FROM "orders"."order_items" i WHERE i."order_id" = o."id" AND i."tenant_id" = $1)) END), 0)::bigint AS "spent_minor", ` +
+    `THEN 0 ELSE GREATEST(${orderTotalMinorSqlText("o")} - ${orderRefundedMinorSqlText("o")}, 0) END), 0)::bigint AS "spent_minor", ` +
     `max(o."created_at") AS "last_order_at" ` +
     `FROM "orders"."orders" o WHERE o."tenant_id" = $1 AND o."currency" = $2::text ` +
     `AND NOT EXISTS (SELECT 1 FROM "orders"."order_events" xc ` +

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Database } from "@platform/db";
 import type { SegmentCondition } from "@platform/identity";
+import { orderRefundedMinorSqlText, orderTotalMinorSqlText } from "@platform/orders";
 import {
   compileSegmentQuery,
   escapeLikePattern,
@@ -291,9 +292,14 @@ describe("compileSegmentQuery — the order aggregate is the sales summary's rul
       expect(sql).toContain(`o."currency" = $2::text`);
       expect(sql).toContain(`xc."type" = ANY($3::text[])`);
       expect(sql).toContain(`xr."type" = ANY($4::text[])`);
+      // Net of recorded refunds, from the ONE shared fragments (no local copy of the formula).
       expect(sql).toContain(
-        `THEN 0 ELSE COALESCE((o."totals"->>'totalMinor')::bigint, (SELECT COALESCE(SUM(i."unit_price_amount_minor"::bigint * i."quantity"), 0)`,
+        `THEN 0 ELSE GREATEST(${orderTotalMinorSqlText("o")} - ${orderRefundedMinorSqlText("o")}, 0) END`,
       );
+      expect(orderTotalMinorSqlText("o")).toContain(
+        `COALESCE((o."totals"->>'totalMinor')::bigint, (SELECT COALESCE(SUM(i."unit_price_amount_minor"::bigint * i."quantity"), 0)`,
+      );
+      expect(orderRefundedMinorSqlText("o")).toContain(`"orders"."order_refunds" rf`);
       expect(sql).toContain(`max(o."created_at") AS "last_order_at"`);
       expect(sql).toContain(`LEFT JOIN "oa" oa ON oa."customer_ref" = c."id"::text`);
       expect(statement.params.slice(0, 4)).toEqual([
@@ -337,6 +343,7 @@ describe("compileSegmentQuery — tenant isolation of every table reference", ()
     c: "identity.customers",
     o: "orders.orders",
     i: "orders.order_items",
+    rf: "orders.order_refunds",
     xc: "orders.order_events",
     xr: "orders.order_events",
     cre: "identity.consent_records",

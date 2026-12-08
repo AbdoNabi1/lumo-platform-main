@@ -11,6 +11,7 @@ import { BULK_RUNNERS } from "./order-bulk-actions";
 import { customerContactsFor, customerLabelsOf, customerNamesFor } from "./order-customer-names";
 import { toOrderExportRowDto, toPackingSlipDto } from "./order-export-rows";
 import { paymentIntentsOfOrders } from "./order-payment-intents";
+import { completedMinorOf, refundTotalsFor } from "./order-refund-facts";
 import {
   listOrdersForView,
   tagFilterParam,
@@ -189,6 +190,15 @@ export function orderOperationsRoutes(admin: WiredAdmin): readonly RouteDefiniti
         // A sheet whose cash-on-delivery amounts are guessed is worse than no sheet: fail instead.
         const intents = await paymentIntentsOfOrders(admin, principal, tenantId, orders);
         if (!intents.ok) return intents.response;
+        // The recorded refunds decide each row's payment status and COD amount: a sheet built without
+        // them is guessed, so an unreadable money record fails the export (503), never becomes zeros.
+        const refunds = await refundTotalsFor(
+          admin,
+          principal,
+          tenantId,
+          orders.map((o) => o.id.toString()),
+        );
+        if (!refunds.ok) return refunds.response;
         const annotations = await orderAnnotationsFor(
           admin,
           principal,
@@ -209,6 +219,7 @@ export function orderOperationsRoutes(admin: WiredAdmin): readonly RouteDefiniti
                 intent:
                   order.paymentRef === undefined ? undefined : intents.byId.get(order.paymentRef),
                 annotations: annotations.byOrder.get(order.id.toString()),
+                completedMinor: completedMinorOf(refunds.byOrder, order.id.toString()),
               }),
             ),
             pageInfo: found.page.pageInfo,
@@ -235,6 +246,13 @@ export function orderOperationsRoutes(admin: WiredAdmin): readonly RouteDefiniti
         const orders = (listed.body as Paginated<Order>).items;
         const intents = await paymentIntentsOfOrders(admin, principal, tenantId, orders);
         if (!intents.ok) return intents.response;
+        const refunds = await refundTotalsFor(
+          admin,
+          principal,
+          tenantId,
+          orders.map((o) => o.id.toString()),
+        );
+        if (!refunds.ok) return refunds.response;
         const annotations = await orderAnnotationsFor(
           admin,
           principal,
@@ -256,6 +274,7 @@ export function orderOperationsRoutes(admin: WiredAdmin): readonly RouteDefiniti
                   intent:
                     order.paymentRef === undefined ? undefined : intents.byId.get(order.paymentRef),
                   annotations: annotations.byOrder.get(id),
+                  completedMinor: completedMinorOf(refunds.byOrder, id),
                 }),
               ];
             }),

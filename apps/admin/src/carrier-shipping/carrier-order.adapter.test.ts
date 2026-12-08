@@ -25,9 +25,10 @@ it("derives order payment history and resolves line images in the order tenant",
       ],
     },
   });
+  const orderRefunds = vi.fn().mockResolvedValue({ status: 200, body: [] });
   const lineImageUrls = vi.fn().mockResolvedValue(new Map([["p-1:v-1", "https://example.com/a"]]));
   const adapter = new CarrierOrderAdapter({
-    orders: { getOrder } as Pick<OrderController, "getOrder">,
+    orders: { getOrder, orderRefunds } as Pick<OrderController, "getOrder" | "orderRefunds">,
     payments: {} as PaymentController,
     lineImageUrls,
   });
@@ -73,4 +74,58 @@ it("reads COD intent currency and amount in tenant scope", async () => {
     currency: "EGP",
   });
   expect(getPaymentIntent).toHaveBeenCalledWith({ tenantId: "t-1", paymentIntentId: "pi-1" });
+});
+
+function stubOrderBody() {
+  return {
+    id: { toString: () => "o-1" },
+    orderNumber: { value: "1001" },
+    history: [{ type: "paid" }],
+    totalAmount: () => ({ amountMinor: 10000 }),
+    currency: "EGP",
+    paymentRef: "pi-1",
+    shippingAddress: { line1: "Street", city: "Cairo", country: "EG" },
+    items: [],
+  };
+}
+
+function adapterWith(orderRefunds: ReturnType<typeof vi.fn>) {
+  return new CarrierOrderAdapter({
+    orders: {
+      getOrder: vi.fn().mockResolvedValue({ status: 200, body: stubOrderBody() }),
+      orderRefunds,
+    } as Pick<OrderController, "getOrder" | "orderRefunds">,
+    payments: {} as PaymentController,
+    lineImageUrls: vi.fn().mockResolvedValue(new Map()),
+  });
+}
+
+it("derives partially_refunded / refunded from the recorded refunds (a fully refunded order is not paid)", async () => {
+  const records = (amounts: readonly number[]) => ({
+    status: 200,
+    body: amounts.map((amountMinor) => ({ amountMinor })),
+  });
+  expect(
+    (await adapterWith(vi.fn().mockResolvedValue(records([2500]))).read("t-1", "o-1"))
+      ?.paymentStatus,
+  ).toBe("partially_refunded");
+  expect(
+    (await adapterWith(vi.fn().mockResolvedValue(records([2500, 7500]))).read("t-1", "o-1"))
+      ?.paymentStatus,
+  ).toBe("refunded");
+  expect(
+    (await adapterWith(vi.fn().mockResolvedValue(records([]))).read("t-1", "o-1"))?.paymentStatus,
+  ).toBe("paid");
+});
+
+it("refuses to read the order when the required refund facts are unavailable (rejected AND non-200)", async () => {
+  await expect(
+    adapterWith(vi.fn().mockRejectedValue(new Error("db down"))).read("t-1", "o-1"),
+  ).rejects.toThrow("db down");
+  await expect(
+    adapterWith(vi.fn().mockResolvedValue({ status: 500, body: { message: "boom" } })).read(
+      "t-1",
+      "o-1",
+    ),
+  ).rejects.toThrow("refund facts unavailable");
 });

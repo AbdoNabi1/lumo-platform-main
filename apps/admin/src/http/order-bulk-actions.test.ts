@@ -12,6 +12,7 @@ function order(id: string, events: readonly string[], paymentRef?: string): Orde
     history: events.map((type) => ({ type, occurredAt: new Date(0) })),
     paymentRef,
     items: [{ snapshot: { productId: `p-${id}` }, quantity: 2 }],
+    totalAmount: () => ({ amountMinor: 45000 }),
   } as unknown as Order;
 }
 
@@ -42,6 +43,7 @@ function stubAdmin(orders: readonly Order[]) {
       fulfillmentsOfOrders: vi.fn().mockResolvedValue({ status: 200, body: [] }),
       requestPaymentCapture: vi.fn().mockResolvedValue({ status: 200, body: {} }),
       paymentIntentsOf: vi.fn().mockResolvedValue({ status: 200, body: [] }),
+      refundTotalsOf: vi.fn().mockResolvedValue({ status: 200, body: new Map<string, number>() }),
       archiveOrders: vi.fn(),
       unarchiveOrders: vi.fn(),
     },
@@ -406,4 +408,105 @@ describe("bulk add_tags / remove_tags (order operations Part 2)", () => {
       response: { status: 422, body: { message: "too long" } },
     });
   });
+});
+
+describe("recorded refunds in bulk actions (wave 3b-1a R3 + R4)", () => {
+  const totals = (entries: readonly (readonly [string, number])[]) => ({
+    status: 200,
+    body: new Map(entries),
+  });
+
+  it("reads the refund sums ONCE per selected set, with the tenant", async () => {
+    const admin = stubAdmin([order("o-1", ["placed"]), order("o-2", ["placed"])]);
+    await run("capture_payments", admin, ["o-1", "o-2"]);
+    expect(admin.orders.refundTotalsOf).toHaveBeenCalledTimes(1);
+    expect(admin.orders.refundTotalsOf).toHaveBeenCalledWith(principal, {
+      tenantId: "t-1",
+      orderIds: ["o-1", "o-2"],
+    });
+  });
+
+  it("fulfill skips a fully refunded order (records cover the total) but not a partially refunded one", async () => {
+    const admin = stubAdmin([order("o-1", ["placed", "paid"]), order("o-2", ["placed", "paid"])]);
+    admin.orders.refundTotalsOf.mockResolvedValue(
+      totals([
+        ["o-1", 45000],
+        ["o-2", 2500],
+      ]),
+    );
+    const outcome = await run("fulfill", admin, ["o-1", "o-2"]);
+    expect(outcome.ok && outcome.results).toEqual([
+      { orderId: "o-1", outcome: "skipped", reason: "payment_refunded" },
+      { orderId: "o-2", outcome: "ok" },
+    ]);
+    expect(admin.fulfillment.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("capture and mark-cash skip both a partially and a fully refunded created-only order, with no money call", async () => {
+    const events = ["created", "payment_requested"];
+    for (const action of ["capture_payments", "mark_cod_collected"] as const) {
+      const admin = stubAdmin([order("o-1", events, "i-1"), order("o-2", events, "i-2")]);
+      admin.orders.refundTotalsOf.mockResolvedValue(
+        totals([
+          ["o-1", 10000],
+          ["o-2", 45000],
+        ]),
+      );
+      admin.orders.paymentIntentsOf.mockResolvedValue({
+        status: 200,
+        body: [cod({ id: "i-1", orderRef: "o-1" }), cod({ id: "i-2", orderRef: "o-2" })],
+      });
+      const outcome = await run(action, admin, ["o-1", "o-2"]);
+      expect(outcome.ok && outcome.results, action).toEqual([
+        { orderId: "o-1", outcome: "skipped", reason: "payment_not_pending" },
+        { orderId: "o-2", outcome: "skipped", reason: "payment_not_pending" },
+      ]);
+      expect(admin.orders.requestPaymentCapture).not.toHaveBeenCalled();
+      expect(admin.payments.confirmCodCollection).not.toHaveBeenCalled();
+    }
+  });
+
+  it("an order with no recorded refund is unchanged: still pending, still markable", async () => {
+    const admin = stubAdmin([order("o-1", ["created", "payment_requested"], "i-1")]);
+    admin.orders.paymentIntentsOf.mockResolvedValue({
+      status: 200,
+      body: [cod({ id: "i-1", orderRef: "o-1" })],
+    });
+    const outcome = await run("mark_cod_collected", admin, ["o-1"]);
+    expect(outcome.ok && outcome.results).toEqual([{ orderId: "o-1", outcome: "ok" }]);
+    expect(admin.payments.confirmCodCollection).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["fulfill", "capture_payments", "mark_cod_collected"] as const)(
+    "%s refuses with a generic 503 before any side effect when the sums reject",
+    async (action) => {
+      const errorLog = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+      try {
+        const admin = stubAdmin([order("o-1", ["created"], "i-1")]);
+        admin.orders.refundTotalsOf.mockRejectedValue(new Error("db password leaked"));
+        const outcome = await run(action, admin, ["o-1"]);
+        expect(outcome.ok).toBe(false);
+        expect(!outcome.ok && outcome.response.status).toBe(503);
+        expect(JSON.stringify(!outcome.ok && outcome.response.body)).not.toContain("leaked");
+        expect(admin.fulfillment.create).not.toHaveBeenCalled();
+        expect(admin.orders.requestPaymentCapture).not.toHaveBeenCalled();
+        expect(admin.payments.confirmCodCollection).not.toHaveBeenCalled();
+      } finally {
+        errorLog.mockRestore();
+      }
+    },
+  );
+
+  it.each(["fulfill", "capture_payments", "mark_cod_collected"] as const)(
+    "%s refuses with a generic 503 before any side effect when the sums answer non-200",
+    async (action) => {
+      const admin = stubAdmin([order("o-1", ["created"], "i-1")]);
+      admin.orders.refundTotalsOf.mockResolvedValue({ status: 500, body: { message: "boom" } });
+      const outcome = await run(action, admin, ["o-1"]);
+      expect(!outcome.ok && outcome.response.status).toBe(503);
+      expect(admin.fulfillment.create).not.toHaveBeenCalled();
+      expect(admin.orders.requestPaymentCapture).not.toHaveBeenCalled();
+      expect(admin.payments.confirmCodCollection).not.toHaveBeenCalled();
+    },
+  );
 });

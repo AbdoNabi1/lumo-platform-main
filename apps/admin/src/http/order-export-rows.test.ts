@@ -79,13 +79,14 @@ const contact: CustomerContact = {
 
 describe("codAmountOf (spec §1.4)", () => {
   it("is the total while a cash-on-delivery payment is pending, else 0", () => {
-    expect(codAmountOf(stubOrder(), cod)).toBe(50000);
-    expect(codAmountOf(stubOrder(), card)).toBe(0);
-    expect(codAmountOf(stubOrder(), undefined)).toBe(0);
+    expect(codAmountOf(stubOrder(), cod, 0)).toBe(50000);
+    expect(codAmountOf(stubOrder(), card, 0)).toBe(0);
+    expect(codAmountOf(stubOrder(), undefined, 0)).toBe(0);
     expect(
       codAmountOf(
         stubOrder({ history: [...PENDING, { type: "payment_received", occurredAt: PLACED_AT }] }),
         cod,
+        0,
       ),
     ).toBe(0);
   });
@@ -93,20 +94,20 @@ describe("codAmountOf (spec §1.4)", () => {
   it("is 0 for a draft completed as paid (manual), even while its intent is still pending (Ruling 9)", () => {
     const manual = { ...cod, provider: "manual", collectedOnDelivery: false };
     for (const status of ["created", "captured", "cancelled"]) {
-      expect(codAmountOf(stubOrder(), { ...manual, status })).toBe(0);
+      expect(codAmountOf(stubOrder(), { ...manual, status }, 0)).toBe(0);
     }
   });
 
   it("is 0 when the cash was already received but the order is not yet marked paid", () => {
-    expect(codAmountOf(stubOrder(), { ...cod, status: "captured" })).toBe(0);
+    expect(codAmountOf(stubOrder(), { ...cod, status: "captured" }, 0)).toBe(0);
   });
 
   it("is 0 for an intent that belongs to another order", () => {
-    expect(codAmountOf(stubOrder(), { ...cod, orderRef: "o-2" })).toBe(0);
+    expect(codAmountOf(stubOrder(), { ...cod, orderRef: "o-2" }, 0)).toBe(0);
   });
 
   it("keeps the total when the intent was cancelled but the order still waits for payment", () => {
-    expect(codAmountOf(stubOrder(), { ...cod, status: "cancelled" })).toBe(50000);
+    expect(codAmountOf(stubOrder(), { ...cod, status: "cancelled" }, 0)).toBe(50000);
   });
 });
 
@@ -119,6 +120,7 @@ describe("toOrderExportRowDto", () => {
         customerLabels: new Map([["c-1", "Mona"]]),
         intent: cod,
         annotations: { archivedAt: null, note: null, tags: [] },
+        completedMinor: 0,
       }),
     ).toEqual({
       orderId: "o-1",
@@ -159,6 +161,7 @@ describe("toOrderExportRowDto", () => {
       customerLabels: new Map(),
       intent: undefined,
       annotations: undefined,
+      completedMinor: 0,
     });
     expect(row).toMatchObject({
       subtotalMinor: 45000,
@@ -182,6 +185,7 @@ describe("toOrderExportRowDto", () => {
         customerLabels: new Map([["c-1", "Mona"]]),
         intent: undefined,
         annotations: undefined,
+        completedMinor: 0,
       },
     );
     expect(row).toMatchObject({ customerName: "Mona", phone: null, line2: null, province: null });
@@ -195,6 +199,7 @@ describe("toPackingSlipDto", () => {
         customerLabels: new Map(),
         intent: cod,
         annotations: undefined,
+        completedMinor: 0,
       }),
     ).toEqual({
       orderId: "o-1",
@@ -231,6 +236,7 @@ describe("tags and note (order operations Part 2)", () => {
       customerLabels: new Map(),
       intent: cod,
       annotations,
+      completedMinor: 0,
     });
     expect(row).toMatchObject({ tags: ["Gift", "VIP"], note: "Ring twice" });
   });
@@ -240,7 +246,57 @@ describe("tags and note (order operations Part 2)", () => {
       customerLabels: new Map(),
       intent: cod,
       annotations,
+      completedMinor: 0,
     });
     expect(slip.note).toBe("Ring twice");
+  });
+});
+
+describe("recorded refunds (wave 3b-1a R3: every reader derives the status with the money record)", () => {
+  const facts = (completedMinor: number) => ({
+    fulfillmentStatus: "unfulfilled" as const,
+    contact,
+    customerLabels: new Map<string, string>(),
+    intent: cod,
+    annotations: undefined,
+    completedMinor,
+  });
+
+  it("prints partially_refunded / refunded and no cash to collect for a created-only history", () => {
+    // total 50000, created-only history: the money record alone decides.
+    expect(toOrderExportRowDto(stubOrder(), facts(12500))).toMatchObject({
+      paymentStatus: "partially_refunded",
+      codAmountMinor: 0,
+    });
+    expect(toOrderExportRowDto(stubOrder(), facts(50000))).toMatchObject({
+      paymentStatus: "refunded",
+      codAmountMinor: 0,
+    });
+  });
+
+  it("keeps the no-refund pending row unchanged", () => {
+    expect(toOrderExportRowDto(stubOrder(), facts(0))).toMatchObject({
+      paymentStatus: "pending",
+      codAmountMinor: 50000,
+    });
+  });
+
+  it("prints no Collect amount on the packing slip for a partially refunded order", () => {
+    const slip = toPackingSlipDto(stubOrder(), {
+      customerLabels: new Map(),
+      intent: cod,
+      annotations: undefined,
+      completedMinor: 2500,
+    });
+    expect(slip.codAmountMinor).toBe(0);
+  });
+
+  it("shows partially_refunded on a paid order's row", () => {
+    const paid = stubOrder({
+      history: [...PENDING, { type: "payment_received", occurredAt: PLACED_AT }],
+    });
+    expect(toOrderExportRowDto(paid, facts(2500))).toMatchObject({
+      paymentStatus: "partially_refunded",
+    });
   });
 });

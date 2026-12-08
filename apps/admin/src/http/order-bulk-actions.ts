@@ -2,6 +2,7 @@ import type { Principal } from "@platform/contracts";
 import {
   derivePaymentStatus,
   isOpenOrder,
+  refundTotalsOf,
   type ArchiveOrdersOutput,
   type ChangeOrderTagsOutput,
   type Order,
@@ -14,6 +15,7 @@ import type { BulkOrderAction } from "../interfaces/bulk-order-actions";
 import { codCollectionState } from "./cod-collection";
 import { fulfillmentStatusesOf } from "./fulfillment-statuses-of";
 import { paymentIntentsOfOrders } from "./order-payment-intents";
+import { completedMinorOf, refundTotalsFor } from "./order-refund-facts";
 
 export type BulkSkipReason =
   | "already_archived"
@@ -99,11 +101,17 @@ async function perOrder(
   return results;
 }
 
-/** The selected orders of this shop, in ONE list read; ids it does not have are simply absent. */
-async function loadOrders(
-  context: BulkContext,
-): Promise<
-  | { readonly ok: true; readonly byId: ReadonlyMap<string, Order> }
+/**
+ * The selected orders of this shop, in ONE list read; ids it does not have are simply absent. Also each
+ * order's recorded refund sum, in ONE more read: every decision below derives the payment status WITH it,
+ * and an unreadable money record stops the whole action before any order is touched (503), never zero.
+ */
+async function loadOrders(context: BulkContext): Promise<
+  | {
+      readonly ok: true;
+      readonly byId: ReadonlyMap<string, Order>;
+      readonly refunded: ReadonlyMap<string, number>;
+    }
   | { readonly ok: false; readonly response: AdminResponse }
 > {
   const response = await context.admin.orders.listOrders(context.principal, {
@@ -113,7 +121,26 @@ async function loadOrders(
   });
   if (response.status !== 200) return { ok: false, response };
   const page = response.body as Paginated<Order>;
-  return { ok: true, byId: new Map(page.items.map((order) => [order.id.toString(), order])) };
+  const refunds = await refundTotalsFor(
+    context.admin,
+    context.principal,
+    context.tenantId,
+    page.items.map((order) => order.id.toString()),
+  );
+  if (!refunds.ok) return { ok: false, response: refunds.response };
+  return {
+    ok: true,
+    byId: new Map(page.items.map((order) => [order.id.toString(), order])),
+    refunded: refunds.byOrder,
+  };
+}
+
+/** The shared payment status of one loaded order, with its recorded refunds. */
+function paymentStatusOf(order: Order, refunded: ReadonlyMap<string, number>) {
+  return derivePaymentStatus(
+    order.history,
+    refundTotalsOf(order, completedMinorOf(refunded, order.id.toString())),
+  );
 }
 
 function archiveRunner(archive: boolean): BulkRunner {
@@ -175,9 +202,10 @@ const fulfillRunner: BulkRunner = async (context) => {
     const order = loaded.byId.get(orderId);
     if (order === undefined) return failed(orderId, "not_found");
     if (!isOpenOrder(order.history)) return skipped(orderId, "order_not_open");
-    // A legacy placed → paid → refunded order is still "open" by history; the order page offers no
-    // Fulfill items for it either.
-    if (derivePaymentStatus(order.history) === "refunded") {
+    // A fully refunded order (a legacy refunded event, or recorded refunds covering the total — the order
+    // route no longer ends the lifecycle) is still "open" by history; the order page offers no Fulfill
+    // items for it either.
+    if (paymentStatusOf(order, loaded.refunded) === "refunded") {
       return skipped(orderId, "payment_refunded");
     }
     if ((statuses.byOrder.get(orderId) ?? "unfulfilled") !== "unfulfilled") {
@@ -212,7 +240,7 @@ const capturePaymentsRunner: BulkRunner = async (context) => {
       const order = loaded.byId.get(orderId);
       if (order === undefined) return failed(orderId, "not_found");
       if (!isOpenOrder(order.history)) return skipped(orderId, "order_not_open");
-      if (derivePaymentStatus(order.history) !== "pending")
+      if (paymentStatusOf(order, loaded.refunded) !== "pending")
         return skipped(orderId, "payment_not_pending");
       if (order.paymentRef !== undefined) return skipped(orderId, "payment_already_requested");
       const response = await context.admin.orders.requestPaymentCapture(context.principal, {
@@ -244,11 +272,15 @@ const markCodCollectedRunner: BulkRunner = async (context) => {
     async (orderId) => {
       const order = loaded.byId.get(orderId);
       if (order === undefined) return failed(orderId, "not_found");
-      if (derivePaymentStatus(order.history) !== "pending")
+      if (paymentStatusOf(order, loaded.refunded) !== "pending")
         return skipped(orderId, "payment_not_pending");
       const intent =
         order.paymentRef === undefined ? undefined : intents.byId.get(order.paymentRef);
-      if (intent === undefined || !codCollectionState(order, intent).canMarkCollected) {
+      if (
+        intent === undefined ||
+        !codCollectionState(order, intent, completedMinorOf(loaded.refunded, orderId))
+          .canMarkCollected
+      ) {
         return skipped(orderId, "not_cash_on_delivery");
       }
       const response = await context.admin.payments.confirmCodCollection(context.principal, {

@@ -251,7 +251,11 @@ describe("GET /orders (list)", () => {
   it("returns an empty page before any order has been placed", async () => {
     const res = await app.inject({ method: "GET", url: "/api/v1/orders", headers: authed });
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ items: [], pageInfo: { hasNextPage: false, endCursor: null } });
+    expect(res.json()).toEqual({
+      items: [],
+      pageInfo: { hasNextPage: false, endCursor: null },
+      supportsPaymentStatusFilter: true,
+    });
   });
 
   it("lists orders most-recently-placed first, cursor-paginated, as flat DTOs", async () => {
@@ -762,23 +766,36 @@ describe("GET /orders/:orderId/fulfillment", () => {
   });
 
   it("returns a flat DTO for the fulfillment order opened against the order", async () => {
+    // A real tenant-owned order: POST /fulfillments reads it (and its refund facts) before creating.
+    const placed = await app.inject({
+      method: "POST",
+      url: "/api/v1/orders",
+      headers: authed,
+      payload: {
+        customerRef: "customer-1",
+        currency: "USD",
+        items: [{ productId: "p-1", name: "Toy Wagon", unitPriceAmountMinor: 1999, quantity: 2 }],
+        shippingAddress: { line1: "1 Main St", city: "Town", postalCode: "12345", country: "US" },
+      },
+    });
+    const orderId = placed.json().orderId as string;
     const create = await app.inject({
       method: "POST",
       url: "/api/v1/fulfillments",
       headers: authed,
-      payload: { orderRef: "order-with-fulfillment", items: [{ productRef: "p-1", quantity: 2 }] },
+      payload: { orderRef: orderId, items: [{ productRef: "p-1", quantity: 2 }] },
     });
     expect(create.statusCode).toBe(201);
 
     const res = await app.inject({
       method: "GET",
-      url: "/api/v1/orders/order-with-fulfillment/fulfillment",
+      url: `/api/v1/orders/${orderId}/fulfillment`,
       headers: authed,
     });
     expect(res.statusCode).toBe(200);
     const body = res.json();
     expect(body).toMatchObject({
-      orderRef: "order-with-fulfillment",
+      orderRef: orderId,
       status: "created",
       items: [{ productRef: "p-1", quantity: 2 }],
       carrier: null,

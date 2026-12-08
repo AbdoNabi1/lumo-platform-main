@@ -3,7 +3,11 @@ import type { DraftOrderCompletionPort } from "@platform/checkout";
 import type { Clock, IdGenerator, Principal } from "@platform/contracts";
 import { JsonEventSerializer } from "@platform/domain-events";
 import type { RouteDefinition } from "@platform/http";
-import { InMemoryStaffDirectory } from "@platform/orders";
+import {
+  InMemoryStaffDirectory,
+  type OrderController,
+  type OrderRefundSource,
+} from "@platform/orders";
 import { wireAdmin, type WiredAdmin } from "../../composition";
 
 /** Order operations Part 1 — the real in-memory composition with the real role table. */
@@ -93,4 +97,39 @@ export async function callRoute(
       correlationId: "corr-1",
     },
   });
+}
+
+let refundSeq = 0;
+
+/**
+ * Records one completed refund on the order's money record through Orders' real recorder (the same
+ * `RecordOrderRefund` the consumer and the order route use). The admin facade exposes only the guarded
+ * READS, so the controller is reached through the facade's private field — test-only.
+ */
+export async function recordTestRefund(
+  admin: WiredAdmin,
+  orderId: string,
+  amountMinor: number,
+  options: {
+    readonly tenantId?: string;
+    readonly source?: OrderRefundSource;
+    readonly currency?: string;
+  } = {},
+): Promise<void> {
+  refundSeq += 1;
+  const suffix = refundSeq.toString().padStart(12, "0");
+  const controller = (admin.orders as unknown as { readonly orders: OrderController }).orders;
+  const response = await controller.recordRefund({
+    tenantId: options.tenantId ?? HARNESS_TENANT,
+    orderId,
+    paymentIntentId: `00000000-0000-4000-8000-${suffix}`,
+    paymentRefundId: `00000000-0000-4000-9000-${suffix}`,
+    amountMinor,
+    currency: options.currency ?? "EGP",
+    refundedAt: new Date("2026-07-06T10:00:00.000Z"),
+    source: options.source ?? "payments_route",
+  });
+  if (response.status !== 200 || (response.body as { recorded: boolean }).recorded !== true) {
+    throw new Error(`recordTestRefund answered ${response.status}`);
+  }
 }

@@ -1,6 +1,7 @@
 import type { CustomerContact } from "@platform/identity";
 import {
   derivePaymentStatus,
+  refundTotalsOf,
   type Order,
   type OrderAnnotations,
   type OrderFulfillmentStatus,
@@ -78,17 +79,30 @@ export interface OrderExportFacts {
   readonly intent: PaymentIntentSummary | undefined;
   /** Archive time, note and tags. */
   readonly annotations: OrderAnnotations | undefined;
+  /**
+   * Σ the order's recorded completed refunds. REQUIRED: it decides the payment status and the COD amount,
+   * so the caller reads it (and refuses the export when it cannot) instead of defaulting to zero.
+   */
+  readonly completedMinor: number;
 }
 
 export interface PackingSlipFacts {
   readonly customerLabels: ReadonlyMap<string, string>;
   readonly intent: PaymentIntentSummary | undefined;
   readonly annotations: OrderAnnotations | undefined;
+  /** Σ the order's recorded completed refunds — required, see {@link OrderExportFacts}. */
+  readonly completedMinor: number;
 }
 
 /** What the courier collects: the order total while THIS order's cash-on-delivery payment is still owed (`codCollectionState`). */
-export function codAmountOf(order: Order, intent: PaymentIntentSummary | undefined): number {
-  return codCollectionState(order, intent).printAmount ? order.totalAmount().amountMinor : 0;
+export function codAmountOf(
+  order: Order,
+  intent: PaymentIntentSummary | undefined,
+  completedMinor: number,
+): number {
+  return codCollectionState(order, intent, completedMinor).printAmount
+    ? order.totalAmount().amountMinor
+    : 0;
 }
 
 function placedAt(order: Order): string {
@@ -131,9 +145,9 @@ export function toOrderExportRowDto(order: Order, facts: OrderExportFacts): Orde
     shippingMinor: totals?.shippingMinor ?? 0,
     discountMinor: totals?.discountMinor ?? 0,
     totalMinor: order.totalAmount().amountMinor,
-    codAmountMinor: codAmountOf(order, facts.intent),
+    codAmountMinor: codAmountOf(order, facts.intent, facts.completedMinor),
     currency: order.currency,
-    paymentStatus: derivePaymentStatus(order.history),
+    paymentStatus: derivePaymentStatus(order.history, refundTotalsOf(order, facts.completedMinor)),
     paymentProvider: facts.intent?.provider ?? null,
     fulfillmentStatus: facts.fulfillmentStatus,
     shippingMethod: totals?.shippingMethod ?? null,
@@ -160,7 +174,7 @@ export function toPackingSlipDto(order: Order, facts: PackingSlipFacts): Packing
     },
     lines: linesOf(order),
     note: facts.annotations?.note ?? null,
-    codAmountMinor: codAmountOf(order, facts.intent),
+    codAmountMinor: codAmountOf(order, facts.intent, facts.completedMinor),
     currency: order.currency,
   };
 }
