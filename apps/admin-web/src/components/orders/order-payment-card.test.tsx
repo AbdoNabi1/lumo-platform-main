@@ -111,6 +111,19 @@ const row = (label: string) => {
   return within(dt.closest("div") as HTMLElement);
 };
 
+/**
+ * The COMPLETE text of the value cell (`<dd>`) of the row labelled `label` — compared with `toBe`
+ * against `egp(...)`, so "EGP 0.00" can never be satisfied by "EGP 100.00" or by "-EGP 0.00".
+ */
+const amountOf = (label: string) => {
+  const dt = screen.getByText((_content, element) => {
+    return element?.tagName === "DT" && element.childNodes[0]?.textContent === label;
+  });
+  return dt.closest("div")?.querySelector("dd")?.textContent;
+};
+/** The exact money string the card renders for `minor` in the order's currency (EGP in these fixtures). */
+const egp = (minor: number, locale: "en" | "ar" = "en") => formatCurrency(locale, minor, "EGP");
+
 describe("OrderPaymentCard — the payment card like Shopify's (Plan 3B)", () => {
   it("is titled with the payment status", async () => {
     await renderCard(order());
@@ -391,7 +404,6 @@ describe("OrderPaymentCard — the order's recorded refunds and Net payment (wav
       refunds: refunds as unknown as Refunds,
       ...overrides,
     });
-  const netRow = () => row(en.orderPage.netPayment);
 
   it("lists every recorded refund with its source label and amount, then the Net payment", async () => {
     expect.hasAssertions();
@@ -402,9 +414,11 @@ describe("OrderPaymentCard — the order's recorded refunds and Net payment (wav
 
     expect(screen.getByRole("heading", { name: "Refunds" })).toBeInTheDocument();
     const section = within(screen.getByRole("heading", { name: "Refunds" }).closest("section")!);
-    expect(section.getByText("From the order").closest("div")).toHaveTextContent(/25\.00/);
-    expect(section.getByText("From a return").closest("div")).toHaveTextContent(/15\.00/);
-    expect(netRow().getByText(/60\.00/)).toBeInTheDocument();
+    expect(section.getByText("From the order")).toBeInTheDocument();
+    expect(section.getByText("From a return")).toBeInTheDocument();
+    expect(amountOf("From the order")).toBe(egp(2500));
+    expect(amountOf("From a return")).toBe(egp(1500));
+    expect(amountOf(en.orderPage.netPayment)).toBe(egp(6000));
     expect(screen.getByText("Partially refunded")).toBeInTheDocument();
   });
 
@@ -441,7 +455,7 @@ describe("OrderPaymentCard — the order's recorded refunds and Net payment (wav
     expect.hasAssertions();
     await renderCard(withRefunds([refund(1, 2500)]), null);
 
-    expect(netRow().getByText(/75\.00/)).toBeInTheDocument();
+    expect(amountOf(en.orderPage.netPayment)).toBe(egp(7500));
     expect(screen.getByText(en.orderDetail.paymentUnavailable)).toBeInTheDocument();
   });
 
@@ -449,8 +463,8 @@ describe("OrderPaymentCard — the order's recorded refunds and Net payment (wav
     expect.hasAssertions();
     await renderCard(withRefunds([refund(1, 10000)], 10000, { paymentStatus: "refunded" }), null);
 
-    expect(netRow().getByText(/0\.00/)).toBeInTheDocument();
-    expect(netRow().queryByText(/-/)).toBeNull();
+    // The whole net amount is exactly zero: not the order total, not a negative.
+    expect(amountOf(en.orderPage.netPayment)).toBe(egp(0));
   });
 
   it("R5: total 10000 / records 12000 (over-recorded) -> net 0.00", async () => {
@@ -459,8 +473,8 @@ describe("OrderPaymentCard — the order's recorded refunds and Net payment (wav
       withRefunds([refund(1, 7000), refund(2, 5000)], 10000, { paymentStatus: "refunded" }),
     );
 
-    expect(netRow().getByText(/0\.00/)).toBeInTheDocument();
-    expect(netRow().queryByText(/-/)).toBeNull();
+    // The whole net amount is exactly zero: not the order total, not a negative.
+    expect(amountOf(en.orderPage.netPayment)).toBe(egp(0));
   });
 
   it("R5: two records that differ from the linked intent's capture and refund summary -> follows the order's records and total", async () => {
@@ -474,23 +488,23 @@ describe("OrderPaymentCard — the order's recorded refunds and Net payment (wav
       }),
     );
 
-    expect(netRow().getByText(/60\.00/)).toBeInTheDocument();
+    expect(amountOf(en.orderPage.netPayment)).toBe(egp(6000));
     // "Paid by customer" is its own value, from Payments, and does not feed the net.
-    expect(row(en.orderPage.paidByCustomer).getByText(/450\.00/)).toBeInTheDocument();
+    expect(amountOf(en.orderPage.paidByCustomer)).toBe(egp(45000));
   });
 
   it("uses the API's refundedMinor when it sends one, else the sum of the records", async () => {
     expect.hasAssertions();
     await renderCard(withRefunds([refund(1, 2500)], 10000, { refundedMinor: 3000 }));
 
-    expect(netRow().getByText(/70\.00/)).toBeInTheDocument();
+    expect(amountOf(en.orderPage.netPayment)).toBe(egp(7000));
   });
 
   it("the net uses the order's totals total when it differs from the list total field", async () => {
     expect.hasAssertions();
     await renderCard(withRefunds([refund(1, 2500)], 10000, { totalMinor: 99999 }));
 
-    expect(netRow().getByText(/75\.00/)).toBeInTheDocument();
+    expect(amountOf(en.orderPage.netPayment)).toBe(egp(7500));
   });
 
   it("no records (absent or empty): no Refunds section and no Net payment", async () => {
@@ -513,7 +527,7 @@ describe("OrderPaymentCard — the order's recorded refunds and Net payment (wav
     );
 
     // (the status badge also reads "Refunded", so the line is found by its row)
-    expect(row(en.orderDetail.paymentRefunded).getByText(/450\.00/)).toBeInTheDocument();
+    expect(amountOf(en.orderDetail.paymentRefunded)).toBe(egp(45000));
     expect(screen.queryByRole("heading", { name: "Refunds" })).toBeNull();
   });
 
@@ -542,7 +556,7 @@ describe("OrderPaymentCard — the order's recorded refunds and Net payment (wav
       }),
     );
 
-    expect(row(en.orderDetail.paymentRefunded).getByText(/5\.00/)).toBeInTheDocument();
+    expect(amountOf(en.orderDetail.paymentRefunded)).toBe(egp(500));
   });
 
   it("a partially refunded order with no linked payment is paid in full, not 0", async () => {
@@ -552,7 +566,7 @@ describe("OrderPaymentCard — the order's recorded refunds and Net payment (wav
       null,
     );
 
-    expect(row(en.orderPage.paidByCustomer).getByText(/100\.00/)).toBeInTheDocument();
+    expect(amountOf(en.orderPage.paidByCustomer)).toBe(egp(10000));
     expect(screen.queryByText(en.orderPage.balance)).toBeNull();
   });
 
@@ -561,8 +575,9 @@ describe("OrderPaymentCard — the order's recorded refunds and Net payment (wav
     await renderCard(withRefunds([refund(1, 2500, "order_route", { currency: "USD" })]));
 
     const section = within(screen.getByRole("heading", { name: "Refunds" }).closest("section")!);
-    expect(section.getByText("From the order").closest("div")).toHaveTextContent(/EGP/);
-    expect(section.getByText("From the order").closest("div")).not.toHaveTextContent(/\$/);
+    expect(section.getByText("From the order")).toBeInTheDocument();
+    expect(amountOf("From the order")).toBe(egp(2500));
+    expect(amountOf("From the order")).not.toContain("$");
   });
 
   it("dates a refund on the shop's calendar day when given the shop's time zone", async () => {
@@ -600,7 +615,8 @@ describe("OrderPaymentCard — the order's recorded refunds and Net payment (wav
     expect(ltr.length).toBe(2); // the date and the amount
     expect(rowOfLabel.querySelector("time")).toHaveAttribute("dir", "ltr");
     const net = section.getByText(ar.orderPage.netPayment).closest("div")!;
-    expect(net.querySelector('[dir="ltr"]')).not.toBeNull();
+    expect(net.querySelector('[dir="ltr"]')?.textContent).toBe(egp(6000, "ar"));
+    expect(label.closest("div")?.querySelector("dd")?.textContent).toBe(egp(2500, "ar"));
     expect(section.getByText(ar.orderPage.refundSource.payments)).toBeInTheDocument();
     // No physical left/right spacing in the new markup.
     expect(
