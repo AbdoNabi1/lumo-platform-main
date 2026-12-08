@@ -5,7 +5,15 @@ import type { PlatformMerchant360, PlatformMerchantFacts } from "@/lib/api/platf
 import type * as FormatModule from "@/lib/format";
 import { ar } from "@/messages/ar";
 import { en } from "@/messages/en";
-import { DOMAINS, FACTS, MERCHANT_ID, merchant360, OWNER_EMAIL } from "@/test/merchant-360-fixture";
+import {
+  DOMAINS,
+  FACTS,
+  MERCHANT_ID,
+  merchant360,
+  OWNER_EMAIL,
+  SETUP_UNREADABLE,
+  SETUP_ZERO_ORDERS,
+} from "@/test/merchant-360-fixture";
 import MerchantPage from "./page";
 
 const mocks = vi.hoisted(() => ({
@@ -261,6 +269,7 @@ describe("MerchantPage honest facts", () => {
         ordersPlaced: { status: "ok", value: 0 },
         lastOrderAt: { status: "ok", value: null },
       },
+      setup: SETUP_ZERO_ORDERS,
     });
     await renderPage();
     expect(cell("lastOrderAt")).toHaveTextContent("No orders yet");
@@ -277,7 +286,7 @@ describe("MerchantPage honest facts", () => {
       const facts = Object.fromEntries(
         Object.keys(FACTS).map((key) => [key, failedFact]),
       ) as unknown as PlatformMerchantFacts;
-      respondOk({ facts });
+      respondOk({ facts, setup: SETUP_UNREADABLE });
       await renderPage();
       for (const key of Object.keys(FACTS) as (keyof PlatformMerchantFacts)[]) {
         expect(valueOf(key), key).toContain(t.states.unavailable.label);

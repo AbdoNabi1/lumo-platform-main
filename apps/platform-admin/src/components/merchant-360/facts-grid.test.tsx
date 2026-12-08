@@ -167,26 +167,36 @@ describe("FactsGrid ok but empty", () => {
   });
 });
 
+const REASONS: readonly FactReason[] = ["read_failed", "not_configured", "not_tracked"];
+
+/** C7.5: each fact reason maps to exactly one shared label; not_tracked reads as "unknown". */
+function reasonLabelOf(reason: FactReason, t: typeof en | typeof ar): string {
+  const labels = t.states.unavailable;
+  if (reason === "read_failed") return labels.readFailed;
+  if (reason === "not_configured") return labels.notConfigured;
+  return labels.unknown;
+}
+
 describe("FactsGrid unavailable", () => {
-  it.each(["read_failed", "not_configured"] as const)(
-    "every fact with reason %s shows Not available and its reason, in en and ar",
-    (reason) => {
-      for (const [t, locale] of [
-        [en, "en"],
-        [ar, "ar"],
-      ] as const) {
-        const { unmount } = render(
-          <FactsGrid facts={allUnavailable(reason)} locale={locale} t={t} />,
-        );
-        const reasonLabel =
-          reason === "read_failed"
-            ? t.states.unavailable.readFailed
-            : t.states.unavailable.notConfigured;
-        for (const key of FACT_KEYS) {
-          expect(cell(key), `${locale} ${key}`).toHaveTextContent(t.states.unavailable.label);
-          expect(cell(key), `${locale} ${key}`).toHaveTextContent(reasonLabel);
+  it.each(REASONS.flatMap((reason) => [[reason, "en", en] as const, [reason, "ar", ar] as const]))(
+    "every fact with reason %s shows Not available and exactly its mapped reason (%s)",
+    (reason, locale, t) => {
+      render(<FactsGrid facts={allUnavailable(reason)} locale={locale} t={t} />);
+      const reasonLabel = reasonLabelOf(reason, t);
+      const otherLabels = REASONS.filter((other) => other !== reason).map((other) =>
+        reasonLabelOf(other, t),
+      );
+      for (const key of FACT_KEYS) {
+        const where = `${locale} ${key} ${reason}`;
+        const value = cell(key).querySelector("dd");
+        expect(value, where).not.toBeNull();
+        expect(value, where).toHaveTextContent(t.states.unavailable.label);
+        expect(value, where).toHaveTextContent(reasonLabel);
+        expect(value?.querySelector("[title]"), where).toHaveAttribute("title", reasonLabel);
+        expect(value?.querySelector(".sr-only"), where).toHaveTextContent(reasonLabel);
+        for (const other of otherLabels) {
+          expect(value, where).not.toHaveTextContent(other);
         }
-        unmount();
       }
     },
   );

@@ -15,6 +15,13 @@ const STANDALONE_ZERO = /(^|[^0-9٠-٩])[0٠]([^0-9٠-٩]|$)/;
 
 const REASONS: readonly FactReason[] = ["read_failed", "not_configured", "not_tracked"];
 
+/** C7.5: each fact reason maps to exactly one shared label; not_tracked reads as "unknown". */
+const REASON_LABEL: Record<FactReason, (labels: UnavailableLabels) => string> = {
+  read_failed: (labels) => labels.readFailed,
+  not_configured: (labels) => labels.notConfigured,
+  not_tracked: (labels) => labels.unknown,
+};
+
 function renderFact<T>(
   fact: Fact<T>,
   empty?: string,
@@ -79,6 +86,33 @@ describe("FactValue unavailable", () => {
     expect(container.textContent).not.toBe("");
     expect(queryByTestId("value")).toBeNull();
   });
+
+  it.each(
+    REASONS.flatMap((reason) => [
+      [reason, "en", en.states.unavailable] as const,
+      [reason, "ar", ar.states.unavailable] as const,
+    ]),
+  )(
+    "maps reason %s to its own label in %s (tooltip and screen-reader text)",
+    (reason, _, labels) => {
+      const expected = REASON_LABEL[reason](labels);
+      const others = REASONS.filter((other) => other !== reason).map((other) =>
+        REASON_LABEL[other](labels),
+      );
+      const { container } = renderFact<number>(
+        { status: "unavailable", reason },
+        undefined,
+        labels,
+      );
+      expect(container).toHaveTextContent(labels.label);
+      expect(container).toHaveTextContent(expected);
+      expect(container.querySelector("[title]")).toHaveAttribute("title", expected);
+      expect(container.querySelector(".sr-only")).toHaveTextContent(expected);
+      for (const other of others) {
+        expect(container).not.toHaveTextContent(other);
+      }
+    },
+  );
 
   it("shows the read_failed reason and ignores the empty text (a failure is not 'no orders')", () => {
     const { container } = renderFact<string | null>(
