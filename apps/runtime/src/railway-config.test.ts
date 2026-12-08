@@ -164,3 +164,35 @@ describe("no root railway.json — every service configures itself", () => {
     expect(readme).toMatch(/\| `admin-web` +\| `infrastructure\/docker\/admin-web\.Dockerfile` /);
   });
 });
+
+describe("platform-admin — the Morbeh team dashboard image (PA-1)", () => {
+  it("builds its own image whose default is the platform-admin server", () => {
+    const config = railway("platform-admin.railway.json");
+    const dockerfile = readFileSync(
+      join(ROOT, "infrastructure/docker/platform-admin.Dockerfile"),
+      "utf8",
+    );
+    expect(config.build.builder).toBe("DOCKERFILE");
+    expect(config.build.dockerfilePath).toBe("infrastructure/docker/platform-admin.Dockerfile");
+    expect(existsSync(join(ROOT, config.build.dockerfilePath))).toBe(true);
+    expect(dockerfile).toMatch(/^CMD \["node", "apps\/platform-admin\/server\.js"\]$/m);
+    expect(config.deploy.startCommand).toBe("node apps/platform-admin/server.js");
+    expect(config.deploy.healthcheckPath).toBe("/api/healthz");
+  });
+
+  it("lets Railway choose the port: the image default is 3300 and nothing pins it", () => {
+    const dockerfile = readFileSync(
+      join(ROOT, "infrastructure/docker/platform-admin.Dockerfile"),
+      "utf8",
+    );
+    expect(dockerfile).toMatch(/^ENV PORT=3300$/m);
+    expect(dockerfile).not.toMatch(/^CMD .*(--port|-p |--hostname)/m);
+  });
+
+  it("is listed in the Railway README service table", () => {
+    const readme = readFileSync(join(ROOT, "infrastructure/railway/README.md"), "utf8");
+    expect(readme).toMatch(
+      /\| `platform-admin` +\| `infrastructure\/docker\/platform-admin\.Dockerfile` /,
+    );
+  });
+});
