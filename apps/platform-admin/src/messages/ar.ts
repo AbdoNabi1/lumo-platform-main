@@ -106,11 +106,37 @@ export const ar: Dictionary = {
     next: "التالي",
   },
   merchants: {
+    description: "كل المتاجر على المنصة. ابحث بالاسم أو المعرّف أو بريد صاحب الحساب.",
+    total: "المتاجر: {count}",
     status: {
       active: "نشط",
       suspended: "موقوف",
       cancelled: "ملغي",
     },
+    toolbar: {
+      searchLabel: "ابحث في المتاجر",
+      searchPlaceholder: "الاسم أو المعرّف أو بريد صاحب الحساب",
+      statusLabel: "الحالة",
+      allStatuses: "كل الحالات",
+      submit: "بحث",
+      clear: "مسح الفلاتر",
+    },
+    table: {
+      label: "المتاجر",
+      name: "الاسم",
+      slug: "المعرّف في الرابط",
+      owner: "صاحب الحساب (أقدم حساب موظف)",
+      status: "الحالة",
+      created: "تاريخ الإنشاء",
+      noOwner: "لا يوجد حساب موظف مسجّل",
+      emptyPage: "لا توجد متاجر أخرى في هذه الصفحة.",
+    },
+    empty: {
+      none: "لا توجد متاجر بعد",
+      noMatch: "لا توجد متاجر مطابقة لهذا البحث",
+    },
+    badRequest: "عنوان هذه الصفحة غير صالح.",
+    firstPage: "العودة إلى الصفحة الأولى",
   },
   notFound: {
     title: "الصفحة غير موجودة",

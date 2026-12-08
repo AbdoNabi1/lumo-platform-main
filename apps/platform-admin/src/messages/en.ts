@@ -106,11 +106,37 @@ export const en = {
     next: "Next",
   },
   merchants: {
+    description: "Every merchant on the platform. Search by name, slug or account holder email.",
+    total: "Merchants: {count}",
     status: {
       active: "Active",
       suspended: "Suspended",
       cancelled: "Cancelled",
     },
+    toolbar: {
+      searchLabel: "Search merchants",
+      searchPlaceholder: "Name, slug or account holder email",
+      statusLabel: "Status",
+      allStatuses: "All statuses",
+      submit: "Search",
+      clear: "Clear filters",
+    },
+    table: {
+      label: "Merchants",
+      name: "Name",
+      slug: "Slug",
+      owner: "Account holder (earliest staff account)",
+      status: "Status",
+      created: "Created",
+      noOwner: "No staff account on record",
+      emptyPage: "There are no more merchants on this page.",
+    },
+    empty: {
+      none: "No merchants yet",
+      noMatch: "No merchants match this search",
+    },
+    badRequest: "This page address is not valid.",
+    firstPage: "Back to the first page",
   },
   notFound: {
     title: "Page not found",
