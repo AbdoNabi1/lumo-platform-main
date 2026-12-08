@@ -116,22 +116,24 @@ describe.runIf(Boolean(databaseUrl))("PrismaSalesSummaryQuery net sales (integra
   it("nets recorded refunds per order; a legacy refunded event zeroes the order and is never subtracted twice", async () => {
     expect.hasAssertions();
     const summary = await sales.summarize({ tenantId: tenantA, ...RANGE });
-    // 10 counted orders (the cancelled one is out). Six untouched orders 6 x 1000, `partial` 1000 - 250,
-    // `fullRefundViaRecord` 1000 - 1000, legacy `refunded` 0, `refundedWithRecord` 0 (not negative).
-    expect(summary.ordersCount).toBe(10);
-    expect(summary.totalSalesMinor).toBe(6750);
+    // 12 counted orders (the cancelled one is out). Six untouched orders 6 x 1000, `partial` 1000 - 250,
+    // `fullRefundViaRecord` 1000 - 1000, legacy `refunded` 0, `refundedWithRecord` 0 (not negative),
+    // created-only `createdOnlyPartial` 10000 - 2500 = 7500 and `createdOnlyFull` 10000 - 10000 = 0.
+    expect(summary.ordersCount).toBe(12);
+    expect(summary.totalSalesMinor).toBe(14_250);
   });
 
   it("another shop's refund rows (even naming this shop's order id) never move this shop's figure", async () => {
     expect.hasAssertions();
     const a = await sales.summarize({ tenantId: tenantA, ...RANGE });
     const b = await sales.summarize({ tenantId: tenantB, ...RANGE });
-    expect(a.totalSalesMinor).toBe(6750);
-    // Shop B has no fixture refund rows of its own: 8 non-legacy counted orders x 1000, minus 500 on
-    // `paid`, minus 1000 on `openUnpaid` (its 1500 refund floors at the order total), legacy ones are 0.
-    // 8000 - 500 - 1000 = 6500. The row naming shop A's `paid` order id under shop B moves nothing of A.
-    expect(b.ordersCount).toBe(10);
-    expect(b.totalSalesMinor).toBe(6500);
+    expect(a.totalSalesMinor).toBe(14_250);
+    // Shop B has no fixture refund rows of its own: 8 non-legacy counted 1000-orders, minus 500 on
+    // `paid`, minus 1000 on `openUnpaid` (its 1500 refund floors at the order total), legacy ones are 0,
+    // plus the two unrefunded 10000 created-only orders: 8000 - 500 - 1000 + 20000 = 26500. The row
+    // naming shop A's `paid` order id under shop B moves nothing of A.
+    expect(b.ordersCount).toBe(12);
+    expect(b.totalSalesMinor).toBe(26_500);
   });
 
   it("top products stay gross of recorded refunds (D10: regression, follow-up 3b-2)", async () => {

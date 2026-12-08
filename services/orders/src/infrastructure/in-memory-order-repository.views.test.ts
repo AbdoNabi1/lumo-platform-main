@@ -1,12 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { InMemoryEventSerializer } from "@platform/domain-events/testing";
 import { InMemoryOutboxStore, OutboxWriter, rootEventContext } from "@platform/messaging";
+import { derivePaymentStatus, refundTotalsOf } from "../domain/order-statuses";
 import { parseTags } from "../domain/order-tags";
 import { InMemoryOrderAnnotationRepository } from "./in-memory-order-annotation-repository";
 import { InMemoryOrderRepository } from "./in-memory-order-repository";
 import {
   ARCHIVED_FIXTURE_KEYS,
   buildListFixture,
+  CREATED_ONLY_LIFECYCLE_STATUS,
   ORDER_LIST_CASES,
   REFUND_FIXTURE,
   TAGGED_FIXTURE,
@@ -66,6 +68,24 @@ describe("InMemoryOrderRepository list views (shared cases, order operations Par
       );
     });
   }
+
+  it("the created-only pair derives partially_refunded / refunded from records alone; the control stays pending", async () => {
+    expect.hasAssertions();
+    const { repository, idOf } = await seeded();
+    const statusOf = async (key: ListFixtureKey) => {
+      const order = await repository.findById(idOf(key), TENANT);
+      if (order === null) throw new Error(`setup: ${key}`);
+      expect(order.history.map((event) => event.type)).not.toContain("paid");
+      expect(order.status).toBe(CREATED_ONLY_LIFECYCLE_STATUS);
+      expect(order.totalAmount().amountMinor).toBe(10_000);
+      return derivePaymentStatus(order.history, refundTotalsOf(order, REFUND_FIXTURE[key] ?? 0));
+    };
+    expect(await statusOf("createdOnlyPartial")).toBe("partially_refunded");
+    expect(await statusOf("createdOnlyFull")).toBe("refunded");
+    const control = await repository.findById(idOf("openUnpaid"), TENANT);
+    expect(control).not.toBeNull();
+    expect(derivePaymentStatus(control?.history ?? [])).toBe("pending");
+  });
 
   it("save() never clears an archive timestamp", async () => {
     const { repository, idOf } = await seeded();

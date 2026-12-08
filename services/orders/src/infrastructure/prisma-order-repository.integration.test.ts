@@ -11,11 +11,13 @@ import { OrderItem } from "../domain/order-item";
 import { AddressSnapshot } from "../domain/value-objects/address-snapshot";
 import { OrderNumber } from "../domain/value-objects/order-number";
 import { ProductSnapshot } from "../domain/value-objects/product-snapshot";
+import { derivePaymentStatus, refundTotalsOf } from "../domain/order-statuses";
 import { parseTags } from "../domain/order-tags";
 import { OrderEventTranslator } from "./order-event-translator";
 import {
   ARCHIVED_FIXTURE_KEYS,
   buildListFixture,
+  CREATED_ONLY_LIFECYCLE_STATUS,
   ORDER_LIST_CASES,
   REFUND_FIXTURE,
   TAGGED_FIXTURE,
@@ -304,7 +306,10 @@ describe.runIf(Boolean(databaseUrl))(
           { paymentStatus: "partially_refunded", first: 100 },
           tenantId,
         );
-        expect(page.items.map((order) => keyOf(order.id.toString()))).toEqual(["partial"]);
+        expect(page.items.map((order) => keyOf(order.id.toString())).sort()).toEqual([
+          "createdOnlyPartial",
+          "partial",
+        ]);
       } finally {
         await prisma.orderRefund.deleteMany({ where: { tenantId: other } });
       }
@@ -317,6 +322,23 @@ describe.runIf(Boolean(databaseUrl))(
         tenantId,
       );
       expect(page.items.map((order) => keyOf(order.id.toString()))).toEqual(["partial"]);
+    });
+
+    it("the created-only pair's loaded orders derive partially_refunded / refunded; the control stays pending", async () => {
+      expect.hasAssertions();
+      const statusOf = async (key: ListFixtureKey) => {
+        const order = await repository.findById(idOf(key), tenantId);
+        if (order === null) throw new Error(`setup: ${key}`);
+        expect(order.history.map((event) => event.type)).not.toContain("paid");
+        expect(order.status).toBe(CREATED_ONLY_LIFECYCLE_STATUS);
+        expect(order.totalAmount().amountMinor).toBe(10_000);
+        return derivePaymentStatus(order.history, refundTotalsOf(order, REFUND_FIXTURE[key] ?? 0));
+      };
+      expect(await statusOf("createdOnlyPartial")).toBe("partially_refunded");
+      expect(await statusOf("createdOnlyFull")).toBe("refunded");
+      const control = await repository.findById(idOf("openUnpaid"), tenantId);
+      expect(control).not.toBeNull();
+      expect(derivePaymentStatus(control?.history ?? [])).toBe("pending");
     });
 
     for (const listCase of ORDER_LIST_CASES) {
