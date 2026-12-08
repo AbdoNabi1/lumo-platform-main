@@ -7,9 +7,14 @@ function source(file: string): string {
   return readFileSync(path.join(root, file), "utf8");
 }
 it("keeps edge imports in the allowlist", () => {
-  expect(source("lib/auth/claims.ts")).not.toMatch(/\b(?:import|require)\s*[({]/);
+  expect(source("lib/auth/claims.ts")).not.toMatch(/\b(?:import|require)\b/);
   const imports = (text: string) =>
-    Array.from(text.matchAll(/\bfrom\s+["']([^"']+)["']/g), (match) => match[1]);
+    Array.from(
+      text.matchAll(/(?:\bfrom\s*|\bimport\s*|\b(?:import|require)\s*\(\s*)["']([^"']+)["']/g),
+      (match) => match[1],
+    );
+  expect(source("lib/auth/config.ts")).not.toMatch(/\b(?:require|import)\s*\(/);
+  expect(source("middleware.ts")).not.toMatch(/\b(?:require|import)\s*\(/);
   expect(imports(source("lib/auth/config.ts"))).toEqual(["@/lib/env"]);
   for (const name of imports(source("middleware.ts")))
     expect([

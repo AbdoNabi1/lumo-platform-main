@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fetchWithTimeout } from "./fetch-with-timeout";
+import { fetchJsonWithTimeout, fetchWithTimeout } from "./fetch-with-timeout";
 
 beforeEach(() => {
   expect.hasAssertions();
@@ -9,6 +9,17 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+it("times out while reading an unfinished response body", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValue({ status: 200, ok: true, text: () => new Promise(() => undefined) }),
+  );
+  const pending = fetchJsonWithTimeout("https://runtime.test/slow-body", {}, 1_000);
+  const assertion = expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  await vi.advanceTimersByTimeAsync(1_000);
+  await assertion;
 });
 
 describe("fetchWithTimeout", () => {

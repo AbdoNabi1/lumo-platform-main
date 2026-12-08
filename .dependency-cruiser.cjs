@@ -128,6 +128,20 @@ module.exports = {
         pathNot: ["^apps/$1/"],
       },
     },
+    {
+      name: "platform-admin-no-other-apps",
+      severity: "error",
+      comment: "Platform admin communicates with other apps over HTTP, not imports.",
+      from: { path: "^apps/platform-admin/" },
+      to: { path: "^apps/([^/]+)/", pathNot: ["^apps/platform-admin/"] },
+    },
+    {
+      name: "apps-no-platform-admin",
+      severity: "error",
+      comment: "No app, package, or service outside platform admin may import it.",
+      from: { pathNot: ["^apps/platform-admin/"] },
+      to: { path: "^apps/platform-admin/" },
+    },
   ],
   options: {
     tsPreCompilationDeps: "specify",

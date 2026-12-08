@@ -7,6 +7,10 @@ import OverviewPage from "./page";
 
 const store = vi.hoisted(() => ({ locale: undefined as string | undefined }));
 
+vi.mock("@/lib/auth/current-user", () => ({
+  getCurrentUser: () =>
+    Promise.resolve({ name: "Staff User", role: "Platform admin", initials: "ST" }),
+}));
 vi.mock("next/headers", () => ({
   cookies: () =>
     Promise.resolve({
@@ -53,13 +57,15 @@ describe("OverviewPage", () => {
     );
   });
 
-  it("uses the inert signed-out user until sign-in lands (Task 6)", async () => {
+  it("uses the verified session user", async () => {
     render(await OverviewPage());
-    expect(screen.getByRole("button", { name: en.topbar.account })).toHaveTextContent("·");
+    expect(screen.getByRole("button", { name: en.topbar.account })).toHaveTextContent("ST");
     fireEvent.keyDown(screen.getByRole("button", { name: en.topbar.account }), { key: "Enter" });
     const menu = await within(document.body).findByRole("menu");
-    expect(within(menu).getByText("—", { selector: "span[dir=auto]" })).toBeInTheDocument();
-    expect(within(menu).getAllByText("—")).toHaveLength(2);
+    expect(
+      within(menu).getByText("Staff User", { selector: "span[dir=auto]" }),
+    ).toBeInTheDocument();
+    expect(within(menu).getByText("Platform admin")).toBeInTheDocument();
   });
 
   it("renders the Arabic heading for the ar cookie", async () => {
