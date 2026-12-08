@@ -1,15 +1,23 @@
 import type { Principal } from "@platform/contracts";
 import type { FulfillmentController } from "@platform/fulfillment";
 import {
+  canRefundOrder,
+  classifyRefundSource,
+  derivePaymentStatus,
   type OrderController,
+  type Order,
   type OrderTimelineEntry,
   previousSalesRange,
-  RefundPolicy,
+  refundableBalanceMinor,
+  refundTotalsOf,
+  sumCompletedMinor,
 } from "@platform/orders";
 import type { PaymentController } from "@platform/payments";
+import { logger } from "@platform/utils";
 import type { AdminGuard } from "./admin-guard";
 import type { AdminResponse } from "./admin-response";
 import { BULK_ACTION_PERMISSIONS, type BulkOrderAction } from "./bulk-order-actions";
+import { refundFactsUnavailable } from "./refund-facts-unavailable";
 
 export interface OrdersAdminControllerDeps {
   readonly orders: OrderController;
@@ -24,8 +32,6 @@ export interface OrdersAdminControllerDeps {
   >;
   readonly guard: AdminGuard;
 }
-
-const refundPolicy = new RefundPolicy();
 
 /** Granted only by an admin's `*:*` (operators' `orders:*` does not match): delete anyone's comment (spec §2.2). */
 export const COMMENT_MODERATION_PERMISSION = "comments:moderate";
@@ -49,33 +55,81 @@ function withoutDeletedText(entry: OrderTimelineEntry): OrderTimelineEntry {
 
 /** What the refund needs from the entities the two contexts answer with; anything else is not read. */
 interface OrderForRefund {
+  readonly id: { toString(): string };
   readonly status: string;
   readonly paymentRef?: string;
+  readonly history: Order["history"];
+  totalAmount(): { readonly amountMinor: number };
+}
+/** One refund of the intent, as the intent's own entity lists it (only what the route reads). */
+interface RefundOfIntent {
+  readonly id: { toString(): string };
+  readonly status: string;
+  readonly idempotencyKey?: string;
+  readonly amount: { readonly amountMinor: number; readonly currency: string };
+  readonly occurredAt: Date;
 }
 interface IntentForRefund {
   readonly status: { readonly value: string };
   readonly amount: { readonly amountMinor: number; readonly currency: string };
+  /** The intent's remaining refundable balance (captured − non-failed refunds), Payments' one definition. */
+  readonly refundableMinor: number;
+  readonly refunds: readonly RefundOfIntent[];
 }
 
-function conflict(message: string): AdminResponse {
-  return { status: 409, body: { message } };
+/** Intent statuses whose remainder can still be refunded (round 0 #20). */
+const REFUNDABLE_INTENT_STATUSES: ReadonlySet<string> = new Set(["captured", "partially_refunded"]);
+
+/** Every 409 of this route is flat `{ message, code }`; a refusal to refund is `NOT_REFUNDABLE`. */
+function notRefundable(message: string): AdminResponse {
+  return { status: 409, body: { message, code: "NOT_REFUNDABLE" } };
 }
 
 /**
- * "Refund" on the order page (G-127), Shopify's model: the money moves through Payments, and only a
- * refund that succeeded is recorded on the order.
+ * The money moved (Payments answered 200) but the order could not be told synchronously, or the refund
+ * could not be read back. This is NOT a success and NOT proof the money did not move: the refund-completed
+ * consumer / history backfill record it independently, the caller refreshes the order.
+ */
+function refundNotRecorded(): AdminResponse {
+  return {
+    status: 500,
+    body: {
+      message:
+        "The refund was completed but could not be recorded on the order yet. Refresh the order shortly.",
+      code: "REFUND_NOT_RECORDED",
+    },
+  };
+}
+
+const PAYMENT_UNAVAILABLE: AdminResponse = {
+  status: 502,
+  body: { message: "The refund could not be completed" },
+};
+
+/** The base of every key this route mints for an order: `${orderId}:order-refund[:n]` (and the legacy unsuffixed one). */
+const orderRefundKeyBase = (orderId: string): string => `${orderId}:order-refund`;
+
+/**
+ * "Refund" on the order page (G-127), Shopify's model: the money moves through Payments and the ORDER's
+ * money record learns about it; the order's lifecycle never changes.
  *
- *  1. An order the policy refuses (or a legacy `paid` order, which never had a linked payment) goes
- *     straight to Orders' own refund, which answers with its standard refusal / records the status.
- *  2. Otherwise the order's linked payment intent must be `captured`. The amount is read HERE, from
- *     the intent — the request carries none — and the whole amount is refunded. Card intents go to
- *     the provider, cash on delivery is recorded as returned outside the platform: that choice is
- *     Payments' (`RefundPaymentLifecycle`), by the provider's declared capabilities.
- *  3. The idempotency key is the order's, so a retry — a double click, or a retry after the order
- *     refund failed to save — never refunds the money twice; an intent that is already `refunded` is
- *     not refunded again and the order refund is simply recorded.
- *  4. Only after Payments answered 200 is the order refund recorded. If Payments refuses or throws,
- *     nothing on the order changes. A provider failure answers 502 with no provider text.
+ *  1. The order's recorded refunds are a REQUIRED fact (they decide the payment status and the balance): a
+ *     rejected read or a non-200 is a generic 503 before anything else happens — never "nothing refunded".
+ *  2. A legacy order with no linked payment keeps today's path exactly (`orders.refund`, status `paid`
+ *     only): there is no intent to refund against and no record to write.
+ *  3. The linked intent is read ONCE, authoritatively. The attempts of THIS route on it (keys starting
+ *     with `${orderId}:order-refund`) are computed BEFORE any fresh-attempt gate: a `pending` one is a
+ *     crashed attempt whose reservation Payments already subtracted from the balance, so the retry
+ *     RESUMES it with its own key and reserved amount — even if another refund has since made the intent
+ *     report `refunded`, and never by recomputing the amount.
+ *  4. Only with no pending attempt do the fresh gates apply: the intent must be captured|partially_refunded,
+ *     and the shared `refundableBalanceMinor`/`canRefundOrder` must allow a refund (409 `NOT_REFUNDABLE`).
+ *     The amount is the intent's remaining balance (`refundableMinor`), the key `${orderId}:order-refund:${n}`
+ *     with n = the number of this route's earlier attempts (failed ones bump it: Payments refuses to reuse
+ *     a failed refund's key).
+ *  5. After Payments answered 200 the refund is read back (its amount and time are the Payments row's) and
+ *     recorded through `RecordOrderRefund` with the source classified from the refund's authoritative key.
+ *     No `refunded` history event, no order status change, no `OrderRefunded` event.
  *
  * Authorized as `orders:refund` alone: the payment refund is part of refunding the order, like the
  * payment reads in `paymentIntentOf` are part of reading it.
@@ -88,44 +142,163 @@ async function refundOrderThroughPayments(
   >,
   input: Parameters<OrderController["refund"]>[0],
 ): Promise<AdminResponse> {
-  const found = await orders.getOrder({ tenantId: input.tenantId, orderId: input.orderId });
+  const { tenantId, orderId } = input;
+  const found = await orders.getOrder({ tenantId, orderId });
   if (found.status !== 200) return found;
   const order = found.body as OrderForRefund;
 
-  if (!refundPolicy.canRefund(order.status as Parameters<RefundPolicy["canRefund"]>[0])) {
+  let records: AdminResponse;
+  try {
+    records = await orders.orderRefunds({ tenantId, orderId });
+  } catch (error) {
+    logger.error("order refund: refund records read failed", {
+      tenantId,
+      orderId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return refundFactsUnavailable();
+  }
+  if (records.status !== 200 || !Array.isArray(records.body)) return refundFactsUnavailable();
+  const completedMinor = sumCompletedMinor(records.body as readonly { amountMinor: number }[]);
+  const paymentStatus = derivePaymentStatus(order.history, refundTotalsOf(order, completedMinor));
+
+  if (order.paymentRef === undefined) {
+    // Legacy order with no linked payment: today's path, exactly — unless the money record already covers it.
+    if (order.status !== "paid") return notRefundable("This order has no payment to refund");
+    if (paymentStatus === "refunded") return notRefundable("Nothing left to refund on this order");
     return orders.refund(input);
   }
-  if (order.paymentRef === undefined) {
-    if (order.status === "paid") return orders.refund(input);
-    return conflict("This order has no payment to refund");
-  }
 
-  const read = await payments.getPaymentIntent({
-    tenantId: input.tenantId,
-    paymentIntentId: order.paymentRef,
-  });
-  if (read.status !== 200) return conflict("The order's payment could not be found");
+  let read: AdminResponse;
+  try {
+    read = await payments.getPaymentIntent({ tenantId, paymentIntentId: order.paymentRef });
+  } catch (error) {
+    logger.error("order refund: payment read failed", {
+      tenantId,
+      orderId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return refundFactsUnavailable();
+  }
+  if (read.status !== 200) return notRefundable("The order's payment could not be found");
   const intent = read.body as IntentForRefund;
 
-  if (intent.status.value !== "refunded") {
-    if (intent.status.value !== "captured") {
-      return conflict("The order's payment has not been captured, so there is nothing to refund");
+  // R1: this route's earlier attempts, BEFORE the fresh-attempt gates.
+  const base = orderRefundKeyBase(orderId);
+  const attempts = intent.refunds.filter((refund) => refund.idempotencyKey?.startsWith(base));
+  const open = attempts.find((refund) => refund.status === "pending");
+
+  let idempotencyKey: string;
+  let amountMinor: number;
+  if (open?.idempotencyKey !== undefined) {
+    idempotencyKey = open.idempotencyKey;
+    amountMinor = open.amount.amountMinor;
+  } else {
+    if (!REFUNDABLE_INTENT_STATUSES.has(intent.status.value)) {
+      return notRefundable(
+        "The order's payment has not been captured, so there is nothing to refund",
+      );
     }
-    let refunded: AdminResponse;
-    try {
-      refunded = await payments.refundLifecycle({
-        tenantId: input.tenantId,
-        paymentIntentId: order.paymentRef,
-        amountMinor: intent.amount.amountMinor,
-        currency: intent.amount.currency,
-        idempotencyKey: `${input.orderId}:order-refund`,
-      });
-    } catch {
-      return { status: 502, body: { message: "The refund could not be completed" } };
+    const balance = refundableBalanceMinor({
+      paymentStatus,
+      hasPaymentRef: true,
+      totalMinor: order.totalAmount().amountMinor,
+      completedMinor,
+      intentRemainingMinor: intent.refundableMinor,
+    });
+    if (!canRefundOrder(balance, paymentStatus)) {
+      return notRefundable("Nothing left to refund on this order");
     }
-    if (refunded.status !== 200) return refunded;
+    idempotencyKey = `${base}:${attempts.length}`;
+    amountMinor = balance;
   }
-  return orders.refund(input);
+
+  let refunded: AdminResponse;
+  try {
+    refunded = await payments.refundLifecycle({
+      tenantId,
+      paymentIntentId: order.paymentRef,
+      amountMinor,
+      currency: intent.amount.currency,
+      idempotencyKey,
+    });
+  } catch {
+    return PAYMENT_UNAVAILABLE;
+  }
+  if (refunded.status !== 200) return refunded;
+
+  // From here the money has moved: every failure is "not recorded yet", never a success and never "nothing happened".
+  const { refundId } = refunded.body as { readonly refundId?: string };
+  if (refundId === undefined) return refundNotRecorded();
+  let completed: RefundOfIntent | undefined;
+  try {
+    const reread = await payments.getPaymentIntent({ tenantId, paymentIntentId: order.paymentRef });
+    if (reread.status === 200) {
+      completed = (reread.body as IntentForRefund).refunds.find(
+        (refund) => refund.id.toString() === refundId,
+      );
+    }
+  } catch {
+    completed = undefined;
+  }
+  if (completed === undefined || completed.status !== "completed") {
+    logger.error("order refund: completed refund could not be read back", {
+      tenantId,
+      orderId,
+      refundId,
+    });
+    return refundNotRecorded();
+  }
+
+  let recorded: AdminResponse;
+  try {
+    recorded = await orders.recordRefund({
+      tenantId,
+      orderId,
+      paymentIntentId: order.paymentRef,
+      paymentRefundId: refundId,
+      amountMinor: completed.amount.amountMinor,
+      currency: completed.amount.currency,
+      refundedAt: completed.occurredAt,
+      source: classifyRefundSource(completed.idempotencyKey, orderId),
+    });
+  } catch (error) {
+    logger.error("order refund: recording the completed refund failed", {
+      tenantId,
+      orderId,
+      refundId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return refundNotRecorded();
+  }
+  if (recorded.status !== 200) {
+    logger.error("order refund: the recorder refused a completed refund", {
+      tenantId,
+      orderId,
+      refundId,
+      status: recorded.status,
+    });
+    return refundNotRecorded();
+  }
+  const outcome = recorded.body as { readonly recorded: boolean; readonly reason?: string };
+  if (!outcome.recorded && outcome.reason !== "duplicate") {
+    // Acknowledged anomaly (order not found / currency mismatch): countable, never retried, still a refund.
+    logger.warn("orders.refund_record.acknowledged_anomaly", {
+      tenantId,
+      orderId,
+      refundId,
+      reason: outcome.reason,
+    });
+  }
+  return {
+    status: 200,
+    body: {
+      orderId,
+      status: order.status,
+      refundId,
+      refundedMinor: completed.amount.amountMinor,
+    },
+  };
 }
 
 /**

@@ -1,6 +1,14 @@
-import { expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { InMemoryEventSerializer } from "@platform/domain-events/testing";
+import type { TransactionClient } from "@platform/db";
+import type { IntegrationEvent } from "@platform/domain-events";
+import type { Logger } from "@platform/utils";
 import { wireOrders } from "./composition";
+import type { RecordOrderRefund } from "./application/record-order-refund.use-case";
+import {
+  OrdersRefundCompletedConsumer,
+  type RefundCompletedPayload,
+} from "./interfaces/refund-completed.consumer";
 import { derivePaymentStatus } from "./domain/order-statuses";
 import type { Order } from "./domain/order";
 
@@ -155,4 +163,104 @@ it("shares refund facts between recording, list and totals without mutating the 
       })
     ).body,
   ).toMatchObject({ totalSalesMinor: 0 });
+});
+
+describe("the order route and the refund-completed consumer record ONE row per refund (either order)", () => {
+  const tenantId = "tenant";
+  const intentId = "00000000-0000-4000-8000-000000000090";
+  const refundId = "00000000-0000-4000-8000-000000000091";
+
+  async function build() {
+    let n = 0;
+    const graph = wireOrders({
+      serializer: new InMemoryEventSerializer(),
+      idGenerator: { generate: () => `00000000-0000-4000-8000-${String(++n).padStart(12, "0")}` },
+      clock: { now: () => new Date("2026-10-19T09:00:00.000Z") },
+    });
+    const placed = await graph.orders.place({
+      tenantId,
+      customerRef: "customer",
+      currency: "EGP",
+      items: [{ productId: "p", name: "Toy", unitPriceAmountMinor: 1000, quantity: 1 }],
+      shippingAddress: { line1: "1 Nile St", city: "Cairo", postalCode: "11511", country: "EG" },
+    });
+    const orderId = (placed.body as { orderId: string }).orderId;
+    // The consumer's recorder is the SAME recorder the route reaches through the controller.
+    const recorder = {
+      executeIn: async (input: Parameters<typeof graph.orders.recordRefund>[0]) => {
+        const response = await graph.orders.recordRefund(input);
+        return { ok: true as const, value: response.body };
+      },
+    };
+    const consumer = new OrdersRefundCompletedConsumer({
+      recordOrderRefund: recorder as unknown as RecordOrderRefund,
+      logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } as unknown as Logger,
+    });
+    const deliver = () =>
+      consumer.handleAtomic(
+        {
+          messageId: "message-1",
+          type: "payments.refund.completed",
+          eventVersion: 1,
+          aggregateId: intentId,
+          aggregateType: "refund",
+          occurredAt: "2026-10-19T09:00:05.000Z",
+          correlationId: "c",
+          causationId: "c",
+          metadata: {},
+          tenantId,
+          payload: {
+            orderRef: orderId,
+            amountMinor: 400,
+            currency: "EGP",
+            state: "completed",
+            refundId,
+            paymentIntentId: intentId,
+            refundKey: `${orderId}:order-refund:0`,
+          },
+        } as IntegrationEvent<RefundCompletedPayload>,
+        {} as TransactionClient,
+      );
+    const route = () =>
+      graph.orders.recordRefund({
+        tenantId,
+        orderId,
+        paymentIntentId: intentId,
+        paymentRefundId: refundId,
+        amountMinor: 400,
+        currency: "EGP",
+        refundedAt: new Date("2026-10-19T09:00:00.000Z"),
+        source: "order_route",
+      });
+    return { graph, orderId, deliver, route };
+  }
+
+  it("route first, then the consumer: one row, the route's source and time", async () => {
+    const { graph, orderId, deliver, route } = await build();
+    expect(await route()).toMatchObject({ status: 200, body: { recorded: true } });
+    await deliver();
+    const rows = (await graph.orders.orderRefunds({ tenantId, orderId })).body as readonly {
+      source: string;
+      amountMinor: number;
+    }[];
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ source: "order_route", amountMinor: 400 });
+  });
+
+  it("consumer first, then the route: one row (classified the same), the route sees a duplicate", async () => {
+    const { graph, orderId, deliver, route } = await build();
+    await deliver();
+    expect(await route()).toMatchObject({
+      status: 200,
+      body: { recorded: false, reason: "duplicate" },
+    });
+    const rows = (await graph.orders.orderRefunds({ tenantId, orderId })).body as readonly {
+      source: string;
+    }[];
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.source).toBe("order_route");
+    expect((await graph.orders.refundTotals({ tenantId, orderIds: [orderId] })).body).toEqual(
+      new Map([[orderId, 400]]),
+    );
+  });
 });

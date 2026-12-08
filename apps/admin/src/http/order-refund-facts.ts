@@ -1,8 +1,11 @@
 import type { Principal } from "@platform/contracts";
 import type { OrderRefundRecord } from "@platform/orders";
-import { logger, toErrorEnvelope, UnexpectedError } from "@platform/utils";
+import { logger } from "@platform/utils";
 import type { WiredAdmin } from "../composition";
 import type { AdminResponse } from "../interfaces/admin-response";
+import { refundFactsUnavailable } from "../interfaces/refund-facts-unavailable";
+
+export { refundFactsUnavailable };
 
 /**
  * The order's money record is a REQUIRED fact wherever a decision depends on it (the payment status, a
@@ -11,14 +14,6 @@ import type { AdminResponse } from "../interfaces/admin-response";
  * Every reader below answers `{ ok: false, response }` instead, and the caller stops before any side effect.
  */
 type OrdersAdmin = Pick<WiredAdmin, "orders">;
-
-/** What a caller that needs these facts but cannot read them answers: generic, no provider/DB text. */
-export function refundFactsUnavailable(): AdminResponse {
-  return {
-    status: 503,
-    body: toErrorEnvelope(new UnexpectedError("The order's refund facts are unavailable")),
-  };
-}
 
 /** Refusals a reader may pass through unchanged: the principal is not allowed, or the order is not there. */
 const PASS_THROUGH_STATUSES: ReadonlySet<number> = new Set([401, 403, 404]);

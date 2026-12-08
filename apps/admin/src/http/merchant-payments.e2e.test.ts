@@ -193,7 +193,10 @@ function infra() {
 }
 
 let n = 0;
-const idGenerator = { generate: () => `id-${(n += 1)}` };
+// UUID-shaped like production's UUIDv7: the order's money record only accepts uuid order ids.
+const idGenerator = {
+  generate: () => `00000000-0000-7000-8000-${(n += 1).toString(16).padStart(12, "0")}`,
+};
 
 const CREDS = {
   a: { secretKey: "SK-MERCHANT-A-secret", hmacSecret: "HMAC-MERCHANT-A", publicKey: "PK-A" },
@@ -893,8 +896,9 @@ describe("merchant payments through the real HTTP pipeline (WP-13)", () => {
     });
 
     // G-127. "Refund" on the order page moves money through Payments: a collected cash payment is
-    // recorded as returned outside the platform (no provider is asked), and only then is the order refunded.
-    it("refunds a collected COD order: the payment is refunded, then the order, and the order says it can no longer be refunded", async () => {
+    // recorded as returned outside the platform (no provider is asked), and only then is the refund recorded
+    // on the order's money record. The order's lifecycle status never changes (wave 3b-1a).
+    it("refunds a collected COD order: the payment is refunded, the refund is recorded on the order, and the order says it can no longer be refunded", async () => {
       await seedProduct("tok-a");
       await enableAll("tok-a");
       const { checkout, opened, amountMinor } = await paid("tenant-a", "sess-cod-refund", "cod");
@@ -904,10 +908,15 @@ describe("merchant payments through the real HTTP pipeline (WP-13)", () => {
         "get checkout",
       ).orderRef;
       const readOrder = async () =>
-        ok<{ status: string; paymentStatus: string; refundable: boolean }>(
-          await get(`/orders/${orderRef}`, admin("tok-a")),
-          "get order",
-        );
+        ok<{
+          status: string;
+          paymentStatus: string;
+          refundable: boolean;
+          canRefund: boolean;
+          refundedMinor: number;
+          refundableBalanceMinor: number;
+          refunds: readonly { amountMinor: number; currency: string; source: string }[];
+        }>(await get(`/orders/${orderRef}`, admin("tok-a")), "get order");
       const refund = (key: string) =>
         post(`/orders/${orderRef}/refund`, { ...admin("tok-a"), "idempotency-key": key }, {});
 
@@ -932,20 +941,80 @@ describe("merchant payments through the real HTTP pipeline (WP-13)", () => {
         status: "payment_received",
         paymentStatus: "paid",
         refundable: true,
+        canRefund: true,
+        refundedMinor: 0,
+        refundableBalanceMinor: amountMinor,
+        refunds: [],
       });
 
-      // The refund: money first (Payments), then the order.
+      // The refund: money first (Payments), then the order's money record. The lifecycle status stays put.
       const refunded = await refund("refund-1");
       expect(refunded.statusCode).toBe(200);
+      expect(refunded.json()).toMatchObject({
+        orderId: orderRef,
+        status: "payment_received",
+        refundedMinor: amountMinor,
+      });
       expect((await intentOf("tok-a", id)).status).toBe("refunded");
       expect(await readOrder()).toMatchObject({
-        status: "refunded",
+        status: "payment_received",
         paymentStatus: "refunded",
         refundable: false,
+        canRefund: false,
+        refundedMinor: amountMinor,
+        refundableBalanceMinor: 0,
+        refunds: [{ amountMinor, currency: "USD", source: "order_route" }],
       });
 
-      // A second refund is refused and moves nothing.
-      expect((await refund("refund-2")).statusCode).toBe(409);
+      // A second refund is refused (409 NOT_REFUNDABLE) and moves nothing.
+      const again = await refund("refund-2");
+      expect(again.statusCode).toBe(409);
+      expect(again.json()).toMatchObject({ code: "NOT_REFUNDABLE" });
+      expect((await intentOf("tok-a", id)).status).toBe("refunded");
+      expect((await readOrder()).refunds).toHaveLength(1);
+    });
+
+    // Wave 3b-1a: the order route refunds only what is LEFT on the intent, so it works after a partial
+    // refund made elsewhere (here the direct Payments route; in production the consumer records that one).
+    it("refunds the remaining balance after a partial refund made through Payments, and the order shows the remainder", async () => {
+      await seedProduct("tok-a");
+      await enableAll("tok-a");
+      const { checkout, opened, amountMinor } = await paid("tenant-a", "sess-cod-partial", "cod");
+      const id = opened.paymentIntentId;
+      const orderRef = ok<{ orderRef: string }>(
+        await get(checkout.base, storefront("tenant-a", { "x-cart-session": "sess-cod-partial" })),
+        "get checkout",
+      ).orderRef;
+      await post(`/payment-intents/${id}/cod-collection`, admin("tok-a"), {
+        collectedAmountMinor: amountMinor,
+        currency: "USD",
+      });
+      await post(
+        `/orders/${orderRef}/mark-paid`,
+        { ...admin("tok-a"), "idempotency-key": "mark-paid-cod-partial" },
+        { paymentRef: id },
+      );
+      const partial = await post(
+        `/payment-intents/${id}/refund`,
+        { ...admin("tok-a"), "idempotency-key": "partial-direct" },
+        { amountMinor: 1000, currency: "USD" },
+      );
+      expect(partial.statusCode).toBe(200);
+      expect((await intentOf("tok-a", id)).status).toBe("partially_refunded");
+
+      const before = ok<{ refundableBalanceMinor: number; canRefund: boolean }>(
+        await get(`/orders/${orderRef}`, admin("tok-a")),
+        "get order",
+      );
+      expect(before).toMatchObject({ refundableBalanceMinor: amountMinor - 1000, canRefund: true });
+
+      const refunded = await post(
+        `/orders/${orderRef}/refund`,
+        { ...admin("tok-a"), "idempotency-key": "refund-remaining" },
+        {},
+      );
+      expect(refunded.statusCode).toBe(200);
+      expect(refunded.json()).toMatchObject({ refundedMinor: amountMinor - 1000 });
       expect((await intentOf("tok-a", id)).status).toBe("refunded");
     });
 

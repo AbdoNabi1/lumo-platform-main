@@ -8,6 +8,7 @@ import type {
 import type { FulfillmentController } from "@platform/fulfillment";
 import type { OrderController, OrderTimelineEntry } from "@platform/orders";
 import type { PaymentController } from "@platform/payments";
+import { logger } from "@platform/utils";
 import { describe, expect, it, vi } from "vitest";
 import { AdminGuard } from "./admin-guard";
 import { OrdersAdminController, type OrderTimelineView } from "./orders.admin-controller";
@@ -255,159 +256,574 @@ describe("OrdersAdminController", () => {
     });
   });
 
-  // G-127: "Refund" on the order page moves money through Payments, then records the order refund.
-  describe("refundOrder (refund the linked payment first; record the order refund only after it)", () => {
+  // G-127: "Refund" on the order page moves money through Payments, then records it on the order's money record.
+  describe("refundOrder (refund the linked payment, then record the refund; the lifecycle never changes)", () => {
     const input = { tenantId: "t-1", orderId: "o-1" };
+    const AT = new Date("2026-07-06T10:00:00.000Z");
+    const REFUND_ID = "refund-1";
 
-    function setup(options: {
-      order?: { status: string; paymentRef?: string } | null;
-      intent?: { status: string; amountMinor?: number; currency?: string } | null;
-      refundLifecycle?: ReturnType<typeof vi.fn>;
-    }) {
+    interface IntentRefund {
+      id: string;
+      status: string;
+      key?: string;
+      amountMinor: number;
+    }
+    interface Options {
+      order?: { status?: string; paymentRef?: string | null; events?: string[] } | null;
+      records?: readonly number[] | "reject" | "non200";
+      intent?: {
+        status?: string;
+        refundableMinor?: number;
+        amountMinor?: number;
+        refunds?: IntentRefund[];
+      } | null;
+      intentRead?: "reject";
+      lifecycle?: ReturnType<typeof vi.fn>;
+      recordRefund?: ReturnType<typeof vi.fn>;
+      /** What the read-back after the refund finds: the completed refund (default) or something else. */
+      readBack?: "missing" | "pending" | "reject";
+    }
+
+    const refundRow = (refund: IntentRefund) => ({
+      id: { toString: () => refund.id },
+      status: refund.status,
+      idempotencyKey: refund.key,
+      amount: { amountMinor: refund.amountMinor, currency: "EGP" },
+      occurredAt: AT,
+    });
+
+    function setup(options: Options = {}) {
       const { guard, asked } = guardAnswering(true);
       const calls: string[] = [];
+      const total = 10_000;
       const getOrder = vi.fn().mockImplementation(() => {
         calls.push("orders.getOrder");
-        return Promise.resolve(
-          options.order === null
-            ? { status: 404, body: { message: "Order not found" } }
-            : {
-                status: 200,
-                body: options.order ?? { status: "payment_received", paymentRef: "intent-1" },
-              },
-        );
+        if (options.order === null) {
+          return Promise.resolve({ status: 404, body: { message: "Order not found" } });
+        }
+        const order = options.order ?? {};
+        return Promise.resolve({
+          status: 200,
+          body: {
+            id: { toString: () => "o-1" },
+            status: order.status ?? "payment_received",
+            ...(order.paymentRef === null ? {} : { paymentRef: order.paymentRef ?? "intent-1" }),
+            history: (order.events ?? ["created", "payment_received"]).map((type) => ({
+              type,
+              occurredAt: AT,
+            })),
+            totalAmount: () => ({ amountMinor: total }),
+          },
+        });
+      });
+      const orderRefunds = vi.fn().mockImplementation(() => {
+        calls.push("orders.orderRefunds");
+        if (options.records === "reject") return Promise.reject(new Error("db password hunter2"));
+        if (options.records === "non200") {
+          return Promise.resolve({ status: 500, body: { message: "db password hunter2" } });
+        }
+        return Promise.resolve({
+          status: 200,
+          body: (options.records ?? []).map((amountMinor) => ({ amountMinor })),
+        });
       });
       const refund = vi.fn().mockImplementation(() => {
         calls.push("orders.refund");
         return Promise.resolve({ status: 200, body: { orderId: "o-1", status: "refunded" } });
       });
-      const getPaymentIntent = vi.fn().mockImplementation(() => {
-        calls.push("payments.getPaymentIntent");
-        return Promise.resolve(
-          options.intent === null
-            ? { status: 404, body: {} }
-            : {
-                status: 200,
-                body: {
-                  status: { value: options.intent?.status ?? "captured" },
-                  amount: {
-                    amountMinor: options.intent?.amountMinor ?? 3998,
-                    currency: options.intent?.currency ?? "EGP",
-                  },
-                },
-              },
-        );
-      });
-      const refundLifecycle =
-        options.refundLifecycle ??
+      const recordRefund =
+        options.recordRefund ??
+        vi.fn().mockImplementation(() => {
+          calls.push("orders.recordRefund");
+          return Promise.resolve({
+            status: 200,
+            body: { recorded: true, orderId: "o-1", recordId: "rec-1" },
+          });
+        });
+      const lifecycle =
+        options.lifecycle ??
         vi.fn().mockImplementation(() => {
           calls.push("payments.refundLifecycle");
-          return Promise.resolve({ status: 200, body: { status: "refunded" } });
+          return Promise.resolve({
+            status: 200,
+            body: {
+              paymentIntentId: "intent-1",
+              status: "partially_refunded",
+              refundId: REFUND_ID,
+            },
+          });
         });
-      const target = controller(guard, {
-        orders: { getOrder, refund } as unknown as OrderController,
-        payments: { getPaymentIntent, refundLifecycle, getPaymentIntentsByIds: vi.fn() },
+      let reads = 0;
+      const getPaymentIntent = vi.fn().mockImplementation(() => {
+        calls.push("payments.getPaymentIntent");
+        reads += 1;
+        if (options.intent === null) return Promise.resolve({ status: 404, body: {} });
+        if (reads === 1 && options.intentRead === "reject") {
+          return Promise.reject(new Error("db password hunter2"));
+        }
+        const refunds = options.intent?.refunds ?? [];
+        const base = {
+          status: { value: options.intent?.status ?? "captured" },
+          amount: { amountMinor: options.intent?.amountMinor ?? total, currency: "EGP" },
+          refundableMinor: options.intent?.refundableMinor ?? total,
+        };
+        if (reads === 1)
+          return Promise.resolve({
+            status: 200,
+            body: { ...base, refunds: refunds.map(refundRow) },
+          });
+        // The read-back: the lifecycle's refund, completed, with the key and amount it was called with.
+        if (options.readBack === "reject") return Promise.reject(new Error("payments down"));
+        const call = lifecycle.mock.calls[0]?.[0] as
+          { idempotencyKey: string; amountMinor: number } | undefined;
+        const completed: IntentRefund[] =
+          options.readBack === "missing" || call === undefined
+            ? refunds
+            : [
+                ...refunds.filter((existing) => existing.key !== call.idempotencyKey),
+                {
+                  id: REFUND_ID,
+                  status: options.readBack === "pending" ? "pending" : "completed",
+                  key: call.idempotencyKey,
+                  amountMinor: call.amountMinor,
+                },
+              ];
+        return Promise.resolve({
+          status: 200,
+          body: { ...base, refunds: completed.map(refundRow) },
+        });
       });
-      return { target, calls, asked, refund, refundLifecycle, getPaymentIntent };
+      const target = controller(guard, {
+        orders: { getOrder, orderRefunds, refund, recordRefund } as unknown as OrderController,
+        payments: {
+          getPaymentIntent,
+          refundLifecycle: lifecycle,
+          getPaymentIntentsByIds: vi.fn(),
+        },
+      });
+      return { target, calls, asked, refund, recordRefund, lifecycle, getPaymentIntent };
     }
 
-    it("asks for orders:refund only, refunds the FULL intent amount read server-side, then records the order refund", async () => {
-      const { target, calls, asked, refundLifecycle } = setup({
-        intent: { status: "captured", amountMinor: 3998, currency: "EGP" },
+    const FULL_FLOW = [
+      "orders.getOrder",
+      "orders.orderRefunds",
+      "payments.getPaymentIntent",
+      "payments.refundLifecycle",
+      "payments.getPaymentIntent",
+      "orders.recordRefund",
+    ];
+
+    it("asks for orders:refund only, refunds the intent's REMAINING balance, records it, and leaves the lifecycle alone", async () => {
+      const { target, calls, asked, lifecycle, recordRefund, refund } = setup({
+        intent: { refundableMinor: 3998 },
       });
 
       const response = await target.refundOrder(staff, input);
 
-      expect(response).toEqual({ status: 200, body: { orderId: "o-1", status: "refunded" } });
+      expect(response).toEqual({
+        status: 200,
+        body: {
+          orderId: "o-1",
+          status: "payment_received",
+          refundId: REFUND_ID,
+          refundedMinor: 3998,
+        },
+      });
       expect(asked).toEqual(["orders:refund"]);
-      expect(refundLifecycle).toHaveBeenCalledWith({
+      expect(lifecycle).toHaveBeenCalledWith({
         tenantId: "t-1",
         paymentIntentId: "intent-1",
         amountMinor: 3998,
         currency: "EGP",
-        idempotencyKey: "o-1:order-refund",
+        idempotencyKey: "o-1:order-refund:0",
       });
-      expect(calls).toEqual([
-        "orders.getOrder",
-        "payments.getPaymentIntent",
-        "payments.refundLifecycle",
-        "orders.refund",
-      ]);
+      expect(recordRefund).toHaveBeenCalledWith({
+        tenantId: "t-1",
+        orderId: "o-1",
+        paymentIntentId: "intent-1",
+        paymentRefundId: REFUND_ID,
+        amountMinor: 3998,
+        currency: "EGP",
+        refundedAt: AT,
+        source: "order_route",
+      });
+      expect(calls).toEqual(FULL_FLOW);
+      expect(refund).not.toHaveBeenCalled(); // no `refunded` history event, no status change
+    });
+
+    it("after a partial refund from elsewhere, refunds only what is left (7500 of 10000)", async () => {
+      const { target, lifecycle } = setup({ records: [2500], intent: { refundableMinor: 7500 } });
+      const response = await target.refundOrder(staff, input);
+      expect(response.status).toBe(200);
+      expect(lifecycle).toHaveBeenCalledWith(expect.objectContaining({ amountMinor: 7500 }));
+    });
+
+    it("a delivered, collected order (any lifecycle status) is refundable: money decides, not the status", async () => {
+      const { target, lifecycle } = setup({
+        order: { status: "delivered", events: ["created", "payment_received", "delivered"] },
+      });
+      expect((await target.refundOrder(staff, input)).status).toBe(200);
+      expect(lifecycle).toHaveBeenCalledTimes(1);
     });
 
     it("leaves the order untouched when Payments refuses the refund", async () => {
-      const refundLifecycle = vi.fn().mockResolvedValue({
+      const lifecycle = vi.fn().mockResolvedValue({
         status: 409,
         body: { message: "Refund exceeds the captured amount" },
       });
-      const { target, refund } = setup({ refundLifecycle });
+      const { target, recordRefund } = setup({ lifecycle });
 
       const response = await target.refundOrder(staff, input);
 
       expect(response.status).toBe(409);
-      expect(refund).not.toHaveBeenCalled();
+      expect(recordRefund).not.toHaveBeenCalled();
     });
 
-    it("leaves the order untouched when the provider fails, and answers 502 without the provider's message", async () => {
-      const refundLifecycle = vi.fn().mockRejectedValue(new Error("psp said: card 4242 declined"));
-      const { target, refund } = setup({ refundLifecycle });
+    it("answers 502 without the provider's message and records nothing when the provider fails", async () => {
+      const lifecycle = vi.fn().mockRejectedValue(new Error("psp said: card 4242 declined"));
+      const { target, recordRefund } = setup({ lifecycle });
 
       const response = await target.refundOrder(staff, input);
 
       expect(response.status).toBe(502);
       expect(JSON.stringify(response.body)).not.toContain("4242");
-      expect(refund).not.toHaveBeenCalled();
+      expect(recordRefund).not.toHaveBeenCalled();
     });
 
-    it("a legacy paid order has no linked payment: only the order refund is recorded", async () => {
-      const { target, calls } = setup({ order: { status: "paid" } });
-
-      const response = await target.refundOrder(staff, input);
-
-      expect(response.status).toBe(200);
-      expect(calls).toEqual(["orders.getOrder", "orders.refund"]);
-    });
-
-    it("an order the policy refuses never reaches Payments; the standard refusal is Orders' own", async () => {
-      const { target, calls } = setup({
-        order: { status: "payment_requested", paymentRef: "intent-1" },
+    describe("legacy order with no linked payment", () => {
+      it("a legacy paid order keeps today's path: only the order refund", async () => {
+        const { target, calls } = setup({
+          order: { status: "paid", paymentRef: null, events: ["placed", "paid"] },
+        });
+        const response = await target.refundOrder(staff, input);
+        expect(response.status).toBe(200);
+        expect(calls).toEqual(["orders.getOrder", "orders.orderRefunds", "orders.refund"]);
       });
 
-      await target.refundOrder(staff, input);
-
-      expect(calls).toEqual(["orders.getOrder", "orders.refund"]);
+      it("refuses a paid-state order that has no payment to refund, changing nothing", async () => {
+        const { target, calls } = setup({ order: { paymentRef: null } });
+        const response = await target.refundOrder(staff, input);
+        expect(response).toEqual({
+          status: 409,
+          body: { message: "This order has no payment to refund", code: "NOT_REFUNDABLE" },
+        });
+        expect(calls).toEqual(["orders.getOrder", "orders.orderRefunds"]);
+      });
     });
 
-    it("refuses a paid-state order that has no payment to refund, changing nothing", async () => {
-      const { target, calls } = setup({ order: { status: "payment_received" } });
+    describe("refusals are flat { message, code: NOT_REFUNDABLE } and never reach Payments' lifecycle", () => {
+      it.each(["created", "cancelled", "authorized"])(
+        "refuses when the linked payment is %s: there is no captured money to give back",
+        async (status) => {
+          const { target, lifecycle, recordRefund } = setup({ intent: { status } });
+          const response = await target.refundOrder(staff, input);
+          expect(response.status).toBe(409);
+          expect(response.body).toMatchObject({ code: "NOT_REFUNDABLE" });
+          expect(lifecycle).not.toHaveBeenCalled();
+          expect(recordRefund).not.toHaveBeenCalled();
+        },
+      );
 
-      const response = await target.refundOrder(staff, input);
+      it("a partially_refunded intent with a balance IS refundable", async () => {
+        const { target, lifecycle } = setup({
+          records: [2500],
+          intent: { status: "partially_refunded", refundableMinor: 7500 },
+        });
+        expect((await target.refundOrder(staff, input)).status).toBe(200);
+        expect(lifecycle).toHaveBeenCalledTimes(1);
+      });
 
-      expect(response.status).toBe(409);
-      expect(calls).toEqual(["orders.getOrder"]);
+      it("balance 0 (nothing left on the intent): 409 NOT_REFUNDABLE, no lifecycle call", async () => {
+        const { target, lifecycle } = setup({ intent: { refundableMinor: 0 } });
+        const response = await target.refundOrder(staff, input);
+        expect(response).toEqual({
+          status: 409,
+          body: { message: "Nothing left to refund on this order", code: "NOT_REFUNDABLE" },
+        });
+        expect(lifecycle).not.toHaveBeenCalled();
+      });
+
+      it("an intent already refunded with no pending attempt is not refunded again (the consumer records it)", async () => {
+        const { target, lifecycle, recordRefund } = setup({
+          intent: {
+            status: "refunded",
+            refundableMinor: 0,
+            refunds: [
+              { id: "r-0", status: "completed", key: "o-1:order-refund:0", amountMinor: 10000 },
+            ],
+          },
+        });
+        const response = await target.refundOrder(staff, input);
+        expect(response.status).toBe(409);
+        expect(lifecycle).not.toHaveBeenCalled();
+        expect(recordRefund).not.toHaveBeenCalled();
+      });
+
+      it("an order not yet marked paid (collection recorded on the intent only) is not refundable", async () => {
+        const { target, lifecycle } = setup({
+          order: { status: "payment_requested", events: ["created", "payment_requested"] },
+        });
+        expect((await target.refundOrder(staff, input)).status).toBe(409);
+        expect(lifecycle).not.toHaveBeenCalled();
+      });
+
+      it("records that already cover the total (a refund on ANOTHER intent) refuse, even though this intent still reports a balance", async () => {
+        const { target, lifecycle } = setup({
+          records: [10_000],
+          intent: { status: "captured", refundableMinor: 10_000 },
+        });
+        const response = await target.refundOrder(staff, input);
+        expect(response.status).toBe(409);
+        expect(response.body).toMatchObject({ code: "NOT_REFUNDABLE" });
+        expect(lifecycle).not.toHaveBeenCalled();
+      });
+
+      it("a missing payment intent is a refusal, not a refund", async () => {
+        const { target, lifecycle } = setup({ intent: null });
+        const response = await target.refundOrder(staff, input);
+        expect(response.status).toBe(409);
+        expect(lifecycle).not.toHaveBeenCalled();
+      });
     });
 
-    it.each(["created", "cancelled", "partially_refunded", "authorized"])(
-      "refuses when the linked payment is %s: there is no captured money to give back",
-      async (status) => {
-        const { target, calls, refundLifecycle } = setup({ intent: { status } });
+    describe("R1: a pending attempt of this route is resumed BEFORE the fresh-attempt gates", () => {
+      it("a pending refund for the whole captured amount (remainder 0) resumes with its own key and reserved amount", async () => {
+        const { target, lifecycle, recordRefund, refund } = setup({
+          intent: {
+            refundableMinor: 0,
+            refunds: [
+              { id: REFUND_ID, status: "pending", key: "o-1:order-refund:0", amountMinor: 10000 },
+            ],
+          },
+        });
 
         const response = await target.refundOrder(staff, input);
 
-        expect(response.status).toBe(409);
-        expect(refundLifecycle).not.toHaveBeenCalled();
-        expect(calls).not.toContain("orders.refund");
-      },
-    );
+        expect(response.status).toBe(200);
+        expect(lifecycle).toHaveBeenCalledWith({
+          tenantId: "t-1",
+          paymentIntentId: "intent-1",
+          amountMinor: 10000,
+          currency: "EGP",
+          idempotencyKey: "o-1:order-refund:0",
+        });
+        expect(recordRefund).toHaveBeenCalledTimes(1);
+        expect(recordRefund).toHaveBeenCalledWith(
+          expect.objectContaining({
+            paymentRefundId: REFUND_ID,
+            amountMinor: 10000,
+            source: "order_route",
+          }),
+        );
+        expect(refund).not.toHaveBeenCalled();
+      });
 
-    it("resumes: a payment already refunded by an earlier attempt is not refunded twice, and the order refund is recorded", async () => {
-      const { target, calls, refundLifecycle } = setup({ intent: { status: "refunded" } });
+      it("a pending UNSUFFIXED legacy route key is reused exactly", async () => {
+        const { target, lifecycle, recordRefund } = setup({
+          intent: {
+            refundableMinor: 0,
+            refunds: [
+              { id: REFUND_ID, status: "pending", key: "o-1:order-refund", amountMinor: 10000 },
+            ],
+          },
+        });
+        expect((await target.refundOrder(staff, input)).status).toBe(200);
+        expect(lifecycle).toHaveBeenCalledWith(
+          expect.objectContaining({ idempotencyKey: "o-1:order-refund", amountMinor: 10000 }),
+        );
+        expect(recordRefund).toHaveBeenCalledWith(
+          expect.objectContaining({ source: "order_route" }),
+        );
+      });
 
-      const response = await target.refundOrder(staff, input);
+      it("resumes even when another refund's completion made the intent report refunded", async () => {
+        const { target, lifecycle } = setup({
+          intent: {
+            status: "refunded",
+            refundableMinor: 0,
+            refunds: [
+              { id: "r-0", status: "completed", key: "elsewhere", amountMinor: 5000 },
+              { id: REFUND_ID, status: "pending", key: "o-1:order-refund:0", amountMinor: 5000 },
+            ],
+          },
+        });
+        expect((await target.refundOrder(staff, input)).status).toBe(200);
+        expect(lifecycle).toHaveBeenCalledWith(
+          expect.objectContaining({ idempotencyKey: "o-1:order-refund:0", amountMinor: 5000 }),
+        );
+      });
 
-      expect(response.status).toBe(200);
-      expect(refundLifecycle).not.toHaveBeenCalled();
-      expect(calls).toEqual(["orders.getOrder", "payments.getPaymentIntent", "orders.refund"]);
+      it("a failed route attempt with positive capacity gets a fresh count-suffixed key, never the failed key", async () => {
+        const { target, lifecycle } = setup({
+          intent: {
+            refundableMinor: 10000,
+            refunds: [
+              { id: "r-f", status: "failed", key: "o-1:order-refund:0", amountMinor: 10000 },
+            ],
+          },
+        });
+        expect((await target.refundOrder(staff, input)).status).toBe(200);
+        expect(lifecycle).toHaveBeenCalledWith(
+          expect.objectContaining({ idempotencyKey: "o-1:order-refund:1", amountMinor: 10000 }),
+        );
+      });
+
+      it("counts completed and failed attempts of this route (and the legacy key), not other keys", async () => {
+        const { target, lifecycle } = setup({
+          records: [2500],
+          intent: {
+            refundableMinor: 7500,
+            refunds: [
+              { id: "r-a", status: "completed", key: "o-1:order-refund", amountMinor: 2500 },
+              { id: "r-b", status: "failed", key: "o-1:order-refund:1", amountMinor: 7500 },
+              { id: "r-c", status: "completed", key: "someone-else", amountMinor: 1 },
+            ],
+          },
+        });
+        await target.refundOrder(staff, input);
+        expect(lifecycle).toHaveBeenCalledWith(
+          expect.objectContaining({ idempotencyKey: "o-1:order-refund:2", amountMinor: 7500 }),
+        );
+      });
+
+      it("no pending attempt and remainder 0 is a 409 with no lifecycle call", async () => {
+        const { target, lifecycle } = setup({ intent: { refundableMinor: 0 } });
+        expect((await target.refundOrder(staff, input)).status).toBe(409);
+        expect(lifecycle).not.toHaveBeenCalled();
+      });
+    });
+
+    describe("R4: required refund facts fail closed", () => {
+      it.each(["reject", "non200"] as const)(
+        "refuses with a generic 503 and no money call when the refund records read fails (%s)",
+        async (records) => {
+          const errorLog = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+          try {
+            const { target, calls, lifecycle } = setup({ records });
+            const response = await target.refundOrder(staff, input);
+            expect(response.status).toBe(503);
+            expect(JSON.stringify(response.body)).not.toContain("hunter2");
+            expect(lifecycle).not.toHaveBeenCalled();
+            expect(calls).toEqual(["orders.getOrder", "orders.orderRefunds"]);
+          } finally {
+            errorLog.mockRestore();
+          }
+        },
+      );
+
+      it("a legacy no-payment order also refuses when the records are unavailable (never refunds on a guess)", async () => {
+        const errorLog = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+        try {
+          const { target, refund } = setup({
+            order: { status: "paid", paymentRef: null, events: ["placed", "paid"] },
+            records: "non200",
+          });
+          expect((await target.refundOrder(staff, input)).status).toBe(503);
+          expect(refund).not.toHaveBeenCalled();
+        } finally {
+          errorLog.mockRestore();
+        }
+      });
+
+      it("refuses with 503 and no money call when the intent read rejects", async () => {
+        const errorLog = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+        try {
+          const { target, lifecycle } = setup({ intentRead: "reject" });
+          const response = await target.refundOrder(staff, input);
+          expect(response.status).toBe(503);
+          expect(JSON.stringify(response.body)).not.toContain("hunter2");
+          expect(lifecycle).not.toHaveBeenCalled();
+        } finally {
+          errorLog.mockRestore();
+        }
+      });
+    });
+
+    describe("after the money moved: never a silent success, never a rewritten outcome", () => {
+      const quietly = async (run: () => Promise<void>) => {
+        const errorLog = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+        try {
+          await run();
+        } finally {
+          errorLog.mockRestore();
+        }
+      };
+
+      it("a throwing recorder answers an error (REFUND_NOT_RECORDED), not 200 and not a retry of the money", async () => {
+        await quietly(async () => {
+          const recordRefund = vi.fn().mockRejectedValue(new Error("db password hunter2"));
+          const { target, lifecycle } = setup({ recordRefund });
+          const response = await target.refundOrder(staff, input);
+          expect(response.status).toBe(500);
+          expect(response.body).toMatchObject({ code: "REFUND_NOT_RECORDED" });
+          expect(JSON.stringify(response.body)).not.toContain("hunter2");
+          expect(lifecycle).toHaveBeenCalledTimes(1);
+        });
+      });
+
+      it("a non-200 recorder response is not rewritten as a successful recording", async () => {
+        await quietly(async () => {
+          const recordRefund = vi
+            .fn()
+            .mockResolvedValue({ status: 422, body: { message: "Invalid order refund" } });
+          const { target } = setup({ recordRefund });
+          const response = await target.refundOrder(staff, input);
+          expect(response.status).toBe(500);
+          expect(response.body).toMatchObject({ code: "REFUND_NOT_RECORDED" });
+        });
+      });
+
+      it.each(["missing", "pending", "reject"] as const)(
+        "a refund that cannot be read back as completed (%s) is not recorded and not a success",
+        async (readBack) => {
+          await quietly(async () => {
+            const { target, recordRefund } = setup({ readBack });
+            const response = await target.refundOrder(staff, input);
+            expect(response.status).toBe(500);
+            expect(response.body).toMatchObject({ code: "REFUND_NOT_RECORDED" });
+            expect(recordRefund).not.toHaveBeenCalled();
+          });
+        },
+      );
+
+      it("a lifecycle answer with no refund id cannot be recorded", async () => {
+        await quietly(async () => {
+          const lifecycle = vi
+            .fn()
+            .mockResolvedValue({ status: 200, body: { status: "refunded" } });
+          const { target, recordRefund } = setup({ lifecycle });
+          expect((await target.refundOrder(staff, input)).status).toBe(500);
+          expect(recordRefund).not.toHaveBeenCalled();
+        });
+      });
+
+      it("a duplicate recording (the consumer won) is a success", async () => {
+        const recordRefund = vi
+          .fn()
+          .mockResolvedValue({ status: 200, body: { recorded: false, reason: "duplicate" } });
+        const { target } = setup({ recordRefund });
+        expect((await target.refundOrder(staff, input)).status).toBe(200);
+      });
+
+      it.each(["order_not_found", "currency_mismatch"])(
+        "an acknowledged %s is still the refund's success and is logged under a stable key",
+        async (reason) => {
+          const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+          try {
+            const recordRefund = vi
+              .fn()
+              .mockResolvedValue({ status: 200, body: { recorded: false, reason } });
+            const { target } = setup({ recordRefund });
+            expect((await target.refundOrder(staff, input)).status).toBe(200);
+            expect(warn).toHaveBeenCalledWith(
+              "orders.refund_record.acknowledged_anomaly",
+              expect.objectContaining({ orderId: "o-1", reason }),
+            );
+          } finally {
+            warn.mockRestore();
+          }
+        },
+      );
     });
 
     it("answers the order lookup's own failure when the order does not exist", async () => {
