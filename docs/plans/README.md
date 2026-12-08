@@ -125,15 +125,16 @@ pnpm --filter admin-web typecheck && pnpm --filter admin-web lint && pnpm --filt
 
 Package names for `--filter`:
 
-| Path              | Name                |
-| ----------------- | ------------------- |
-| `apps/admin-web`  | `admin-web`         |
-| `apps/storefront` | `storefront`        |
-| `apps/admin`      | `@platform/admin`   |
-| `apps/runtime`    | `@platform/runtime` |
-| `apps/e2e`        | `@platform/e2e`     |
-| `services/<name>` | `@platform/<name>`  |
-| `packages/<name>` | `@platform/<name>`  |
+| Path                  | Name                |
+| --------------------- | ------------------- |
+| `apps/admin-web`      | `admin-web`         |
+| `apps/platform-admin` | `platform-admin`    |
+| `apps/storefront`     | `storefront`        |
+| `apps/admin`          | `@platform/admin`   |
+| `apps/runtime`        | `@platform/runtime` |
+| `apps/e2e`            | `@platform/e2e`     |
+| `services/<name>`     | `@platform/<name>`  |
+| `packages/<name>`     | `@platform/<name>`  |
 
 Two exceptions to the `services/<name>` rule, because the package name differs from the folder:
 

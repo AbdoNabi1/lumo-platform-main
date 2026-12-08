@@ -107,12 +107,24 @@ a merchant's view of _a customer_) does not exist.
       `docs/KNOWN_GAPS.md`.
 - [ ] Repo-wide gates green per `../UNIFIED-ROADMAP.md` §3, plus `pnpm arch`.
 
+## PA-1 status
+
+T15.1 is partial: PA-1 implements the strict platform pin and read routes. T15.2 has its first slice: read-only overview, merchant search and Merchant 360. Billing screens remain PA-2; platform RBAC, suspend and impersonation remain PA-3. Nothing here claims deployment.
+
+## PA-1 follow-ups
+
+- A search `q` exceeding the backend limit after NFC normalization can loop the 422 "first page" link (Task 7).
+- Task 1's older route-registry tests lack `expect.hasAssertions()` (Task 4).
+- Confirm Task 3's six gated facts integration tests execute and pass in CI's db-integration log; they were not run locally.
+
+Gap status: G-149 closed the fabricated KPI HTTP route only; G-150 remains open for PA-3 and G-151 for PA-2.
+
 ## Known traps
 
 - **Do not let `apps/platform-admin` import from `apps/admin` or `apps/admin-web`.** They are
   separate apps by design (Decision 1) — share logic through `packages/*`/`services/*`, never by
-  cross-app import (`pnpm arch` will not catch an `apps/*` → `apps/*` import; the eight existing
-  named rules are about `packages`/`services` boundaries, not inter-app ones — review this by hand).
+  cross-app import. `pnpm arch` catches this app's imports in both directions with
+  `platform-admin-no-other-apps` and `apps-no-platform-admin`, beside the nine existing named rules.
 - **Impersonation is the single highest-trust feature in this roadmap.** A bug here is a platform
   employee silently reading or acting as any merchant. Treat T15.7 as non-negotiable, not as an
   ordinary test-coverage line item.
