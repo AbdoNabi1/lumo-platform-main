@@ -67,7 +67,7 @@ describe.runIf(Boolean(databaseUrl))("PlatformMerchantFactsQuery (integration, P
         tenantId,
         identifier: `staff:${staff.email}`,
         principalExternalId: externalId,
-        passwordHash: "not-a-real-hash",
+        passwordHash: "scrypt$not-a-real-hash",
       },
     });
     for (const role of staff.roles ?? [{ key: "admin" }]) {
@@ -121,6 +121,8 @@ describe.runIf(Boolean(databaseUrl))("PlatformMerchantFactsQuery (integration, P
       sku: `sku-${index}`,
       name: `Product ${index}`,
       slug: `product-${index}`,
+      categoryRefs: [],
+      mediaRefs: [],
       publishState: index % 2 === 0 ? "published" : "draft",
       deletedAt: index >= live ? at("2026-11-01T00:00:00.000Z") : null,
     }));
