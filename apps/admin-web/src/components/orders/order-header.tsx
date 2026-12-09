@@ -13,8 +13,8 @@ import { OrderFulfillmentStatusBadge, OrderPaymentStatusBadge } from "./order-st
  * The order page header, like Shopify's: a back arrow, the short number, the payment and fulfillment
  * badges, and "October 9, 2026 at 8:27 pm from Online Store" under them; Refund and "More actions" on
  * the end side. The refund button is enabled only when the backend says the order is refundable
- * (`order.refundable`: a refundable status AND a captured payment), so it never offers a call that can
- * only fail. Its confirmation names the amount and, for cash on delivery, says the merchant returns the
+ * (`order.canRefund`, which an older API sends as `refundable`: money left on a captured payment), so it
+ * never offers a call that can only fail. Its confirmation names the amount and, for cash on delivery, says the merchant returns the
  * cash themselves — the platform only records it.
  */
 export function OrderHeader({
@@ -34,9 +34,20 @@ export function OrderHeader({
     .replace("{date}", formatLongDate(locale, order.createdAt))
     .replace("{time}", formatClockTime(locale, placedAt));
 
-  const amount = formatCurrency(locale, order.totalMinor, order.currency);
+  // Wave 3b-1a: once the API reports the refundable balance the confirmation names what is LEFT (a
+  // partly refunded order must not promise the whole total back); an older API keeps today's copy.
+  const confirmRefundLine =
+    order.refundableBalanceMinor === undefined
+      ? t.orderPage.confirmRefund.replace(
+          "{amount}",
+          formatCurrency(locale, order.totalMinor, order.currency),
+        )
+      : t.orderPage.confirmRefundRemaining.replace(
+          "{amount}",
+          formatCurrency(locale, order.refundableBalanceMinor, order.currency),
+        );
   const confirmRefund = [
-    t.orderPage.confirmRefund.replace("{amount}", amount),
+    confirmRefundLine,
     ...(order.paymentProvider === "cod" ? [t.orderPage.confirmRefundCash] : []),
     // Final review M-3: a "Mark as paid" payment is returned outside Morbeh too.
     ...(order.paymentProvider === "manual" ? [t.orderPage.confirmRefundManual] : []),
@@ -62,7 +73,7 @@ export function OrderHeader({
       <div className="flex flex-wrap items-start gap-2">
         <OrderRefundButton
           orderId={order.id}
-          enabled={order.refundable}
+          enabled={order.canRefund ?? order.refundable}
           confirmMessage={confirmRefund}
           t={t}
         />

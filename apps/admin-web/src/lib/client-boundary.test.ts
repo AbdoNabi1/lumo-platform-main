@@ -113,6 +113,23 @@ describe('client boundary: no "use client" file value-imports @/lib/api/', () =>
     expect(reachesServerOnly(api("security-transitions.ts"))).toBe(false);
   });
 
+  it("keeps the order money-record values client-safe (wave 3b-1a)", () => {
+    expect.hasAssertions();
+    // `lib/api/orders` re-exports these for server callers; client components take them from here.
+    expect(reachesServerOnly(join(SRC, "lib", "api", "orders.ts"))).toBe(true);
+    expect(reachesServerOnly(join(SRC, "lib", "orders", "payment-filter.ts"))).toBe(false);
+    expect(reachesServerOnly(join(SRC, "lib", "orders", "refund-source-label.ts"))).toBe(false);
+    const names = clients.map((file) => relative(SRC, file).split(sep).join("/"));
+    for (const name of [
+      "components/orders/orders-toolbar.tsx",
+      "components/orders/orders-export-dialog.tsx",
+    ]) {
+      expect(names).toContain(name);
+      const source = readFileSync(join(SRC, name), "utf8");
+      expect(source).not.toMatch(/from\s+["']@\/lib\/api\/orders["']/);
+    }
+  });
+
   it("includes the Wave 1e Client Components", () => {
     expect.hasAssertions();
     const names = clients.map((file) => relative(SRC, file).split(sep).join("/"));

@@ -3,6 +3,7 @@ import { defineRoute, type RouteDefinition } from "@platform/http";
 import type { FulfillmentOrder } from "@platform/fulfillment";
 import type { WiredAdmin } from "../composition";
 import type { AdminResponse } from "../interfaces/admin-response";
+import { refusalForRefundedOrder } from "./refunded-order-guard";
 
 const createFulfillmentBody = z.object({
   orderRef: z.string().min(1),
@@ -79,8 +80,16 @@ export function fulfillmentRoutes(admin: WiredAdmin): readonly RouteDefinition[]
       idempotent: true,
       summary: "Open a fulfillment order for an order's items",
       schema: { body: createFulfillmentBody },
-      handle: ({ body, context }) =>
-        admin.fulfillment.create(context.principal, { ...body, tenantId: context.tenantId }),
+      handle: async ({ body, context }): Promise<AdminResponse> => {
+        const refused = await refusalForRefundedOrder(
+          admin,
+          context.principal,
+          context.tenantId,
+          body.orderRef,
+        );
+        if (refused !== undefined) return refused;
+        return admin.fulfillment.create(context.principal, { ...body, tenantId: context.tenantId });
+      },
     }),
     defineRoute({
       method: "POST",

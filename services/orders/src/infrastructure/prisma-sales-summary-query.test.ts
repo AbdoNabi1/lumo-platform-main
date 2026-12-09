@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Database } from "@platform/db";
+import { Prisma } from "@prisma/client";
 import { PrismaSalesSummaryQuery } from "./prisma-sales-summary-query";
 
 interface RawCall {
@@ -19,7 +20,12 @@ function fakeDatabase(answers: readonly Answer[]) {
   const client = {
     $executeRaw: async () => 0,
     $queryRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
-      calls.push({ sql: strings.join("?").replace(/\s+/g, " "), values });
+      // Nested `Prisma.Sql` fragments (the shared refund SQL) are flattened exactly as Prisma would.
+      const flat = Prisma.sql(strings, ...values);
+      calls.push({
+        sql: flat.text.replace(/\$\d+/g, "?").replace(/\s+/g, " "),
+        values: flat.values,
+      });
       const answer = answers[next] ?? [];
       next += 1;
       return answer;
@@ -94,6 +100,34 @@ describe("PrismaSalesSummaryQuery", () => {
     expect(flattened).toContain("refund_requested");
     expect(daily?.sql).toContain("NOT EXISTS");
     expect(daily?.sql).toContain('"order_events"');
+  });
+
+  it("nets recorded refunds in SQL: a legacy refunded event zeroes, otherwise GREATEST(total - refunded, 0)", async () => {
+    expect.hasAssertions();
+    const { database, calls } = fakeDatabase([[], [], []]);
+
+    await new PrismaSalesSummaryQuery({ prisma: database }).summarize(RANGE);
+
+    const daily = calls[0]?.sql ?? "";
+    expect(daily).toContain(
+      'CASE WHEN "counted"."refunded" THEN 0 ELSE GREATEST("counted"."total_minor" - "counted"."refunded_minor", 0) END',
+    );
+    expect(daily).toContain('"orders"."order_refunds" rf');
+    expect(daily).toContain('rf."tenant_id" = ?');
+    expect(calls[0]?.values.filter((value) => value === "tenant-a").length).toBeGreaterThanOrEqual(
+      5,
+    );
+  });
+
+  it("pins that top products are NOT netted by recorded refunds (D10: regression, follow-up 3b-2)", async () => {
+    expect.hasAssertions();
+    const { database, calls } = fakeDatabase([[], [], []]);
+
+    await new PrismaSalesSummaryQuery({ prisma: database }).summarize(RANGE);
+
+    const top = calls[1]?.sql ?? "";
+    expect(top).toContain('FROM "orders"."order_items" i');
+    expect(top).not.toContain("order_refunds");
   });
 
   it("fills every day of the range and turns bigint aggregates into numbers", async () => {

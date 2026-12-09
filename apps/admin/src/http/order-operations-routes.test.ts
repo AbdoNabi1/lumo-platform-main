@@ -265,6 +265,7 @@ describe("GET /orders/packing-slips", () => {
         fulfillmentsOfOrders: vi.fn().mockResolvedValue({ status: 200, body: [] }),
         orderAnnotations: vi.fn().mockResolvedValue({ status: 200, body: new Map() }),
         paymentIntentsOf: vi.fn().mockResolvedValue({ status: 200, body: [] }),
+        refundTotalsOf: vi.fn().mockResolvedValue({ status: 200, body: new Map() }),
       },
       customers: { contactsOfCustomers: vi.fn().mockResolvedValue({ status: 200, body: [] }) },
     } as unknown as WiredAdmin;
@@ -285,6 +286,12 @@ describe("GET /orders/packing-slips", () => {
       first: 2,
     });
     expect(admin.orders.fulfillmentsOfOrders).not.toHaveBeenCalled();
+    // One batched read of the recorded refund sums for the slips' orders.
+    expect(admin.orders.refundTotalsOf).toHaveBeenCalledTimes(1);
+    expect(admin.orders.refundTotalsOf).toHaveBeenCalledWith(viewerStaff, {
+      tenantId: expect.any(String),
+      orderIds: ["o-1"],
+    });
   });
 });
 

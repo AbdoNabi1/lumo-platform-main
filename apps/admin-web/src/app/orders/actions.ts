@@ -149,13 +149,24 @@ export async function refundOrderAction(
   const orderId = stringField(formData, "orderId");
   if (orderId.length === 0) return { status: "error", message: t.invalid, fieldErrors: {} };
 
-  const result = await refundOrder(orderId, newIdempotencyKey());
-  if (result.outcome === "ok") {
-    revalidatePath("/orders");
-    revalidatePath(`/orders/${orderId}`);
-    return { status: "success" };
+  // Wave 3b-1a (R11): once the write was dispatched, the cached order and list are stale whatever the
+  // answer was — the API may answer an error AFTER the money moved (recording failed or timed out), so
+  // an error never proves nothing happened. Revalidate on every resolved outcome and on a rejection;
+  // the empty-id return above made no call and so invalidates nothing.
+  let result: Awaited<ReturnType<typeof refundOrder>>;
+  try {
+    result = await refundOrder(orderId, newIdempotencyKey());
+  } catch {
+    revalidateOrder(orderId);
+    return { status: "error", message: t.unexpected, fieldErrors: {} };
   }
-  return toFormState(result, t);
+  revalidateOrder(orderId);
+  return result.outcome === "ok" ? { status: "success" } : toFormState(result, t);
+}
+
+function revalidateOrder(orderId: string): void {
+  revalidatePath("/orders");
+  revalidatePath(`/orders/${orderId}`);
 }
 
 export async function advanceOrderAction(

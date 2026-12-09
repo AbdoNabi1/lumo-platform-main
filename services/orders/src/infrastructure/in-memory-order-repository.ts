@@ -15,6 +15,7 @@ import { orderPageSize } from "./order-list-where";
 export interface InMemoryOrderRepositoryDeps {
   readonly outbox: OutboxWriter;
   readonly context: EventContext;
+  readonly refundSumFor?: (tenantId: string, orderId: string) => number;
 }
 
 interface StoredTag extends OrderTag {
@@ -45,10 +46,12 @@ export class InMemoryOrderRepository implements OrderRepository, CheckoutOrderLo
   private tagSeq = 0;
   private readonly outbox: OutboxWriter;
   private readonly context: EventContext;
+  private readonly refundSumFor: (tenantId: string, orderId: string) => number;
 
   constructor(deps: InMemoryOrderRepositoryDeps) {
     this.outbox = deps.outbox;
     this.context = deps.context;
+    this.refundSumFor = deps.refundSumFor ?? (() => 0);
   }
 
   async save(order: Order, tenantId: string, tx?: unknown): Promise<void> {
@@ -153,6 +156,7 @@ export class InMemoryOrderRepository implements OrderRepository, CheckoutOrderLo
       const id = order.id.toString();
       return matchesQuery(order, query, {
         archivedAt: this.archivedAtOf(id, tenantId),
+        completedMinor: this.refundSumFor(tenantId, id),
         tagKeys: new Set(this.tagsOf(id, tenantId).map((tag) => tag.tagKey)),
       });
     });
@@ -165,7 +169,11 @@ export class InMemoryOrderRepository implements OrderRepository, CheckoutOrderLo
 function matchesQuery(
   order: Order,
   query: OrderListQuery,
-  beside: { readonly archivedAt: Date | null; readonly tagKeys: ReadonlySet<string> },
+  beside: {
+    readonly archivedAt: Date | null;
+    readonly tagKeys: ReadonlySet<string>;
+    readonly completedMinor: number;
+  },
 ): boolean {
   const archivedAt = beside.archivedAt;
   if (query.status !== undefined && order.status !== query.status) return false;
@@ -174,7 +182,10 @@ function matchesQuery(
   if (query.open !== undefined && isOpenOrder(order.history) !== query.open) return false;
   if (
     query.paymentStatus !== undefined &&
-    derivePaymentStatus(order.history) !== query.paymentStatus
+    derivePaymentStatus(order.history, {
+      completedMinor: beside.completedMinor,
+      paidMinor: order.totalAmount().amountMinor,
+    }) !== query.paymentStatus
   ) {
     return false;
   }

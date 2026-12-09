@@ -310,6 +310,12 @@ describe("Phase A.6 — Task 6/7: fixed HTTP contract (Idempotency-Key header, f
     );
     expect(intent.refunds).toHaveLength(1);
     expect(intent.refunds[0]?.amount.amountMinor).toBe(300);
+
+    // The 200 body names the refund; the replay under the same key names the SAME refund.
+    const firstRefundId = (first.body as { refundId?: string }).refundId;
+    expect(firstRefundId).toEqual(expect.any(String));
+    expect((second.body as { refundId?: string }).refundId).toBe(firstRefundId);
+    expect(first.body).toMatchObject({ paymentIntentId, status: expect.any(String) });
   });
 
   it("Attack D — same Idempotency-Key, different amount is REJECTED (tamper protection), not silently replayed or double-refunded", async () => {

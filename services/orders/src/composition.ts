@@ -94,6 +94,12 @@ import { PrismaOrderNumberAllocator } from "./infrastructure/prisma-order-number
 import { PrismaOrderRepository } from "./infrastructure/prisma-order-repository";
 import { PrismaOrderTimelineRepository } from "./infrastructure/prisma-order-timeline-repository";
 import { PrismaSalesSummaryQuery } from "./infrastructure/prisma-sales-summary-query";
+import { GetOrderRefundTotals } from "./application/get-order-refund-totals.use-case";
+import { ListOrderRefunds } from "./application/list-order-refunds.use-case";
+import { RecordOrderRefund } from "./application/record-order-refund.use-case";
+import type { OrderRefundRepository } from "./domain/order-refund-repository";
+import { InMemoryOrderRefundRepository } from "./infrastructure/in-memory-order-refund-repository";
+import { PrismaOrderRefundRepository } from "./infrastructure/prisma-order-refund-repository";
 import { OrderController } from "./interfaces/order.controller";
 
 export interface OrdersWiringDeps {
@@ -155,6 +161,7 @@ function buildController(
   sales: SalesSummaryQuery,
   annotations: OrderAnnotationRepository,
   timeline: OrderTimelineRepository,
+  refunds: OrderRefundRepository,
   drafts: DraftOrderRepository,
   draftNumbers: DraftNumberAllocator,
   deps: OrdersWiringDeps,
@@ -190,6 +197,14 @@ function buildController(
   };
 
   return new OrderController({
+    recordOrderRefund: new RecordOrderRefund({
+      orders,
+      refunds,
+      unitOfWork,
+      idGenerator: deps.idGenerator,
+    }),
+    listOrderRefunds: new ListOrderRefunds({ refunds }),
+    getOrderRefundTotals: new GetOrderRefundTotals({ refunds }),
     placeOrder: new PlaceOrder({
       orders,
       unitOfWork,
@@ -307,6 +322,7 @@ export function wireOrders(deps: OrdersWiringDeps): WiredOrders {
         new PrismaSalesSummaryQuery({ prisma: deps.prisma }),
         new PrismaOrderAnnotationRepository({ prisma: deps.prisma }),
         new PrismaOrderTimelineRepository({ prisma: deps.prisma }),
+        new PrismaOrderRefundRepository({ prisma: deps.prisma }),
         new PrismaDraftOrderRepository({ prisma: deps.prisma }),
         new PrismaDraftNumberAllocator(),
         deps,
@@ -326,7 +342,9 @@ export function wireOrders(deps: OrdersWiringDeps): WiredOrders {
   });
   const context = rootEventContext(deps.idGenerator);
 
-  const orders = new InMemoryOrderRepository({ outbox: outboxWriter, context });
+  const refunds = new InMemoryOrderRefundRepository({ clock: deps.clock });
+  const refundSumFor = (tenantId: string, orderId: string) => refunds.sumFor(tenantId, orderId);
+  const orders = new InMemoryOrderRepository({ outbox: outboxWriter, context, refundSumFor });
   const unitOfWork = new InMemoryUnitOfWork();
   const controller = buildController(
     orders,
@@ -334,10 +352,12 @@ export function wireOrders(deps: OrdersWiringDeps): WiredOrders {
     new InMemoryOrderNumberAllocator(),
     new InMemorySalesSummaryQuery({
       ordersOf: (tenantId) => orders.ordersOf(tenantId),
+      refundSumFor,
       isArchived: (orderId, tenantId) => orders.archivedAtOf(orderId, tenantId) !== null,
     }),
     new InMemoryOrderAnnotationRepository({ orders }),
     new InMemoryOrderTimelineRepository(),
+    refunds,
     new InMemoryDraftOrderRepository(),
     new InMemoryDraftNumberAllocator(),
     deps,

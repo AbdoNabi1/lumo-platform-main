@@ -213,3 +213,52 @@ describe("OrderItemsCard line pictures (Plan 2C-3)", () => {
     expect(screen.queryByRole("img", { name: "Plain cup" })).not.toBeInTheDocument();
   });
 });
+
+describe("OrderItemsCard — a refunded order cannot be fulfilled (wave 3b-1a R12)", () => {
+  const fulfill = () => screen.queryByRole("button", { name: "Fulfill items" });
+
+  it("hides Fulfill items once the payment is fully refunded, even though the lifecycle status stays live", () => {
+    expect.hasAssertions();
+    for (const status of ["paid", "payment_received", "ready_for_fulfillment"]) {
+      const view = renderCard(order({ status, paymentStatus: "refunded" }));
+      expect(fulfill()).toBeNull();
+      view.unmount();
+    }
+  });
+
+  it("keeps Fulfill items for a partially refunded order", () => {
+    expect.hasAssertions();
+    renderCard(order({ status: "payment_received", paymentStatus: "partially_refunded" }));
+
+    expect(fulfill()).toBeInTheDocument();
+  });
+
+  it("keeps the existing fulfilment link on a refunded order whose fulfilment already exists", () => {
+    expect.hasAssertions();
+    renderCard(order({ paymentStatus: "refunded", fulfillmentStatus: "in_progress" }));
+
+    expect(fulfill()).toBeNull();
+    expect(screen.getByRole("link", { name: "View fulfillment" })).toHaveAttribute(
+      "href",
+      "/orders/order-1/fulfillment",
+    );
+  });
+
+  it.each(["pending", "paid", "voided"] as const)(
+    "does not change today's behaviour for a %s order",
+    (paymentStatus) => {
+      expect.hasAssertions();
+      renderCard(order({ paymentStatus }));
+
+      expect(fulfill()).toBeInTheDocument();
+    },
+  );
+
+  it("hides it in Arabic too, with the card still showing the items", () => {
+    expect.hasAssertions();
+    renderCard(order({ paymentStatus: "refunded" }), "ar");
+
+    expect(screen.queryByRole("button", { name: ar.orderPage.fulfillItems })).toBeNull();
+    expect(screen.getAllByRole("listitem")).toHaveLength(3);
+  });
+});

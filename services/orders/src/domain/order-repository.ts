@@ -17,8 +17,12 @@ export interface OrderListQuery extends CursorPage {
   readonly archived?: boolean;
   /** true = `isOpenOrder` (never cancelled, not closed); false = the opposite. */
   readonly open?: boolean;
-  /** `derivePaymentStatus(history) === "pending"`. */
-  readonly paymentStatus?: "pending";
+  /**
+   * `derivePaymentStatus(history, refunds) === value`. `partially_refunded` = recorded completed refunds
+   * that do not cover the total and no legacy refunded event; `pending` also excludes every order with a
+   * positive recorded refund sum.
+   */
+  readonly paymentStatus?: "pending" | "partially_refunded";
   /** Only these orders (an export of a selection, a bulk action); unknown ids match nothing. */
   readonly ids?: readonly string[];
   /** Inclusive lower bound on the entry event's time (`placed`/`created`). */

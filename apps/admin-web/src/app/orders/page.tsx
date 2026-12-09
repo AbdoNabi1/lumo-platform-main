@@ -1,41 +1,25 @@
-import type { ReactNode } from "react";
 import { Suspense } from "react";
 import Link from "next/link";
 import { cookies } from "next/headers";
-import {
-  AlertTriangleIcon,
-  LockIcon,
-  PackageSearchIcon,
-  PlusIcon,
-  SearchXIcon,
-  UploadIcon,
-} from "lucide-react";
+import { PlusIcon, UploadIcon } from "lucide-react";
 import { Button, Card, CardContent, Skeleton } from "@platform/ui";
 import { AppShell } from "@/components/app-shell";
-import {
-  OrdersExportButton,
-  type OrdersExportContext,
-} from "@/components/orders/orders-export-dialog";
-import { OrdersPagination } from "@/components/orders/orders-pagination";
-import { OrdersSelectionProvider } from "@/components/orders/orders-selection";
-import { OrdersTable } from "@/components/orders/orders-table";
+import { OrdersExportButton } from "@/components/orders/orders-export-dialog";
+import { OrdersResults } from "@/components/orders/orders-results";
 import { OrdersToolbar } from "@/components/orders/orders-toolbar";
 import { OrdersViewTabs } from "@/components/orders/orders-view-tabs";
-import { fetchEnabledCarriers } from "@/lib/api/carriers";
-import { fetchOrdersPage, type OrderView } from "@/lib/api/orders";
 import { getCurrentUser } from "@/lib/auth/current-user";
 import { highestRole, readSession } from "@/lib/auth/session";
-import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE, type Locale } from "@/lib/i18n";
+import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE } from "@/lib/i18n";
 import { parseTagFilter } from "@/lib/orders/order-tags";
 import {
   ORDERS_PAGE_SIZE,
   orderActionPermissionsFor,
   ordersExportContextFor,
   parseOrderView,
-  type OrderActionPermissions,
 } from "@/lib/orders/order-views";
+import { PAYMENT_STATUS_PARAM, parsePaymentStatusFilter } from "@/lib/orders/payment-filter";
 import { showPlatformTools } from "@/lib/platform-tools";
-import type { Dictionary } from "@/messages/en";
 
 const PAGE_SIZE = ORDERS_PAGE_SIZE;
 
@@ -53,6 +37,8 @@ interface OrdersPageProps {
     readonly fulfillment?: string;
     /** Order operations Part 2: "Tagged with", one comma list. */
     readonly tag?: string | string[];
+    /** Wave 3b-1a: `partially_refunded` filters the list to partially refunded orders (anything else is ignored). */
+    readonly paymentStatus?: string;
     /** Set by the export route handler when it sends the merchant back instead of a file. */
     readonly exportError?: string;
   }>;
@@ -74,12 +60,16 @@ export default async function OrdersPage({ searchParams }: OrdersPageProps) {
   const params = await searchParams;
   const view = parseOrderView(params);
   const tags = parseTagFilter(params.tag);
+  // The filter the URL asks for (kept on every tab's link) and the one that is APPLIED: the Unpaid tab owns
+  // pending payments, so it never applies a partial-refund filter.
+  const requestedPaymentStatus = parsePaymentStatusFilter(params[PAYMENT_STATUS_PARAM]);
+  const paymentStatus = view === "unpaid" ? undefined : requestedPaymentStatus;
   const session = await readSession();
   const role = highestRole(session?.roles ?? []);
   // A viewer gets no Fulfill / Capture / Archive / Mark cash as received: the API would refuse them.
   const permissions = orderActionPermissionsFor(role);
   // `undefined` for a viewer (no `orders:export`): no Export button, no "Export selected".
-  const exportContext = ordersExportContextFor(role, view, { ...params, tags });
+  const exportContext = ordersExportContextFor(role, view, { ...params, tags, paymentStatus });
   const exportError = (["too_many", "failed", "invalid"] as const).find(
     (error) => error === params.exportError,
   );
@@ -99,7 +89,10 @@ export default async function OrdersPage({ searchParams }: OrdersPageProps) {
                 </Link>
               </Button>
             )}
-            {exportContext !== undefined && <OrdersExportButton context={exportContext} t={t} />}
+            {/* R6: with a payment filter applied only "Export selected" exists (the export has no such predicate). */}
+            {exportContext !== undefined && exportContext.paymentStatus === undefined && (
+              <OrdersExportButton context={exportContext} t={t} />
+            )}
             <Button asChild>
               <Link href="/draft-orders/new">
                 <PlusIcon aria-hidden="true" />
@@ -109,7 +102,14 @@ export default async function OrdersPage({ searchParams }: OrdersPageProps) {
           </div>
         </header>
 
-        <OrdersViewTabs current={view} q={params.q} status={params.status} tags={tags} t={t} />
+        <OrdersViewTabs
+          current={view}
+          q={params.q}
+          status={params.status}
+          tags={tags}
+          paymentStatus={requestedPaymentStatus}
+          t={t}
+        />
 
         <OrdersToolbar t={t} />
 
@@ -123,7 +123,7 @@ export default async function OrdersPage({ searchParams }: OrdersPageProps) {
         )}
 
         <Suspense
-          key={`${view}:${params.q ?? ""}:${params.status ?? ""}:${tags.join(",")}:${params.after ?? ""}`}
+          key={`${view}:${params.q ?? ""}:${params.status ?? ""}:${tags.join(",")}:${paymentStatus ?? ""}:${params.after ?? ""}`}
           fallback={<OrdersTableSkeleton />}
         >
           <OrdersResults
@@ -133,6 +133,7 @@ export default async function OrdersPage({ searchParams }: OrdersPageProps) {
             search={params.q}
             view={view}
             tags={tags}
+            paymentStatus={paymentStatus}
             permissions={permissions}
             exportContext={exportContext}
             t={t}
@@ -141,103 +142,6 @@ export default async function OrdersPage({ searchParams }: OrdersPageProps) {
         </Suspense>
       </div>
     </AppShell>
-  );
-}
-
-async function OrdersResults({
-  first,
-  after,
-  status,
-  search,
-  view,
-  tags,
-  permissions,
-  exportContext,
-  t,
-  locale,
-}: {
-  readonly first: number;
-  readonly after: string | undefined;
-  readonly status: string | undefined;
-  readonly search: string | undefined;
-  readonly view: OrderView;
-  readonly tags: readonly string[];
-  readonly permissions: OrderActionPermissions;
-  readonly exportContext: OrdersExportContext | undefined;
-  readonly t: Dictionary;
-  readonly locale: Locale;
-}) {
-  const hasFilters = Boolean(search) || Boolean(status) || tags.length > 0 || view !== "all";
-  const [result, carriersResult] = await Promise.all([
-    fetchOrdersPage({ first, after, status, search, view, tags }),
-    fetchEnabledCarriers(),
-  ]);
-  const carriers = carriersResult.outcome === "ok" ? carriersResult.data.carriers : [];
-
-  if (result.outcome === "unauthorized") {
-    return (
-      <StatePanel
-        icon={<LockIcon aria-hidden="true" className="size-5" />}
-        message={t.ordersPage.unauthorized}
-      />
-    );
-  }
-  if (result.outcome === "error") {
-    return (
-      <StatePanel
-        icon={<AlertTriangleIcon aria-hidden="true" className="size-5" />}
-        message={t.ordersPage.error}
-      />
-    );
-  }
-  if (result.items.length === 0) {
-    return (
-      <StatePanel
-        icon={
-          hasFilters ? (
-            <SearchXIcon aria-hidden="true" className="size-5" />
-          ) : (
-            <PackageSearchIcon aria-hidden="true" className="size-5" />
-          )
-        }
-        message={hasFilters ? t.ordersPage.emptyFiltered : t.ordersPage.empty}
-      />
-    );
-  }
-
-  return (
-    <OrdersSelectionProvider>
-      <Card>
-        <CardContent className="p-0 sm:p-0">
-          <OrdersTable
-            orders={result.items}
-            t={t}
-            locale={locale}
-            permissions={permissions}
-            exportContext={exportContext}
-            carriers={carriers}
-          />
-        </CardContent>
-        <div className="border-border flex items-center justify-between border-t px-4 py-3 sm:px-5">
-          <OrdersPagination
-            hasNextPage={result.pageInfo.hasNextPage}
-            endCursor={result.pageInfo.endCursor}
-            t={t}
-          />
-        </div>
-      </Card>
-    </OrdersSelectionProvider>
-  );
-}
-
-function StatePanel({ icon, message }: { readonly icon: ReactNode; readonly message: string }) {
-  return (
-    <Card>
-      <CardContent className="text-muted-foreground flex flex-col items-center gap-2 px-4 py-16 text-center text-base sm:px-5">
-        {icon}
-        <p role="note">{message}</p>
-      </CardContent>
-    </Card>
   );
 }
 

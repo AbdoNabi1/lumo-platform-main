@@ -7,6 +7,12 @@ export interface RefundTransitionedData {
   readonly amountMinor: number;
   readonly currency: string;
   readonly state: RefundState;
+  /** The Payments Refund entity id (`refund.id.toString()`) = the `payments.refunds.id` row. Stable across requested/completed/failed of ONE refund. */
+  readonly refundId: string;
+  /** The payment intent id (= the event's aggregate id), explicit so consumers need not read the envelope. */
+  readonly paymentIntentId: string;
+  /** The Refund's idempotency key (`Refund.idempotencyKey`) when it has one; consumers classify the refund source from it. */
+  readonly refundKey?: string;
 }
 
 /** Raised on every refund-lifecycle step. The translator maps this to `payments.refund.<state>`. */

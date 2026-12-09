@@ -37,8 +37,17 @@ export const ORDER_STATUS_VALUES = [
 ] as const;
 
 type ListInput = Parameters<WiredAdmin["orders"]["listOrders"]>[1];
-/** Everything a caller may filter on besides the view's own predicates. */
-export type OrderListFilters = Omit<ListInput, "tenantId" | "archived" | "open" | "paymentStatus">;
+/**
+ * Everything a caller may filter on besides the view's own predicates. `paymentStatus` is the SCREEN's
+ * payment filter (only `partially_refunded` is offered): a view that owns the payment status (Unpaid
+ * owns `pending`) wins over it, so a user filter never overrides a tab (c5 §5).
+ */
+export type OrderListFilters = Omit<
+  ListInput,
+  "tenantId" | "archived" | "open" | "paymentStatus"
+> & {
+  readonly paymentStatus?: "partially_refunded";
+};
 
 /** Each tab as repository predicates; `unfulfilled` adds the Fulfillment-side check in `listUnfulfilledOrders`. */
 export function viewFilters(
@@ -84,7 +93,15 @@ export async function listOrdersForView(
   view: OrderView,
   filters: OrderListFilters,
 ): Promise<OrderViewPage> {
-  const query = { ...filters, ...viewFilters(view) };
+  const { paymentStatus: requestedPayment, ...rest } = filters;
+  const owned = viewFilters(view);
+  const query = {
+    ...rest,
+    ...owned,
+    ...(owned.paymentStatus === undefined && requestedPayment !== undefined
+      ? { paymentStatus: requestedPayment }
+      : {}),
+  };
   if (view === "unfulfilled") {
     const found = await listUnfulfilledOrders(admin, principal, tenantId, query);
     return found.ok ? { ok: true, page: found.page, statuses: found.statuses } : found;

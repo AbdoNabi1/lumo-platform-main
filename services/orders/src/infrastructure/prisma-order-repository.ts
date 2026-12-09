@@ -2,7 +2,7 @@ import { runReadScoped, type Database, type TransactionClient } from "@platform/
 import type { EventContext, OutboxWriter } from "@platform/messaging";
 import { buildPaginatedPage, decodeCursor } from "@platform/repository";
 import type { Paginated } from "@platform/types";
-import { ConcurrencyError, UnexpectedError } from "@platform/utils";
+import { ConcurrencyError, logger, UnexpectedError } from "@platform/utils";
 import { Prisma } from "@prisma/client";
 import type { Order } from "../domain/order";
 import type {
@@ -15,7 +15,13 @@ import {
   orderPageSize,
   RECIPIENT_SEARCH_CAP,
   recipientSearchWhere,
+  type OrderRefundFacts,
 } from "./order-list-where";
+import {
+  PARTIALLY_REFUNDED_ORDER_IDS_SQL,
+  REFUND_RECORDED_ORDER_IDS_SQL,
+} from "./order-refund-sql";
+import { RefundFactsUnavailableError } from "../domain/refund-facts-unavailable.error";
 import { OrderMapper } from "./order.mapper";
 
 /**
@@ -195,6 +201,7 @@ export class PrismaOrderRepository implements OrderRepository, CheckoutOrderLook
     const search = query.search?.trim() ?? "";
     const recipientOrderIds =
       search.length > 0 ? await this.recipientMatches(client, tenantId, search) : [];
+    const refundFacts = await this.refundFactsFor(client, tenantId, query);
 
     if (query.status !== undefined) {
       return this.fetchStatusFilteredPage(
@@ -205,6 +212,7 @@ export class PrismaOrderRepository implements OrderRepository, CheckoutOrderLook
         query.status,
         query,
         recipientOrderIds,
+        refundFacts,
       );
     }
 
@@ -215,8 +223,62 @@ export class PrismaOrderRepository implements OrderRepository, CheckoutOrderLook
       limit + 1,
       query,
       recipientOrderIds,
+      refundFacts,
     );
     return buildPaginatedPage(orders, limit, (order) => order.id.toString());
+  }
+
+  /**
+   * The money record's half of the payment-status predicates (step one of a two-step read, like the
+   * recipient search): the Unpaid list excludes every order with a positive recorded refund sum, and the
+   * partially-refunded filter selects the orders whose recorded refunds are below the total. A raw
+   * query: Prisma has no `where` comparing a sum to `totals`, and the refunds table has no relation to
+   * `orders` (c1 §1). Both statements name the tenant on every table (see `order-refund-sql.ts`).
+   */
+  private async refundFactsFor(
+    client: Database | TransactionClient,
+    tenantId: string,
+    query: OrderListQuery,
+  ): Promise<OrderRefundFacts> {
+    if (query.paymentStatus === "pending") {
+      const rows = await this.requiredRefundIds(
+        client,
+        REFUND_RECORDED_ORDER_IDS_SQL(tenantId),
+        tenantId,
+      );
+      return { recordedOrderIds: rows, partialOrderIds: [] };
+    }
+    if (query.paymentStatus === "partially_refunded") {
+      const rows = await this.requiredRefundIds(
+        client,
+        PARTIALLY_REFUNDED_ORDER_IDS_SQL(tenantId),
+        tenantId,
+      );
+      return { recordedOrderIds: [], partialOrderIds: rows };
+    }
+    return { recordedOrderIds: [], partialOrderIds: [] };
+  }
+
+  /**
+   * The refund-ID query is a REQUIRED fact of the predicate: when it fails the list fails with the named
+   * {@link RefundFactsUnavailableError} (cause logged here, never attached) — it is never answered with an
+   * empty id set, which would list refunded orders as unpaid or hide partially refunded ones.
+   */
+  private async requiredRefundIds(
+    client: Database | TransactionClient,
+    statement: Prisma.Sql,
+    tenantId: string,
+  ): Promise<string[]> {
+    try {
+      const rows = await client.$queryRaw<{ readonly id: string }[]>(statement);
+      return rows.map((row) => row.id);
+    } catch (error) {
+      logger.error("order list: refund id query failed", {
+        tenantId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      throw new RefundFactsUnavailableError();
+    }
   }
 
   /** Step one of the recipient search (spec §1.3): the orders whose shipping recipient name or phone matches, capped. */
@@ -253,6 +315,7 @@ export class PrismaOrderRepository implements OrderRepository, CheckoutOrderLook
     status: string,
     query: OrderListQuery,
     recipientOrderIds: readonly string[],
+    refundFacts: OrderRefundFacts,
   ): Promise<Paginated<Order>> {
     // An export page (250) must not turn one batch into 1,000 hydrated rows: never batch past the cap.
     const batchSize = Math.min(Math.max(limit * 4, 50), STATUS_FILTER_SCAN_CAP);
@@ -269,6 +332,7 @@ export class PrismaOrderRepository implements OrderRepository, CheckoutOrderLook
         batchSize,
         query,
         recipientOrderIds,
+        refundFacts,
       );
       if (batch.length === 0) {
         exhausted = true;
@@ -313,10 +377,14 @@ export class PrismaOrderRepository implements OrderRepository, CheckoutOrderLook
     take: number,
     query: OrderListQuery,
     recipientOrderIds: readonly string[],
+    refundFacts: OrderRefundFacts,
   ): Promise<Order[]> {
     const rows = await client.order.findMany({
       // The tenant is restated here so `check-prisma-tenant-where` can read it at the call site.
-      where: { ...orderListWhere(query, tenantId, after, recipientOrderIds), tenantId },
+      where: {
+        ...orderListWhere(query, tenantId, after, recipientOrderIds, refundFacts),
+        tenantId,
+      },
       include: { items: true, events: { orderBy: { occurredAt: "asc" } } },
       orderBy: { id: "desc" },
       take,

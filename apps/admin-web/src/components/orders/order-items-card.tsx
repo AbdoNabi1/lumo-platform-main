@@ -49,8 +49,12 @@ export function OrderItemsCard({
   readonly locale: Locale;
 }) {
   const itemCount = order.items.reduce((sum, item) => sum + item.quantity, 0);
+  // Wave 3b-1a (R12): a fully refunded order keeps its lifecycle status now (the refund no longer makes it
+  // terminal), so the payment status closes the gap; a partial refund still has items to fulfil.
   const canFulfill =
-    order.fulfillmentStatus === "unfulfilled" && !NOTHING_TO_FULFILL.has(order.status);
+    order.fulfillmentStatus === "unfulfilled" &&
+    !NOTHING_TO_FULFILL.has(order.status) &&
+    order.paymentStatus !== "refunded";
   const hasFulfillment = order.fulfillmentStatus !== "unfulfilled";
 
   return (

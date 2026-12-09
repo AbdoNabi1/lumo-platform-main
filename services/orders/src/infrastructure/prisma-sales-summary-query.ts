@@ -1,4 +1,5 @@
 import { runReadScoped, type Database, type TransactionClient } from "@platform/db";
+import { Prisma } from "@prisma/client";
 import {
   assembleSalesSummary,
   TOP_PRODUCTS_LIMIT,
@@ -13,6 +14,7 @@ import {
   CLOSED_EVENT_TYPE,
   REFUNDED_EVENT_TYPES,
 } from "../domain/order-statuses";
+import { ORDER_REFUNDED_MINOR_SQL, ORDER_TOTAL_MINOR_SQL } from "./order-refund-sql";
 
 export interface PrismaSalesSummaryQueryDeps {
   readonly prisma: Database;
@@ -52,6 +54,11 @@ const CANCELLED_OR_CLOSED: readonly string[] = [CANCELLED_EVENT_TYPE, CLOSED_EVE
  * hydrated aggregates. An order's status is not a column (the events are the record), so "cancelled"
  * and "refunded" are `EXISTS` over the events, exactly as `derivePaymentStatus` reads them (the event
  * type lists are the same constants).
+ *
+ * Net sales: a legacy `refunded` event zeroes the order (the legacy rule wins, never subtracted twice);
+ * otherwise `GREATEST(total - recorded completed refunds, 0)`. The total and the refund sum come from
+ * `order-refund-sql.ts`, the one definition shared with the segments and the list. Top products stay
+ * gross of recorded refunds (3b-1a decision D10: no line data until 3b-2).
  *
  * A raw query has no Prisma `where` for the tenant guard to read, so EVERY reference to a table below
  * carries its own `tenant_id = <bound tenant>`. Money columns are `int`/`bigint` in minor units; sums
@@ -94,22 +101,19 @@ export class PrismaSalesSummaryQuery implements SalesSummaryQuery {
     input: SalesSummaryInput,
   ): Promise<readonly MeasuredDay[]> {
     const { tenantId, timezone, currency, from, to } = input;
+    const tenant = Prisma.sql`${tenantId}`;
     const rows = await client.$queryRaw<DailyRow[]>`
       SELECT "counted"."day" AS "day",
              COUNT(*)::bigint AS "orders",
-             COALESCE(SUM(CASE WHEN "counted"."refunded" THEN 0 ELSE "counted"."total_minor" END), 0)::bigint AS "sales_minor"
+             COALESCE(SUM(CASE WHEN "counted"."refunded" THEN 0 ELSE GREATEST("counted"."total_minor" - "counted"."refunded_minor", 0) END), 0)::bigint AS "sales_minor"
       FROM (
         SELECT to_char(((o."created_at" AT TIME ZONE 'UTC') AT TIME ZONE ${timezone}), 'YYYY-MM-DD') AS "day",
                EXISTS (
                  SELECT 1 FROM "orders"."order_events" r
                  WHERE r."order_id" = o."id" AND r."tenant_id" = ${tenantId} AND r."type" = ANY(${REFUNDED})
                ) AS "refunded",
-               COALESCE(
-                 (o."totals"->>'totalMinor')::bigint,
-                 (SELECT COALESCE(SUM(i."unit_price_amount_minor"::bigint * i."quantity"), 0)
-                  FROM "orders"."order_items" i
-                  WHERE i."order_id" = o."id" AND i."tenant_id" = ${tenantId})
-               ) AS "total_minor"
+               ${ORDER_TOTAL_MINOR_SQL("o", tenant)} AS "total_minor",
+               ${ORDER_REFUNDED_MINOR_SQL("o", tenant)} AS "refunded_minor"
         FROM "orders"."orders" o
         WHERE o."tenant_id" = ${tenantId}
           AND o."currency" = ${currency}

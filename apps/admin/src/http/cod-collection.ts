@@ -1,4 +1,4 @@
-import { derivePaymentStatus, type Order } from "@platform/orders";
+import { derivePaymentStatus, refundTotalsOf, type Order } from "@platform/orders";
 import type { PaymentIntentSummary } from "@platform/payments";
 
 /** What a cash-on-delivery payment still asks for: the courier's "collect" line and the bulk mark. */
@@ -27,6 +27,9 @@ const DEAD = new Set(["cancelled", "expired", "failed"]);
  * The ONE cash-on-delivery eligibility rule, shared by the export / packing slip amount and the bulk
  * "Mark cash as received". Eligible only when the intent is THIS order's, cash collected on delivery
  * (`collectedOnDelivery` — by capability, not name) and the order still waits for payment.
+ * The order's payment status is the SHARED derivation WITH its recorded refunds (`completedMinor`, a
+ * required fact, never defaulted): an order whose money record shows a refund is never pending, so it
+ * neither prints a collect amount nor can be marked, however its events read.
  * A settled intent prints nothing and cannot be marked. A dead intent (cancelled/expired/failed) on a
  * still-pending order keeps PRINTING the total — a courier must never hand goods over without
  * collecting — but cannot be marked collected (there is nothing to confirm).
@@ -40,12 +43,13 @@ const DEAD = new Set(["cancelled", "expired", "failed"]);
 export function codCollectionState(
   order: Order,
   intent: PaymentIntentSummary | undefined,
+  completedMinor: number,
 ): CodCollectionState {
   if (
     intent === undefined ||
     !intent.collectedOnDelivery ||
     intent.orderRef !== order.id.toString() ||
-    derivePaymentStatus(order.history) !== "pending" ||
+    derivePaymentStatus(order.history, refundTotalsOf(order, completedMinor)) !== "pending" ||
     SETTLED.has(intent.status)
   ) {
     return NOTHING;

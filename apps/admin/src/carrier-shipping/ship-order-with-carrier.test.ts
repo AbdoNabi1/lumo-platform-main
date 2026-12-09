@@ -287,4 +287,34 @@ describe("ShipOrderWithCarrier", () => {
       expect.objectContaining({ carrier: expect.objectContaining({ reference: "1001-r1" }) }),
     );
   });
+
+  it("a fully refunded order is ORDER_NOT_SHIPPABLE and nothing downstream is called", async () => {
+    const s = setup();
+    s.orders.read.mockResolvedValue({ ...order, paymentStatus: "refunded" });
+    expect(await s.ship.execute(input)).toMatchObject({ ok: false, code: "ORDER_NOT_SHIPPABLE" });
+    expect(s.fulfillment.ensureReady).not.toHaveBeenCalled();
+    expect(s.shipping.createLabel).not.toHaveBeenCalled();
+  });
+  it("a partially refunded order ships with COD 0 and never reads the intent", async () => {
+    const s = setup();
+    s.orders.read.mockResolvedValue({ ...order, paymentStatus: "partially_refunded" });
+    expect((await s.ship.execute(input)).ok).toBe(true);
+    expect(s.orders.codIntent).not.toHaveBeenCalled();
+    expect(s.shipping.createLabel).toHaveBeenCalledWith(
+      expect.objectContaining({ carrier: expect.objectContaining({ codAmountMinor: 0 }) }),
+    );
+  });
+  it("answers a generic 503 and calls nothing when the order or its refund facts cannot be read", async () => {
+    const s = setup();
+    s.orders.read.mockRejectedValue(new Error("refund facts unavailable (status 500)"));
+    expect(await s.ship.execute(input)).toEqual({
+      ok: false,
+      code: "ORDER_FACTS_UNAVAILABLE",
+      httpStatus: 503,
+    });
+    expect(s.fulfillment.ensureReady).not.toHaveBeenCalled();
+    expect(s.shipping.create).not.toHaveBeenCalled();
+    expect(s.shipping.createLabel).not.toHaveBeenCalled();
+    expect(s.release).toHaveBeenCalledTimes(1);
+  });
 });

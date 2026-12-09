@@ -27,6 +27,27 @@ import { OrderEventTranslator } from "./order-event-translator";
 import { PrismaDraftOrderRepository } from "./prisma-draft-order-repository";
 import { PrismaOrderAnnotationRepository } from "./prisma-order-annotation-repository";
 import { PrismaOrderTimelineRepository } from "./prisma-order-timeline-repository";
+import { InMemoryOrderRefundRepository } from "./in-memory-order-refund-repository";
+import { PrismaOrderRefundRepository } from "./prisma-order-refund-repository";
+import { refund, refundPrismaFixture } from "../testing/order-refund-fixture";
+
+describe("refund repository tenant isolation", () => {
+  it("isolates reads and sums in both adapters", async () => {
+    expect.hasAssertions();
+    const fake = refundPrismaFixture();
+    const cases = [
+      { repo: new InMemoryOrderRefundRepository(), tx: {} },
+      { repo: new PrismaOrderRefundRepository({ prisma: fake.database }), tx: fake.client },
+    ];
+    for (const { repo, tx } of cases) {
+      const row = refund(7);
+      await repo.insertIfAbsent(row, row.tenantId, tx);
+      expect(await repo.listByOrder("tenant-b", row.orderId, tx)).toEqual([]);
+      expect(await repo.sumCompletedByOrders("tenant-b", [row.orderId], tx)).toEqual(new Map());
+      await expect(repo.insertIfAbsent(refund(8), "tenant-b", tx)).rejects.toThrow();
+    }
+  });
+});
 
 /** ADR-0014 (WP-10, T10.3): one Orders repository / port stub serves every tenant. */
 function unwrap<T>(result: { ok: boolean; value?: T }): T {

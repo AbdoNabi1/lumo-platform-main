@@ -137,6 +137,7 @@ export const WORKER_CONSUMED_TOPICS: readonly string[] = [
   "orders.order.placed.v1",
   "payments.payment_intent.captured.v1",
   "payments.payment_intent.refunded.v1",
+  "payments.refund.completed.v1",
   "platform.usage.recorded.v1",
   "tracking.event.captured.v1",
 ];

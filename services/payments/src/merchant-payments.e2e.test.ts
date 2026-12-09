@@ -6,6 +6,7 @@ import type {
   PaymentProvider,
   ProviderIntent,
 } from "@platform/contracts";
+import type { IntegrationEvent, SerializedEnvelope } from "@platform/domain-events";
 import { InMemoryEventSerializer } from "@platform/domain-events/testing";
 import { wirePayments } from "./composition";
 import { testEnvelopeVault } from "./test-support/local-key-wrap-cipher";
@@ -56,10 +57,21 @@ function recordingProvider(tag: string, calls: Call[], secretKey?: string): Paym
   };
 }
 
+/** Keeps every integration event the outbox writer serializes, so a test can read the PUBLISHED payload. */
+class RecordingEventSerializer extends InMemoryEventSerializer {
+  readonly events: IntegrationEvent<unknown>[] = [];
+
+  override serialize<TPayload>(event: IntegrationEvent<TPayload>): SerializedEnvelope {
+    this.events.push(event);
+    return super.serialize(event);
+  }
+}
+
 function wire() {
   const calls: Call[] = [];
+  const serializer = new RecordingEventSerializer();
   const app = wirePayments({
-    serializer: new InMemoryEventSerializer(),
+    serializer,
     idGenerator: sequentialIds(),
     clock,
     paymentProvider: recordingProvider("stripe", calls),
@@ -70,7 +82,7 @@ function wire() {
     ],
     paymentCredentialVault: testEnvelopeVault(),
   });
-  return { app, calls };
+  return { app, calls, published: serializer.events };
 }
 
 type Wired = ReturnType<typeof wire>["app"];
@@ -291,10 +303,10 @@ describe("two merchants, two Paymob credentials", () => {
 
 describe("cash on delivery is never paid before an explicit collection confirmation", () => {
   async function codIntent() {
-    const { app, calls } = wire();
+    const { app, calls, published } = wire();
     await configure(app, "tenant-a", ["cod"]);
     const created = await createIntent(app, "tenant-a", "cod");
-    return { app, calls, created, id: idOf(created) };
+    return { app, calls, published, created, id: idOf(created) };
   }
 
   const status = async (app: Wired, id: string) =>
@@ -444,7 +456,7 @@ describe("cash on delivery is never paid before an explicit collection confirmat
     });
 
     it("records a full refund: the intent becomes refunded and the refund event is published once", async () => {
-      const { app, calls, id } = await collected();
+      const { app, calls, published, id } = await collected();
 
       const refunded = await app.payments.refundLifecycle(full(id));
 
@@ -452,6 +464,37 @@ describe("cash on delivery is never paid before an explicit collection confirmat
       expect(await status(app, id)).toBe("refunded");
       expect(await refundEvents(app)).toHaveLength(1);
       expect(calls.filter((c) => c.op === "refund")).toEqual([]);
+
+      // The 200 body names the refund, and the published `payments.refund.completed` carries the same id.
+      const { refundId } = refunded.body as { refundId?: string };
+      expect(refundId).toBeDefined();
+      const completed = published.filter((e) => e.type === "payments.refund.completed");
+      expect(completed).toHaveLength(1);
+      expect(completed[0]?.payload).toMatchObject({
+        refundId,
+        paymentIntentId: id,
+        state: "completed",
+      });
+    });
+
+    it("a keyed replay returns the same refundId and publishes no second completion", async () => {
+      const { app, published, id } = await collected();
+
+      const first = await app.payments.refundLifecycle(full(id, "order-1:order-refund"));
+      const again = await app.payments.refundLifecycle(full(id, "order-1:order-refund"));
+
+      expect(first.status).toBe(200);
+      expect(again.status).toBe(200);
+      const firstId = (first.body as { refundId?: string }).refundId;
+      expect(firstId).toBeDefined();
+      expect((again.body as { refundId?: string }).refundId).toBe(firstId);
+      await app.drainOutbox();
+      const completed = published.filter((e) => e.type === "payments.refund.completed");
+      expect(completed).toHaveLength(1);
+      expect(completed[0]?.payload).toMatchObject({
+        refundId: firstId,
+        refundKey: "order-1:order-refund",
+      });
     });
 
     it("is idempotent: the same key again is a no-op that records and publishes nothing new", async () => {

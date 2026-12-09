@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import type { OrderDetailDto } from "@/lib/api/orders";
+import { formatCurrency } from "@/lib/format";
 import { ar } from "@/messages/ar";
 import { en, type Dictionary } from "@/messages/en";
 import { OrderHeader } from "./order-header";
@@ -26,6 +27,15 @@ function order(overrides: Partial<OrderDetailDto> = {}): OrderDetailDto {
     refundable: false,
     ...overrides,
   } as OrderDetailDto;
+}
+
+/** Opens the Refund dialog and returns its title and the exact text of its description (in `document.body`). */
+async function openRefundDialog(t: Dictionary) {
+  fireEvent.click(screen.getByRole("button", { name: t.orderPage.refund }));
+  const dialog = await screen.findByRole("dialog", { name: t.orderRefundDialog.title });
+  const describedBy = dialog.getAttribute("aria-describedby");
+  const description = describedBy === null ? null : document.getElementById(describedBy);
+  return { dialog, message: String(description?.textContent) };
 }
 
 describe("OrderHeader (Plan 3B)", () => {
@@ -91,37 +101,45 @@ describe("OrderHeader (Plan 3B)", () => {
   });
 
   describe("the Refund confirmation", () => {
-    function confirmFor(
+    async function confirmFor(
       overrides: Partial<OrderDetailDto>,
       t: Dictionary = en,
       locale: "en" | "ar" = "en",
     ) {
-      const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
       render(
         <OrderHeader order={order({ refundable: true, ...overrides })} t={t} locale={locale} />,
       );
-      fireEvent.click(screen.getByRole("button", { name: t.orderPage.refund }));
-      const message = String(confirm.mock.calls[0]?.[0]);
-      confirm.mockRestore();
-      return message;
+      return (await openRefundDialog(t)).message;
     }
 
-    it("names the amount that goes back to the customer", () => {
-      const message = confirmFor({ paymentProvider: "stripe", totalMinor: 3998, currency: "USD" });
+    it("names the amount that goes back to the customer", async () => {
+      const message = await confirmFor({
+        paymentProvider: "stripe",
+        totalMinor: 3998,
+        currency: "USD",
+      });
 
       expect(message).toBe("Refund $39.98 to the customer?");
     });
 
-    it("for cash on delivery adds that the merchant returns the cash themselves", () => {
-      const message = confirmFor({ paymentProvider: "cod", totalMinor: 3998, currency: "USD" });
+    it("for cash on delivery adds that the merchant returns the cash themselves", async () => {
+      const message = await confirmFor({
+        paymentProvider: "cod",
+        totalMinor: 3998,
+        currency: "USD",
+      });
 
       expect(message).toBe(
         "Refund $39.98 to the customer?\n\nYou'll return the cash yourself; this records it.",
       );
     });
 
-    it("for a payment marked as paid (manual) says to return the money the way it came (M-3)", () => {
-      const message = confirmFor({ paymentProvider: "manual", totalMinor: 3998, currency: "USD" });
+    it("for a payment marked as paid (manual) says to return the money the way it came (M-3)", async () => {
+      const message = await confirmFor({
+        paymentProvider: "manual",
+        totalMinor: 3998,
+        currency: "USD",
+      });
 
       expect(message).toBe(
         "Refund $39.98 to the customer?\n\nReturn the money the way you received it; this records it.",
@@ -129,8 +147,8 @@ describe("OrderHeader (Plan 3B)", () => {
       expect(message).not.toContain(en.orderPage.confirmRefundCash);
     });
 
-    it("says it in Egyptian Arabic for a manual payment", () => {
-      const message = confirmFor({ paymentProvider: "manual" }, ar, "ar");
+    it("says it in Egyptian Arabic for a manual payment", async () => {
+      const message = await confirmFor({ paymentProvider: "manual" }, ar, "ar");
 
       expect(message).toContain(ar.orderPage.confirmRefundManual);
       expect(ar.orderPage.confirmRefundManual).toBe(
@@ -138,8 +156,8 @@ describe("OrderHeader (Plan 3B)", () => {
       );
     });
 
-    it("is available in Arabic, with the cash line for cash on delivery", () => {
-      const message = confirmFor({ paymentProvider: "cod" }, ar, "ar");
+    it("is available in Arabic, with the cash line for cash on delivery", async () => {
+      const message = await confirmFor({ paymentProvider: "cod" }, ar, "ar");
 
       expect(message).toContain(ar.orderPage.confirmRefundCash);
       expect(message).not.toContain("{amount}");
@@ -191,5 +209,158 @@ describe("OrderHeader (Plan 3B)", () => {
     expect(screen.queryByRole("button", { name: "Archive" })).toBeNull();
     rerender(<OrderHeader order={order()} t={en} locale="en" />);
     expect(screen.queryByRole("button", { name: "Archive" })).toBeNull();
+  });
+});
+
+describe("OrderHeader — the money record (wave 3b-1a)", () => {
+  const refundButton = () => screen.getByRole("button", { name: "Refund" });
+
+  it("canRefund wins over refundable, both ways", () => {
+    expect.hasAssertions();
+    const { rerender } = render(
+      <OrderHeader order={order({ canRefund: false, refundable: true })} t={en} locale="en" />,
+    );
+    expect(refundButton()).toBeDisabled();
+
+    rerender(
+      <OrderHeader order={order({ canRefund: true, refundable: false })} t={en} locale="en" />,
+    );
+    expect(refundButton()).toBeEnabled();
+  });
+
+  it("with canRefund absent (an older API) refundable decides, as before", () => {
+    expect.hasAssertions();
+    const { rerender } = render(
+      <OrderHeader order={order({ refundable: true })} t={en} locale="en" />,
+    );
+    expect(refundButton()).toBeEnabled();
+
+    rerender(<OrderHeader order={order({ refundable: false })} t={en} locale="en" />);
+    expect(refundButton()).toBeDisabled();
+  });
+
+  it("a fully refunded order that is still `paid` by lifecycle status is not refundable", () => {
+    expect.hasAssertions();
+    render(
+      <OrderHeader
+        order={order({
+          status: "paid",
+          paymentStatus: "refunded",
+          canRefund: false,
+          refundable: false,
+          refundableBalanceMinor: 0,
+        })}
+        t={en}
+        locale="en"
+      />,
+    );
+
+    expect(refundButton()).toBeDisabled();
+    expect(screen.getByText("Refunded")).toBeInTheDocument();
+  });
+
+  it("a delivered, collected cash-on-delivery order with canRefund true is refundable", () => {
+    expect.hasAssertions();
+    render(
+      <OrderHeader
+        order={order({
+          status: "delivered",
+          paymentStatus: "paid",
+          fulfillmentStatus: "delivered",
+          paymentProvider: "cod",
+          canRefund: true,
+          refundable: false,
+        })}
+        t={en}
+        locale="en"
+      />,
+    );
+
+    expect(refundButton()).toBeEnabled();
+  });
+
+  it("shows the Partially refunded badge in the header", () => {
+    expect.hasAssertions();
+    render(
+      <OrderHeader order={order({ paymentStatus: "partially_refunded" })} t={en} locale="en" />,
+    );
+
+    expect(screen.getByText("Partially refunded")).toBeInTheDocument();
+  });
+
+  describe("the confirmation names what is left", () => {
+    async function confirmFor(
+      overrides: Partial<OrderDetailDto>,
+      t: Dictionary = en,
+      locale: "en" | "ar" = "en",
+    ) {
+      render(
+        <OrderHeader
+          order={order({ canRefund: true, refundable: true, ...overrides })}
+          t={t}
+          locale={locale}
+        />,
+      );
+      return (await openRefundDialog(t)).message;
+    }
+
+    it("'Refund the remaining {amount}' with the API's balance, in the order currency", async () => {
+      expect.hasAssertions();
+      expect(
+        await confirmFor({
+          paymentProvider: "stripe",
+          totalMinor: 3998,
+          currency: "USD",
+          refundableBalanceMinor: 2500,
+        }),
+      ).toBe("Refund the remaining $25.00 to the customer?");
+    });
+
+    it("keeps the cash line after the remaining-amount sentence", async () => {
+      expect.hasAssertions();
+      expect(
+        await confirmFor({ paymentProvider: "cod", currency: "USD", refundableBalanceMinor: 1000 }),
+      ).toBe(
+        "Refund the remaining $10.00 to the customer?\n\nYou'll return the cash yourself; this records it.",
+      );
+    });
+
+    it("keeps the manual-payment line after the remaining-amount sentence", async () => {
+      expect.hasAssertions();
+      expect(
+        await confirmFor({
+          paymentProvider: "manual",
+          currency: "USD",
+          refundableBalanceMinor: 1000,
+        }),
+      ).toBe(
+        "Refund the remaining $10.00 to the customer?\n\nReturn the money the way you received it; this records it.",
+      );
+    });
+
+    it("an older API (no balance) keeps today's copy with the whole total", async () => {
+      expect.hasAssertions();
+      expect(
+        await confirmFor({ paymentProvider: "stripe", totalMinor: 3998, currency: "USD" }),
+      ).toBe("Refund $39.98 to the customer?");
+    });
+
+    it("says it in Arabic with the amount filled in", async () => {
+      expect.hasAssertions();
+      const message = await confirmFor(
+        { paymentProvider: "stripe", currency: "EGP", refundableBalanceMinor: 2500 },
+        ar,
+        "ar",
+      );
+
+      expect(message).not.toContain("{amount}");
+      expect(message).toBe(
+        ar.orderPage.confirmRefundRemaining.replace("{amount}", formatCurrency("ar", 2500, "EGP")),
+      );
+      expect(message).toContain("المتبقي");
+      expect(ar.orderPage.confirmRefundRemaining).toBe(
+        "هل تريد رد المبلغ المتبقي {amount} للعميل؟",
+      );
+    });
   });
 });

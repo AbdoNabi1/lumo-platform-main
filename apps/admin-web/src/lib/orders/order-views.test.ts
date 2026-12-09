@@ -112,3 +112,27 @@ describe("the tag filter in links and the export context (Part 2)", () => {
     });
   });
 });
+
+describe("the payment filter in links and the export context (wave 3b-1a)", () => {
+  it("every tab link carries the payment filter, after the other filters", () => {
+    expect.hasAssertions();
+    expect(ordersViewHref("open", { paymentStatus: "partially_refunded" })).toBe(
+      "/orders?view=open&paymentStatus=partially_refunded",
+    );
+    expect(ordersViewHref("all", { q: "mona", paymentStatus: "partially_refunded" })).toBe(
+      "/orders?q=mona&paymentStatus=partially_refunded",
+    );
+    expect(ordersViewHref("all", { paymentStatus: undefined })).toBe("/orders");
+  });
+
+  it("the export context carries an applied filter and counts it as a filter", () => {
+    expect.hasAssertions();
+    expect(
+      ordersExportContextFor("operator", "all", { paymentStatus: "partially_refunded" }),
+    ).toEqual({ view: "all", paymentStatus: "partially_refunded", hasFilters: true });
+    expect(ordersExportContextFor("admin", "all", { paymentStatus: undefined })).toEqual({
+      view: "all",
+      hasFilters: false,
+    });
+  });
+});

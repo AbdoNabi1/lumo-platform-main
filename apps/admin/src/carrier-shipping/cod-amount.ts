@@ -18,7 +18,9 @@ export function decideCodAmount(
     } {
   if (order.paymentStatus === "refunded" || order.paymentStatus === "voided")
     return { ok: false, code: "ORDER_NOT_SHIPPABLE" };
-  if (order.paymentStatus === "paid") return { ok: true, codAmountMinor: 0 };
+  // Cash was collected (and part of it refunded): nothing is left to collect on delivery.
+  if (order.paymentStatus === "paid" || order.paymentStatus === "partially_refunded")
+    return { ok: true, codAmountMinor: 0 };
   if (
     !order.paymentRef ||
     intent === null ||

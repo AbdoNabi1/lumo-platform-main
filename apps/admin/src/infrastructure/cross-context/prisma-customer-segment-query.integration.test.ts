@@ -234,6 +234,54 @@ describe.runIf(Boolean(databaseUrl))("PrismaCustomerSegmentQuery (integration, W
           totalMinor: 7000,
         });
 
+        // Recorded refunds net the amount spent (wave 3b-1a): partial, full, over-refund, legacy event
+        // + a backfilled record (never subtracted twice), and a tenant-B record on a tenant-A order.
+        const refundRow = async (tenantId: string, orderId: string, amountMinor: number) => {
+          await tx.orderRefund.create({
+            data: {
+              id: rowUuid(),
+              tenantId,
+              orderId,
+              paymentIntentId: rowUuid(),
+              paymentRefundId: rowUuid(),
+              source: "returns",
+              amountMinor,
+              currency: "EGP",
+              refundedAt: NOW,
+            },
+          });
+        };
+        const netPartial = await seedCustomer(tx, tenantA, "net-partial");
+        const netPartialOrder = await seedOrder(tx, tenantA, netPartial, {
+          at: "2026-06-09T10:00:00.000Z",
+          totalMinor: 10_000,
+          events: ["paid"],
+        });
+        await refundRow(tenantA, netPartialOrder, 2500);
+        await refundRow(tenantB, netPartialOrder, 9000);
+        const netFull = await seedCustomer(tx, tenantA, "net-full");
+        const netFullOrder = await seedOrder(tx, tenantA, netFull, {
+          at: "2026-06-09T11:00:00.000Z",
+          totalMinor: 4000,
+          events: ["paid"],
+        });
+        await refundRow(tenantA, netFullOrder, 1000);
+        await refundRow(tenantA, netFullOrder, 3000);
+        const netOver = await seedCustomer(tx, tenantA, "net-over");
+        const netOverOrder = await seedOrder(tx, tenantA, netOver, {
+          at: "2026-06-09T12:00:00.000Z",
+          totalMinor: 4000,
+          events: ["paid"],
+        });
+        await refundRow(tenantA, netOverOrder, 6000);
+        const netLegacy = await seedCustomer(tx, tenantA, "net-legacy");
+        const netLegacyOrder = await seedOrder(tx, tenantA, netLegacy, {
+          at: "2026-06-09T13:00:00.000Z",
+          totalMinor: 4000,
+          events: ["paid", "refunded"],
+        });
+        await refundRow(tenantA, netLegacyOrder, 1000);
+
         // Shop-zone midnight (Africa/Cairo is UTC+2 on 2026-03-01): 21:30Z is 23:30 on Mar 1,
         // 22:30Z is 00:30 on Mar 2 (still Mar 1 in UTC).
         const beforeMidnight = await seedCustomer(tx, tenantA, "cairo-before-midnight");
@@ -425,6 +473,7 @@ describe.runIf(Boolean(databaseUrl))("PrismaCustomerSegmentQuery (integration, W
         prisma,
         tenantId,
         async (tx) => {
+          await tx.orderRefund.deleteMany({ where: { tenantId } });
           await tx.orderEvent.deleteMany({ where: { tenantId } });
           await tx.orderItem.deleteMany({ where: { tenantId } });
           await tx.consentRecord.deleteMany({ where: { tenantId } });
@@ -506,6 +555,17 @@ describe.runIf(Boolean(databaseUrl))("PrismaCustomerSegmentQuery (integration, W
         amountSpentMinor: 5000,
         lastOrderAt: "2026-06-07T10:00:00.000Z",
       });
+    });
+
+    it("amount spent is net of recorded refunds (never below 0, never subtracted twice, own tenant only)", async () => {
+      expect(await rowOf("net-partial")).toMatchObject({ ordersCount: 1, amountSpentMinor: 7500 });
+      expect(await rowOf("net-full")).toMatchObject({ ordersCount: 1, amountSpentMinor: 0 });
+      expect(await rowOf("net-over")).toMatchObject({ ordersCount: 1, amountSpentMinor: 0 });
+      expect(await rowOf("net-legacy")).toMatchObject({ ordersCount: 1, amountSpentMinor: 0 });
+      // The live spending conditions read the same aggregate (row 22).
+      expect(await namesOf([{ field: "amount_spent", op: "eq", valueMinor: 7500 }])).toContain(
+        "net-partial",
+      );
     });
 
     it("orders_count and amount_spent comparisons (eq 0 / lte 0 include the zero-order customer)", async () => {

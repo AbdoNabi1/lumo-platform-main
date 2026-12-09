@@ -181,6 +181,7 @@ type BadgeVariant =
 const ORDER_PAYMENT_STATUS_VARIANT: Readonly<Record<string, BadgeVariant>> = {
   pending: "warning",
   paid: "neutral",
+  partially_refunded: "outline",
   refunded: "outline",
   voided: "outline",
 };

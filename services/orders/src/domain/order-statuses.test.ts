@@ -6,11 +6,72 @@ import {
   NOT_OPEN_EVENT_TYPES,
   ORDER_ENTRY_EVENT_TYPES,
   PAYMENT_DECIDED_EVENT_TYPES,
+  ORDER_PAYMENT_STATUSES,
+  refundTotalsOf,
+  netSalesMinor,
+  refundableBalanceMinor,
+  canRefundOrder,
 } from "./order-statuses";
 
 function history(...types: OrderEventType[]) {
   return types.map((type) => ({ type }));
 }
+
+describe("money helpers", () => {
+  it("derives totals, net and safe refundable balance", () => {
+    expect.hasAssertions();
+    expect(ORDER_PAYMENT_STATUSES).toEqual([
+      "pending",
+      "paid",
+      "partially_refunded",
+      "refunded",
+      "voided",
+    ]);
+    expect(refundTotalsOf({ totalAmount: () => ({ amountMinor: 10000 }) }, 2500)).toEqual({
+      paidMinor: 10000,
+      completedMinor: 2500,
+    });
+    expect(
+      netSalesMinor({ totalMinor: 10000, completedMinor: 2500, hasLegacyRefundEvent: false }),
+    ).toBe(7500);
+    expect(
+      netSalesMinor({ totalMinor: 100, completedMinor: 250, hasLegacyRefundEvent: false }),
+    ).toBe(0);
+    expect(
+      netSalesMinor({ totalMinor: 10000, completedMinor: 2500, hasLegacyRefundEvent: true }),
+    ).toBe(0);
+    const facts = {
+      paymentStatus: "paid" as const,
+      hasPaymentRef: true,
+      totalMinor: 10000,
+      completedMinor: 2500,
+      intentRemainingMinor: 6000,
+    };
+    expect(refundableBalanceMinor(facts)).toBe(6000);
+    expect(refundableBalanceMinor({ ...facts, intentRemainingMinor: null })).toBe(0);
+    expect(refundableBalanceMinor({ ...facts, hasPaymentRef: false })).toBe(7500);
+    expect(refundableBalanceMinor({ ...facts, paymentStatus: "refunded" })).toBe(0);
+    expect(canRefundOrder(1, "partially_refunded")).toBe(true);
+    expect(canRefundOrder(0, "paid")).toBe(false);
+    expect(canRefundOrder(1, "pending")).toBe(false);
+  });
+});
+
+describe("refund-aware payment status", () => {
+  it.each([
+    ["partial", ["paid"], 10000, 2500, "partially_refunded"],
+    ["full", ["paid"], 10000, 10000, "refunded"],
+    ["over", ["paid"], 10000, 12000, "refunded"],
+    ["legacy", ["refunded"], 10000, 2500, "refunded"],
+    ["cancelled", ["cancelled"], 10000, 3000, "partially_refunded"],
+    ["pending", ["created"], 10000, 0, "pending"],
+    ["free", ["paid"], 0, 0, "paid"],
+    ["before paid event", ["created"], 100, 100, "refunded"],
+  ] as const)("%s", (_name, types, paidMinor, completedMinor, expected) => {
+    expect.hasAssertions();
+    expect(derivePaymentStatus(history(...types), { paidMinor, completedMinor })).toBe(expected);
+  });
+});
 
 describe("derivePaymentStatus", () => {
   it.each<[string, OrderEventType[]]>([

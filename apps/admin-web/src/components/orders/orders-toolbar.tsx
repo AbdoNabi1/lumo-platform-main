@@ -6,6 +6,11 @@ import { FilterIcon, SearchIcon } from "lucide-react";
 import { Input, Label } from "@platform/ui";
 import { suggestOrderTagsAction } from "@/app/orders/annotation-actions";
 import { MAX_TAG_FILTER, parseTagFilter } from "@/lib/orders/order-tags";
+import {
+  PAYMENT_STATUS_FILTER,
+  PAYMENT_STATUS_PARAM,
+  parsePaymentStatusFilter,
+} from "@/lib/orders/payment-filter";
 import type { Dictionary } from "@/messages/en";
 import { TagInput } from "./tag-input";
 
@@ -84,6 +89,12 @@ export function OrdersToolbar({ t }: { readonly t: Dictionary }) {
   const currentStatus = searchParams.get("status") ?? "";
   const currentTags = parseTagFilter(searchParams.getAll("tag"));
   const setTags = (tags: readonly string[]) => pushParams({ tag: tags.join(",") });
+  // Wave 3b-1a: the Unpaid tab owns pending payments, so a partial-refund filter is never applied there —
+  // the select is disabled and shows no selection even if the URL still carries the parameter.
+  const onUnpaidTab = searchParams.get("view") === "unpaid";
+  const currentPaymentStatus = onUnpaidTab
+    ? ""
+    : (parsePaymentStatusFilter(searchParams.get(PAYMENT_STATUS_PARAM)) ?? "");
 
   return (
     <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
@@ -109,7 +120,9 @@ export function OrdersToolbar({ t }: { readonly t: Dictionary }) {
         <summary className="border-input bg-card text-foreground hover:border-foreground/40 focus-visible:ring-ring inline-flex h-9 cursor-pointer list-none items-center gap-2 rounded-xl border px-3.5 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 [&::-webkit-details-marker]:hidden">
           <FilterIcon aria-hidden="true" className="size-4" />
           {t.ordersPage.filter}
-          {(currentStatus.length > 0 || currentTags.length > 0) && (
+          {(currentStatus.length > 0 ||
+            currentTags.length > 0 ||
+            currentPaymentStatus.length > 0) && (
             <span aria-hidden="true" className="bg-primary size-2 rounded-full" />
           )}
         </summary>
@@ -130,6 +143,27 @@ export function OrdersToolbar({ t }: { readonly t: Dictionary }) {
               </option>
             ))}
           </select>
+          <Label htmlFor="orders-payment-filter" className="text-muted-foreground text-sm">
+            {t.ordersPage.paymentStatusFilterLabel}
+          </Label>
+          <select
+            id="orders-payment-filter"
+            value={currentPaymentStatus}
+            disabled={onUnpaidTab}
+            aria-describedby={onUnpaidTab ? "orders-payment-filter-hint" : undefined}
+            onChange={(event) => pushParams({ [PAYMENT_STATUS_PARAM]: event.target.value })}
+            className="border-input bg-card text-foreground hover:border-foreground/40 duration-(--duration-fast) h-9 rounded-xl border px-3.5 text-base transition-colors ease-out disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <option value="">{t.ordersPage.allPaymentStatuses}</option>
+            <option value={PAYMENT_STATUS_FILTER}>
+              {t.orderPaymentStatus[PAYMENT_STATUS_FILTER]}
+            </option>
+          </select>
+          {onUnpaidTab && (
+            <p id="orders-payment-filter-hint" className="text-muted-foreground text-xs">
+              {t.ordersPage.paymentFilterUnpaidHint}
+            </p>
+          )}
           <TagInput
             label={t.ordersPage.taggedWith}
             tags={currentTags}

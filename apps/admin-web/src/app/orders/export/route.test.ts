@@ -101,3 +101,46 @@ describe("GET /orders/export", () => {
     );
   });
 });
+
+describe("GET /orders/export under the payment filter (wave 3b-1a R6)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.cookies.mockResolvedValue({ get: () => undefined });
+    mocks.storeSettingsOrDefaults.mockResolvedValue({ timezone: "Asia/Riyadh" });
+  });
+
+  it.each([
+    ["current_page", "scope=current_page&view=open&paymentStatus=partially_refunded"],
+    ["matching", "scope=matching&view=open&q=mona&paymentStatus=partially_refunded"],
+    ["all", "scope=all&paymentStatus=partially_refunded"],
+    ["dates", "scope=dates&from=2026-10-01&to=2026-10-31&paymentStatus=partially_refunded"],
+  ])("a crafted %s request is refused before any row is fetched", async (_scope, query) => {
+    expect.hasAssertions();
+    const response = await GET(request(query));
+
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toContain("exportError=invalid");
+    expect(mocks.fetchOrderExportRows).not.toHaveBeenCalled();
+  });
+
+  it("Selected exports exactly the selected ids, with no filter in the API query", async () => {
+    expect.hasAssertions();
+    mocks.fetchOrderExportRows.mockResolvedValue({
+      outcome: "ok",
+      items: [],
+      pageInfo: { hasNextPage: false, endCursor: null },
+    });
+
+    const response = await GET(
+      request("scope=selected&ids=a,b&view=open&paymentStatus=partially_refunded"),
+    );
+
+    expect(response.status).toBe(200);
+    expect(mocks.fetchOrderExportRows).toHaveBeenCalledTimes(1);
+    expect(mocks.fetchOrderExportRows).toHaveBeenCalledWith({
+      view: "all",
+      ids: ["a", "b"],
+      first: 2,
+    });
+  });
+});

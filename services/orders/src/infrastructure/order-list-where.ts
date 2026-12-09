@@ -6,6 +6,7 @@ import {
   NOT_OPEN_EVENT_TYPES,
   ORDER_ENTRY_EVENT_TYPES,
   PAYMENT_DECIDED_EVENT_TYPES,
+  REFUNDED_EVENT_TYPES,
 } from "../domain/order-statuses";
 import { tagKeyOf } from "../domain/order-tags";
 
@@ -45,16 +46,34 @@ export function recipientSearchWhere(
 }
 
 /**
+ * The two id sets the money record contributes to a list read (Prisma cannot compare a refund sum with
+ * the order total, and the refunds table deliberately has no relation to `orders`, so these come from
+ * a first raw query, like the recipient search):
+ *  - `recordedOrderIds`: every order with ANY positive recorded refund sum — excluded from `pending`,
+ *    so an order whose money record shows a refund is never Unpaid whatever its events say;
+ *  - `partialOrderIds`: the orders whose recorded refunds are positive but below the total (and that
+ *    have no legacy refunded event) — the `partially_refunded` filter selects exactly these.
+ */
+export interface OrderRefundFacts {
+  readonly recordedOrderIds: readonly string[];
+  readonly partialOrderIds: readonly string[];
+}
+
+const NO_REFUND_FACTS: OrderRefundFacts = { recordedOrderIds: [], partialOrderIds: [] };
+
+/**
  * The `orders` WHERE for one list read. Every tab predicate is a relation filter Prisma emits as
  * `EXISTS`/`NOT EXISTS` over `order_events`, built from the same event-type sets the pure functions
  * read — exact pages, no scan cap. `recipientOrderIds` is the first step of the two-step recipient
- * search (see {@link recipientSearchWhere}).
+ * search (see {@link recipientSearchWhere}); `refundFacts` carries the two id sets above (only the one the
+ * query's `paymentStatus` needs has to be loaded).
  */
 export function orderListWhere(
   query: OrderListQuery,
   tenantId: string,
   after: string | undefined,
   recipientOrderIds: readonly string[],
+  refundFacts: OrderRefundFacts = NO_REFUND_FACTS,
 ): Prisma.OrderWhereInput {
   const and: Prisma.OrderWhereInput[] = [];
   if (query.open !== undefined) {
@@ -63,6 +82,12 @@ export function orderListWhere(
   }
   if (query.paymentStatus === "pending") {
     and.push({ events: { none: { type: { in: [...PAYMENT_DECIDED_EVENT_TYPES] } } } });
+    if (refundFacts.recordedOrderIds.length > 0) {
+      and.push({ id: { notIn: uuidsOf(refundFacts.recordedOrderIds) } });
+    }
+  } else if (query.paymentStatus === "partially_refunded") {
+    and.push({ id: { in: uuidsOf(refundFacts.partialOrderIds) } });
+    and.push({ events: { none: { type: { in: [...REFUNDED_EVENT_TYPES] } } } });
   }
   if (query.createdFrom !== undefined || query.createdTo !== undefined) {
     and.push({

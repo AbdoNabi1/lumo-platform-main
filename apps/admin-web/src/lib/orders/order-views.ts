@@ -1,5 +1,6 @@
 import type { OrderView } from "@/lib/api/orders";
 import type { OrdersExportContext } from "@/components/orders/orders-export-dialog";
+import type { OrderPaymentStatusFilter } from "./payment-filter";
 
 /** Shopify's default views, in Shopify's order (spec §1.1). */
 export const ORDER_VIEWS: readonly OrderView[] = [
@@ -30,6 +31,8 @@ export function ordersViewHref(
     readonly q?: string | undefined;
     readonly status?: string | undefined;
     readonly tags?: readonly string[] | undefined;
+    /** Wave 3b-1a: the payment filter rides along to the other tabs (the Unpaid tab ignores it). */
+    readonly paymentStatus?: OrderPaymentStatusFilter | undefined;
   },
 ): string {
   const params = new URLSearchParams();
@@ -37,6 +40,7 @@ export function ordersViewHref(
   if (keep.q !== undefined && keep.q.length > 0) params.set("q", keep.q);
   if (keep.status !== undefined && keep.status.length > 0) params.set("status", keep.status);
   if (keep.tags !== undefined && keep.tags.length > 0) params.set("tag", keep.tags.join(","));
+  if (keep.paymentStatus !== undefined) params.set("paymentStatus", keep.paymentStatus);
   const query = params.toString();
   return query.length > 0 ? `/orders?${query}` : "/orders";
 }
@@ -54,6 +58,11 @@ export function ordersExportContextFor(
     readonly status?: string | undefined;
     readonly after?: string | undefined;
     readonly tags?: readonly string[] | undefined;
+    /**
+     * Wave 3b-1a (R6): the screen filter that is APPLIED (never one the Unpaid tab ignores). The export
+     * has no filter-aware backend, so while it is set only an explicit "Selected" export is offered.
+     */
+    readonly paymentStatus?: OrderPaymentStatusFilter | undefined;
   },
 ): OrdersExportContext | undefined {
   if (role !== "admin" && role !== "operator") return undefined;
@@ -63,10 +72,12 @@ export function ordersExportContextFor(
     ...(params.status === undefined ? {} : { status: params.status }),
     ...(params.after === undefined ? {} : { after: params.after }),
     ...(params.tags === undefined || params.tags.length === 0 ? {} : { tags: params.tags }),
+    ...(params.paymentStatus === undefined ? {} : { paymentStatus: params.paymentStatus }),
     hasFilters:
       Boolean(params.q) ||
       Boolean(params.status) ||
       (params.tags?.length ?? 0) > 0 ||
+      params.paymentStatus !== undefined ||
       view !== "all",
   };
 }

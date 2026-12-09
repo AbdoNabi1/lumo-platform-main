@@ -154,3 +154,50 @@ describe("collectExportRows", () => {
     ).toBe("unauthorized");
   });
 });
+
+describe("parseExportRequest under the payment filter (wave 3b-1a R6)", () => {
+  it.each([
+    ["current_page", { scope: "current_page", view: "open", paymentStatus: "partially_refunded" }],
+    [
+      "matching",
+      { scope: "matching", view: "open", q: "mona", paymentStatus: "partially_refunded" },
+    ],
+    ["all", { scope: "all", paymentStatus: "partially_refunded" }],
+    [
+      "dates",
+      { scope: "dates", from: "2026-10-01", to: "2026-10-31", paymentStatus: "partially_refunded" },
+    ],
+    ["an unknown scope", { scope: "everything", paymentStatus: "partially_refunded" }],
+    ["no scope", { paymentStatus: "partially_refunded" }],
+    ["an empty parameter", { scope: "current_page", paymentStatus: "" }],
+    ["an unsupported value", { scope: "matching", paymentStatus: "refunded" }],
+  ])("refuses %s with the filter present (before any row is fetched)", (_name, values) => {
+    expect.hasAssertions();
+    expect(parseExportRequest(params(values), TZ)).toBeNull();
+  });
+
+  it("keeps the explicit Selected scope: exactly the selected ids, no filter in its query", () => {
+    expect.hasAssertions();
+    expect(
+      parseExportRequest(
+        params({
+          scope: "selected",
+          ids: "a,b",
+          paymentStatus: "partially_refunded",
+          view: "open",
+        }),
+        TZ,
+      ),
+    ).toEqual({ singlePage: true, query: { view: "all", ids: ["a", "b"], first: 2 } });
+  });
+
+  it("clearing the filter restores every existing scope", () => {
+    expect.hasAssertions();
+    for (const scope of ["current_page", "matching", "all"]) {
+      expect(parseExportRequest(params({ scope, view: "open" }), TZ)).not.toBeNull();
+    }
+    expect(
+      parseExportRequest(params({ scope: "dates", from: "2026-10-01", to: "2026-10-31" }), TZ),
+    ).not.toBeNull();
+  });
+});

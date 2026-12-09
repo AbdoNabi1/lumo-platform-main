@@ -19,11 +19,18 @@ export type ListFixtureKey =
   | "refunded"
   | "cancelled"
   | "closedUnpaid"
-  | "archivedUnpaid";
+  | "archivedUnpaid"
+  | "partial"
+  | "fullRefundViaRecord"
+  | "refundedWithRecord"
+  | "createdOnlyPartial"
+  | "createdOnlyFull";
 
 interface PlannedOrder {
   readonly key: ListFixtureKey;
   readonly events: readonly OrderEventType[];
+  /** The single item's unit price in minor units (default 1000). */
+  readonly unitPriceMinor?: number;
   readonly paymentRef?: string;
   readonly recipient?: { readonly name: string; readonly phone: string };
 }
@@ -48,7 +55,37 @@ const PLAN: readonly PlannedOrder[] = [
   { key: "cancelled", events: ["placed", "cancelled"] },
   { key: "closedUnpaid", events: ["created", "confirmed", "closed"] },
   { key: "archivedUnpaid", events: ["created", "confirmed", "awaiting_payment"] },
+  // Wave 3b-1a: the order's money record decides these (appended, so earlier orders keep their dates).
+  { key: "partial", events: ["placed", "paid"] },
+  // Money received before the paid event was recorded: created-only history, fully covered by records.
+  { key: "fullRefundViaRecord", events: ["created", "confirmed", "awaiting_payment"] },
+  // The legacy refunded event wins: a backfilled record next to it must not make it partial.
+  { key: "refundedWithRecord", events: ["placed", "paid", "refunded"] },
+  // Wave 3b-1a R3 (Sol T4-A I1): the created-only PAIR, total 10000, no paid event in either history.
+  // Records 2500 -> partially_refunded; records 10000 -> refunded. Neither may appear in Unpaid.
+  {
+    key: "createdOnlyPartial",
+    events: ["created", "confirmed", "awaiting_payment"],
+    unitPriceMinor: 10_000,
+  },
+  {
+    key: "createdOnlyFull",
+    events: ["created", "confirmed", "awaiting_payment"],
+    unitPriceMinor: 10_000,
+  },
 ];
+
+/** The lifecycle status (last event) of the created-only pair and of the no-refund pending control. */
+export const CREATED_ONLY_LIFECYCLE_STATUS = "awaiting_payment" as const;
+
+/** Recorded completed refunds per fixture order, in minor units (totals: 1000 EGP, the pair 10000). */
+export const REFUND_FIXTURE: Readonly<Partial<Record<ListFixtureKey, number>>> = {
+  partial: 250,
+  fullRefundViaRecord: 1000,
+  refundedWithRecord: 400,
+  createdOnlyPartial: 2500,
+  createdOnlyFull: 10_000,
+};
 
 export const ARCHIVED_FIXTURE_KEYS: readonly ListFixtureKey[] = ["archivedUnpaid"];
 
@@ -80,7 +117,13 @@ export function buildListFixture(nextId: () => string): readonly ListFixtureOrde
     const placedAt = dayAfterStart(index);
     const item = OrderItem.create(
       UniqueEntityId.from(nextId()),
-      must(ProductSnapshot.create(nextId(), "Toy", must(Money.create(1000, "EGP")))),
+      must(
+        ProductSnapshot.create(
+          nextId(),
+          "Toy",
+          must(Money.create(plan.unitPriceMinor ?? 1000, "EGP")),
+        ),
+      ),
       1,
     );
     const address = must(
@@ -139,7 +182,19 @@ export const ORDER_LIST_CASES: readonly OrderListCase[] = [
   {
     name: "open: true drops cancelled and closed orders",
     query: () => ({ open: true }),
-    expected: ["openUnpaid", "codPending", "paid", "paymentReceived", "refunded", "archivedUnpaid"],
+    expected: [
+      "openUnpaid",
+      "codPending",
+      "paid",
+      "paymentReceived",
+      "refunded",
+      "archivedUnpaid",
+      "partial",
+      "fullRefundViaRecord",
+      "refundedWithRecord",
+      "createdOnlyPartial",
+      "createdOnlyFull",
+    ],
   },
   {
     name: "paymentStatus pending is derivePaymentStatus's pending (closed-but-unpaid included)",
@@ -154,7 +209,109 @@ export const ORDER_LIST_CASES: readonly OrderListCase[] = [
   {
     name: "the Open tab: open, not archived",
     query: () => ({ open: true, archived: false }),
-    expected: ["openUnpaid", "codPending", "paid", "paymentReceived", "refunded"],
+    expected: [
+      "openUnpaid",
+      "codPending",
+      "paid",
+      "paymentReceived",
+      "refunded",
+      "partial",
+      "fullRefundViaRecord",
+      "refundedWithRecord",
+      "createdOnlyPartial",
+      "createdOnlyFull",
+    ],
+  },
+  {
+    name: "paymentStatus partially_refunded returns only orders whose records do not cover their total",
+    query: () => ({ paymentStatus: "partially_refunded" }),
+    expected: ["partial", "createdOnlyPartial"],
+  },
+  {
+    name: "partially_refunded combines with a tab's predicates",
+    query: () => ({ open: true, archived: false, paymentStatus: "partially_refunded" }),
+    expected: ["partial", "createdOnlyPartial"],
+  },
+  {
+    name: "partially_refunded never lists a fully refunded order (record or legacy event)",
+    query: (idOf) => ({
+      paymentStatus: "partially_refunded",
+      ids: [
+        idOf("fullRefundViaRecord"),
+        idOf("refunded"),
+        idOf("refundedWithRecord"),
+        idOf("createdOnlyFull"),
+      ],
+    }),
+    expected: [],
+  },
+  {
+    name: "pending excludes an order with a recorded refund even when no payment event exists",
+    query: (idOf) => ({
+      paymentStatus: "pending",
+      ids: [idOf("fullRefundViaRecord"), idOf("openUnpaid")],
+    }),
+    expected: ["openUnpaid"],
+  },
+  // Sol T4-A I1: the created-only pair (total 10000, records 2500 / 10000, no paid event) on the ordinary
+  // list path and on the lifecycle-status-filtered path (their real status), beside a no-refund control.
+  {
+    name: "created-only pair: neither the partial nor the full record is pending (ordinary path)",
+    query: (idOf) => ({
+      paymentStatus: "pending",
+      ids: [idOf("createdOnlyPartial"), idOf("createdOnlyFull"), idOf("openUnpaid")],
+    }),
+    expected: ["openUnpaid"],
+  },
+  {
+    name: "created-only pair: neither is pending on the lifecycle-status-filtered path",
+    query: (idOf) => ({
+      paymentStatus: "pending",
+      status: CREATED_ONLY_LIFECYCLE_STATUS,
+      ids: [idOf("createdOnlyPartial"), idOf("createdOnlyFull"), idOf("openUnpaid")],
+    }),
+    expected: ["openUnpaid"],
+  },
+  {
+    name: "created-only pair: the Unpaid tab excludes both and keeps the no-refund pending control",
+    query: (idOf) => ({
+      open: true,
+      paymentStatus: "pending",
+      archived: false,
+      status: CREATED_ONLY_LIFECYCLE_STATUS,
+      ids: [idOf("createdOnlyPartial"), idOf("createdOnlyFull"), idOf("openUnpaid")],
+    }),
+    expected: ["openUnpaid"],
+  },
+  {
+    name: "pending at the pair's lifecycle status lists only no-record orders (no ids)",
+    query: () => ({ paymentStatus: "pending", status: CREATED_ONLY_LIFECYCLE_STATUS }),
+    expected: ["openUnpaid", "archivedUnpaid"],
+  },
+  {
+    name: "created-only pair: only the partial record is in the partially_refunded filter (ordinary path)",
+    query: (idOf) => ({
+      paymentStatus: "partially_refunded",
+      ids: [idOf("createdOnlyPartial"), idOf("createdOnlyFull"), idOf("openUnpaid")],
+    }),
+    expected: ["createdOnlyPartial"],
+  },
+  {
+    name: "created-only pair: only the partial record is partially_refunded on the status-filtered path",
+    query: (idOf) => ({
+      paymentStatus: "partially_refunded",
+      status: CREATED_ONLY_LIFECYCLE_STATUS,
+      ids: [idOf("createdOnlyPartial"), idOf("createdOnlyFull"), idOf("openUnpaid")],
+    }),
+    expected: ["createdOnlyPartial"],
+  },
+  {
+    name: "partially_refunded at the pair's lifecycle status lists the created-only partial alone (no ids)",
+    query: () => ({
+      paymentStatus: "partially_refunded",
+      status: CREATED_ONLY_LIFECYCLE_STATUS,
+    }),
+    expected: ["createdOnlyPartial"],
   },
   {
     name: "ids narrows to the selection",

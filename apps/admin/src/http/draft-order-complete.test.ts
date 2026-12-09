@@ -177,7 +177,7 @@ describe("POST /draft-orders/:draftId/complete (spec §4.6)", () => {
       status: "captured",
       collectedOnDelivery: false,
     });
-    expect(codCollectionState(order, summary)).toEqual({
+    expect(codCollectionState(order, summary, 0)).toEqual({
       printAmount: false,
       canMarkCollected: false,
     });

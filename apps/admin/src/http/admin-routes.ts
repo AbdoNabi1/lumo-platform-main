@@ -7,11 +7,11 @@ import type { Customer } from "@platform/identity";
 import type { InventoryItem, ProductStockSummary, WarehouseOutput } from "@platform/inventory";
 import {
   derivePaymentStatus,
+  refundTotalsOf,
   type Order,
   type OrderAnnotations,
   type OrderFulfillmentStatus,
   type OrderPaymentStatus,
-  RefundPolicy,
 } from "@platform/orders";
 import type {
   BlockedIpService,
@@ -34,6 +34,8 @@ import {
   tagFilterParam,
 } from "./order-views";
 import { orderOperationsRoutes } from "./order-operations-routes";
+import { orderRefundFieldsOf, type OrderRefundFields } from "./order-refund-dto";
+import { completedMinorOf, refundRecordsFor, refundTotalsFor } from "./order-refund-facts";
 import { orderAnnotationRoutes } from "./order-annotation-routes";
 import { abandonedCheckoutRoutes } from "./abandoned-checkout-routes";
 import { draftOrderRoutes } from "./draft-order-routes";
@@ -67,6 +69,7 @@ import { experimentationRoutes } from "./experimentation-routes";
 import { featureFlagsRoutes } from "./feature-flags-routes";
 import { featureRegistryRoutes } from "./feature-registry-routes";
 import { fulfillmentRoutes } from "./fulfillment-routes";
+import { refusalForRefundedOrder } from "./refunded-order-guard";
 import { licensingRoutes } from "./licensing-routes";
 import { localizationRoutes } from "./localization-routes";
 import { loyaltyRoutes } from "./loyalty-routes";
@@ -213,6 +216,8 @@ const listOrdersQuery = z.object({
   view: z.enum(ORDER_VIEWS).optional(),
   /** Order operations Part 2: only orders carrying every tag given (`?tag=a&tag=b`, case-insensitive). */
   tag: tagFilterParam().optional(),
+  /** Wave 3b-1a: the screen's payment filter (screen list only; exports do not take it). The Unpaid tab owns `pending` and wins. */
+  paymentStatus: z.enum(["partially_refunded"]).optional(),
 });
 const customerIdParams = z.object({ customerId: z.string().min(1) });
 /** The size of a `GET /customers` page when the caller gives no `first` (the repository's default). */
@@ -255,7 +260,7 @@ export interface OrderListItemDto {
    * something to show.
    */
   readonly shippingName: string | null;
-  /** Plan 3B: Shopify's payment status, derived from the order's history. */
+  /** Plan 3B: Shopify's payment status, derived from the order's history WITH its recorded refunds. */
   readonly paymentStatus: OrderPaymentStatus;
   /** Plan 3B: Shopify's fulfillment status, derived from the Fulfillment context. */
   readonly fulfillmentStatus: OrderFulfillmentStatus;
@@ -270,6 +275,7 @@ function toOrderListItemDto(
   fulfillmentStatus: OrderFulfillmentStatus,
   customerNames: ReadonlyMap<string, string>,
   annotations: OrderAnnotations | undefined,
+  refundedMinor: number,
 ): OrderListItemDto {
   const firstEvent = order.history[0];
   if (firstEvent === undefined) {
@@ -287,7 +293,7 @@ function toOrderListItemDto(
     itemCount: order.items.reduce((sum, item) => sum + item.quantity, 0),
     shippingMethod: order.totals?.shippingMethod ?? null,
     shippingName: order.totals?.shippingName ?? null,
-    paymentStatus: derivePaymentStatus(order.history),
+    paymentStatus: derivePaymentStatus(order.history, refundTotalsOf(order, refundedMinor)),
     fulfillmentStatus,
     archivedAt: annotations?.archivedAt?.toISOString() ?? null,
     tags: annotations?.tags ?? [],
@@ -369,7 +375,7 @@ export interface OrderDetailDto {
   readonly paymentRef: string | null;
   readonly fulfillmentRef: string | null;
   readonly history: readonly OrderHistoryEntryDto[];
-  /** Plan 3B: Shopify's payment status, derived from the order's history. */
+  /** Plan 3B: Shopify's payment status, derived from the order's history WITH its recorded refunds. */
   readonly paymentStatus: OrderPaymentStatus;
   /** Plan 3B: Shopify's fulfillment status, derived from the Fulfillment context. */
   readonly fulfillmentStatus: OrderFulfillmentStatus;
@@ -378,11 +384,21 @@ export interface OrderDetailDto {
   /** Plan 3B: the shipping method the shopper selected; null on orders placed before it was captured. */
   readonly shippingMethod: string | null;
   /**
-   * G-127: whether "Refund" can succeed right now — decided here so the page never mirrors the policy:
-   * the order is in a refundable state AND has a captured linked payment (or is a legacy `paid` order,
-   * which never had one).
+   * G-127: whether "Refund" can succeed right now — decided here so the page never mirrors the policy.
+   * Kept for old clients; always EQUALS `canRefund`.
    */
   readonly refundable: boolean;
+  /** Wave 3b-1a: Σ completed refunds recorded on the order (minor units, order currency); 0 when none. */
+  readonly refundedMinor: number;
+  /**
+   * What can still be refunded: the linked intent's remainder while it is captured|partially_refunded,
+   * 0 otherwise; a legacy order with no linked payment (status `paid`) = total - refundedMinor.
+   */
+  readonly refundableBalanceMinor: number;
+  /** `refundableBalanceMinor > 0` and the payment status is paid|partially_refunded. */
+  readonly canRefund: boolean;
+  /** Every recorded refund, oldest first; the Payments refund id is deliberately not exposed. */
+  readonly refunds: OrderRefundFields["refunds"];
   /** Order operations Part 1: when the order was archived; null when not. */
   readonly archivedAt: string | null;
   /** Order operations Part 2: the staff note; null = "No notes". */
@@ -392,8 +408,6 @@ export interface OrderDetailDto {
   /** Order operations Part 2: staff comments and activity, newest first (latest 200). */
   readonly timelineEntries: readonly TimelineEntryDto[];
 }
-
-const orderRefundPolicy = new RefundPolicy();
 
 /**
  * Security console reads that take no tenant: they report the PROCESS-wide security telemetry (login
@@ -405,11 +419,8 @@ const PROCESS_WIDE_SECURITY_READS: ReadonlySet<string> = new Set([
   "/security/console/risk-explorer",
 ]);
 
-function isRefundable(order: Order, paymentStatus: string | null): boolean {
-  if (!orderRefundPolicy.canRefund(order.status)) return false;
-  if (order.paymentRef === undefined) return order.status === "paid";
-  return paymentStatus === "captured" || paymentStatus === "refunded";
-}
+/** Intent statuses whose remainder can still be refunded (round 0 #20). */
+const REFUNDABLE_INTENT_STATUSES: ReadonlySet<string> = new Set(["captured", "partially_refunded"]);
 
 function toOrderRecipientAddressDto(address: Order["shippingAddress"]): OrderRecipientAddressDto {
   return {
@@ -428,7 +439,7 @@ function toOrderDetailDto(
   order: Order,
   fulfillmentStatus: OrderFulfillmentStatus,
   paymentProvider: string | null,
-  linkedPaymentStatus: string | null,
+  refundFacts: OrderRefundFields,
   lineImages: ReadonlyMap<string, ImageDto | null>,
   annotations: OrderAnnotations | undefined,
   timelineEntries: readonly TimelineEntryDto[],
@@ -491,11 +502,15 @@ function toOrderDetailDto(
       type: entry.type,
       occurredAt: entry.occurredAt.toISOString(),
     })),
-    paymentStatus: derivePaymentStatus(order.history),
+    paymentStatus: refundFacts.paymentStatus,
     fulfillmentStatus,
     paymentProvider,
     shippingMethod: order.totals?.shippingMethod ?? null,
-    refundable: isRefundable(order, linkedPaymentStatus),
+    refundable: refundFacts.canRefund,
+    refundedMinor: refundFacts.refundedMinor,
+    refundableBalanceMinor: refundFacts.refundableBalanceMinor,
+    canRefund: refundFacts.canRefund,
+    refunds: refundFacts.refunds,
     archivedAt: annotations?.archivedAt?.toISOString() ?? null,
     note: annotations?.note ?? null,
     tags: annotations?.tags ?? [],
@@ -1654,11 +1669,25 @@ export function adminRoutes(
         "Advance an order to an explicit, validated lifecycle status (payment completion excluded — see /mark-paid)",
       schema: { params: orderIdParams, body: advanceOrderBody },
       handle: ({ params, body, context }) =>
-        admin.orders.advanceOrder(context.principal, {
-          orderId: params.orderId,
-          tenantId: context.tenantId,
-          toStatus: body.toStatus as Parameters<typeof admin.orders.advanceOrder>[1]["toStatus"],
-        }),
+        admin.orders.advanceOrder(
+          context.principal,
+          {
+            orderId: params.orderId,
+            tenantId: context.tenantId,
+            toStatus: body.toStatus as Parameters<typeof admin.orders.advanceOrder>[1]["toStatus"],
+          },
+          // Starting fulfilment by a bare status change skips the ports but not the refund (R12).
+          body.toStatus === "fulfillment_requested"
+            ? () =>
+                refusalForRefundedOrder(
+                  admin,
+                  context.principal,
+                  context.tenantId,
+                  params.orderId,
+                  { exemptAlreadyRequested: true },
+                )
+            : undefined,
+        ),
     }),
     defineRoute({
       method: "POST",
@@ -1697,10 +1726,16 @@ export function adminRoutes(
       summary: "Request fulfillment via the Inventory/Shipping ports",
       schema: { params: orderIdParams },
       handle: ({ params, context }) =>
-        admin.orders.requestFulfillment(context.principal, {
-          orderId: params.orderId,
-          tenantId: context.tenantId,
-        }),
+        admin.orders.requestFulfillment(
+          context.principal,
+          { orderId: params.orderId, tenantId: context.tenantId },
+          // The same refunded-order preflight as POST /fulfillments, before any Inventory/Shipping call;
+          // an order that already carries its request keeps its idempotent answer (R12, BC-I1).
+          () =>
+            refusalForRefundedOrder(admin, context.principal, context.tenantId, params.orderId, {
+              exemptAlreadyRequested: true,
+            }),
+        ),
     }),
     defineRoute({
       method: "GET",
@@ -1721,6 +1756,15 @@ export function adminRoutes(
         );
         if (!found.ok) return found.response;
         const orders = found.page.items;
+        // Each row's payment status depends on its recorded refunds: one batched read for the page, and
+        // an unreadable money record is a 503, never a list of event-only statuses (R4).
+        const refunds = await refundTotalsFor(
+          admin,
+          context.principal,
+          context.tenantId,
+          orders.map((order) => order.id.toString()),
+        );
+        if (!refunds.ok) return refunds.response;
         const annotations = await orderAnnotationsFor(
           admin,
           context.principal,
@@ -1743,9 +1787,13 @@ export function adminRoutes(
                 found.statuses.get(order.id.toString()) ?? "unfulfilled",
                 customerNames,
                 annotations.byOrder.get(order.id.toString()),
+                completedMinorOf(refunds.byOrder, order.id.toString()),
               ),
             ),
             pageInfo: found.page.pageInfo,
+            // R7: an API that predates the payment filter silently drops it; this marker lets the web
+            // tell "filter applied" from "filter ignored".
+            supportsPaymentStatusFilter: true,
           },
         };
       },
@@ -1780,19 +1828,42 @@ export function adminRoutes(
         });
         if (timeline.status !== 200) return timeline;
         const view = timeline.body as OrderTimelineView;
+        // The order's recorded refunds are a REQUIRED money fact (payment status, balance, canRefund):
+        // when they cannot be read the page is a 503, never an event-only status with a refund button.
+        const records = await refundRecordsFor(
+          admin,
+          context.principal,
+          context.tenantId,
+          order.id.toString(),
+        );
+        if (!records.ok) return records.response;
         // How the customer pays is cosmetic: a payment that cannot be read shows as a dash, it does
-        // not fail the order page.
+        // not fail the order page — but then the intent-backed balance is 0 and canRefund false.
         let paymentProvider: string | null = null;
-        let linkedPaymentStatus: string | null = null;
+        let intentRemainingMinor: number | null = null;
         if (order.paymentRef !== undefined) {
-          const intent = await admin.orders.paymentIntentOf(context.principal, {
-            tenantId: context.tenantId,
-            paymentIntentId: order.paymentRef,
-          });
-          if (intent.status === 200) {
-            const linked = intent.body as { provider: string; status: { value: string } };
-            paymentProvider = linked.provider;
-            linkedPaymentStatus = linked.status.value;
+          try {
+            const intent = await admin.orders.paymentIntentOf(context.principal, {
+              tenantId: context.tenantId,
+              paymentIntentId: order.paymentRef,
+            });
+            if (intent.status === 200) {
+              const linked = intent.body as {
+                provider: string;
+                status: { value: string };
+                refundableMinor: number;
+              };
+              paymentProvider = linked.provider;
+              if (REFUNDABLE_INTENT_STATUSES.has(linked.status.value)) {
+                intentRemainingMinor = linked.refundableMinor;
+              }
+            }
+          } catch (error) {
+            logger.warn("order detail: linked payment unreadable", {
+              tenantId: context.tenantId,
+              orderId: order.id.toString(),
+              error: error instanceof Error ? error.message : String(error),
+            });
           }
         }
         const lineImages = await resolveLineImages(
@@ -1809,7 +1880,7 @@ export function adminRoutes(
             order,
             statuses.byOrder.get(order.id.toString()) ?? "unfulfilled",
             paymentProvider,
-            linkedPaymentStatus,
+            orderRefundFieldsOf(order, records.records, intentRemainingMinor),
             lineImages,
             annotations.byOrder.get(order.id.toString()),
             view.entries.map((entry) =>

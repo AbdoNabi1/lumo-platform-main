@@ -36,3 +36,30 @@ describe("OrdersViewTabs (order operations Part 1)", () => {
     ]);
   });
 });
+
+describe("OrdersViewTabs keeps the payment filter (wave 3b-1a)", () => {
+  it("every tab link carries paymentStatus; none when there is no filter", () => {
+    expect.hasAssertions();
+    const { rerender } = render(
+      <OrdersViewTabs
+        current="all"
+        q={undefined}
+        status={undefined}
+        tags={[]}
+        paymentStatus="partially_refunded"
+        t={en}
+      />,
+    );
+    expect(screen.getByRole("link", { name: "Open" })).toHaveAttribute(
+      "href",
+      "/orders?view=open&paymentStatus=partially_refunded",
+    );
+    expect(screen.getByRole("link", { name: "Unpaid" })).toHaveAttribute(
+      "href",
+      "/orders?view=unpaid&paymentStatus=partially_refunded",
+    );
+
+    rerender(<OrdersViewTabs current="all" q={undefined} status={undefined} tags={[]} t={en} />);
+    expect(screen.getByRole("link", { name: "Open" })).toHaveAttribute("href", "/orders?view=open");
+  });
+});

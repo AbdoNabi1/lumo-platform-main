@@ -1,5 +1,28 @@
 export { wireOrders } from "./composition";
+export {
+  RecordOrderRefund,
+  type RecordOrderRefundDeps,
+  type RecordOrderRefundInput,
+  type RecordOrderRefundOutput,
+} from "./application/record-order-refund.use-case";
+export {
+  ListOrderRefunds,
+  type ListOrderRefundsInput,
+} from "./application/list-order-refunds.use-case";
+export {
+  GetOrderRefundTotals,
+  type GetOrderRefundTotalsInput,
+} from "./application/get-order-refund-totals.use-case";
+export {
+  OrdersRefundCompletedConsumer,
+  type OrdersRefundCompletedConsumerDeps,
+  type RefundCompletedPayload,
+} from "./interfaces/refund-completed.consumer";
 export type { OrdersWiringDeps, WiredOrders } from "./composition";
+export {
+  REFUND_FACTS_UNAVAILABLE_CODE,
+  RefundFactsUnavailableError,
+} from "./domain/refund-facts-unavailable.error";
 export { OrderController } from "./interfaces/order.controller";
 export type { ControllerResponse } from "./interfaces/presenter";
 export { Order } from "./domain/order";
@@ -72,7 +95,38 @@ export type {
   StockReleasePort,
 } from "./application/ports";
 export { ORDERS_PUBLISHED_EVENTS } from "./infrastructure/order-event-translator";
-export { derivePaymentStatus, isOpenOrder } from "./domain/order-statuses";
+export {
+  canRefundOrder,
+  derivePaymentStatus,
+  isOpenOrder,
+  netSalesMinor,
+  ORDER_PAYMENT_STATUSES,
+  refundableBalanceMinor,
+  refundTotalsOf,
+  PAID_EVENT_TYPES,
+  PAYMENT_DECIDED_EVENT_TYPES,
+  LISTABLE_PAYMENT_STATUSES,
+  PARTIALLY_REFUNDED_PAYMENT_STATUS,
+} from "./domain/order-statuses";
+export {
+  ORDER_REFUND_SOURCES,
+  assertOrderRefundInsert,
+  sumCompletedMinor,
+  classifyRefundSource,
+  isOrderRefundUuid,
+} from "./domain/order-refund-record";
+export type {
+  OrderRefundRecord,
+  OrderRefundInsert,
+  OrderRefundSource,
+} from "./domain/order-refund-record";
+export type { OrderRefundRepository } from "./domain/order-refund-repository";
+export { InMemoryOrderRefundRepository } from "./infrastructure/in-memory-order-refund-repository";
+export {
+  PrismaOrderRefundRepository,
+  type PrismaOrderRefundRepositoryDeps,
+} from "./infrastructure/prisma-order-refund-repository";
+export type { OrderRefundTotals } from "./domain/order-statuses";
 export { CANCELLED_EVENT_TYPE, REFUNDED_EVENT_TYPES } from "./domain/order-statuses";
 export { FIRST_ORDER_NUMBER } from "./domain/value-objects/order-number";
 export {
@@ -126,3 +180,11 @@ export type {
   SetDraftCheckoutInput,
   UpdateDraftOrderInput,
 } from "./application/draft-orders.use-cases";
+export {
+  ORDER_REFUNDED_MINOR_SQL,
+  ORDER_TOTAL_MINOR_SQL,
+  orderRefundedMinorSqlText,
+  orderTotalMinorSqlText,
+  PARTIALLY_REFUNDED_ORDER_IDS_SQL,
+  REFUND_RECORDED_ORDER_IDS_SQL,
+} from "./infrastructure/order-refund-sql";

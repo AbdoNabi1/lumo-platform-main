@@ -3,7 +3,7 @@ import type { Shipment, ShippingController } from "@platform/shipping";
 import { logger } from "@platform/utils";
 import { decideCodAmount } from "./cod-amount";
 import type { CarrierFulfillmentAdapter } from "./carrier-fulfillment.adapter";
-import type { CarrierOrderReader, ShipOutcome } from "./ports";
+import type { CarrierOrderReader, ShipOutcome, ShippableOrder } from "./ports";
 
 export const SHIP_LOCK_TTL_MS = 60_000;
 export interface ShipOrderWithCarrierInput {
@@ -60,7 +60,19 @@ export class ShipOrderWithCarrier {
   }
   private async ship(input: ShipOrderWithCarrierInput): Promise<ShipOutcome> {
     const { tenantId, orderId, carrierKey } = input;
-    const order = await this.deps.orders.read(tenantId, orderId);
+    let order: ShippableOrder | null;
+    try {
+      order = await this.deps.orders.read(tenantId, orderId);
+    } catch (error) {
+      // The order or its required refund facts could not be read: refuse before any carrier, shipping or
+      // fulfilment call. A guess here could label a refunded order.
+      logger.error("carrier ship order read failed", {
+        tenantId,
+        orderId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return { ok: false, code: "ORDER_FACTS_UNAVAILABLE", httpStatus: 503 };
+    }
     if (order === null) return { ok: false, code: "ORDER_NOT_FOUND", httpStatus: 404 };
     const fail = (code: string, httpStatus = 409): ShipOutcome => ({
       ok: false,
@@ -70,7 +82,9 @@ export class ShipOrderWithCarrier {
     });
     if (!order.open) return fail("ORDER_NOT_SHIPPABLE");
     const intent =
-      order.paymentStatus !== "paid" && order.paymentRef
+      order.paymentStatus !== "paid" &&
+      order.paymentStatus !== "partially_refunded" &&
+      order.paymentRef
         ? await this.deps.orders.codIntent(tenantId, order.paymentRef)
         : null;
     const cod = decideCodAmount(order, intent);

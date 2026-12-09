@@ -5,23 +5,23 @@ import { Button, Input, Label } from "@platform/ui";
 import {
   advanceOrderAction,
   markOrderPaidAction,
-  refundOrderAction,
   requestFulfillmentAction,
   requestPaymentCaptureAction,
 } from "@/app/orders/actions";
 import type { FormState } from "@/lib/api/mutation";
 import { advanceableStatusesFrom, canRefundFrom } from "@/lib/order-lifecycle";
 import type { Dictionary } from "@/messages/en";
+import { OrderRefundDialog } from "./order-refund-dialog";
 
 const INITIAL_STATE: FormState = { status: "idle" };
 
 type ActionFn = (previous: FormState, formData: FormData) => Promise<FormState>;
 
 /**
- * One order-detail lifecycle action button that needs nothing but the order id — refund, request
- * payment capture, request fulfillment. Same shell as `product-lifecycle-actions.tsx`'s
- * `LifecycleActionButton` (T5.1): `confirmMessage`, when set, guards the submit with a native
- * `window.confirm` since refund is a hard-to-undo action.
+ * One order-detail lifecycle action button that needs nothing but the order id — request payment
+ * capture, request fulfillment. Same shell as `product-lifecycle-actions.tsx`'s
+ * `LifecycleActionButton` (T5.1). Refund is not one of these: it is a hard-to-undo action, so it
+ * sits behind the real confirm `Dialog` (`OrderRefundDialog`).
  */
 function LifecycleActionButton({
   orderId,
@@ -29,26 +29,16 @@ function LifecycleActionButton({
   label,
   pendingLabel,
   variant,
-  confirmMessage,
 }: {
   readonly orderId: string;
   readonly action: ActionFn;
   readonly label: string;
   readonly pendingLabel: string;
   readonly variant?: "outline" | "destructive";
-  readonly confirmMessage?: string;
 }) {
   const [state, formAction, isPending] = useActionState(action, INITIAL_STATE);
   return (
-    <form
-      action={formAction}
-      onSubmit={(event) => {
-        if (confirmMessage !== undefined && !window.confirm(confirmMessage)) {
-          event.preventDefault();
-        }
-      }}
-      className="flex flex-col items-start gap-1"
-    >
+    <form action={formAction} className="flex flex-col items-start gap-1">
       <input type="hidden" name="orderId" value={orderId} />
       <Button
         type="submit"
@@ -174,14 +164,21 @@ function MarkPaidForm({ orderId, t }: { readonly orderId: string; readonly t: Di
 export function OrderLifecycleActions({
   orderId,
   status,
+  canRefund,
   t,
 }: {
   readonly orderId: string;
   readonly status: string;
+  /**
+   * Wave 3b-1a: the API's own answer (`order.canRefund ?? order.refundable`). A fully refunded order no
+   * longer flips to the `refunded` status, so the status list alone would keep offering a refund the API
+   * refuses. Absent: the status allowlist, as before.
+   */
+  readonly canRefund?: boolean | undefined;
   readonly t: Dictionary;
 }) {
   const advanceTargets = advanceableStatusesFrom(status);
-  const showRefund = canRefundFrom(status);
+  const showRefund = canRefund ?? canRefundFrom(status);
 
   return (
     <div className="flex flex-col gap-4">
@@ -192,13 +189,13 @@ export function OrderLifecycleActions({
         )}
         <MarkPaidForm orderId={orderId} t={t} />
         {showRefund && (
-          <LifecycleActionButton
+          <OrderRefundDialog
             orderId={orderId}
-            action={refundOrderAction}
-            label={t.orderLifecycle.refund}
-            pendingLabel={t.orderLifecycle.refunding}
-            variant="destructive"
-            confirmMessage={t.orderLifecycle.confirmRefund}
+            description={t.orderLifecycle.confirmRefund}
+            triggerLabel={t.orderLifecycle.refund}
+            triggerVariant="destructive"
+            triggerSize="sm"
+            t={t}
           />
         )}
         <LifecycleActionButton

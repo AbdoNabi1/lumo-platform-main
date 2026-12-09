@@ -52,6 +52,15 @@ describe("COD decision", () => {
       ok: false,
       code: "COD_AMOUNT_MISMATCH",
     }));
+  it("a partially refunded order ships with COD 0 (cash was collected) without reading the intent", () => {
+    expect(decideCodAmount(order({ paymentStatus: "partially_refunded" }), null)).toEqual({
+      ok: true,
+      codAmountMinor: 0,
+    });
+    expect(
+      decideCodAmount(order({ paymentStatus: "partially_refunded", paymentRef: undefined }), cod()),
+    ).toEqual({ ok: true, codAmountMinor: 0 });
+  });
   it("refunded or voided is ORDER_NOT_SHIPPABLE", () => {
     expect(decideCodAmount(order({ paymentStatus: "refunded" }), cod())).toEqual({
       ok: false,

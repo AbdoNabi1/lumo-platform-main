@@ -1,8 +1,11 @@
 import {
   derivePaymentStatus,
   isOpenOrder,
+  refundTotalsOf,
+  sumCompletedMinor,
   type Order,
   type OrderController,
+  type OrderRefundRecord,
 } from "@platform/orders";
 import type { PaymentController, PaymentIntent } from "@platform/payments";
 import { lineKey } from "../http/product-images";
@@ -11,7 +14,7 @@ import type { CarrierOrderReader, CodIntentFacts, ShippableOrder } from "./ports
 export class CarrierOrderAdapter implements CarrierOrderReader {
   constructor(
     private readonly deps: {
-      orders: Pick<OrderController, "getOrder">;
+      orders: Pick<OrderController, "getOrder" | "orderRefunds">;
       payments: Pick<PaymentController, "getPaymentIntent">;
       lineImageUrls: (
         tenantId: string,
@@ -23,6 +26,13 @@ export class CarrierOrderAdapter implements CarrierOrderReader {
     const response = await this.deps.orders.getOrder({ tenantId, orderId });
     if (response.status !== 200) return null;
     const order = response.body as Order;
+    // The recorded refunds decide the payment status (a fully refunded order is not shippable), so they
+    // are REQUIRED: a rejected or non-200 read throws and the shipper refuses before any side effect.
+    const refunds = await this.deps.orders.orderRefunds({ tenantId, orderId });
+    if (refunds.status !== 200) {
+      throw new Error(`order refund facts unavailable (status ${refunds.status})`);
+    }
+    const completedMinor = sumCompletedMinor(refunds.body as readonly OrderRefundRecord[]);
     const lines = order.items.map((item) => ({
       productId: item.snapshot.productId,
       variantId: item.snapshot.variantRef ?? null,
@@ -32,7 +42,7 @@ export class CarrierOrderAdapter implements CarrierOrderReader {
       orderId: order.id.toString(),
       orderNumber: order.orderNumber.value,
       open: isOpenOrder(order.history),
-      paymentStatus: derivePaymentStatus(order.history),
+      paymentStatus: derivePaymentStatus(order.history, refundTotalsOf(order, completedMinor)),
       totalMinor: order.totalAmount().amountMinor,
       currency: order.currency,
       ...(order.paymentRef === undefined ? {} : { paymentRef: order.paymentRef }),

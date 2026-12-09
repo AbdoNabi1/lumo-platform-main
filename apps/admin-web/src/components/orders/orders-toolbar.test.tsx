@@ -74,3 +74,68 @@ describe("OrdersToolbar tag cap and repeated params", () => {
     expect(screen.getByText("حتى ١٠ علامات")).toBeInTheDocument();
   });
 });
+
+describe("OrdersToolbar payment filter (wave 3b-1a)", () => {
+  const select = () => screen.getByLabelText(en.ordersPage.paymentStatusFilterLabel);
+
+  it("offers all payment statuses and Partially refunded, labelled in both languages", () => {
+    expect.hasAssertions();
+    navigation.search = "";
+    const view = render(<OrdersToolbar t={en} />);
+    expect([...select().querySelectorAll("option")].map((option) => option.textContent)).toEqual([
+      "All payment statuses",
+      "Partially refunded",
+    ]);
+    view.unmount();
+
+    render(<OrdersToolbar t={ar} />);
+    expect(
+      [...screen.getByLabelText("حالة الدفع").querySelectorAll("option")].map(
+        (option) => option.textContent,
+      ),
+    ).toEqual(["كل حالات الدفع", "مسترد جزئياً"]);
+  });
+
+  it("choosing it pushes ?paymentStatus=partially_refunded, dropping the cursor and the export error", () => {
+    expect.hasAssertions();
+    navigation.push.mockClear();
+    navigation.search = "view=open&after=cur-1&stack=a&exportError=failed";
+    render(<OrdersToolbar t={en} />);
+
+    fireEvent.change(select(), { target: { value: "partially_refunded" } });
+
+    expect(navigation.push).toHaveBeenCalledWith(
+      "/orders?view=open&paymentStatus=partially_refunded",
+    );
+  });
+
+  it("clearing removes the param and resets the cursor", () => {
+    expect.hasAssertions();
+    navigation.push.mockClear();
+    navigation.search = "view=open&paymentStatus=partially_refunded&after=cur-2";
+    render(<OrdersToolbar t={en} />);
+    expect(select()).toHaveValue("partially_refunded");
+
+    fireEvent.change(select(), { target: { value: "" } });
+
+    expect(navigation.push).toHaveBeenCalledWith("/orders?view=open");
+  });
+
+  it("ignores an unsupported value in the URL (never shown as applied)", () => {
+    expect.hasAssertions();
+    navigation.search = "paymentStatus=refunded";
+    render(<OrdersToolbar t={en} />);
+
+    expect(select()).toHaveValue("");
+  });
+
+  it("on the Unpaid tab the select is disabled, shows no applied filter and says why", () => {
+    expect.hasAssertions();
+    navigation.search = "view=unpaid&paymentStatus=partially_refunded";
+    render(<OrdersToolbar t={en} />);
+
+    expect(select()).toBeDisabled();
+    expect(select()).toHaveValue("");
+    expect(screen.getByText(en.ordersPage.paymentFilterUnpaidHint)).toBeInTheDocument();
+  });
+});

@@ -14,6 +14,7 @@ import {
   Label,
 } from "@platform/ui";
 import type { ExportScope } from "@/lib/orders/orders-export";
+import { PAYMENT_STATUS_PARAM, type OrderPaymentStatusFilter } from "@/lib/orders/payment-filter";
 import type { Dictionary } from "@/messages/en";
 
 /** What the list is showing — carried into the export so "Current page"/"matching" mean the same rows. */
@@ -24,6 +25,11 @@ export interface OrdersExportContext {
   readonly after?: string;
   /** Order operations Part 2: the list's "Tagged with" filter. */
   readonly tags?: readonly string[];
+  /**
+   * Wave 3b-1a (R6): the payment filter that is applied to the list. The export has no filter-aware
+   * backend, so while it is set the dialog offers ONLY an explicit "Selected" export.
+   */
+  readonly paymentStatus?: OrderPaymentStatusFilter;
   readonly hasFilters: boolean;
 }
 
@@ -47,25 +53,34 @@ export function OrdersExportDialog({
   readonly t: Dictionary;
 }) {
   const e = t.ordersExport;
+  const filtered = context.paymentStatus !== undefined;
   const [scope, setScope] = useState<ExportScope>(
-    defaultScope ?? (selectedIds.length > 0 ? "selected" : "current_page"),
+    filtered
+      ? "selected"
+      : (defaultScope ?? (selectedIds.length > 0 ? "selected" : "current_page")),
   );
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
-  const canSubmit = scope !== "dates" || (from.length > 0 && to.length > 0 && from <= to);
-  const options: readonly { value: ExportScope; label: string; disabled: boolean }[] = [
-    { value: "current_page", label: e.currentPage, disabled: false },
-    { value: "all", label: e.all, disabled: false },
-    {
-      value: "selected",
-      label: e.selected.replace("{count}", String(selectedIds.length)),
-      disabled: selectedIds.length === 0,
-    },
-    ...(context.hasFilters
-      ? [{ value: "matching" as const, label: e.matching, disabled: false }]
-      : []),
-    { value: "dates", label: e.dates, disabled: false },
-  ];
+  const canSubmit =
+    (!filtered || selectedIds.length > 0) &&
+    (scope !== "dates" || (from.length > 0 && to.length > 0 && from <= to));
+  const selectedOption = {
+    value: "selected" as const,
+    label: e.selected.replace("{count}", String(selectedIds.length)),
+    disabled: selectedIds.length === 0,
+  };
+  const options: readonly { value: ExportScope; label: string; disabled: boolean }[] = filtered
+    ? // R6: no Current page / Matching / All / Dates under the payment filter.
+      [selectedOption]
+    : [
+        { value: "current_page", label: e.currentPage, disabled: false },
+        { value: "all", label: e.all, disabled: false },
+        selectedOption,
+        ...(context.hasFilters
+          ? [{ value: "matching" as const, label: e.matching, disabled: false }]
+          : []),
+        { value: "dates", label: e.dates, disabled: false },
+      ];
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -136,6 +151,9 @@ export function OrdersExportDialog({
           )}
           {context.after !== undefined && (
             <input type="hidden" name="after" value={context.after} />
+          )}
+          {context.paymentStatus !== undefined && (
+            <input type="hidden" name={PAYMENT_STATUS_PARAM} value={context.paymentStatus} />
           )}
           {selectedIds.length > 0 && (
             <input type="hidden" name="ids" value={selectedIds.join(",")} />
