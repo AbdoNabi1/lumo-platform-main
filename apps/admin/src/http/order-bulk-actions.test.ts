@@ -11,7 +11,9 @@ function order(id: string, events: readonly string[], paymentRef?: string): Orde
     id: { toString: () => id },
     history: events.map((type) => ({ type, occurredAt: new Date(0) })),
     paymentRef,
-    items: [{ snapshot: { productId: `p-${id}` }, quantity: 2 }],
+    items: [
+      { id: { toString: () => `line-${id}` }, snapshot: { productId: `p-${id}` }, quantity: 2 },
+    ],
     totalAmount: () => ({ amountMinor: 45000 }),
   } as unknown as Order;
 }
@@ -101,7 +103,33 @@ describe("bulk fulfill (Fulfill items)", () => {
     expect(admin.fulfillment.create).toHaveBeenCalledWith(principal, {
       tenantId: "t-1",
       orderRef: "o-1",
-      items: [{ productRef: "p-o-1", quantity: 2 }],
+      items: [{ productRef: "p-o-1", quantity: 2, orderItemRef: "line-o-1" }],
+    });
+  });
+
+  it("carries each line's id and, when the line has one, its variant onto the fulfilment items", async () => {
+    const withVariant = {
+      ...order("o-1", ["placed", "paid"]),
+      items: [
+        {
+          id: { toString: () => "line-a" },
+          snapshot: { productId: "p-1", variantRef: "variant-red" },
+          quantity: 1,
+        },
+        { id: { toString: () => "line-b" }, snapshot: { productId: "p-2" }, quantity: 3 },
+      ],
+    } as unknown as Order;
+    const admin = stubAdmin([withVariant]);
+
+    await run("fulfill", admin, ["o-1"]);
+
+    expect(admin.fulfillment.create).toHaveBeenCalledWith(principal, {
+      tenantId: "t-1",
+      orderRef: "o-1",
+      items: [
+        { productRef: "p-1", quantity: 1, orderItemRef: "line-a", variantRef: "variant-red" },
+        { productRef: "p-2", quantity: 3, orderItemRef: "line-b" },
+      ],
     });
   });
 

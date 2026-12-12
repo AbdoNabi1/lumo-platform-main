@@ -15,7 +15,12 @@ function hydrate(row: FulfillmentOrderWithAttempts): FulfillmentOrder {
   return FulfillmentOrderMapper.toDomain(
     {
       ...row,
-      items: row.items as { productRef: string; quantity: number }[],
+      items: row.items as {
+        productRef: string;
+        quantity: number;
+        orderItemRef?: string;
+        variantRef?: string;
+      }[],
       carrierReference: row.carrierReference as {
         carrier: string;
         carrierShipmentId: string;

@@ -50,6 +50,7 @@ import type { PostingAccounts } from "@platform/finance";
 import {
   type FulfillmentController,
   type FulfillmentNotificationPort,
+  type OrderLinesPort,
   wireFulfillment,
 } from "@platform/fulfillment";
 import { wireIdentity, type CustomerController } from "@platform/identity";
@@ -189,6 +190,7 @@ import { StoreProfileAdapter } from "./infrastructure/cross-context/store-profil
 import { CustomerRecipientResolver } from "./infrastructure/cross-context/customer-recipient.adapter";
 import { DraftInvoiceNotificationAdapter } from "./infrastructure/cross-context/draft-invoice-notification.adapter";
 import { FulfillmentNotificationAdapter } from "./infrastructure/cross-context/fulfillment-notification.adapter";
+import { OrdersLinesAdapter } from "./infrastructure/cross-context/fulfillment-order-lines.adapter";
 import { UnannouncedOrders } from "./infrastructure/cross-context/notification-trigger";
 import { OrderPlacedNotificationAdapter } from "./infrastructure/cross-context/order-placed-notification.adapter";
 import { OrdersNotificationAdapter } from "./infrastructure/cross-context/orders-notification.adapter";
@@ -665,6 +667,8 @@ export interface AdminWiringDeps {
   readonly paymentsNotifications?: PaymentsNotificationPort;
   /** Wave 2b: the shipping-confirmation mail (named apart from `notifications`/`paymentsNotifications`: one deps object feeds every context). */
   readonly fulfillmentNotifications?: FulfillmentNotificationPort;
+  /** Wave 3b-1b: overrides the order-line reader that validates refs on new fulfilments (tests). */
+  readonly fulfillmentOrderLines?: OrderLinesPort;
   /** Wave 2b: announces a placed order (confirmation + staff new-order). Absent ⇒ the real adapter. */
   readonly orderPlaced?: OrderPlacedPort;
   /**
@@ -1506,6 +1510,7 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
     fulfillmentNotifications:
       deps.fulfillmentNotifications ??
       new FulfillmentNotificationAdapter(notifications.notifier, orders.orders),
+    orderLines: deps.fulfillmentOrderLines ?? new OrdersLinesAdapter(orders.orders),
   });
   fulfillmentControllerCell.controller = fulfillment.fulfillment;
   const recommendations = wireRecommendations(deps);

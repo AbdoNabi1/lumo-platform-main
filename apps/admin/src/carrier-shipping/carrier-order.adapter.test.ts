@@ -19,6 +19,7 @@ it("derives order payment history and resolves line images in the order tenant",
       shippingAddress: { line1: "Street", city: "Cairo", country: "EG" },
       items: [
         {
+          id: { toString: () => "oi-1" },
           snapshot: { productId: "p-1", variantRef: "v-1", name: "Shirt", variantTitle: "Blue" },
           quantity: 2,
         },
@@ -42,6 +43,8 @@ it("derives order payment history and resolves line images in the order tenant",
       items: [
         {
           productId: "p-1",
+          orderItemRef: "oi-1",
+          variantId: "v-1",
           name: "Shirt",
           variantTitle: "Blue",
           quantity: 2,
@@ -52,6 +55,31 @@ it("derives order payment history and resolves line images in the order tenant",
   );
   expect(getOrder).toHaveBeenCalledWith({ tenantId: "t-1", orderId: "o-1" });
   expect(lineImageUrls).toHaveBeenCalledWith("t-1", [{ productId: "p-1", variantId: "v-1" }]);
+});
+it("carries the order line id and a null variant for a variant-less line", async () => {
+  const body = {
+    id: { toString: () => "o-1" },
+    orderNumber: { value: "1001" },
+    history: [{ type: "paid" }],
+    totalAmount: () => ({ amountMinor: 100 }),
+    currency: "EGP",
+    shippingAddress: { line1: "Street", city: "Cairo", country: "EG" },
+    items: [
+      { id: { toString: () => "oi-9" }, snapshot: { productId: "p-9", name: "Cap" }, quantity: 1 },
+    ],
+  };
+  const adapter = new CarrierOrderAdapter({
+    orders: {
+      getOrder: vi.fn().mockResolvedValue({ status: 200, body }),
+      orderRefunds: vi.fn().mockResolvedValue({ status: 200, body: [] }),
+    } as Pick<OrderController, "getOrder" | "orderRefunds">,
+    payments: {} as PaymentController,
+    lineImageUrls: vi.fn().mockResolvedValue(new Map()),
+  });
+
+  const read = await adapter.read("t-1", "o-1");
+
+  expect(read?.items[0]).toMatchObject({ orderItemRef: "oi-9", variantId: null });
 });
 it("reads COD intent currency and amount in tenant scope", async () => {
   const getPaymentIntent = vi.fn().mockResolvedValue({

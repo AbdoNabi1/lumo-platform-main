@@ -2,6 +2,8 @@ import type {
   CreateShipmentRequest,
   InventoryPort,
   NotificationPort,
+  OrderLineFact,
+  OrderLinesPort,
   OrdersPort,
   ProcessedCarrierWebhookStore,
   ProviderShipment,
@@ -24,6 +26,16 @@ export class InMemoryOrdersAdapter implements OrdersPort {
 export class InMemoryInventoryAdapter implements InventoryPort {
   async reserve(_orderRef: string, _items: readonly ReservationItem[]): Promise<ReservationResult> {
     return { confirmed: true };
+  }
+}
+
+/**
+ * The default {@link OrderLinesPort} when no real reader is wired: it knows no order, so a
+ * ref-bearing create is REFUSED (never accepted unvalidated). Ref-less creates never reach it.
+ */
+export class NoOrderLines implements OrderLinesPort {
+  linesOf(): Promise<readonly OrderLineFact[] | null> {
+    return Promise.resolve(null);
   }
 }
 

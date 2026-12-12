@@ -20,6 +20,8 @@ const order: ShippableOrder = {
   items: [
     {
       productId: "p-1",
+      orderItemRef: "oi-1",
+      variantId: "v-1",
       name: "Shirt",
       variantTitle: "Blue",
       quantity: 2,
@@ -27,6 +29,8 @@ const order: ShippableOrder = {
     },
     {
       productId: "p-2",
+      orderItemRef: "oi-2",
+      variantId: null,
       name: "Cap",
       variantTitle: null,
       quantity: 1,

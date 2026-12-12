@@ -12,6 +12,8 @@ const createFulfillmentBody = z.object({
       z.object({
         productRef: z.string().min(1),
         quantity: z.number().int().positive(),
+        orderItemRef: z.string().min(1).max(200).optional(),
+        variantRef: z.string().min(1).max(200).optional(),
       }),
     )
     .min(1),
@@ -30,7 +32,13 @@ export interface FulfillmentDetailDto {
   readonly id: string;
   readonly orderRef: string;
   readonly status: string;
-  readonly items: readonly { readonly productRef: string; readonly quantity: number }[];
+  readonly items: readonly {
+    readonly productRef: string;
+    readonly quantity: number;
+    /** Optional (wave 3b-1b): omitted on fulfilments created before the refs existed. */
+    readonly orderItemRef?: string;
+    readonly variantRef?: string;
+  }[];
   readonly carrier: string | null;
   readonly carrierShipmentId: string | null;
   readonly trackingNumber: string | null;
@@ -50,6 +58,8 @@ function toFulfillmentDetailDto(fulfillmentOrder: FulfillmentOrder): Fulfillment
     items: fulfillmentOrder.items.map((item) => ({
       productRef: item.productRef.value,
       quantity: item.quantity,
+      ...(item.orderItemRef === undefined ? {} : { orderItemRef: item.orderItemRef }),
+      ...(item.variantRef === undefined ? {} : { variantRef: item.variantRef }),
     })),
     carrier: fulfillmentOrder.carrierReference?.carrier ?? null,
     carrierShipmentId: fulfillmentOrder.carrierReference?.carrierShipmentId ?? null,

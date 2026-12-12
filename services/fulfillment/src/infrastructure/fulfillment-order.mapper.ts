@@ -18,6 +18,9 @@ import { ShipmentPackage } from "../domain/value-objects/shipment-package";
 export interface FulfillmentItemJson {
   readonly productRef: string;
   readonly quantity: number;
+  /** Wave 3b-1b: absent on rows written before the refs existed. */
+  readonly orderItemRef?: string | undefined;
+  readonly variantRef?: string | undefined;
 }
 export interface CarrierReferenceJson {
   readonly carrier: string;
@@ -73,6 +76,7 @@ export class FulfillmentOrderMapper {
           FulfillmentItem.create(
             must(ProductRef.create(itemJson.productRef), "item productRef"),
             itemJson.quantity,
+            { orderItemRef: itemJson.orderItemRef, variantRef: itemJson.variantRef },
           ),
           "fulfillment item",
         ),
@@ -121,6 +125,9 @@ export class FulfillmentOrderMapper {
       items: fulfillmentOrder.items.map((item) => ({
         productRef: item.productRef.value,
         quantity: item.quantity,
+        // Emitted only when defined, so legacy rows' JSON stays byte-identical.
+        ...(item.orderItemRef === undefined ? {} : { orderItemRef: item.orderItemRef }),
+        ...(item.variantRef === undefined ? {} : { variantRef: item.variantRef }),
       })),
       status: fulfillmentOrder.status.value,
       carrierReference:

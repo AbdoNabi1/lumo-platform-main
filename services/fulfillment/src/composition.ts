@@ -18,7 +18,7 @@ import {
   PrepareForCarrierShipment,
 } from "./application/carrier-fulfillment.use-cases";
 import { CreateFulfillment } from "./application/create-fulfillment.use-case";
-import type { NotificationPort } from "./application/ports";
+import type { NotificationPort, OrderLinesPort } from "./application/ports";
 import { CreateShipment } from "./application/create-shipment.use-case";
 import { AdvanceFulfillment } from "./application/fulfillment-lifecycle.use-cases";
 import { GetFulfillmentByOrder } from "./application/get-fulfillment-by-order.use-case";
@@ -33,6 +33,7 @@ import {
   InMemoryOrdersAdapter,
   InMemoryProcessedCarrierWebhookStore,
   InMemoryShippingProvider,
+  NoOrderLines,
 } from "./infrastructure/in-memory-port-adapters";
 import { InMemoryUnitOfWork } from "./infrastructure/in-memory-unit-of-work";
 import {
@@ -58,6 +59,11 @@ export interface FulfillmentWiringDeps {
    * apart from the other contexts' `notifications` fields because one deps object feeds them all.
    */
   readonly fulfillmentNotifications?: NotificationPort;
+  /**
+   * Wave 3b-1b: validates the order-line / variant refs a new fulfilment's items carry. Absent ⇒
+   * `NoOrderLines` (answers "no such order"), so a ref-bearing create is refused, never accepted unchecked.
+   */
+  readonly orderLines?: OrderLinesPort;
 }
 
 export interface WiredFulfillment {
@@ -95,6 +101,7 @@ function buildController(
       unitOfWork,
       idGenerator: deps.idGenerator,
       clock: deps.clock,
+      orderLines: deps.orderLines ?? new NoOrderLines(),
     }),
     advanceFulfillment: new AdvanceFulfillment(lifecycleDeps),
     requestReservation,

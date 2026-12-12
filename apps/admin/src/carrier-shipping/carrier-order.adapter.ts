@@ -49,6 +49,8 @@ export class CarrierOrderAdapter implements CarrierOrderReader {
       shippingAddress: order.shippingAddress,
       items: order.items.map((item) => ({
         productId: item.snapshot.productId,
+        orderItemRef: item.id.toString(),
+        variantId: item.snapshot.variantRef ?? null,
         name: item.snapshot.name,
         variantTitle: item.snapshot.variantTitle ?? null,
         quantity: item.quantity,

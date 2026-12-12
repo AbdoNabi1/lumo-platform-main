@@ -12,7 +12,10 @@ export { FULFILLMENT_PUBLISHED_EVENTS } from "./infrastructure/fulfillment-event
 export type {
   FulfillmentNotificationDetail,
   NotificationPort as FulfillmentNotificationPort,
+  OrderLineFact,
+  OrderLinesPort,
 } from "./application/ports";
+export type { CreateFulfillmentItemInput } from "./application/create-fulfillment.use-case";
 export type {
   AttachCarrierShipmentInput,
   MirrorShipmentStatusInput,
