@@ -37,6 +37,10 @@ import type {
   ListFulfillmentsByOrder,
   ListFulfillmentsByOrderInput,
 } from "../application/list-fulfillments-by-order.use-case";
+import type {
+  MarkFulfillmentShipped,
+  MarkFulfillmentShippedInput,
+} from "../application/mark-fulfillment-shipped.use-case";
 import type { RequestReservation } from "../application/request-reservation.use-case";
 import { type ControllerResponse, present } from "./presenter";
 
@@ -50,6 +54,7 @@ export interface FulfillmentControllerDeps {
   readonly getFulfillmentsByOrders: GetFulfillmentsByOrders;
   readonly getFulfillmentById: GetFulfillmentById;
   readonly listFulfillmentsByOrder: ListFulfillmentsByOrder;
+  readonly markFulfillmentShipped: MarkFulfillmentShipped;
   readonly prepareForCarrierShipment: PrepareForCarrierShipment;
   readonly attachCarrierShipment: AttachCarrierShipment;
   readonly detachCarrierShipment: DetachCarrierShipment;
@@ -91,6 +96,11 @@ export class FulfillmentController {
   /** Plan 3B: the fulfillment orders of a whole page of orders, in one read. */
   async getByOrders(input: GetFulfillmentsByOrdersInput): Promise<ControllerResponse> {
     return present(await this.deps.getFulfillmentsByOrders.execute(input), 200);
+  }
+
+  /** "Mark as shipped": a manual hand-off by the merchant — no carrier, no invented label or tracking. */
+  async markShipped(input: MarkFulfillmentShippedInput): Promise<ControllerResponse> {
+    return present(await this.deps.markFulfillmentShipped.execute(input), 200);
   }
 
   /** One fulfilment by id (tenant-scoped; another tenant's id is a 404). */

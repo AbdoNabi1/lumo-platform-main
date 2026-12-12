@@ -3,7 +3,8 @@ import { defineRoute, type RouteDefinition } from "@platform/http";
 import type { FulfillmentOrder } from "@platform/fulfillment";
 import type { WiredAdmin } from "../composition";
 import type { AdminResponse } from "../interfaces/admin-response";
-import { refusalForRefundedOrder } from "./refunded-order-guard";
+import { MANUAL_DISPATCH_START_STATUSES } from "@platform/fulfillment";
+import { refusalForRefundedOrder, refusalForShipment } from "./refunded-order-guard";
 
 const createFulfillmentBody = z.object({
   orderRef: z.string().min(1),
@@ -20,6 +21,11 @@ const createFulfillmentBody = z.object({
 });
 const fulfillmentOrderIdParams = z.object({ fulfillmentOrderId: z.string().min(1) });
 const advanceBody = z.object({ toStatus: z.string().min(1) });
+const markShippedBody = z.object({
+  carrierName: z.string().max(100).optional(),
+  trackingNumber: z.string().max(100).optional(),
+  trackingUrl: z.string().max(500).optional(),
+});
 const recordWebhookBody = z.object({
   carrier: z.string().min(1),
   eventId: z.string().min(1),
@@ -118,12 +124,39 @@ export function fulfillmentRoutes(admin: WiredAdmin): readonly RouteDefinition[]
       summary:
         "Advance a fulfillment order to any status its current status's transition table allows",
       schema: { params: fulfillmentOrderIdParams, body: advanceBody },
-      handle: ({ params, body, context }) =>
-        admin.fulfillment.advance(context.principal, {
+      handle: async ({ params, body, context }): Promise<AdminResponse> => {
+        // The generic dispatch is the manual hand-off in disguise (the table now has the edge
+        // `packing_completed -> shipment_dispatched`): from any manual start status it must pass the SAME
+        // order/refund guard and then the SAME use case as `/mark-shipped`. A carrier-managed
+        // fulfilment (label attached) and every other status keep the generic path; the use case's own
+        // backstop refuses what the table would otherwise let through.
+        if (body.toStatus === "shipment_dispatched") {
+          const current = await admin.fulfillment.getById(context.principal, {
+            tenantId: context.tenantId,
+            fulfillmentOrderId: params.fulfillmentOrderId,
+          });
+          if (current.status !== 200) return current;
+          const fulfillmentOrder = current.body as FulfillmentOrder;
+          if (MANUAL_DISPATCH_START_STATUSES.includes(fulfillmentOrder.status.value)) {
+            const refused = await refusalForShipment(
+              admin,
+              context.principal,
+              context.tenantId,
+              fulfillmentOrder.orderRef,
+            );
+            if (refused !== undefined) return refused;
+            return admin.fulfillment.markShipped(context.principal, {
+              tenantId: context.tenantId,
+              fulfillmentOrderId: params.fulfillmentOrderId,
+            });
+          }
+        }
+        return admin.fulfillment.advance(context.principal, {
           fulfillmentOrderId: params.fulfillmentOrderId,
           tenantId: context.tenantId,
           toStatus: body.toStatus as Parameters<typeof admin.fulfillment.advance>[1]["toStatus"],
-        }),
+        });
+      },
     }),
     defineRoute({
       method: "POST",
@@ -145,6 +178,39 @@ export function fulfillmentRoutes(admin: WiredAdmin): readonly RouteDefinition[]
       schema: { params: fulfillmentOrderIdParams },
       handle: ({ params, context }) =>
         admin.fulfillment.ship(context.principal, { ...params, tenantId: context.tenantId }),
+    }),
+    defineRoute({
+      method: "POST",
+      path: "/fulfillments/:fulfillmentOrderId/mark-shipped",
+      version: 1,
+      permission: "fulfillment:ship",
+      idempotent: true,
+      summary:
+        "Mark a fulfillment order as shipped by hand (no carrier): optional carrier name, tracking number and link",
+      schema: { params: fulfillmentOrderIdParams, body: markShippedBody },
+      handle: async ({ params, body, context }): Promise<AdminResponse> => {
+        // 1. The fulfilment, tenant-scoped: another tenant's id is the same 404 as an unknown one.
+        const found = await admin.fulfillment.getById(context.principal, {
+          tenantId: context.tenantId,
+          fulfillmentOrderId: params.fulfillmentOrderId,
+        });
+        if (found.status !== 200) return found;
+        // 2. The PERSISTED order reference — never a request-supplied order id.
+        const { orderRef } = found.body as FulfillmentOrder;
+        // 3. Friendly pre-check (order open, not refunded); the lock inside the mutation re-checks openness.
+        const refused = await refusalForShipment(
+          admin,
+          context.principal,
+          context.tenantId,
+          orderRef,
+        );
+        if (refused !== undefined) return refused;
+        return admin.fulfillment.markShipped(context.principal, {
+          tenantId: context.tenantId,
+          fulfillmentOrderId: params.fulfillmentOrderId,
+          ...body,
+        });
+      },
     }),
     defineRoute({
       method: "GET",

@@ -8,6 +8,7 @@ import type { FulfillmentOrder } from "../domain/fulfillment-order";
 import type { FulfillmentOrderRepository } from "../domain/fulfillment-order-repository";
 import type { FulfillmentStatusValue } from "../domain/value-objects/fulfillment-status";
 import type { FulfillmentOrderStatusOutput } from "./create-fulfillment.use-case";
+import { FulfillmentRefusalError } from "../domain/errors";
 import { withConcurrencyRetry } from "./concurrency-retry";
 import { lockedFindById } from "./order-stock-lock";
 import type { NotificationPort, OrdersPort, OrderStockGatePort } from "./ports";
@@ -102,6 +103,29 @@ export class AdvanceFulfillment implements UseCase<
               );
         if (fulfillmentOrder === null) {
           return err(new NotFoundError("Fulfillment order not found"));
+        }
+
+        // Backstops (C7 #2/#3): the generic call must not reach a dispatch or a carrier-managed state
+        // that has its own guarded entry — the manual hand-off goes through `MarkFulfillmentShipped`
+        // (order-open + refund checks, the Orders lock), a label through the carrier attach.
+        if (
+          fulfillmentOrder.status.value === "packing_completed" &&
+          input.toStatus === "shipment_dispatched"
+        ) {
+          return err(
+            new FulfillmentRefusalError(
+              "FULFILLMENT_NOT_SHIPPABLE",
+              "Use mark-shipped for this transition",
+            ),
+          );
+        }
+        if (input.toStatus === "shipment_created" || input.toStatus === "tracking_assigned") {
+          return err(
+            new FulfillmentRefusalError(
+              "FULFILLMENT_NOT_SHIPPABLE",
+              "A carrier shipment is created by attaching a carrier label, not by a status change",
+            ),
+          );
         }
 
         try {

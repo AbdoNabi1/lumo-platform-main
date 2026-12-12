@@ -1,5 +1,6 @@
 import type { Result } from "@platform/types";
 import { type DomainError, toErrorEnvelope } from "@platform/utils";
+import { FulfillmentRefusalError } from "../domain/errors";
 
 export interface ControllerResponse {
   readonly status: number;
@@ -23,6 +24,11 @@ export function present<T>(
 ): ControllerResponse {
   if (result.ok) {
     return { status: successStatus, body: result.value };
+  }
+  // A refusal with its own code (CARRIER_MANAGED, ALREADY_SHIPPED, …) is a 409 with a flat envelope —
+  // an unknown code would otherwise fall through to 422 below. Mirrors shipping's `CarrierError`.
+  if (result.error instanceof FulfillmentRefusalError) {
+    return { status: 409, body: toErrorEnvelope(result.error) };
   }
   return { status: STATUS_BY_CODE[result.error.code] ?? 422, body: toErrorEnvelope(result.error) };
 }

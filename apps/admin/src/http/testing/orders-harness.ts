@@ -2,6 +2,7 @@ import { RoleTableAccessControl } from "@platform/auth";
 import type { DraftOrderCompletionPort } from "@platform/checkout";
 import type { Clock, IdGenerator, Principal } from "@platform/contracts";
 import { JsonEventSerializer } from "@platform/domain-events";
+import type { FulfillmentNotificationPort } from "@platform/fulfillment";
 import type { RouteDefinition } from "@platform/http";
 import {
   InMemoryStaffDirectory,
@@ -45,6 +46,8 @@ export function buildOrdersAdmin(
     /** Fulfilment's outbound ports (a recording fake, say) — Orders' defaults when absent. */
     readonly inventoryPort?: InventoryPort;
     readonly shippingPort?: ShippingPort;
+    /** Wave 3b-1b: a recording fake for the "your order shipped" mail Fulfillment sends. */
+    readonly fulfillmentNotifications?: FulfillmentNotificationPort;
   } = {},
 ): WiredAdmin {
   let n = 0;
@@ -64,6 +67,9 @@ export function buildOrdersAdmin(
     ...(options.draftCompletion === undefined ? {} : { draftCompletion: options.draftCompletion }),
     ...(options.inventoryPort === undefined ? {} : { inventoryPort: options.inventoryPort }),
     ...(options.shippingPort === undefined ? {} : { shippingPort: options.shippingPort }),
+    ...(options.fulfillmentNotifications === undefined
+      ? {}
+      : { fulfillmentNotifications: options.fulfillmentNotifications }),
   });
 }
 

@@ -18,6 +18,13 @@ export type {
   OrderLockState,
   OrderStockGatePort,
 } from "./application/ports";
+export { MANUAL_DISPATCH_START_STATUSES } from "./domain/value-objects/fulfillment-status";
+export {
+  FULFILLMENT_REFUSAL_CODES,
+  FulfillmentRefusalError,
+  type FulfillmentRefusalCode,
+} from "./domain/errors";
+export type { MarkFulfillmentShippedInput } from "./application/mark-fulfillment-shipped.use-case";
 export type { CreateFulfillmentItemInput } from "./application/create-fulfillment.use-case";
 export type {
   AttachCarrierShipmentInput,

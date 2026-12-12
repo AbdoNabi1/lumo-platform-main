@@ -6,6 +6,7 @@ import { err, ok, type Result } from "@platform/types";
 import { type DomainError, NotFoundError } from "@platform/utils";
 import type { FulfillmentOrderRepository } from "../domain/fulfillment-order-repository";
 import type { FulfillmentStatusValue } from "../domain/value-objects/fulfillment-status";
+import { FulfillmentRefusalError } from "../domain/errors";
 import { withConcurrencyRetry } from "./concurrency-retry";
 import { lockedFindById } from "./order-stock-lock";
 import type { OrderStockGatePort, ProcessedCarrierWebhookStore } from "./ports";
@@ -95,6 +96,17 @@ export class RecordCarrierWebhook implements UseCase<
             status: fulfillmentOrder.status.value,
             duplicate: true,
           });
+        }
+
+        // `packing_completed -> shipment_dispatched` is the MANUAL hand-off edge. A carrier webhook for a
+        // fulfilment that has no shipment (no label attached) must not dispatch it label-less.
+        if (dispatches && fulfillmentOrder.status.value === "packing_completed") {
+          return err(
+            new FulfillmentRefusalError(
+              "FULFILLMENT_NOT_SHIPPABLE",
+              "No shipment exists for this fulfilment",
+            ),
+          );
         }
 
         try {

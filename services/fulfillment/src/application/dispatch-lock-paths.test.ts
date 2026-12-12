@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { Clock, IdGenerator } from "@platform/contracts";
 import { ProductRef, UniqueEntityId } from "@platform/domain";
 import { ConcurrencyError } from "@platform/utils";
+import { FulfillmentRefusalError } from "../domain/errors";
 import { FulfillmentOrder } from "../domain/fulfillment-order";
 import { FulfillmentItem } from "../domain/value-objects/fulfillment-item";
 import { CarrierReference, TrackingNumber } from "../domain/value-objects/fulfillment-refs";
@@ -522,5 +523,86 @@ describe("the marker never moves on later observations", () => {
 
     expect(h.reload()?.status.value).toBe("in_transit");
     expect(h.reload()?.dispatchedAt).toBeUndefined();
+  });
+});
+
+describe("backstops for the manual hand-off edge and the carrier-managed states (C7 #2/#3)", () => {
+  const refusal = (result: { ok: boolean; error?: unknown }) =>
+    !result.ok && result.error instanceof FulfillmentRefusalError ? result.error : null;
+
+  it("the generic advance refuses packing_completed → shipment_dispatched: mark-shipped is the entry", async () => {
+    const h = harness("packing_completed");
+
+    const result = await h.advance.execute({ ...IDS, toStatus: "shipment_dispatched" });
+
+    expect(refusal(result)?.refusalCode).toBe("FULFILLMENT_NOT_SHIPPABLE");
+    expect(refusal(result)?.message).toContain("Use mark-shipped");
+    expect(h.reload()?.status.value).toBe("packing_completed");
+    expect(h.reload()?.dispatchedAt).toBeUndefined();
+    expect(h.store.outbox).toEqual([]);
+    expect(h.mails).toHaveLength(0);
+  });
+
+  it.each(["shipment_created", "tracking_assigned"] as const)(
+    "the generic advance refuses a status change to %s (a label comes from the carrier attach)",
+    async (target) => {
+      const packed = harness("packing_completed");
+      const fresh = harness("created");
+      const labelled = harness("tracking_assigned");
+
+      for (const h of [packed, fresh, labelled]) {
+        const result = await h.advance.execute({ ...IDS, toStatus: target });
+        expect(refusal(result)?.refusalCode).toBe("FULFILLMENT_NOT_SHIPPABLE");
+        expect(h.store.outbox).toEqual([]);
+      }
+      expect(packed.reload()?.status.value).toBe("packing_completed");
+    },
+  );
+
+  it("the generic advance still performs every other table transition", async () => {
+    const h = harness("created");
+
+    const result = await h.advance.execute({ ...IDS, toStatus: "reservation_requested" });
+
+    expect(result.ok).toBe(true);
+    expect(h.reload()?.status.value).toBe("reservation_requested");
+  });
+
+  it("a carrier `dispatched` webhook for a fulfilment with no label is refused, not dispatched label-less", async () => {
+    const h = harness("packing_completed");
+
+    const result = await h.webhook.execute({
+      ...IDS,
+      carrier: "bosta",
+      eventId: "e-1",
+      kind: "dispatched",
+    });
+
+    expect(refusal(result)?.refusalCode).toBe("FULFILLMENT_NOT_SHIPPABLE");
+    expect(refusal(result)?.message).toContain("No shipment exists");
+    expect(h.reload()?.status.value).toBe("packing_completed");
+    expect(h.reload()?.attempts).toHaveLength(0);
+    expect(h.store.outbox).toEqual([]);
+  });
+
+  it("a carrier scan for a packed, label-less order stays a no-op (the manual edge is not a carrier step)", async () => {
+    const h = harness("packing_completed");
+
+    for (const shipmentStatus of ["carrier_accepted", "in_transit", "delivered"]) {
+      const result = await h.mirror.execute({ ...IDS, shipmentStatus });
+      expect(result.ok && result.value.changed).toBe(false);
+    }
+
+    expect(h.reload()?.status.value).toBe("packing_completed");
+    expect(h.reload()?.dispatchedAt).toBeUndefined();
+  });
+
+  it("carrier-managed dispatch is unchanged: tracking_assigned → shipment_dispatched still works through advance", async () => {
+    const h = harness("tracking_assigned");
+
+    const result = await h.advance.execute({ ...IDS, toStatus: "shipment_dispatched" });
+
+    expect(result.ok).toBe(true);
+    expect(h.reload()?.dispatchedAt).toEqual(T_NOW);
   });
 });

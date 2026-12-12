@@ -19,6 +19,12 @@ describe("FulfillmentStatus (additive carrier edges, spec 9a)", () => {
     expect(canTransitionFulfillment(from, to)).toBe(true);
   });
 
+  it("opens exactly the manual hand-off edge packing_completed -> shipment_dispatched (D1)", () => {
+    expect(canTransitionFulfillment("packing_completed", "shipment_dispatched")).toBe(true);
+    expect(canTransitionFulfillment("confirmed", "shipment_dispatched")).toBe(false);
+    expect(canTransitionFulfillment("picking_completed", "shipment_dispatched")).toBe(false);
+  });
+
   it("keeps the original edges and does not open dispatched -> packing_completed", () => {
     expect(canTransitionFulfillment("packing_completed", "shipment_created")).toBe(true);
     expect(canTransitionFulfillment("shipment_dispatched", "packing_completed")).toBe(false);
@@ -47,6 +53,13 @@ describe("fulfillmentCarrierPathTo", () => {
     ["in_transit", "in_transit", []],
   ] as const)("%s -> %s walks %j", (from, to, expected) => {
     expect(fulfillmentCarrierPathTo(from, to)).toEqual(expected);
+  });
+
+  it("never uses the manual hand-off edge: a carrier scan for a packed, label-less order is a no-op", () => {
+    expect(fulfillmentCarrierPathTo("packing_completed", "shipment_dispatched")).toBeNull();
+    expect(fulfillmentCarrierPathTo("packing_completed", "in_transit")).toBeNull();
+    expect(fulfillmentCarrierPathTo("packing_completed", "delivered")).toBeNull();
+    expect(fulfillmentCarrierPathTo("packing_completed", "returned")).toBeNull();
   });
 
   it("never walks backwards or invents a delivery failure", () => {

@@ -15,9 +15,23 @@ import type { CarrierReference, TrackingNumber } from "./value-objects/fulfillme
 import {
   canTransitionFulfillment,
   FulfillmentStatus,
+  MANUAL_DISPATCH_START_STATUSES,
   type FulfillmentStatusValue,
 } from "./value-objects/fulfillment-status";
+import type { ManualDispatchMeta } from "./value-objects/manual-dispatch";
 import type { ShipmentPackage } from "./value-objects/shipment-package";
+
+/** The statuses a manual hand-off walks through, in order; the last is the dispatch. */
+const MANUAL_DISPATCH_WALK: readonly FulfillmentStatusValue[] = [
+  "created",
+  "reservation_requested",
+  "confirmed",
+  "picking_started",
+  "picking_completed",
+  "packing_started",
+  "packing_completed",
+  "shipment_dispatched",
+];
 
 interface FulfillmentOrderProps {
   readonly orderRef: string;
@@ -184,6 +198,32 @@ export class FulfillmentOrder extends AggregateRoot<FulfillmentOrderProps> {
 
   dispatch(eventId: string, occurredAt: Date): void {
     this.transition("shipment_dispatched", eventId, occurredAt);
+  }
+
+  /**
+   * A merchant hands the parcel over by hand ("Mark as shipped"): walks every missing step from the
+   * current status to `packing_completed` and then `shipment_dispatched`, each through the validated
+   * {@link transition} (one `FulfillmentTransitioned` per step — Inventory only reacts to the dispatch,
+   * `dispatchedAt` is stamped by the last). Deliberately does NOT call {@link requestReservation}: that
+   * records a `reservation`/`succeeded` attempt although Inventory was never asked. A fulfilment that
+   * never reserved stock simply commits nothing downstream (`not_reserved`, logged there).
+   *
+   * Only the seven statuses before a label may start a manual hand-off; the use case answers the
+   * merchant-facing refusal codes, this guard keeps the aggregate honest on its own. Metadata is set
+   * after the walk and only when given: manual carrier text is NOT a {@link CarrierReference}.
+   */
+  dispatchManually(meta: ManualDispatchMeta, newEventId: () => string, occurredAt: Date): void {
+    const from = this.props.status.value;
+    const start = MANUAL_DISPATCH_START_STATUSES.indexOf(from);
+    if (start === -1) {
+      throw new BusinessRuleError(`Cannot hand over a fulfillment from "${from}" by hand`);
+    }
+    for (const step of MANUAL_DISPATCH_WALK.slice(start + 1)) {
+      this.transition(step, newEventId(), occurredAt);
+    }
+    if (meta.carrierName !== undefined) this.props.manualCarrierName = meta.carrierName;
+    if (meta.trackingNumber !== undefined) this.props.trackingNumber = meta.trackingNumber;
+    if (meta.trackingUrl !== undefined) this.props.trackingUrl = meta.trackingUrl;
   }
 
   markInTransit(eventId: string, occurredAt: Date): void {

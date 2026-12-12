@@ -21,6 +21,7 @@ import { CreateFulfillment } from "./application/create-fulfillment.use-case";
 import type { NotificationPort, OrderLinesPort, OrderStockGatePort } from "./application/ports";
 import { CreateShipment } from "./application/create-shipment.use-case";
 import { AdvanceFulfillment } from "./application/fulfillment-lifecycle.use-cases";
+import { MarkFulfillmentShipped } from "./application/mark-fulfillment-shipped.use-case";
 import { GetFulfillmentById } from "./application/get-fulfillment-by-id.use-case";
 import { GetFulfillmentByOrder } from "./application/get-fulfillment-by-order.use-case";
 import { GetFulfillmentsByOrders } from "./application/get-fulfillments-by-orders.use-case";
@@ -136,6 +137,7 @@ function buildController(
     getFulfillmentsByOrders: new GetFulfillmentsByOrders({ fulfillmentOrders }),
     getFulfillmentById: new GetFulfillmentById({ fulfillmentOrders }),
     listFulfillmentsByOrder: new ListFulfillmentsByOrder({ fulfillmentOrders }),
+    markFulfillmentShipped: new MarkFulfillmentShipped(lifecycleDeps),
     prepareForCarrierShipment: new PrepareForCarrierShipment({
       ...lifecycleDeps,
       requestReservation,
