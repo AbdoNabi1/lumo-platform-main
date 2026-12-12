@@ -143,7 +143,7 @@ export function buildCommitApp(
     row,
     shipments: (tenantId = TENANT_A) =>
       app.adjustments
-        .list({ first: 100 }, tenantId)
+        .list({ first: 100, includeOrderShipments: true }, tenantId)
         .then((rows) => rows.filter((entry) => entry.kind === "order_shipment")),
     saveCount: () => saves,
     claimCount: () => claims,

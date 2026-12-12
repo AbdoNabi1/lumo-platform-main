@@ -30,6 +30,9 @@ function append(
   };
 }
 
+/** The SQL-level exclusion every default / old-client history read carries (R9). */
+const SHIPMENT_EXCLUDED = { not: "order_shipment" } as const;
+
 function row(n: number) {
   return { ...append(n), createdAt: FIXED_NOW };
 }
@@ -116,7 +119,7 @@ describe("PrismaInventoryAdjustmentLog.list", () => {
     const recorder = createRecordingPrisma();
     const log = new PrismaInventoryAdjustmentLog({ prisma: recorder.prisma });
     await log.list({ first: 10 }, TENANT_A, recorder.prisma);
-    expect(findManyArgs(recorder).where).toEqual({ tenantId: TENANT_A });
+    expect(findManyArgs(recorder).where).toEqual({ tenantId: TENANT_A, kind: SHIPMENT_EXCLUDED });
 
     const filtered = createRecordingPrisma();
     await new PrismaInventoryAdjustmentLog({ prisma: filtered.prisma }).list(
@@ -126,10 +129,80 @@ describe("PrismaInventoryAdjustmentLog.list", () => {
     );
     expect(findManyArgs(filtered).where).toEqual({
       tenantId: TENANT_A,
+      kind: SHIPMENT_EXCLUDED,
       productRef: P1,
       variantRef: V1,
       warehouseId: W1,
     });
+  });
+
+  it("includeOrderShipments=true drops the kind exclusion; absent and false both keep it, in the same top-level where as take", async () => {
+    for (const [query, excluded] of [
+      [{ first: 10 }, true],
+      [{ first: 10, includeOrderShipments: false }, true],
+      [{ first: 10, includeOrderShipments: true }, false],
+    ] as const) {
+      const recorder = createRecordingPrisma();
+      await new PrismaInventoryAdjustmentLog({ prisma: recorder.prisma }).list(
+        query,
+        TENANT_A,
+        recorder.prisma,
+      );
+      const args = findManyArgs(recorder);
+      expect(args.where).toEqual(
+        excluded ? { tenantId: TENANT_A, kind: SHIPMENT_EXCLUDED } : { tenantId: TENANT_A },
+      );
+      expect(args.take).toBe(11);
+    }
+  });
+
+  it("the kind exclusion composes with the filters and the keyset cursor in ONE where (SQL-level, before pagination)", async () => {
+    const recorder = createRecordingPrisma();
+    await new PrismaInventoryAdjustmentLog({ prisma: recorder.prisma }).list(
+      {
+        first: 10,
+        productId: P1,
+        variantId: V1,
+        legacyItemIds: [fid(0x201)],
+        warehouseId: W1,
+        after: { createdAt: FIXED_NOW.toISOString(), id: fid(0x305) },
+      },
+      TENANT_A,
+      recorder.prisma,
+    );
+    const args = findManyArgs(recorder);
+    expect(args.where).toMatchObject({
+      tenantId: TENANT_A,
+      kind: SHIPMENT_EXCLUDED,
+      productRef: P1,
+      warehouseId: W1,
+    });
+    expect(args.take).toBe(11);
+  });
+
+  it("maps order_shipment rows with orderRef and fulfillmentOrderId and a null actor; other rows carry neither key", async () => {
+    const shipment = {
+      ...row(1),
+      kind: "order_shipment",
+      delta: -3,
+      actorId: null,
+      note: null,
+      orderRef: fid(0x401),
+      fulfillmentOrderId: fid(0x501),
+    };
+    const staff = { ...row(2), orderRef: null, fulfillmentOrderId: null };
+    const recorder = createRecordingPrisma({ "inventoryAdjustment.findMany": [shipment, staff] });
+    const [mapped, plain] = await new PrismaInventoryAdjustmentLog({
+      prisma: recorder.prisma,
+    }).list({ first: 10, includeOrderShipments: true }, TENANT_A, recorder.prisma);
+    expect(mapped).toMatchObject({
+      kind: "order_shipment",
+      actorId: null,
+      orderRef: fid(0x401),
+      fulfillmentOrderId: fid(0x501),
+    });
+    expect(Object.keys(plain ?? {})).not.toContain("orderRef");
+    expect(Object.keys(plain ?? {})).not.toContain("fulfillmentOrderId");
   });
 
   it("orderBy is createdAt desc then id desc and take is first+1", async () => {
@@ -151,6 +224,7 @@ describe("PrismaInventoryAdjustmentLog.list", () => {
     );
     expect(findManyArgs(recorder).where).toEqual({
       tenantId: TENANT_A,
+      kind: SHIPMENT_EXCLUDED,
       AND: [
         {
           OR: [{ createdAt: { lt: FIXED_NOW } }, { createdAt: FIXED_NOW, id: { lt: fid(0x305) } }],
@@ -169,6 +243,7 @@ describe("PrismaInventoryAdjustmentLog.list", () => {
     );
     expect(findManyArgs(recorder).where).toEqual({
       tenantId: TENANT_A,
+      kind: SHIPMENT_EXCLUDED,
       productRef: P1,
       AND: [
         {

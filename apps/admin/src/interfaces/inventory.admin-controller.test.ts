@@ -126,6 +126,21 @@ describe("InventoryAdminController reads (T3-C)", () => {
     });
   });
 
+  it("includeOrderShipments passes through untouched; absent stays absent (old callers)", async () => {
+    const h = build({ allowed: ["inventory:read"] });
+    await h.controller.listAdjustments(principal(["a"]), {
+      tenantId: TENANT,
+      includeOrderShipments: true,
+    });
+    await h.controller.listAdjustments(principal(["a"]), { tenantId: TENANT });
+    expect(h.listAdjustments.mock.calls[0]?.[0]).toEqual({
+      tenantId: TENANT,
+      includeOrderShipments: true,
+      soleVariantId: null,
+    });
+    expect(h.listAdjustments.mock.calls[1]?.[0]).toEqual({ tenantId: TENANT, soleVariantId: null });
+  });
+
   it("a search/page that would otherwise hide siblings: the hint comes from the FULL set, not the page", async () => {
     // the catalog says the product has TWO variants although a request names only V1
     const h = build({

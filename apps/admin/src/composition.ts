@@ -200,7 +200,12 @@ import {
   PrismaActorLabelReader,
 } from "./infrastructure/cross-context/actor-label-reader.adapter";
 import { CatalogStockProductVariantsReader } from "./infrastructure/cross-context/stock-product-variants-reader.adapter";
+import {
+  NoOrderNumbers,
+  PrismaOrderNumberReader,
+} from "./infrastructure/cross-context/order-number-reader.adapter";
 import type { ActorLabelReader } from "./interfaces/actor-label-reader";
+import type { OrderNumberReader } from "./interfaces/order-number-reader";
 import type { StockProductVariantsReader } from "./interfaces/stock-product-variants-reader";
 import { OrdersPaymentAdapter } from "./infrastructure/cross-context/orders-payment.adapter";
 import { OrdersFulfillmentCancelAdapter } from "./infrastructure/cross-context/orders-fulfillment-cancel.adapter";
@@ -422,6 +427,12 @@ export interface AdminWiringDeps {
    * batched lookup. Absent ⇒ `principals.display_name` when `prisma` is present, else nobody resolves ("Staff").
    */
   readonly actorLabelReader?: ActorLabelReader;
+  /**
+   * TEST SEAM (wave 3b-1b T1-C): the order numbers of the orders named by system `order_shipment` rows on a stock
+   * history page, resolved in ONE batched, tenant-scoped lookup. Absent ⇒ `orders.orders` when `prisma` is present,
+   * else nothing resolves (the history shows "Shipped" without a number).
+   */
+  readonly orderNumberReader?: OrderNumberReader;
   /**
    * TEST SEAM (wave 3a-2, plan-review-3 R6): a product's FULL current variant set, read once per history request
    * that names a product and a variant. Absent ⇒ the catalog-backed adapter.
@@ -702,6 +713,8 @@ export interface WiredAdmin {
   readonly stockTargets: StockTargetValidator;
   /** The staff-name lookup of the stock history (one batched call per page). */
   readonly actorLabels: ActorLabelReader;
+  /** The order-number lookup of the stock history's system shipment rows (one batched call per page). */
+  readonly orderNumbers: OrderNumberReader;
   /** Orders screen → Orders. */
   readonly orders: OrdersAdminController;
   /** Order operations Part 4: Orders → Drafts. */
@@ -1779,6 +1792,11 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
       (deps.prisma === undefined
         ? new NoActorLabels()
         : new PrismaActorLabelReader({ prisma: deps.prisma })),
+    orderNumbers:
+      deps.orderNumberReader ??
+      (deps.prisma === undefined
+        ? new NoOrderNumbers()
+        : new PrismaOrderNumberReader({ prisma: deps.prisma })),
     stockTargets:
       deps.stockTargetValidator ??
       new CatalogStockTargetValidator(catalog.products, inventory.warehouseRepository),

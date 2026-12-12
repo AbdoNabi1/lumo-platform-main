@@ -20,6 +20,12 @@ export interface InventoryAdjustmentQuery {
    * (R7). Matches `(variant_ref = variantId) OR (variant_ref IS NULL AND item_id IN legacyItemIds)`.
    */
   readonly legacyItemIds?: readonly string[];
+  /**
+   * Opt-in (R9): `true` also returns the system `order_shipment` rows. Absent/`false` — every old client — excludes
+   * that kind in the query itself, BEFORE the page is cut, so a page is always `first` visible rows and a client
+   * that does not know the kind never receives it.
+   */
+  readonly includeOrderShipments?: boolean;
   /** Already normalised to 1..100. */
   readonly first: number;
   readonly after?: HistoryCursor;

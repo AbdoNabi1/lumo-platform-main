@@ -249,10 +249,60 @@ describe("InMemoryInventoryAdjustmentLog order_shipment claim", () => {
     });
   });
 
-  it("list still returns order_shipment rows until T1-C's opt-in filter (both rows are visible to list)", async () => {
+  it("list excludes order_shipment rows by default, with includeOrderShipments=false, and returns them on opt-in", async () => {
     const { log } = build();
     await log.claimOrderShipment(shipment(1), TENANT_A, {});
     await log.record([append(2)], TENANT_A, {});
-    expect(await log.list({ first: 10 }, TENANT_A)).toHaveLength(2);
+    const staff = [fid(0x302)];
+    expect((await log.list({ first: 10 }, TENANT_A)).map((row) => row.id)).toEqual(staff);
+    expect(
+      (await log.list({ first: 10, includeOrderShipments: false }, TENANT_A)).map((row) => row.id),
+    ).toEqual(staff);
+    const all = await log.list({ first: 10, includeOrderShipments: true }, TENANT_A);
+    expect(all.map((row) => row.id).sort()).toEqual([fid(0x301), fid(0x302)]);
+    expect(all.find((row) => row.id === fid(0x301))).toMatchObject({
+      kind: "order_shipment",
+      actorId: null,
+      reason: "correction",
+      orderRef: fid(0x401),
+      fulfillmentOrderId: fid(0x501),
+    });
+  });
+
+  it("the exclusion is applied before the page is cut: excluded rows never take a slot of `first`", async () => {
+    const { log, setNow } = build();
+    // newest three rows are system shipments, the two older ones are staff changes
+    await log.record([append(1)], TENANT_A, {});
+    setNow(new Date(FIXED_NOW.getTime() + 1000));
+    await log.record([append(2)], TENANT_A, {});
+    for (const n of [3, 4, 5]) {
+      setNow(new Date(FIXED_NOW.getTime() + n * 1000));
+      await log.claimOrderShipment(shipment(n, { itemId: fid(0x210 + n) }), TENANT_A, {});
+    }
+    const page = await log.list({ first: 2 }, TENANT_A);
+    expect(page.map((row) => row.id)).toEqual([fid(0x302), fid(0x301)]);
+    const optIn = await log.list({ first: 2, includeOrderShipments: true }, TENANT_A);
+    expect(optIn.map((row) => row.id)).toEqual([fid(0x305), fid(0x304), fid(0x303)]);
+  });
+
+  it("a keyset cursor lands the same way with and without the opt-in (excluded rows are invisible, not skipped)", async () => {
+    const { log, setNow } = build();
+    await log.record([append(1)], TENANT_A, {});
+    setNow(new Date(FIXED_NOW.getTime() + 1000));
+    await log.claimOrderShipment(shipment(2), TENANT_A, {});
+    setNow(new Date(FIXED_NOW.getTime() + 2000));
+    await log.record([append(3)], TENANT_A, {});
+    const after = {
+      createdAt: new Date(FIXED_NOW.getTime() + 2000).toISOString(),
+      id: fid(0x303),
+    };
+    expect((await log.list({ first: 5, after }, TENANT_A)).map((row) => row.id)).toEqual([
+      fid(0x301),
+    ]);
+    expect(
+      (await log.list({ first: 5, after, includeOrderShipments: true }, TENANT_A)).map(
+        (row) => row.id,
+      ),
+    ).toEqual([fid(0x302), fid(0x301)]);
   });
 });

@@ -128,6 +128,7 @@ export class InMemoryInventoryAdjustmentLog implements InventoryAdjustmentLog {
     const afterTime = after === undefined ? 0 : new Date(after.createdAt).getTime();
     return this.rows
       .filter((row) => row.tenantId === tenantId)
+      .filter((row) => query.includeOrderShipments === true || row.kind !== "order_shipment")
       .filter((row) => query.productId === undefined || row.productRef === query.productId)
       .filter((row) => {
         if (query.variantId === undefined) return true;

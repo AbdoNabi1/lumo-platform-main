@@ -64,7 +64,10 @@ describe("wireInventory — fulfilment stock coordinators (in-memory composition
       reason: "committed",
       committed: 4,
     });
-    const rows = await inventory.adjustmentLog.list({ first: 10 }, TENANT_A);
+    const rows = await inventory.adjustmentLog.list(
+      { first: 10, includeOrderShipments: true },
+      TENANT_A,
+    );
     expect(rows.filter((row) => row.kind === "order_shipment")).toMatchObject([
       { delta: -4, actorId: null, orderRef: ORDER, fulfillmentOrderId: F1 },
     ]);

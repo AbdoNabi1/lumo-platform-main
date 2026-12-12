@@ -182,6 +182,8 @@ function filterClauses(query: InventoryAdjustmentQuery): Prisma.InventoryAdjustm
     });
   }
   return {
+    // R9: without the opt-in the kind never reaches the page (excluded here, before `take`)
+    ...(query.includeOrderShipments === true ? {} : { kind: { not: "order_shipment" } }),
     ...(query.productId !== undefined ? { productRef: query.productId } : {}),
     ...(query.variantId !== undefined && query.legacyItemIds === undefined
       ? { variantRef: query.variantId }

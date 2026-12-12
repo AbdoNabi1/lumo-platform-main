@@ -214,6 +214,8 @@ export const inventoryAdjustmentsQuery = z
     first: z.coerce.number().int().min(1).max(100).optional(),
     /** History cursor; a malformed one is a 422 from the use case. */
     after: z.string().min(1).max(200).optional(),
+    /** Opt-in to the system `order_shipment` rows (wave 3b-1b); absent ≡ `false`, i.e. what older clients get. */
+    includeOrderShipments: z.enum(["true", "false"]).optional(),
   })
   .superRefine((query, ctx) => {
     if (query.variantId !== undefined && query.productId === undefined) {
@@ -286,6 +288,14 @@ export interface InventoryAdjustmentDto {
   readonly note: string | null;
   /** Display name of the staff member; null ⇒ the UI shows the localized "Staff". Never an id or an email. */
   readonly actorLabel: string | null;
+  /**
+   * `order_shipment` rows only (wave 3b-1b): the order and the fulfilment whose dispatch took the stock, and the
+   * order's number when it still resolves in this tenant. Each is OMITTED (never null) when unknown, so a client
+   * that does not know them is unaffected and a client that does tolerates an API that never sends them.
+   */
+  readonly orderRef?: string;
+  readonly fulfillmentOrderId?: string;
+  readonly orderNumber?: string;
 }
 export interface InventoryAdjustmentsResponseDto {
   readonly items: readonly InventoryAdjustmentDto[];
@@ -328,7 +338,12 @@ export function toVariantStockRowDto(
 export function toAdjustmentDto(
   entry: InventoryAdjustmentEntry,
   labels: ReadonlyMap<string, string>,
+  orderNumbers: ReadonlyMap<string, string> = new Map(),
 ): InventoryAdjustmentDto {
+  const orderNumber =
+    entry.orderRef === undefined || entry.orderRef === null
+      ? undefined
+      : orderNumbers.get(entry.orderRef);
   return {
     id: entry.id,
     createdAt: entry.createdAt.toISOString(),
@@ -342,6 +357,9 @@ export function toAdjustmentDto(
     variantId: entry.variantRef,
     note: entry.note,
     actorLabel: entry.actorId === null ? null : (labels.get(entry.actorId) ?? null),
+    ...(entry.orderRef != null ? { orderRef: entry.orderRef } : {}),
+    ...(entry.fulfillmentOrderId != null ? { fulfillmentOrderId: entry.fulfillmentOrderId } : {}),
+    ...(orderNumber !== undefined ? { orderNumber } : {}),
   };
 }
 
@@ -379,6 +397,34 @@ async function resolveActorLabels(
     return await admin.actorLabels.labels(tenantId, ids);
   } catch (error) {
     logger.warn("stock history actor labels unavailable", {
+      tenantId,
+      error: describeError(error),
+    });
+    return new Map();
+  }
+}
+
+/**
+ * ONE batched, tenant-scoped order-number lookup per history page, only for the system shipment rows that name an
+ * order. A failure only costs the numbers (the UI then shows "Shipped" without number or link) — never a guess.
+ */
+async function resolveOrderNumbers(
+  admin: Pick<WiredAdmin, "orderNumbers">,
+  tenantId: string,
+  entries: readonly InventoryAdjustmentEntry[],
+): Promise<ReadonlyMap<string, string>> {
+  const ids = [
+    ...new Set(
+      entries.flatMap((entry) =>
+        entry.kind === "order_shipment" && entry.orderRef != null ? [entry.orderRef] : [],
+      ),
+    ),
+  ];
+  if (ids.length === 0) return new Map();
+  try {
+    return await admin.orderNumbers.numbers(tenantId, ids);
+  } catch (error) {
+    logger.warn("stock history order numbers unavailable", {
       tenantId,
       error: describeError(error),
     });
@@ -443,12 +489,16 @@ export function inventoryReadRoutes(admin: WiredAdmin): readonly RouteDefinition
           ...(query.warehouseId !== undefined ? { warehouseId: query.warehouseId } : {}),
           ...(query.first !== undefined ? { first: query.first } : {}),
           ...(query.after !== undefined ? { after: query.after } : {}),
+          ...(query.includeOrderShipments !== undefined
+            ? { includeOrderShipments: query.includeOrderShipments === "true" }
+            : {}),
         });
         if (response.status !== 200) return response;
         const page = response.body as Paginated<InventoryAdjustmentEntry>;
         const labels = await resolveActorLabels(admin, context.tenantId, page.items);
+        const orderNumbers = await resolveOrderNumbers(admin, context.tenantId, page.items);
         const body: InventoryAdjustmentsResponseDto = {
-          items: page.items.map((entry) => toAdjustmentDto(entry, labels)),
+          items: page.items.map((entry) => toAdjustmentDto(entry, labels, orderNumbers)),
           pageInfo: page.pageInfo,
         };
         return { status: 200, body };
