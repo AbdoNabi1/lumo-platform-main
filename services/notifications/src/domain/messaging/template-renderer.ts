@@ -187,6 +187,51 @@ function totalsBlock(order: OrderBlockData, locale: TemplateLocale): Block {
   return { html, text };
 }
 
+const TRACKING_LABELS: Readonly<
+  Record<TemplateLocale, { carrier: string; number: string; link: string }>
+> = {
+  en: { carrier: "Carrier:", number: "Tracking number:", link: "Tracking link:" },
+  ar: { carrier: "شركة الشحن:", number: "رقم التتبع:", link: "رابط التتبع:" },
+};
+
+/**
+ * The shipment's own facts as a block: one line per value that exists (carrier, tracking number, link —
+ * the link only when it is http(s)), nothing when none does, so there is never an empty label. Built from
+ * `variables`, so it does not depend on the order block; control characters are stripped and whitespace collapsed so a value stays on its own line.
+ */
+function trackingDetailsBlock(
+  variables: Readonly<Record<string, string>>,
+  locale: TemplateLocale,
+): Block {
+  const labels = TRACKING_LABELS[locale];
+  // One line per fact: control characters go and any whitespace run (a stray newline too) becomes one space.
+  const value = (name: string): string =>
+    stripControl(variables[name] ?? "")
+      .replace(/\s+/g, " ")
+      .trim();
+  const carrier = value("carrier");
+  const number = value("tracking_number");
+  const link = value("tracking_url");
+  const lines: { label: string; text: string; href?: string }[] = [];
+  if (carrier !== "") lines.push({ label: labels.carrier, text: carrier });
+  if (number !== "") lines.push({ label: labels.number, text: number });
+  if (link !== "" && isHttpUrl(link)) lines.push({ label: labels.link, text: link, href: link });
+  if (lines.length === 0) return { html: "", text: "" };
+  const html =
+    "<br><br>" +
+    lines
+      .map((line) => {
+        const shown =
+          line.href === undefined
+            ? escapeHtml(line.text)
+            : `<a href="${escapeHtml(line.href)}">${escapeHtml(line.text)}</a>`;
+        return `${escapeHtml(line.label)} ${shown}`;
+      })
+      .join("<br>");
+  const text = "\n\n" + lines.map((line) => `${line.label} ${line.text}`).join("\n");
+  return { html, text };
+}
+
 function substituteLine(pattern: string, resolve: (name: string) => string): string {
   return pattern.replace(PLACEHOLDER, (_match, name: string) => resolve(name));
 }
@@ -199,13 +244,15 @@ export function renderTemplate(input: RenderInput): RenderedMail {
     if (variable === undefined) unknown.add(name);
     return variable;
   };
-  const blocks: Record<string, Block> =
-    input.order === undefined
+  const blocks: Record<string, Block> = {
+    tracking_details: trackingDetailsBlock(input.variables, input.locale),
+    ...(input.order === undefined
       ? {}
       : {
           line_items: lineItemsBlock(input.order, input.locale),
           order_totals: totalsBlock(input.order, input.locale),
-        };
+        }),
+  };
 
   // Subject: plain text, no block, no control characters.
   const subject = stripControl(

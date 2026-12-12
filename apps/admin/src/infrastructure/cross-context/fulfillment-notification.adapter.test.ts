@@ -34,6 +34,40 @@ describe("FulfillmentNotificationAdapter", () => {
     });
   });
 
+  it("manual hand-off: the merchant's own carrier, number and link, nothing synthesized", async () => {
+    expect.hasAssertions();
+    const { notifier, requests } = fakeNotifier();
+    const adapter = new FulfillmentNotificationAdapter(notifier, ordersReturning(fakeOrder()));
+    await adapter.notify("order-7", "shipment_dispatched", "t1", {
+      fulfillmentOrderId: "ff-2",
+      trackingNumber: "TRK-9",
+      carrier: "Local Courier",
+      trackingUrl: "https://track.example/TRK-9",
+    });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({
+      eventKey: "ff-2:TRK-9",
+      variables: {
+        tracking_number: "TRK-9",
+        carrier: "Local Courier",
+        tracking_url: "https://track.example/TRK-9",
+      },
+    });
+  });
+
+  it("manual hand-off with no tracking: key <id>:shipped and no tracking variables at all", async () => {
+    expect.hasAssertions();
+    const { notifier, requests } = fakeNotifier();
+    const adapter = new FulfillmentNotificationAdapter(notifier, ordersReturning(fakeOrder()));
+    await adapter.notify("order-7", "shipment_dispatched", "t1", { fulfillmentOrderId: "ff-3" });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.eventKey).toBe("ff-3:shipped");
+    expect(Object.keys(requests[0]?.variables ?? {}).sort()).toEqual([
+      "customer_ref",
+      "order_number",
+    ]);
+  });
+
   it("tracking_assigned and shipment_dispatched share one key, so the second is deduplicated downstream", async () => {
     expect.hasAssertions();
     const { notifier, requests } = fakeNotifier();

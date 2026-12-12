@@ -176,6 +176,32 @@ describe("MarkFulfillmentShipped — the honest manual hand-off", () => {
     expect(h.mails[0]?.[3]).toMatchObject({ fulfillmentOrderId: FO, trackingNumber: "TRK-1" });
   });
 
+  it("carries the merchant's carrier name and link into the mail detail, never a synthesized one", async () => {
+    const h = harness();
+
+    await h.mark.execute({
+      ...IDS,
+      carrierName: "Local Courier",
+      trackingNumber: "TRK-1",
+      trackingUrl: "https://track.example/TRK-1",
+    });
+
+    expect(h.mails[0]?.[3]).toEqual({
+      fulfillmentOrderId: FO,
+      trackingNumber: "TRK-1",
+      carrier: "Local Courier",
+      trackingUrl: "https://track.example/TRK-1",
+    });
+  });
+
+  it("a hand-off with nothing typed mails with the fulfilment id alone", async () => {
+    const h = harness();
+
+    await h.mark.execute(IDS);
+
+    expect(h.mails[0]?.[3]).toEqual({ fulfillmentOrderId: FO });
+  });
+
   it.each([
     ["carrier only", { carrierName: "Local Courier" }],
     ["number only", { trackingNumber: "TRK-1" }],

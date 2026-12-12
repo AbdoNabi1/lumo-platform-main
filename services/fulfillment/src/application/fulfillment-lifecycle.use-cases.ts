@@ -44,6 +44,7 @@ export async function notifyBestEffort(
   fulfillmentOrder: FulfillmentOrder,
   tenantId: string,
 ): Promise<void> {
+  const carrier = fulfillmentOrder.carrierReference?.carrier ?? fulfillmentOrder.manualCarrierName;
   try {
     await deps.ordersPort?.reportFulfillmentOutcome(
       fulfillmentOrder.orderRef,
@@ -59,9 +60,11 @@ export async function notifyBestEffort(
         ...(fulfillmentOrder.trackingNumber === undefined
           ? {}
           : { trackingNumber: fulfillmentOrder.trackingNumber.value }),
-        ...(fulfillmentOrder.carrierReference === undefined
+        // The carrier's own name wins; a manual hand-off carries the merchant's typed name. Nothing is invented.
+        ...(carrier === undefined ? {} : { carrier }),
+        ...(fulfillmentOrder.trackingUrl === undefined
           ? {}
-          : { carrier: fulfillmentOrder.carrierReference.carrier }),
+          : { trackingUrl: fulfillmentOrder.trackingUrl }),
       },
     );
   } catch {

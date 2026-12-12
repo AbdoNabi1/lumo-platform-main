@@ -154,3 +154,134 @@ describe("formatMoney / escapeHtml", () => {
     );
   });
 });
+
+describe("tracking_details block (shipping_confirmation)", () => {
+  const definition = TEMPLATE_CATALOGUE.shipping_confirmation;
+  const shipped = (
+    variables: Record<string, string>,
+    locale: "en" | "ar" = "en",
+    copy: { subject?: string; body?: string } = {},
+  ) =>
+    renderTemplate({
+      subject: copy.subject ?? definition.defaults[locale].subject,
+      body: copy.body ?? definition.defaults[locale].body,
+      locale,
+      storeName: "Nusuj",
+      variables: { order_number: "#1", customer_name: "Sara", store_name: "Nusuj", ...variables },
+      catalogueVariables: definition.variables,
+    });
+
+  it("lists tracking_details as a block and both defaults end with it, without literal labels", () => {
+    expect.hasAssertions();
+    expect(definition.variables).toContainEqual({
+      name: "tracking_details",
+      kind: "block",
+      sample: "",
+    });
+    for (const locale of ["en", "ar"] as const) {
+      const { body } = definition.defaults[locale];
+      expect(body.endsWith("{{tracking_details}}")).toBe(true);
+      expect(body).not.toContain("{{tracking_number}}");
+      expect(body).not.toContain("{{tracking_url}}");
+    }
+    for (const name of ["tracking_number", "tracking_url", "carrier"]) {
+      expect(definition.variables.map((v) => v.name)).toContain(name);
+    }
+  });
+
+  it.each(["en", "ar"] as const)(
+    "%s: no tracking facts → no label, no trailing blank lines",
+    (locale) => {
+      expect.hasAssertions();
+      const rendered = shipped({}, locale);
+      expect(rendered.text).not.toMatch(/Tracking|Carrier|التتبع|الشحن:/);
+      expect(rendered.text.endsWith(".")).toBe(true);
+      expect(rendered.unknownVariables).toEqual([]);
+    },
+  );
+
+  it("en: number only, link only, both, carrier only", () => {
+    expect.hasAssertions();
+    expect(shipped({ tracking_number: "TRK-1" }).text).toMatch(
+      /shipped\.\n\nTracking number: TRK-1$/,
+    );
+    const link = shipped({ tracking_url: "https://track.example/a?x=1&y=2" });
+    expect(link.text).toMatch(/shipped\.\n\nTracking link: https:\/\/track\.example\/a\?x=1&y=2$/);
+    expect(link.html).toContain(
+      '<a href="https://track.example/a?x=1&amp;y=2">https://track.example/a?x=1&amp;y=2</a>',
+    );
+    expect(link.text).not.toContain("Tracking number");
+    const both = shipped({
+      carrier: "Local Courier",
+      tracking_number: "TRK-1",
+      tracking_url: "https://track.example/1",
+    });
+    expect(both.text).toMatch(
+      /shipped\.\n\nCarrier: Local Courier\nTracking number: TRK-1\nTracking link: https:\/\/track\.example\/1$/,
+    );
+    expect(both.html).toContain("<br><br>Carrier: Local Courier<br>Tracking number: TRK-1<br>");
+    const carrierOnly = shipped({ carrier: "Local Courier" });
+    expect(carrierOnly.text).toMatch(/\n\nCarrier: Local Courier$/);
+    expect(carrierOnly.text).not.toContain("Tracking");
+  });
+
+  it("ar: Arabic labels, right-to-left, per-line only for present values", () => {
+    expect.hasAssertions();
+    const rendered = shipped(
+      { carrier: "ناقل محلي", tracking_number: "TRK-1", tracking_url: "https://track.example/1" },
+      "ar",
+    );
+    expect(rendered.text).toContain(
+      "\n\nشركة الشحن: ناقل محلي\nرقم التتبع: TRK-1\nرابط التتبع: https://track.example/1",
+    );
+    expect(rendered.html).toContain('dir="rtl"');
+    expect(shipped({ tracking_number: "TRK-1" }, "ar").text).not.toContain("شركة الشحن");
+  });
+
+  it("a non-http link is dropped from the block (never a link, never inert text), the rest stays", () => {
+    expect.hasAssertions();
+    const rendered = shipped({ tracking_number: "TRK-1", tracking_url: "javascript:alert(1)" });
+    expect(rendered.html).not.toContain("javascript");
+    expect(rendered.html).not.toContain("<a ");
+    expect(rendered.text).not.toContain("javascript");
+    expect(rendered.text).toContain("Tracking number: TRK-1");
+    expect(rendered.text).not.toContain("Tracking link");
+  });
+
+  it("HTML in the carrier name and number is escaped; control characters cannot break lines", () => {
+    expect.hasAssertions();
+    const rendered = shipped({
+      carrier: '<img src=x onerror=1> & "Co"',
+      tracking_number: "A\r\nBcc: x@y.z",
+    });
+    expect(rendered.html).not.toContain("<img");
+    expect(rendered.html).toContain("&lt;img src=x onerror=1&gt; &amp; &quot;Co&quot;");
+    expect(rendered.text).toContain("Tracking number: A Bcc: x@y.z");
+  });
+
+  it("a saved custom template that uses the old variables renders exactly as before", () => {
+    expect.hasAssertions();
+    const rendered = shipped(
+      { tracking_number: "TRK-1", tracking_url: "https://track.example/1", carrier: "Bosta" },
+      "en",
+      { body: "Shipped via {{carrier}}.\nNo: {{tracking_number}}\n{{tracking_url}}" },
+    );
+    expect(rendered.text).toBe("Shipped via Bosta.\nNo: TRK-1\nhttps://track.example/1");
+    expect(rendered.html).toContain('<a href="https://track.example/1">');
+  });
+
+  it("the block works without an order block, and a custom template may place it anywhere", () => {
+    expect.hasAssertions();
+    const rendered = shipped({ tracking_number: "TRK-1" }, "en", {
+      body: "Hello {{tracking_details}} bye",
+    });
+    expect(rendered.text).toBe("Hello \n\nTracking number: TRK-1 bye");
+  });
+
+  it("a block in the subject renders nothing", () => {
+    expect.hasAssertions();
+    expect(
+      shipped({ tracking_number: "TRK-1" }, "en", { subject: "S {{tracking_details}}" }).subject,
+    ).toBe("S");
+  });
+});

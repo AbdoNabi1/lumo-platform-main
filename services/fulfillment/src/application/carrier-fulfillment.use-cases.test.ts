@@ -299,6 +299,16 @@ describe("shipping notification detail (Wave 2b)", () => {
     ]);
   });
 
+  it("a carrier-managed shipment never carries a tracking link it was not given", async () => {
+    expect.hasAssertions();
+    const h = harness({ confirmed: true });
+    const id = await h.packedOrder("order-11");
+    await h.attach.execute(attachInput(id));
+    for (const call of h.notified.filter((c) => c[1] === "tracking_assigned")) {
+      expect(call[3]).not.toHaveProperty("trackingUrl");
+    }
+  });
+
   it("a status without tracking carries only the fulfillment id", async () => {
     expect.hasAssertions();
     const h = harness({ confirmed: true });

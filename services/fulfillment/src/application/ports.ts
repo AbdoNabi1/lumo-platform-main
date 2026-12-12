@@ -57,6 +57,8 @@ export interface FulfillmentNotificationDetail {
   readonly fulfillmentOrderId: string;
   readonly trackingNumber?: string;
   readonly carrier?: string;
+  /** The merchant's own tracking link of a manual hand-off; never synthesized. */
+  readonly trackingUrl?: string;
 }
 
 /** What the Orders row says once it is locked: does it exist for this tenant, and is it still open? */

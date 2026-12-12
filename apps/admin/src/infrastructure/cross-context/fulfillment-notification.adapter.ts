@@ -18,8 +18,9 @@ const SHIPPED_STATUSES: ReadonlySet<string> = new Set(["tracking_assigned", "shi
  * and does nothing. Re-attaching a different label later (a new tracking number) is a new shipment and
  * mails again. Every other fulfilment status says nothing to the customer.
  *
- * No tracking URL is built: no carrier in this codebase exposes one, so `{{tracking_url}}` renders empty
- * until that exists. `orderRef` is the order id.
+ * Nothing is synthesized: `tracking_url` and `carrier` are passed only when the fulfilment carries them
+ * (a manual hand-off's merchant-typed link and carrier name, or a carrier's own reference); the template's
+ * `{{tracking_details}}` block then prints exactly the lines that exist. `orderRef` is the order id.
  */
 export class FulfillmentNotificationAdapter implements FulfillmentNotificationPort {
   private readonly notifier: MailNotifier;
@@ -54,6 +55,7 @@ export class FulfillmentNotificationAdapter implements FulfillmentNotificationPo
             ? {}
             : { tracking_number: detail.trackingNumber }),
           ...(detail.carrier === undefined ? {} : { carrier: detail.carrier }),
+          ...(detail.trackingUrl === undefined ? {} : { tracking_url: detail.trackingUrl }),
         },
       });
     });
