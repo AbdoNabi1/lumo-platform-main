@@ -37,6 +37,7 @@ describe("stock adjustment vocabulary", () => {
       adjust: "correction",
       transfer_out: "correction",
       transfer_in: "correction",
+      order_shipment: "correction",
     });
     expect(Object.keys(DEFAULT_REASON_BY_KIND).sort()).toEqual([...STOCK_ADJUSTMENT_KINDS].sort());
   });
@@ -49,6 +50,19 @@ describe("stock adjustment vocabulary", () => {
     expect(isStockAdjustmentReason(42)).toBe(false);
     expect(isStockAdjustmentKind("transfer_in")).toBe(true);
     expect(isStockAdjustmentKind("transferred_in")).toBe(false);
+  });
+
+  it("order_shipment is a kind (stored with the 'correction' reason) but never a staff reason", () => {
+    expect(STOCK_ADJUSTMENT_KINDS).toEqual([
+      "receive",
+      "adjust",
+      "transfer_out",
+      "transfer_in",
+      "order_shipment",
+    ]);
+    expect(isStockAdjustmentKind("order_shipment")).toBe(true);
+    expect(isStockAdjustmentReason("order_shipment")).toBe(false);
+    expect(STOCK_ADJUSTMENT_REASONS).not.toContain("order_shipment");
   });
 
   it("STOCK_NOTE_MAX_LENGTH is 200 and STOCK_QUANTITY_MAX is 2147483647", () => {
@@ -96,5 +110,44 @@ describe("assertAdjustmentAppend", () => {
     expect(() => assertAdjustmentAppend({ ...valid, note: "x".repeat(201) }, TENANT_A)).toThrow();
     expect(() => assertAdjustmentAppend({ ...valid, note: "" }, TENANT_A)).toThrow();
     expect(() => assertAdjustmentAppend(valid, "tenant-b")).toThrow();
+  });
+
+  const shipment: InventoryAdjustmentAppend = {
+    ...valid,
+    kind: "order_shipment",
+    delta: -5,
+    onHandAfter: 5,
+    reservedAfter: 0,
+    actorId: null,
+    orderRef: fid(0x401),
+    fulfillmentOrderId: fid(0x501),
+  };
+
+  it("accepts an order_shipment row with no actor (actor-null behaviour is preserved, not tightened)", () => {
+    expect(() => assertAdjustmentAppend(shipment, TENANT_A)).not.toThrow();
+    expect(() => assertAdjustmentAppend({ ...valid, actorId: null }, TENANT_A)).not.toThrow();
+  });
+
+  it("order_shipment requires orderRef, fulfillmentOrderId, a negative delta and reason 'correction'", () => {
+    expect(() => assertAdjustmentAppend({ ...shipment, orderRef: null }, TENANT_A)).toThrow();
+    expect(() => assertAdjustmentAppend({ ...shipment, orderRef: "" }, TENANT_A)).toThrow();
+    const { orderRef: _omitted, ...withoutOrder } = shipment;
+    expect(() => assertAdjustmentAppend(withoutOrder, TENANT_A)).toThrow();
+    expect(() =>
+      assertAdjustmentAppend({ ...shipment, fulfillmentOrderId: null }, TENANT_A),
+    ).toThrow();
+    expect(() => assertAdjustmentAppend({ ...shipment, delta: 5 }, TENANT_A)).toThrow();
+    expect(() => assertAdjustmentAppend({ ...shipment, delta: 0 }, TENANT_A)).toThrow();
+    expect(() => assertAdjustmentAppend({ ...shipment, reason: "damaged" }, TENANT_A)).toThrow();
+  });
+
+  it("the order identity fields are order_shipment only", () => {
+    expect(() => assertAdjustmentAppend({ ...valid, orderRef: fid(0x401) }, TENANT_A)).toThrow();
+    expect(() =>
+      assertAdjustmentAppend({ ...valid, fulfillmentOrderId: fid(0x501) }, TENANT_A),
+    ).toThrow();
+    expect(() =>
+      assertAdjustmentAppend({ ...valid, orderRef: null, fulfillmentOrderId: null }, TENANT_A),
+    ).not.toThrow();
   });
 });

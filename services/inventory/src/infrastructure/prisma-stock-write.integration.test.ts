@@ -177,6 +177,10 @@ describe.runIf(Boolean(databaseUrl))("staff stock writes (integration)", () => {
           tx,
         ),
       list: (query, tenant, tx) => app.adjustments.list(query, tenant, tx),
+      claimOrderShipment: (entry, tenant, tx) =>
+        app.adjustments.claimOrderShipment(entry, tenant, tx),
+      findOrderShipments: (fulfillmentOrderId, tenant, tx) =>
+        app.adjustments.findOrderShipments(fulfillmentOrderId, tenant, tx),
     };
     const adjust = new AdjustInventory({ ...app.deps, adjustments: corrupting });
     await expect(

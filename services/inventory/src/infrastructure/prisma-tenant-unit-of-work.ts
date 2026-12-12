@@ -1,4 +1,4 @@
-import { runInTenantTransaction, type Database } from "@platform/db";
+import { runInTenantTransaction, type Database, type TransactionOptions } from "@platform/db";
 import type { TenantUnitOfWork } from "../application/ports/tenant-unit-of-work";
 
 /**
@@ -9,12 +9,15 @@ import type { TenantUnitOfWork } from "../application/ports/tenant-unit-of-work"
  */
 export class PrismaTenantUnitOfWork implements TenantUnitOfWork {
   private readonly prisma: Database;
+  private readonly options: TransactionOptions | undefined;
 
-  constructor(prisma: Database) {
+  /** `options` (optional) are forwarded to every transaction; omitted = Prisma's defaults, as before. */
+  constructor(prisma: Database, options?: TransactionOptions) {
     this.prisma = prisma;
+    this.options = options;
   }
 
   run<T>(tenantId: string, work: (tx: unknown) => Promise<T>): Promise<T> {
-    return runInTenantTransaction(this.prisma, tenantId, (tx) => work(tx));
+    return runInTenantTransaction(this.prisma, tenantId, (tx) => work(tx), this.options);
   }
 }

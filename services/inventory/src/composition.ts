@@ -47,6 +47,12 @@ import { PrismaWarehouseRepository } from "./infrastructure/prisma-warehouse-rep
 import { InventoryController } from "./interfaces/inventory.controller";
 import { WarehouseController } from "./interfaces/warehouse.controller";
 
+/**
+ * Interactive-transaction options of inventory's production unit of work (Prisma's default is 5 s): the order-lock
+ * holders wait up to 15 s for the lock and then commit several stock rows, so the whole attempt needs more headroom.
+ */
+export const STOCK_TRANSACTION_OPTIONS = { timeoutMs: 30_000, maxWaitMs: 10_000 } as const;
+
 export interface InventoryWiringDeps {
   readonly serializer: EventSerializer;
   readonly idGenerator: IdGenerator;
@@ -204,7 +210,9 @@ export function wireInventory(deps: InventoryWiringDeps): WiredInventory {
     const warehouses = new PrismaWarehouseRepository({ prisma: deps.prisma, outbox, context });
     const unitOfWork = new PrismaUnitOfWork(deps.prisma);
     const adjustments = new PrismaInventoryAdjustmentLog({ prisma: deps.prisma });
-    const tenantUnitOfWork = new PrismaTenantUnitOfWork(deps.prisma);
+    // The same unit of work serves the synchronous cancellation cleanup, which holds the order lock across several
+    // commits + a release: Prisma's 5 s interactive-transaction default is too short for that.
+    const tenantUnitOfWork = new PrismaTenantUnitOfWork(deps.prisma, STOCK_TRANSACTION_OPTIONS);
     const { inventory, warehouse } = buildControllers(
       items,
       warehouses,

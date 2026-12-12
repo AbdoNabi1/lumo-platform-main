@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { createRecordingPrisma } from "../testing/recording-prisma";
 import { TENANT_A } from "../testing/stock-fixtures";
+import { STOCK_TRANSACTION_OPTIONS } from "../composition";
 import { PrismaTenantUnitOfWork } from "./prisma-tenant-unit-of-work";
 
 beforeEach(() => {
@@ -61,5 +62,28 @@ describe("PrismaTenantUnitOfWork", () => {
       .join("\n");
     expect(code).not.toContain("PrismaUnitOfWork");
     expect(code).not.toMatch(/\brunInTransaction\b/);
+  });
+});
+
+describe("PrismaTenantUnitOfWork transaction options", () => {
+  it("forwards the supplied options to the transaction and sets the tenant first", async () => {
+    const recorder = createRecordingPrisma();
+    const uow = new PrismaTenantUnitOfWork(recorder.prisma, {
+      timeoutMs: 30_000,
+      maxWaitMs: 10_000,
+    });
+    await uow.run(TENANT_A, async () => undefined);
+    expect(recorder.transactionOptions).toEqual([{ maxWait: 10_000, timeout: 30_000 }]);
+    expect(recorder.calls[1]?.kind).toBe("raw");
+  });
+
+  it("without options Prisma's defaults apply (nothing forwarded)", async () => {
+    const recorder = createRecordingPrisma();
+    await new PrismaTenantUnitOfWork(recorder.prisma).run(TENANT_A, async () => undefined);
+    expect(recorder.transactionOptions).toEqual([{ maxWait: undefined, timeout: undefined }]);
+  });
+
+  it("the production composition uses 30 s / 10 s", () => {
+    expect(STOCK_TRANSACTION_OPTIONS).toEqual({ timeoutMs: 30_000, maxWaitMs: 10_000 });
   });
 });

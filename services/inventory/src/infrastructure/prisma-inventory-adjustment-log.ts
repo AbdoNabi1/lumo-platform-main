@@ -29,6 +29,8 @@ interface AdjustmentRow {
   readonly reservedAfter: number;
   readonly actorId: string | null;
   readonly note: string | null;
+  readonly orderRef: string | null;
+  readonly fulfillmentOrderId: string | null;
   readonly createdAt: Date;
 }
 
@@ -72,8 +74,67 @@ export class PrismaInventoryAdjustmentLog implements InventoryAdjustmentLog {
         reservedAfter: entry.reservedAfter,
         actorId: entry.actorId,
         note: entry.note,
+        ...(entry.orderRef != null ? { orderRef: entry.orderRef } : {}),
+        ...(entry.fulfillmentOrderId != null
+          ? { fulfillmentOrderId: entry.fulfillmentOrderId }
+          : {}),
       })),
     });
+  }
+
+  /**
+   * Parameterised `INSERT … ON CONFLICT (tenant_id, fulfillment_order_id, item_id) WHERE kind = 'order_shipment' DO
+   * NOTHING RETURNING id` in the caller's tenant-scoped transaction. The conflict target is the semantic shipment
+   * key, so ONLY a duplicate of that key yields "no row returned" (= already claimed). Any other failure — a reused
+   * history-row id (primary key), a CHECK, an RLS refusal — throws and rolls the caller's whole attempt back, never
+   * read as "already committed". A concurrent uncommitted insert of the same key makes this statement WAIT for that
+   * transaction, then returns no row: no unique violation, no aborted transaction.
+   */
+  async claimOrderShipment(
+    entry: InventoryAdjustmentAppend,
+    tenantId: string,
+    tx: unknown,
+  ): Promise<boolean> {
+    if (tx === undefined || tx === null) {
+      throw new Error(
+        "PrismaInventoryAdjustmentLog.claimOrderShipment requires the stock transaction client: the claim is part of the stock transaction.",
+      );
+    }
+    assertAdjustmentAppend(entry, tenantId);
+    if (entry.kind !== "order_shipment") {
+      throw new Error("claimOrderShipment only claims kind 'order_shipment' rows");
+    }
+    const client = tx as TransactionClient;
+    const rows = await client.$queryRaw<{ id: string }[]>`
+      INSERT INTO "inventory"."inventory_adjustments"
+        ("id", "tenant_id", "item_id", "product_ref", "variant_ref", "warehouse_id", "kind", "reason", "delta",
+         "on_hand_after", "reserved_after", "actor_id", "note", "order_ref", "fulfillment_order_id")
+      VALUES
+        (${entry.id}::uuid, ${entry.tenantId}, ${entry.itemId}::uuid, ${entry.productRef}, ${entry.variantRef},
+         ${entry.warehouseId}, 'order_shipment', ${entry.reason}, ${entry.delta}::integer,
+         ${entry.onHandAfter}::integer, ${entry.reservedAfter}::integer, ${entry.actorId}, ${entry.note},
+         ${entry.orderRef ?? null}, ${entry.fulfillmentOrderId ?? null}::uuid)
+      ON CONFLICT ("tenant_id", "fulfillment_order_id", "item_id") WHERE "kind" = 'order_shipment'
+      DO NOTHING
+      RETURNING "id"`;
+    return rows.length === 1;
+  }
+
+  async findOrderShipments(
+    fulfillmentOrderId: string,
+    tenantId: string,
+    tx: unknown,
+  ): Promise<readonly InventoryAdjustmentEntry[]> {
+    if (tx === undefined || tx === null) {
+      throw new Error(
+        "PrismaInventoryAdjustmentLog.findOrderShipments requires the stock transaction client.",
+      );
+    }
+    const rows = await (tx as TransactionClient).inventoryAdjustment.findMany({
+      where: { tenantId, kind: "order_shipment", fulfillmentOrderId },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    });
+    return rows.map(toEntry);
   }
 
   async list(
@@ -145,6 +206,8 @@ function toEntry(row: AdjustmentRow): InventoryAdjustmentEntry {
     reservedAfter: row.reservedAfter,
     actorId: row.actorId,
     note: row.note,
+    ...(row.orderRef !== null ? { orderRef: row.orderRef } : {}),
+    ...(row.fulfillmentOrderId !== null ? { fulfillmentOrderId: row.fulfillmentOrderId } : {}),
     createdAt: row.createdAt,
   };
 }

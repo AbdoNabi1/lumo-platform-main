@@ -7,7 +7,15 @@ export {
   runInTenantTransaction,
   runReadScoped,
   runReadScopedBatched,
+  setTenantScope,
 } from "./transaction";
+export {
+  ORDER_NOT_OPEN_EVENT_TYPES,
+  ORDER_STOCK_LOCK_TIMEOUT_MS,
+  lockOrderForStock,
+  type OrderStockLock,
+  type OrderStockLockOptions,
+} from "./order-stock-lock";
 export { createDatabaseHealthCheck } from "./health";
 export { type BackupPlan, resolveBackupPlan } from "./backup";
 export { type DatabaseHandle, createDatabase } from "./database";

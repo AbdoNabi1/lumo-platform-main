@@ -33,12 +33,19 @@ export abstract class PrismaRepository<TEntity, TId> implements Repository<TEnti
  */
 export class PrismaUnitOfWork implements TransactionalUnitOfWork<TransactionClient> {
   private readonly prisma: PrismaClient;
+  private readonly options: TransactionOptions | undefined;
 
-  constructor(prisma: PrismaClient) {
+  /**
+   * `options` (optional) are forwarded to every transaction this unit of work opens — Prisma's interactive
+   * transaction defaults to a 5 s timeout, too short for work that waits on a row lock and then writes several rows.
+   * Omitted = today's behaviour exactly.
+   */
+  constructor(prisma: PrismaClient, options?: TransactionOptions) {
     this.prisma = prisma;
+    this.options = options;
   }
 
   run<T>(work: (context: TransactionClient) => Promise<T>): Promise<T> {
-    return runInTransaction(this.prisma, work);
+    return runInTransaction(this.prisma, work, this.options);
   }
 }

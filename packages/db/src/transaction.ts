@@ -24,6 +24,16 @@ export function runInTransaction<T>(
 }
 
 /**
+ * ADR-0014: sets `app.tenant_id` for the REST of the supplied transaction (`set_config(..., true)` is
+ * transaction-local, `SET LOCAL` semantics). For code that receives a transaction it did not open itself —
+ * `PrismaUnitOfWork.run` sets no tenant — and must scope it before its first tenant-owned read or write.
+ * `tenantId` is a bound parameter, never interpolated into the SQL text.
+ */
+export async function setTenantScope(tx: TransactionClient, tenantId: string): Promise<void> {
+  await tx.$executeRaw`SELECT set_config('app.tenant_id', ${tenantId}, true)`;
+}
+
+/**
  * ADR-0014: runs `fn` inside a Prisma interactive transaction with `app.tenant_id` set for its
  * duration — `set_config('app.tenant_id', $1, true)` as the FIRST statement, before `fn` sees the
  * transaction client. The third `set_config` argument (`true`) makes the setting transaction-local
@@ -46,7 +56,7 @@ export function runInTenantTransaction<T>(
 ): Promise<T> {
   return prisma.$transaction(
     async (tx) => {
-      await tx.$executeRaw`SELECT set_config('app.tenant_id', ${tenantId}, true)`;
+      await setTenantScope(tx, tenantId);
       return fn(tx);
     },
     {

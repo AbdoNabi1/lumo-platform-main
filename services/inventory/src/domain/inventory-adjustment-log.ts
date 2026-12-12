@@ -49,4 +49,22 @@ export interface InventoryAdjustmentLog {
     tenantId: string,
     tx?: unknown,
   ): Promise<readonly InventoryAdjustmentEntry[]>;
+  /**
+   * Insert-if-absent against the partial unique key `(tenant, fulfillment_order_id, item_id) WHERE kind =
+   * 'order_shipment'`. `true` = this call inserted the row (the caller may now save the stock effect); `false` = a
+   * row already existed for that key (touch nothing). Only a conflict on THAT key returns `false`: any other
+   * failure (e.g. a reused history-row id, a CHECK) throws, so the caller's whole attempt rolls back. `tx` is the
+   * caller's open tenant-scoped transaction and is required.
+   */
+  claimOrderShipment(
+    entry: InventoryAdjustmentAppend,
+    tenantId: string,
+    tx: unknown,
+  ): Promise<boolean>;
+  /** Every `order_shipment` row of one fulfilment (any item), tenant-scoped, inside the caller's transaction. */
+  findOrderShipments(
+    fulfillmentOrderId: string,
+    tenantId: string,
+    tx: unknown,
+  ): Promise<readonly InventoryAdjustmentEntry[]>;
 }

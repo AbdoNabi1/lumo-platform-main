@@ -15,6 +15,8 @@ export interface RecordingPrisma {
   /** Cast of the recorder to the production `Database` type — it implements only what the adapters call. */
   readonly prisma: Database;
   readonly calls: RecordedCall[];
+  /** The options argument of every `$transaction(fn, options)` call, in order (`undefined` when none was passed). */
+  readonly transactionOptions: unknown[];
   /** The delegate calls only (`inventoryAdjustment.createMany`, …), in order. */
   delegateCalls(): readonly {
     readonly delegate: string;
@@ -39,6 +41,7 @@ const DELEGATE_METHODS: Readonly<Record<string, readonly string[]>> = {
  */
 export function createRecordingPrisma(script: Script = {}): RecordingPrisma {
   const calls: RecordedCall[] = [];
+  const transactionOptions: unknown[] = [];
   const client: Record<string, unknown> = {};
 
   for (const [delegate, methods] of Object.entries(DELEGATE_METHODS)) {
@@ -65,7 +68,20 @@ export function createRecordingPrisma(script: Script = {}): RecordingPrisma {
     return Promise.resolve(0);
   };
 
-  client["$transaction"] = async (fn: (tx: unknown) => Promise<unknown>) => {
+  // Tagged-template `$queryRaw`: recorded like `$executeRaw`; scripted by the key `$queryRaw` (a value, or a function of
+  // `{ sql, values }`), default `[]`.
+  client["$queryRaw"] = (strings: TemplateStringsArray, ...values: unknown[]): Promise<unknown> => {
+    const sql = strings.join("?");
+    calls.push({ kind: "raw", sql, values });
+    const scripted = script["$queryRaw"];
+    if (typeof scripted === "function") {
+      return Promise.resolve((scripted as (a: unknown) => unknown)({ sql, values }));
+    }
+    return Promise.resolve(scripted ?? []);
+  };
+
+  client["$transaction"] = async (fn: (tx: unknown) => Promise<unknown>, options?: unknown) => {
+    transactionOptions.push(options);
     calls.push({ kind: "transaction", event: "begin" });
     try {
       const result = await fn(client);
@@ -80,6 +96,7 @@ export function createRecordingPrisma(script: Script = {}): RecordingPrisma {
   return {
     prisma: client as unknown as Database,
     calls,
+    transactionOptions,
     delegateCalls: () =>
       calls.flatMap((call) =>
         call.kind === "delegate"

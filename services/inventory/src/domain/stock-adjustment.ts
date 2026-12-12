@@ -27,8 +27,17 @@ export const STOCK_NOTE_MAX_LENGTH = 200;
 /** Postgres INTEGER ceiling: reject at the boundary instead of a 500 from the database. */
 export const STOCK_QUANTITY_MAX = 2_147_483_647;
 
-/** The movement the staff member performed. */
-export const STOCK_ADJUSTMENT_KINDS = ["receive", "adjust", "transfer_out", "transfer_in"] as const;
+/**
+ * The movement a ledger row records: the four staff movements, or `order_shipment` — stock that left On hand because
+ * a fulfilment was dispatched (system-written, no actor; hidden from the history read unless asked for).
+ */
+export const STOCK_ADJUSTMENT_KINDS = [
+  "receive",
+  "adjust",
+  "transfer_out",
+  "transfer_in",
+  "order_shipment",
+] as const;
 export type StockAdjustmentKind = (typeof STOCK_ADJUSTMENT_KINDS)[number];
 
 export function isStockAdjustmentKind(value: unknown): value is StockAdjustmentKind {
@@ -41,6 +50,8 @@ export const DEFAULT_REASON_BY_KIND: Readonly<Record<StockAdjustmentKind, StockA
     adjust: "correction",
     transfer_out: "correction",
     transfer_in: "correction",
+    // storage-compat value only (the reason CHECK has no shipment reason); never offered in the staff reason picker
+    order_shipment: "correction",
   };
 
 /**
@@ -63,10 +74,14 @@ export interface InventoryAdjustmentAppend {
   readonly delta: number;
   readonly onHandAfter: number;
   readonly reservedAfter: number;
-  /** `Principal.id` of the staff member; production appends always carry it (A2.3). */
+  /** `Principal.id` of the staff member; staff appends carry it (A2.3), system `order_shipment` rows have none. */
   readonly actorId: string | null;
   /** Trimmed, 1..200 characters, else null. */
   readonly note: string | null;
+  /** `order_shipment` rows only: the order id (== `Reservation.reference`). Absent/null on every other kind. */
+  readonly orderRef?: string | null;
+  /** `order_shipment` rows only: the fulfilment that was dispatched. Absent/null on every other kind. */
+  readonly fulfillmentOrderId?: string | null;
 }
 
 /** What a read returns (the persisted row). */
@@ -97,5 +112,23 @@ export function assertAdjustmentAppend(entry: InventoryAdjustmentAppend, tenantI
   }
   if (entry.note !== null && (entry.note.length < 1 || entry.note.length > STOCK_NOTE_MAX_LENGTH)) {
     throw new Error(`inventory adjustment note must be 1..${STOCK_NOTE_MAX_LENGTH} characters`);
+  }
+  const orderRef = entry.orderRef ?? null;
+  const fulfillmentOrderId = entry.fulfillmentOrderId ?? null;
+  if (entry.kind === "order_shipment") {
+    if (orderRef === null || orderRef.length === 0) {
+      throw new Error("inventory adjustment order_shipment requires a non-empty orderRef");
+    }
+    if (fulfillmentOrderId === null || fulfillmentOrderId.length === 0) {
+      throw new Error(
+        "inventory adjustment order_shipment requires a non-empty fulfillmentOrderId",
+      );
+    }
+    if (entry.delta >= 0) throw new Error("inventory adjustment order_shipment delta must be < 0");
+    if (entry.reason !== "correction") {
+      throw new Error("inventory adjustment order_shipment reason must be 'correction'");
+    }
+  } else if (orderRef !== null || fulfillmentOrderId !== null) {
+    throw new Error("inventory adjustment orderRef/fulfillmentOrderId are order_shipment only");
   }
 }

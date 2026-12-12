@@ -9,7 +9,7 @@ import {
   type InventoryAdjustmentReason,
 } from "./events/inventory-adjusted.event";
 import { Reservation } from "./reservation";
-import type { Quantity } from "./value-objects/quantity";
+import { Quantity } from "./value-objects/quantity";
 import { StockLevel } from "./value-objects/stock-level";
 import type { WarehouseId } from "./value-objects/warehouse-id";
 
@@ -98,6 +98,38 @@ export class InventoryItem extends AggregateRoot<InventoryItemProps> {
     }
     this.props.reservations.splice(this.props.reservations.indexOf(reservation), 1);
     this.props.stockLevel = this.props.stockLevel.commit(reservation.quantity.value);
+    this.recordAdjustment("committed", eventId, occurredAt);
+  }
+
+  /** Commit part or all of a reservation, preserving its identity for any remainder. */
+  commitReservationQuantity(
+    reservationId: string,
+    quantity: number,
+    eventId: string,
+    occurredAt: Date,
+  ): void {
+    const index = this.props.reservations.findIndex((r) => r.id.toString() === reservationId);
+    const reservation = this.props.reservations[index];
+    if (reservation === undefined) throw new BusinessRuleError("Reservation not found");
+    if (!Number.isInteger(quantity) || quantity < 1) {
+      throw new BusinessRuleError("Commit quantity must be a positive integer");
+    }
+    if (quantity > reservation.quantity.value) {
+      throw new BusinessRuleError("Cannot commit more than the reservation holds");
+    }
+    const level = this.props.stockLevel.commit(quantity);
+    if (quantity === reservation.quantity.value) {
+      this.props.reservations.splice(index, 1);
+    } else {
+      const remainder = Quantity.create(reservation.quantity.value - quantity);
+      if (!remainder.ok) throw new BusinessRuleError("Invalid reservation remainder");
+      this.props.reservations[index] = Reservation.create(
+        reservation.id,
+        remainder.value,
+        reservation.reference,
+      );
+    }
+    this.props.stockLevel = level;
     this.recordAdjustment("committed", eventId, occurredAt);
   }
 

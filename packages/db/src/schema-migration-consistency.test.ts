@@ -2094,6 +2094,11 @@ describe("inventory.inventory_adjustments — migration matches the Prisma model
     /\r\n/g,
     "\n",
   );
+  const followUpName = "20261213000000_inventory_order_shipment";
+  const followUpSql = readFileSync(
+    join(migrationsDir, followUpName, "migration.sql"),
+    "utf-8",
+  ).replace(/\r\n/g, "\n");
   const schema = readFileSync(
     join(import.meta.dirname, "..", "prisma", "schema", "inventory.prisma"),
     "utf-8",
@@ -2164,7 +2169,12 @@ describe("inventory.inventory_adjustments — migration matches the Prisma model
 
   it("every column the model declares is created by the migration", () => {
     expect.hasAssertions();
-    const actual = columnsEverAddedTo("inventory", "inventory_adjustments", sql);
+    // the 3a-2 table PLUS the follow-up migration's additive columns (order_ref, fulfillment_order_id)
+    const actual = columnsEverAddedTo(
+      "inventory",
+      "inventory_adjustments",
+      `${sql}\n${followUpSql}`,
+    );
     for (const column of modelColumns()) {
       expect(actual.has(column), `expected "inventory"."inventory_adjustments"."${column}"`).toBe(
         true,
@@ -2295,6 +2305,151 @@ describe("inventory.inventory_adjustments — migration matches the Prisma model
     expect(dirs.indexOf(migrationName)).toBeGreaterThan(
       dirs.indexOf("20261210000000_leads_tracking_pending"),
     );
+  });
+});
+
+/**
+ * Wave 3b-1b-1: the follow-up that lets a dispatched fulfilment take stock out of On hand. Hand-written and applied by
+ * the owner BEFORE the release whose runtime reads these columns (every Prisma read selects every model column, so an
+ * unmigrated database fails reads, not only writes). Additive/relaxing only; RLS untouched.
+ */
+describe("inventory.inventory_adjustments + fulfillment.fulfillment_orders — order-shipment migration matches the Prisma models", () => {
+  const name = "20261213000000_inventory_order_shipment";
+  const dirs = readdirSync(migrationsDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort();
+  const sql = readFileSync(join(migrationsDir, name, "migration.sql"), "utf-8").replace(
+    /\r\n/g,
+    "\n",
+  );
+  const statements = sql
+    .split("\n")
+    .filter((line) => !line.startsWith("--"))
+    .join("\n")
+    .trim();
+  const schemaDir = join(import.meta.dirname, "..", "prisma", "schema");
+  const inventorySchema = readFileSync(join(schemaDir, "inventory.prisma"), "utf-8").replace(
+    /\r\n/g,
+    "\n",
+  );
+  const fulfillmentSchema = readFileSync(join(schemaDir, "fulfillment.prisma"), "utf-8").replace(
+    /\r\n/g,
+    "\n",
+  );
+  const adjustmentModel =
+    /model InventoryAdjustment \{([\s\S]*?)\n\}/.exec(inventorySchema)?.[1] ?? "";
+  const fulfillmentModel =
+    /model FulfillmentOrder \{([\s\S]*?)\n\}/.exec(fulfillmentSchema)?.[1] ?? "";
+
+  it("exists, is the only migration at 20261213000000 and sorts after the refunds migration", () => {
+    expect.hasAssertions();
+    expect(dirs.filter((dir) => dir.startsWith("20261213000000"))).toEqual([name]);
+    expect(dirs.indexOf(name)).toBeGreaterThan(dirs.indexOf("20261212000000_order_refunds"));
+  });
+
+  it("adds exactly the two nullable inventory columns and models them as optional bare ids", () => {
+    expect.hasAssertions();
+    expect(columnsEverAddedTo("inventory", "inventory_adjustments", sql)).toEqual(
+      new Set(["order_ref", "fulfillment_order_id"]),
+    );
+    expect(sql).toContain('ADD COLUMN "order_ref" TEXT,');
+    expect(sql).toContain('ADD COLUMN "fulfillment_order_id" UUID;');
+    expect(sql).not.toMatch(/ADD COLUMN "(order_ref|fulfillment_order_id)"[^,;]*NOT NULL/);
+    expect(adjustmentModel).toMatch(/orderRef\s+String\?\s+@map\("order_ref"\)/);
+    expect(adjustmentModel).toMatch(
+      /fulfillmentOrderId\s+String\?\s+@map\("fulfillment_order_id"\)\s+@db\.Uuid/,
+    );
+    expect(adjustmentModel).not.toContain("@relation");
+  });
+
+  it("widens the kind CHECK to the five values and adds the order_shipment CHECK", () => {
+    expect.hasAssertions();
+    expect(sql).toContain(
+      'ALTER TABLE "inventory"."inventory_adjustments" DROP CONSTRAINT "inventory_adjustments_kind_check";',
+    );
+    expect(sql).toContain(
+      `ADD CONSTRAINT "inventory_adjustments_kind_check"\n  CHECK ("kind" IN ('receive', 'adjust', 'transfer_out', 'transfer_in', 'order_shipment'));`,
+    );
+    expect(sql).toContain(
+      `ADD CONSTRAINT "inventory_adjustments_order_shipment_check"\n  CHECK ("kind" <> 'order_shipment' OR ("order_ref" IS NOT NULL AND "fulfillment_order_id" IS NOT NULL AND "delta" < 0));`,
+    );
+    expect(sql.match(/ADD CONSTRAINT/g)).toHaveLength(2);
+    expect(adjustmentModel).toContain(
+      "receive | adjust | transfer_out | transfer_in | order_shipment",
+    );
+  });
+
+  it("the unique claim index is partial on kind = 'order_shipment' with the exact key columns", () => {
+    expect.hasAssertions();
+    expect(sql).toContain(
+      `CREATE UNIQUE INDEX "inventory_adjustments_order_shipment_once_idx"\n  ON "inventory"."inventory_adjustments" ("tenant_id", "fulfillment_order_id", "item_id")\n  WHERE "kind" = 'order_shipment';`,
+    );
+    // partial indexes are migration-only: Prisma must not declare a full (non-partial) twin
+    expect(adjustmentModel).not.toContain("order_shipment_once_idx");
+    expect(adjustmentModel).not.toMatch(/@@unique/);
+  });
+
+  it("adds the three nullable fulfilment columns and models them as optional", () => {
+    expect.hasAssertions();
+    expect(columnsEverAddedTo("fulfillment", "fulfillment_orders", sql)).toEqual(
+      new Set(["manual_carrier_name", "tracking_url", "dispatched_at"]),
+    );
+    expect(sql).toContain('ADD COLUMN "manual_carrier_name" TEXT,');
+    expect(sql).toContain('ADD COLUMN "tracking_url" TEXT,');
+    expect(sql).toContain('ADD COLUMN "dispatched_at" TIMESTAMP(3);');
+    expect(fulfillmentModel).toMatch(
+      /manualCarrierName\s+String\?\s+@map\("manual_carrier_name"\)/,
+    );
+    expect(fulfillmentModel).toMatch(/trackingUrl\s+String\?\s+@map\("tracking_url"\)/);
+    expect(fulfillmentModel).toMatch(/dispatchedAt\s+DateTime\?\s+@map\("dispatched_at"\)/);
+  });
+
+  it("the fulfilment dispatch index is tenant-leading and partial on dispatched_at IS NOT NULL", () => {
+    expect.hasAssertions();
+    expect(sql).toContain(
+      `CREATE INDEX "fulfillment_orders_dispatched_idx"\n  ON "fulfillment"."fulfillment_orders" ("tenant_id", "dispatched_at", "id")\n  WHERE "dispatched_at" IS NOT NULL;`,
+    );
+    expect(statements.match(/CREATE (UNIQUE )?INDEX/g)).toHaveLength(2);
+    expect(fulfillmentModel).not.toContain("fulfillment_orders_dispatched_idx");
+    expect(fulfillmentModel).toContain("@@index([tenantId, orderRef])");
+    expect(fulfillmentModel).toContain("@@index([tenantId, status])");
+  });
+
+  it("touches no RLS: no policy, row-level-security or grant statement anywhere", () => {
+    expect.hasAssertions();
+    expect(statements).not.toMatch(/\b(CREATE|ALTER|DROP)\s+POLICY\b/i);
+    expect(statements).not.toMatch(/ROW LEVEL SECURITY/i);
+    expect(statements).not.toMatch(/\bGRANT\b/i);
+  });
+
+  it("is bracketed by SET row_security = off / RESET row_security and only alters the two tables", () => {
+    expect.hasAssertions();
+    expect(statements.startsWith("SET row_security = off;")).toBe(true);
+    expect(statements.endsWith("RESET row_security;")).toBe(true);
+    expect(statements).not.toMatch(
+      /ALTER TABLE "(?!inventory"\."inventory_adjustments"|fulfillment"\."fulfillment_orders")/,
+    );
+  });
+
+  it("is additive: no drop of tables/columns/indexes/schemas, no data statements, no new table", () => {
+    expect.hasAssertions();
+    expect(statements).not.toMatch(/\bDROP (TABLE|COLUMN|INDEX|SCHEMA)\b/i);
+    expect(statements).not.toMatch(/\b(UPDATE|DELETE|TRUNCATE|INSERT)\b/i);
+    expect(statements).not.toMatch(/\bCREATE TABLE\b/i);
+    // the one DROP is the kind CHECK it immediately re-adds, widened
+    expect(statements.match(/DROP CONSTRAINT/g)).toHaveLength(1);
+  });
+
+  it("leaves actor_id nullable and untouched (system rows have no actor)", () => {
+    expect.hasAssertions();
+    expect(statements).not.toContain("actor_id");
+    expect(adjustmentModel).toMatch(/actorId\s+String\?/);
+  });
+
+  it("has no foreign key (bare ids)", () => {
+    expect.hasAssertions();
+    expect(statements).not.toMatch(/FOREIGN KEY|REFERENCES/i);
   });
 });
 

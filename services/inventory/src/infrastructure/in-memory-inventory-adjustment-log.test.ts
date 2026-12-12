@@ -167,3 +167,92 @@ describe("InMemoryInventoryAdjustmentLog", () => {
     ]);
   });
 });
+
+describe("InMemoryInventoryAdjustmentLog order_shipment claim", () => {
+  const shipment = (n: number, overrides: Partial<InventoryAdjustmentAppend> = {}) =>
+    append(n, {
+      kind: "order_shipment",
+      delta: -2,
+      onHandAfter: 3,
+      actorId: null,
+      orderRef: fid(0x401),
+      fulfillmentOrderId: fid(0x501),
+      itemId: fid(0x201),
+      ...overrides,
+    });
+
+  it("claim inserts the first row (true) and refuses a second for the same tenant+fulfilment+item (false)", async () => {
+    const { log } = build();
+    expect(await log.claimOrderShipment(shipment(1), TENANT_A, {})).toBe(true);
+    expect(await log.claimOrderShipment(shipment(2), TENANT_A, {})).toBe(false);
+    const rows = await log.findOrderShipments(fid(0x501), TENANT_A, {});
+    expect(rows.map((row) => row.id)).toEqual([fid(0x301)]);
+  });
+
+  it("claim allows another item, another fulfilment and another tenant", async () => {
+    const { log } = build();
+    expect(await log.claimOrderShipment(shipment(1), TENANT_A, {})).toBe(true);
+    expect(await log.claimOrderShipment(shipment(2, { itemId: fid(0x202) }), TENANT_A, {})).toBe(
+      true,
+    );
+    expect(
+      await log.claimOrderShipment(shipment(3, { fulfillmentOrderId: fid(0x502) }), TENANT_A, {}),
+    ).toBe(true);
+    expect(await log.claimOrderShipment(shipment(4, { tenantId: TENANT_B }), TENANT_B, {})).toBe(
+      true,
+    );
+    expect(await log.findOrderShipments(fid(0x501), TENANT_A, {})).toHaveLength(2);
+    expect(await log.findOrderShipments(fid(0x501), TENANT_B, {})).toHaveLength(1);
+  });
+
+  it("a reused history-row id is a failure, never 'already claimed'", async () => {
+    const { log } = build();
+    await log.claimOrderShipment(shipment(1), TENANT_A, {});
+    await expect(
+      log.claimOrderShipment(shipment(1, { itemId: fid(0x202) }), TENANT_A, {}),
+    ).rejects.toThrow(/already exists/);
+  });
+
+  it("claim rejects non-shipment kinds and tenant mismatches", async () => {
+    const { log } = build();
+    await expect(log.claimOrderShipment(append(1), TENANT_A, {})).rejects.toThrow();
+    await expect(log.claimOrderShipment(shipment(1), TENANT_B, {})).rejects.toThrow();
+    expect(await log.findOrderShipments(fid(0x501), TENANT_A, {})).toEqual([]);
+  });
+
+  it("a rolled-back claim leaves no row and the key can be claimed again", async () => {
+    const { log } = build();
+    const tx = new InMemoryTransaction();
+    expect(await log.claimOrderShipment(shipment(1), TENANT_A, tx)).toBe(true);
+    tx.rollback();
+    expect(await log.findOrderShipments(fid(0x501), TENANT_A, {})).toEqual([]);
+    expect(await log.claimOrderShipment(shipment(2), TENANT_A, {})).toBe(true);
+  });
+
+  it("findOrderShipments returns only order_shipment rows of that fulfilment and tenant, oldest first", async () => {
+    const { log, setNow } = build();
+    await log.record([append(9)], TENANT_A, {});
+    await log.claimOrderShipment(shipment(2, { itemId: fid(0x202) }), TENANT_A, {});
+    setNow(new Date(FIXED_NOW.getTime() + 1000));
+    await log.claimOrderShipment(shipment(1), TENANT_A, {});
+    await log.claimOrderShipment(
+      shipment(3, { fulfillmentOrderId: fid(0x502), itemId: fid(0x203) }),
+      TENANT_A,
+      {},
+    );
+    const rows = await log.findOrderShipments(fid(0x501), TENANT_A, {});
+    expect(rows.map((row) => row.id)).toEqual([fid(0x302), fid(0x301)]);
+    expect(rows[0]).toMatchObject({
+      orderRef: fid(0x401),
+      fulfillmentOrderId: fid(0x501),
+      actorId: null,
+    });
+  });
+
+  it("list still returns order_shipment rows until T1-C's opt-in filter (both rows are visible to list)", async () => {
+    const { log } = build();
+    await log.claimOrderShipment(shipment(1), TENANT_A, {});
+    await log.record([append(2)], TENANT_A, {});
+    expect(await log.list({ first: 10 }, TENANT_A)).toHaveLength(2);
+  });
+});
