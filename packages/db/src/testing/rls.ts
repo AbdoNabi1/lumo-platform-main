@@ -17,12 +17,11 @@ import type { TransactionClient } from "../transaction";
  */
 const PROBE_ROLE = "rls_probe";
 
-export async function runWithRlsEnforced<T>(
+/** Creates the throwaway probe role (idempotent) and grants it DML on `tables`. Test databases only. */
+export async function ensureRlsProbeRole(
   prisma: Database,
-  tenantId: string,
   tables: readonly { readonly schema: string; readonly table: string }[],
-  fn: (tx: TransactionClient) => Promise<T>,
-): Promise<T> {
+): Promise<void> {
   // Idempotent and safe to race with a parallel suite: a lost CREATE is a duplicate, which is fine.
   await prisma.$executeRawUnsafe(
     `DO $$ BEGIN
@@ -38,10 +37,46 @@ export async function runWithRlsEnforced<T>(
       `GRANT SELECT, INSERT, UPDATE, DELETE ON "${schema}"."${table}" TO ${PROBE_ROLE}`,
     );
   }
+}
+
+/** `SET LOCAL ROLE` to the probe role on an open transaction (ends with the transaction). */
+export async function setRlsProbeRole(tx: TransactionClient): Promise<void> {
+  await tx.$executeRawUnsafe(`SET LOCAL ROLE ${PROBE_ROLE}`);
+}
+
+export async function runWithRlsEnforced<T>(
+  prisma: Database,
+  tenantId: string,
+  tables: readonly { readonly schema: string; readonly table: string }[],
+  fn: (tx: TransactionClient) => Promise<T>,
+): Promise<T> {
+  await ensureRlsProbeRole(prisma, tables);
 
   return prisma.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT set_config('app.tenant_id', ${tenantId}, true)`;
-    await tx.$executeRawUnsafe(`SET LOCAL ROLE ${PROBE_ROLE}`);
+    await setRlsProbeRole(tx);
     return fn(tx);
   });
+}
+
+/**
+ * Like `runWithRlsEnforced` but WITHOUT pre-setting `app.tenant_id`: the transaction starts as the enforcing role with
+ * NO tenant scope, exactly like a `PrismaUnitOfWork` transaction, so code under test must scope it itself — the only
+ * way to prove an "initial scope" bug is absent. `options` sets the interactive-transaction timeouts (Prisma's default
+ * is 5 s), for tests that hold a lock across several steps.
+ */
+export async function runWithRlsRoleUnscoped<T>(
+  prisma: Database,
+  tables: readonly { readonly schema: string; readonly table: string }[],
+  fn: (tx: TransactionClient) => Promise<T>,
+  options: { readonly timeoutMs?: number; readonly maxWaitMs?: number } = {},
+): Promise<T> {
+  await ensureRlsProbeRole(prisma, tables);
+  return prisma.$transaction(
+    async (tx) => {
+      await setRlsProbeRole(tx);
+      return fn(tx);
+    },
+    { timeout: options.timeoutMs, maxWait: options.maxWaitMs },
+  );
 }

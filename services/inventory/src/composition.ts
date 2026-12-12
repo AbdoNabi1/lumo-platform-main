@@ -1,5 +1,11 @@
 import type { Clock, IdGenerator } from "@platform/contracts";
-import { PrismaOutboxStore, PrismaUnitOfWork, type Database } from "@platform/db";
+import {
+  lockOrderForStock,
+  PrismaOutboxStore,
+  PrismaUnitOfWork,
+  type Database,
+  type TransactionClient,
+} from "@platform/db";
 import type { EventSerializer } from "@platform/domain-events";
 import {
   InMemoryEventBus,
@@ -13,6 +19,7 @@ import {
 import type { TransactionalUnitOfWork } from "@platform/repository";
 import { AdjustInventory } from "./application/adjust-inventory.use-case";
 import { CheckAvailability } from "./application/check-availability.use-case";
+import { CommitFulfillmentStock } from "./application/commit-fulfillment-stock.use-case";
 import { CommitReservation } from "./application/commit-reservation.use-case";
 import { ListInventoryAdjustments } from "./application/list-inventory-adjustments.use-case";
 import { ListInventoryByProduct } from "./application/list-inventory-by-product.use-case";
@@ -22,6 +29,7 @@ import { SummarizeProductStock } from "./application/summarize-product-stock.use
 import type { StockVariantSource } from "./application/ports/stock-variant-source";
 import { ReceiveStock } from "./application/receive-stock.use-case";
 import type { TenantUnitOfWork } from "./application/ports/tenant-unit-of-work";
+import { ReleaseOrderReservations } from "./application/release-order-reservations.use-case";
 import { ReleaseReservation } from "./application/release-reservation.use-case";
 import { ReserveStock } from "./application/reserve-stock.use-case";
 import { TransferStock } from "./application/transfer-stock.use-case";
@@ -114,6 +122,18 @@ export interface WiredInventory {
    * read port so cross-context adapters never see the write surface.
    */
   readonly stockLevelReader: StockLevelReader;
+  /**
+   * Commits the reserved stock of one dispatched fulfilment (`execute` in its own locked tenant transaction,
+   * `executeIn` inside the caller's, which must already hold the order lock).
+   */
+  readonly commitFulfillmentStock: CommitFulfillmentStock;
+  /** Releases an order's remaining reservations inside the caller's (locked) transaction; cancel cleanup only. */
+  readonly releaseOrderReservations: ReleaseOrderReservations;
+  /**
+   * The tenant unit of work every stock path here uses, so cancel cleanup and the synchronous cancel runner share
+   * the SAME stores and transaction machinery instead of building a second graph.
+   */
+  readonly tenantUnitOfWork: TenantUnitOfWork;
   readonly drainOutbox: () => Promise<number>;
   readonly deliveredEventTypes: readonly string[];
 }
@@ -126,7 +146,13 @@ function buildControllers(
   tenantUnitOfWork: TenantUnitOfWork,
   adjustments: InventoryAdjustmentLog,
   deps: InventoryWiringDeps,
-): { inventory: InventoryController; warehouse: WarehouseController } {
+  lockOrder?: CommitFulfillmentStockLockOrder,
+): {
+  inventory: InventoryController;
+  warehouse: WarehouseController;
+  commitFulfillmentStock: CommitFulfillmentStock;
+  releaseOrderReservations: ReleaseOrderReservations;
+} {
   // The three STAFF stock writes (receive/adjust/transfer) run in a tenant-scoped transaction with the history
   // row; reserve/release/commit keep the global unit of work (order flows are not logged, plan D4).
   const stockWrite = {
@@ -137,6 +163,15 @@ function buildControllers(
     clock: deps.clock,
     newHistoryId: deps.newHistoryId ?? (() => crypto.randomUUID()),
   };
+  const commitFulfillmentStock = new CommitFulfillmentStock({
+    ...stockWrite,
+    ...(lockOrder !== undefined ? { lockOrder } : {}),
+  });
+  const releaseOrderReservations = new ReleaseOrderReservations({
+    items,
+    idGenerator: deps.idGenerator,
+    clock: deps.clock,
+  });
   const controller = new InventoryController({
     receiveStock: new ReceiveStock(stockWrite),
     reserveStock: new ReserveStock({
@@ -187,7 +222,69 @@ function buildControllers(
     listWarehouses: new ListWarehouses({ warehouses }),
   });
 
-  return { inventory: controller, warehouse: warehouseController };
+  return {
+    inventory: controller,
+    warehouse: warehouseController,
+    commitFulfillmentStock,
+    releaseOrderReservations,
+  };
+}
+
+type CommitFulfillmentStockLockOrder = NonNullable<
+  ConstructorParameters<typeof CommitFulfillmentStock>[0]["lockOrder"]
+>;
+
+/** `execute` takes the order's stock lock first; `lockOrderForStock` is the one shared helper (`@platform/db`). */
+const lockOrderInTransaction: CommitFulfillmentStockLockOrder = async (tx, tenantId, orderRef) => {
+  await lockOrderForStock(tx as TransactionClient, tenantId, orderRef);
+};
+
+type PrismaStockWiringDeps = Pick<
+  InventoryWiringDeps,
+  "serializer" | "idGenerator" | "clock" | "newHistoryId"
+> & { readonly prisma: Database };
+
+/** The Prisma stores the stock coordinators need, built exactly as `wireInventory` builds them. */
+function buildPrismaStockStores(deps: PrismaStockWiringDeps) {
+  const outbox = new OutboxWriter({
+    store: new PrismaOutboxStore(deps.prisma),
+    translator: new InventoryEventTranslator(),
+    serializer: deps.serializer,
+    clock: deps.clock,
+    producer: "inventory",
+  });
+  const context = rootEventContext(deps.idGenerator);
+  return {
+    items: new PrismaInventoryItemRepository({ prisma: deps.prisma, outbox, context }),
+    adjustments: new PrismaInventoryAdjustmentLog({ prisma: deps.prisma }),
+    tenantUnitOfWork: new PrismaTenantUnitOfWork(deps.prisma, STOCK_TRANSACTION_OPTIONS),
+  };
+}
+
+/**
+ * Worker/consumer factory (the worker has no `wireInventory`): a production `CommitFulfillmentStock` over the same
+ * Prisma stores and the 30 s / 10 s tenant unit of work. Its `execute` locks the order; its `executeIn` runs in the
+ * caller's already-locked, tenant-scoped transaction.
+ */
+export function wireCommitFulfillmentStock(deps: PrismaStockWiringDeps): CommitFulfillmentStock {
+  const { items, adjustments, tenantUnitOfWork } = buildPrismaStockStores(deps);
+  return new CommitFulfillmentStock({
+    items,
+    adjustments,
+    tenantUnitOfWork,
+    idGenerator: deps.idGenerator,
+    clock: deps.clock,
+    newHistoryId: deps.newHistoryId ?? (() => crypto.randomUUID()),
+    lockOrder: lockOrderInTransaction,
+  });
+}
+
+/** Worker/consumer factory for `ReleaseOrderReservations` over the same Prisma stores. */
+export function wireReleaseOrderReservations(
+  deps: PrismaStockWiringDeps,
+): ReleaseOrderReservations {
+  const { items } = buildPrismaStockStores(deps);
+  return new ReleaseOrderReservations({ items, idGenerator: deps.idGenerator, clock: deps.clock });
 }
 
 /**
@@ -213,14 +310,16 @@ export function wireInventory(deps: InventoryWiringDeps): WiredInventory {
     // The same unit of work serves the synchronous cancellation cleanup, which holds the order lock across several
     // commits + a release: Prisma's 5 s interactive-transaction default is too short for that.
     const tenantUnitOfWork = new PrismaTenantUnitOfWork(deps.prisma, STOCK_TRANSACTION_OPTIONS);
-    const { inventory, warehouse } = buildControllers(
-      items,
-      warehouses,
-      unitOfWork,
-      tenantUnitOfWork,
-      adjustments,
-      deps,
-    );
+    const { inventory, warehouse, commitFulfillmentStock, releaseOrderReservations } =
+      buildControllers(
+        items,
+        warehouses,
+        unitOfWork,
+        tenantUnitOfWork,
+        adjustments,
+        deps,
+        lockOrderInTransaction,
+      );
 
     return {
       inventory,
@@ -229,6 +328,9 @@ export function wireInventory(deps: InventoryWiringDeps): WiredInventory {
       inventoryItemRepository: items,
       adjustmentLog: adjustments,
       stockLevelReader: items,
+      commitFulfillmentStock,
+      releaseOrderReservations,
+      tenantUnitOfWork,
       drainOutbox: async () => 0,
       deliveredEventTypes: [],
     };
@@ -251,14 +353,8 @@ export function wireInventory(deps: InventoryWiringDeps): WiredInventory {
   // Real, scoped rollback in memory: the items, history and outbox writes made through a staff run's transaction
   // are undone individually when it throws; other executions' writes (reserve/release/commit, warehouses) are not.
   const tenantUnitOfWork = new InMemoryTenantUnitOfWork();
-  const { inventory, warehouse } = buildControllers(
-    items,
-    warehouses,
-    unitOfWork,
-    tenantUnitOfWork,
-    adjustments,
-    deps,
-  );
+  const { inventory, warehouse, commitFulfillmentStock, releaseOrderReservations } =
+    buildControllers(items, warehouses, unitOfWork, tenantUnitOfWork, adjustments, deps);
 
   const bus = new InMemoryEventBus();
   const delivered: string[] = [];
@@ -282,6 +378,9 @@ export function wireInventory(deps: InventoryWiringDeps): WiredInventory {
     inventoryItemRepository: items,
     adjustmentLog: adjustments,
     stockLevelReader: items,
+    commitFulfillmentStock,
+    releaseOrderReservations,
+    tenantUnitOfWork,
     drainOutbox: () => relay.drainOnce(),
     deliveredEventTypes: delivered,
   };
