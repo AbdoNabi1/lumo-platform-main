@@ -59,6 +59,32 @@ export interface FulfillmentNotificationDetail {
   readonly carrier?: string;
 }
 
+/** What the Orders row says once it is locked: does it exist for this tenant, and is it still open? */
+export interface OrderLockState {
+  readonly exists: boolean;
+  readonly open: boolean;
+}
+
+/**
+ * The lock seam for every transaction that persists a dispatch (wave 3b-1b, S4): the stock commit
+ * for a dispatch and the cancellation cleanup both start by locking the order's Orders row
+ * `FOR UPDATE`, so a cancellation and a dispatch persistence of the same order serialise.
+ * Required (not optional) on the lifecycle deps so no composition can silently run unlocked.
+ */
+export interface OrderStockGatePort {
+  /**
+   * Sets the tenant scope on `tx` BEFORE the first read. A `PrismaUnitOfWork` transaction starts with
+   * none, and an RLS-enforcing role would then see no fulfilment and never reach the lock.
+   * The in-memory implementation is a no-op.
+   */
+  scope(tenantId: string, tx: unknown): Promise<void>;
+  /**
+   * Takes the tenant's Orders row `FOR UPDATE` inside `tx` and reports its openness, read under the
+   * lock. `exists: false` also covers a non-UUID reference (it can name no order).
+   */
+  lock(orderRef: string, tenantId: string, tx: unknown): Promise<OrderLockState>;
+}
+
 /** One line of an order, as Orders knows it — the authority a fulfilment item's refs are checked against. */
 export interface OrderLineFact {
   readonly orderItemRef: string;

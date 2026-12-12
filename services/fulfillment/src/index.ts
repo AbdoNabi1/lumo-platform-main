@@ -1,5 +1,6 @@
 export { wireFulfillment } from "./composition";
 export type { FulfillmentWiringDeps, WiredFulfillment } from "./composition";
+export { FULFILLMENT_TRANSACTION_OPTIONS } from "./composition";
 export { FulfillmentController } from "./interfaces/fulfillment.controller";
 export type { ControllerResponse } from "./interfaces/presenter";
 export { FulfillmentOrder } from "./domain/fulfillment-order";
@@ -14,6 +15,8 @@ export type {
   NotificationPort as FulfillmentNotificationPort,
   OrderLineFact,
   OrderLinesPort,
+  OrderLockState,
+  OrderStockGatePort,
 } from "./application/ports";
 export type { CreateFulfillmentItemInput } from "./application/create-fulfillment.use-case";
 export type {

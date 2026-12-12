@@ -4,7 +4,9 @@ import type {
   NotificationPort,
   OrderLineFact,
   OrderLinesPort,
+  OrderLockState,
   OrdersPort,
+  OrderStockGatePort,
   ProcessedCarrierWebhookStore,
   ProviderShipment,
   ReservationItem,
@@ -36,6 +38,31 @@ export class InMemoryInventoryAdapter implements InventoryPort {
 export class NoOrderLines implements OrderLinesPort {
   linesOf(): Promise<readonly OrderLineFact[] | null> {
     return Promise.resolve(null);
+  }
+}
+
+/**
+ * The in-memory {@link OrderStockGatePort}: never blocks. Answers `{ exists: true, open: true }`
+ * unless a test seeds `closedOrders` / `missingOrders`, and records every call so tests can assert
+ * scope-before-peek and lock-before-eligibility ordering. The in-memory graph's stores share no
+ * journal with Orders, so this is test/dev only and documented as non-atomic across contexts.
+ */
+export class InMemoryOrderStockGate implements OrderStockGatePort {
+  readonly closedOrders = new Set<string>();
+  readonly missingOrders = new Set<string>();
+  readonly calls: { readonly kind: "scope" | "lock"; readonly ref: string }[] = [];
+
+  scope(tenantId: string): Promise<void> {
+    this.calls.push({ kind: "scope", ref: tenantId });
+    return Promise.resolve();
+  }
+
+  lock(orderRef: string): Promise<OrderLockState> {
+    this.calls.push({ kind: "lock", ref: orderRef });
+    return Promise.resolve({
+      exists: !this.missingOrders.has(orderRef),
+      open: !this.closedOrders.has(orderRef),
+    });
   }
 }
 

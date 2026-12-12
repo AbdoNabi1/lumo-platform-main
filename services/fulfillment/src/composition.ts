@@ -18,7 +18,7 @@ import {
   PrepareForCarrierShipment,
 } from "./application/carrier-fulfillment.use-cases";
 import { CreateFulfillment } from "./application/create-fulfillment.use-case";
-import type { NotificationPort, OrderLinesPort } from "./application/ports";
+import type { NotificationPort, OrderLinesPort, OrderStockGatePort } from "./application/ports";
 import { CreateShipment } from "./application/create-shipment.use-case";
 import { AdvanceFulfillment } from "./application/fulfillment-lifecycle.use-cases";
 import { GetFulfillmentById } from "./application/get-fulfillment-by-id.use-case";
@@ -32,6 +32,7 @@ import { InMemoryFulfillmentOrderRepository } from "./infrastructure/in-memory-f
 import {
   InMemoryInventoryAdapter,
   InMemoryNotificationAdapter,
+  InMemoryOrderStockGate,
   InMemoryOrdersAdapter,
   InMemoryProcessedCarrierWebhookStore,
   InMemoryShippingProvider,
@@ -43,6 +44,7 @@ import {
   FulfillmentEventTranslator,
 } from "./infrastructure/fulfillment-event-translator";
 import { PrismaFulfillmentOrderRepository } from "./infrastructure/prisma-fulfillment-order-repository";
+import { PrismaOrderStockGate } from "./infrastructure/prisma-order-stock-gate";
 import { FulfillmentController } from "./interfaces/fulfillment.controller";
 
 export interface FulfillmentWiringDeps {
@@ -68,8 +70,20 @@ export interface FulfillmentWiringDeps {
   readonly orderLines?: OrderLinesPort;
 }
 
+/**
+ * The Fulfillment unit of work's transaction budget. A dispatch-persisting transaction waits on the
+ * Orders row lock (up to its 15 s `lock_timeout`) before it can write, so Prisma's 5 s interactive
+ * default would abort it first. Same numbers as Inventory's production unit of work.
+ */
+export const FULFILLMENT_TRANSACTION_OPTIONS = { timeoutMs: 30_000, maxWaitMs: 10_000 } as const;
+
 export interface WiredFulfillment {
   readonly fulfillment: FulfillmentController;
+  /**
+   * The repository behind the controller, exposed (both branches) so the cancellation cleanup in
+   * `@platform/admin` can read fulfilments with ITS transaction instead of going through the controller.
+   */
+  readonly fulfillmentOrders: FulfillmentOrderRepository;
   readonly drainOutbox: () => Promise<number>;
   readonly deliveredEventTypes: readonly string[];
 }
@@ -79,6 +93,7 @@ function buildController(
   fulfillmentOrders: FulfillmentOrderRepository,
   unitOfWork: TransactionalUnitOfWork<unknown>,
   deps: FulfillmentWiringDeps,
+  orderStockGate: OrderStockGatePort,
 ): FulfillmentController {
   const ordersPort = new InMemoryOrdersAdapter();
   const inventoryPort = new InMemoryInventoryAdapter();
@@ -93,6 +108,7 @@ function buildController(
     clock: deps.clock,
     ordersPort,
     notifications,
+    orderStockGate,
   };
 
   const requestReservation = new RequestReservation({ ...lifecycleDeps, inventoryPort });
@@ -114,6 +130,7 @@ function buildController(
       idGenerator: deps.idGenerator,
       clock: deps.clock,
       processedCarrierWebhooks,
+      orderStockGate,
     }),
     getFulfillmentByOrder: new GetFulfillmentByOrder({ fulfillmentOrders }),
     getFulfillmentsByOrders: new GetFulfillmentsByOrders({ fulfillmentOrders }),
@@ -153,10 +170,11 @@ export function wireFulfillment(deps: FulfillmentWiringDeps): WiredFulfillment {
       outbox,
       context,
     });
-    const unitOfWork = new PrismaUnitOfWork(deps.prisma);
+    const unitOfWork = new PrismaUnitOfWork(deps.prisma, FULFILLMENT_TRANSACTION_OPTIONS);
 
     return {
-      fulfillment: buildController(fulfillmentOrders, unitOfWork, deps),
+      fulfillment: buildController(fulfillmentOrders, unitOfWork, deps, new PrismaOrderStockGate()),
+      fulfillmentOrders,
       drainOutbox: async () => 0,
       deliveredEventTypes: [],
     };
@@ -177,7 +195,12 @@ export function wireFulfillment(deps: FulfillmentWiringDeps): WiredFulfillment {
     context,
   });
   const unitOfWork = new InMemoryUnitOfWork();
-  const controller = buildController(fulfillmentOrders, unitOfWork, deps);
+  const controller = buildController(
+    fulfillmentOrders,
+    unitOfWork,
+    deps,
+    new InMemoryOrderStockGate(),
+  );
 
   const bus = new InMemoryEventBus();
   const delivered: string[] = [];
@@ -196,6 +219,7 @@ export function wireFulfillment(deps: FulfillmentWiringDeps): WiredFulfillment {
 
   return {
     fulfillment: controller,
+    fulfillmentOrders,
     drainOutbox: () => relay.drainOnce(),
     deliveredEventTypes: delivered,
   };

@@ -8,7 +8,11 @@ import type { FulfillmentOrder } from "../domain/fulfillment-order";
 import type { FulfillmentOrderRepository } from "../domain/fulfillment-order-repository";
 import type { FulfillmentStatusValue } from "../domain/value-objects/fulfillment-status";
 import type { FulfillmentOrderStatusOutput } from "./create-fulfillment.use-case";
-import type { NotificationPort, OrdersPort } from "./ports";
+import { withConcurrencyRetry } from "./concurrency-retry";
+import { lockedFindById } from "./order-stock-lock";
+import type { NotificationPort, OrdersPort, OrderStockGatePort } from "./ports";
+
+const MAX_CONCURRENCY_RETRIES = 5;
 
 export interface FulfillmentOrderIdInput {
   /** ADR-0014 (WP-10, T10.3): per-call tenant scope. */
@@ -27,6 +31,11 @@ export interface FulfillmentLifecycleDeps {
   readonly clock: Clock;
   readonly ordersPort?: OrdersPort;
   readonly notifications?: NotificationPort;
+  /**
+   * Wave 3b-1b (S4): the Orders row lock every dispatch-persisting transaction takes first.
+   * REQUIRED on purpose — no composition may run a dispatch path unlocked.
+   */
+  readonly orderStockGate: OrderStockGatePort;
 }
 
 export async function notifyBestEffort(
@@ -74,13 +83,23 @@ export class AdvanceFulfillment implements UseCase<
   async execute(
     input: AdvanceFulfillmentInput,
   ): Promise<Result<FulfillmentOrderStatusOutput, DomainError>> {
-    return this.deps.unitOfWork.run<Result<FulfillmentOrderStatusOutput, DomainError>>(
-      async (tx) => {
-        const fulfillmentOrder = await this.deps.fulfillmentOrders.findById(
-          input.fulfillmentOrderId,
-          input.tenantId,
-          tx,
-        );
+    // The customer mail goes out AFTER the transaction commits, outside the Orders lock (amendment
+    // #24): a rolled-back attempt notifies nothing, and a notifier that touches Orders cannot self-block.
+    let toNotify: FulfillmentOrder | null = null;
+    const attempt = (): Promise<Result<FulfillmentOrderStatusOutput, DomainError>> =>
+      this.deps.unitOfWork.run<Result<FulfillmentOrderStatusOutput, DomainError>>(async (tx) => {
+        toNotify = null;
+        // A dispatch persists the marker that makes Inventory commit the stock, so it serialises with
+        // an Orders cancellation on the order row (scope → peek → lock → re-read). Every other
+        // transition keeps its single read.
+        const fulfillmentOrder =
+          input.toStatus === "shipment_dispatched"
+            ? (await lockedFindById(this.deps, tx, input.fulfillmentOrderId, input.tenantId)).order
+            : await this.deps.fulfillmentOrders.findById(
+                input.fulfillmentOrderId,
+                input.tenantId,
+                tx,
+              );
         if (fulfillmentOrder === null) {
           return err(new NotFoundError("Fulfillment order not found"));
         }
@@ -97,12 +116,18 @@ export class AdvanceFulfillment implements UseCase<
         }
 
         await this.deps.fulfillmentOrders.save(fulfillmentOrder, input.tenantId, tx);
-        await notifyBestEffort(this.deps, fulfillmentOrder, input.tenantId);
+        toNotify = fulfillmentOrder;
         return ok({
           fulfillmentOrderId: fulfillmentOrder.id.toString(),
           status: fulfillmentOrder.status.value,
         });
-      },
-    );
+      });
+    // Lock timeout / deadlock / CAS conflict: repeat the WHOLE attempt on a fresh transaction.
+    const result =
+      input.toStatus === "shipment_dispatched"
+        ? await withConcurrencyRetry(MAX_CONCURRENCY_RETRIES, attempt)
+        : await attempt();
+    if (toNotify !== null) await notifyBestEffort(this.deps, toNotify, input.tenantId);
+    return result;
   }
 }

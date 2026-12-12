@@ -6,6 +6,7 @@ import type { FulfillmentOrder } from "../domain/fulfillment-order";
 import {
   fulfillmentCarrierPathTo,
   type FulfillmentStatusValue,
+  isCarrierWalkTarget,
 } from "../domain/value-objects/fulfillment-status";
 import { CarrierReference, TrackingNumber } from "../domain/value-objects/fulfillment-refs";
 import { withConcurrencyRetry } from "./concurrency-retry";
@@ -15,6 +16,7 @@ import {
   type FulfillmentOrderIdInput,
   notifyBestEffort,
 } from "./fulfillment-lifecycle.use-cases";
+import { lockedFindById } from "./order-stock-lock";
 import type { RequestReservation } from "./request-reservation.use-case";
 
 const MAX_CONCURRENCY_RETRIES = 5;
@@ -47,22 +49,28 @@ type Mutation = Result<{ readonly changed: boolean }, DomainError>;
 /**
  * Reads the order, applies `mutate`, and — only when it changed something — saves (outbox in the
  * same transaction) and notifies best-effort. The whole read/apply/save is retried on an
- * optimistic-lock conflict. A thrown domain error becomes a `Result` error.
+ * optimistic-lock conflict (and, on the dispatch-capable paths, a lock timeout or deadlock). A thrown
+ * domain error becomes a `Result` error. `lockOrder` makes the read go through the Orders row lock
+ * (scope → peek → lock → re-read) — set when the mutation may cross `shipment_dispatched`.
  */
 async function mutateOrder(
   deps: FulfillmentLifecycleDeps,
   input: FulfillmentOrderIdInput,
   mutate: (order: FulfillmentOrder) => Mutation,
+  options: { readonly lockOrder?: boolean } = {},
 ): Promise<Result<FulfillmentOrderStatusOutput & { readonly changed: boolean }, DomainError>> {
-  return withConcurrencyRetry(MAX_CONCURRENCY_RETRIES, () =>
+  // The customer mail goes out AFTER the mutation commits, outside the Orders lock (amendment #24): a
+  // rolled-back attempt notifies nothing, and a notifier that touches Orders can never self-block.
+  let toNotify: FulfillmentOrder | null = null;
+  const result = await withConcurrencyRetry(MAX_CONCURRENCY_RETRIES, () =>
     deps.unitOfWork.run<
       Result<FulfillmentOrderStatusOutput & { readonly changed: boolean }, DomainError>
     >(async (tx) => {
-      const order = await deps.fulfillmentOrders.findById(
-        input.fulfillmentOrderId,
-        input.tenantId,
-        tx,
-      );
+      toNotify = null;
+      const order =
+        options.lockOrder === true
+          ? (await lockedFindById(deps, tx, input.fulfillmentOrderId, input.tenantId)).order
+          : await deps.fulfillmentOrders.findById(input.fulfillmentOrderId, input.tenantId, tx);
       if (order === null) return err(new NotFoundError("Fulfillment order not found"));
       let outcome: Mutation;
       try {
@@ -74,7 +82,7 @@ async function mutateOrder(
       if (!outcome.ok) return err(outcome.error);
       if (outcome.value.changed) {
         await deps.fulfillmentOrders.save(order, input.tenantId, tx);
-        await notifyBestEffort(deps, order, input.tenantId);
+        toNotify = order;
       }
       return ok({
         fulfillmentOrderId: order.id.toString(),
@@ -83,6 +91,8 @@ async function mutateOrder(
       });
     }),
   );
+  if (toNotify !== null) await notifyBestEffort(deps, toNotify, input.tenantId);
+  return result;
 }
 
 function statusOnly(
@@ -313,64 +323,72 @@ export class MirrorShipmentStatus implements UseCase<
   async execute(
     input: MirrorShipmentStatusInput,
   ): Promise<Result<FulfillmentOrderStatusOutput & { readonly changed: boolean }, DomainError>> {
-    return mutateOrder(this.deps, input, (order) => {
-      let from = order.status.value;
-      const eventId = (): string => this.deps.idGenerator.generate();
-      const now = (): Date => this.deps.clock.now();
+    // The walk may cross `shipment_dispatched` (stamping the cutover marker): lock the Orders row first.
+    const mirrorTarget = MIRROR_TARGETS[input.shipmentStatus];
+    const lockOrder = mirrorTarget !== undefined && isCarrierWalkTarget(mirrorTarget);
+    return mutateOrder(
+      this.deps,
+      input,
+      (order) => {
+        let from = order.status.value;
+        const eventId = (): string => this.deps.idGenerator.generate();
+        const now = (): Date => this.deps.clock.now();
 
-      // A predecessor shipment (another tracking number) never moves this fulfillment.
-      if (
-        input.trackingNumber !== undefined &&
-        order.trackingNumber !== undefined &&
-        order.trackingNumber.value !== input.trackingNumber
-      ) {
-        return ok({ changed: false });
-      }
-
-      if (input.shipmentStatus === "cancelled") {
-        if (from !== "shipment_created" && from !== "tracking_assigned") {
+        // A predecessor shipment (another tracking number) never moves this fulfillment.
+        if (
+          input.trackingNumber !== undefined &&
+          order.trackingNumber !== undefined &&
+          order.trackingNumber.value !== input.trackingNumber
+        ) {
           return ok({ changed: false });
         }
-        order.returnToPacking(eventId(), now());
+
+        if (input.shipmentStatus === "cancelled") {
+          if (from !== "shipment_created" && from !== "tracking_assigned") {
+            return ok({ changed: false });
+          }
+          order.returnToPacking(eventId(), now());
+          return ok({ changed: true });
+        }
+
+        const target = MIRROR_TARGETS[input.shipmentStatus];
+        let attached = false;
+        if (
+          from === "packing_completed" &&
+          !NO_ATTACH_STATUSES.has(input.shipmentStatus) &&
+          input.carrier !== undefined &&
+          input.trackingNumber !== undefined &&
+          input.carrierShipmentId !== undefined
+        ) {
+          const reference = CarrierReference.create(input.carrier, input.carrierShipmentId);
+          const tracking = TrackingNumber.create(input.trackingNumber);
+          if (!reference.ok) return err(reference.error);
+          if (!tracking.ok) return err(tracking.error);
+          applyCarrierAttach(order, reference.value, tracking.value, eventId, now());
+          attached = true;
+          from = order.status.value;
+        }
+        if (target === undefined) return ok({ changed: attached });
+        const path = fulfillmentCarrierPathTo(from, target);
+        if (path === null || path.length === 0) return ok({ changed: attached });
+
+        for (const step of path.slice(0, -1)) order.transition(step, eventId(), now());
+        switch (target) {
+          case "delivered":
+            order.markDelivered(eventId(), now());
+            break;
+          case "delivery_failed":
+            order.markDeliveryFailed("carrier_reported", eventId(), now());
+            break;
+          case "returned":
+            order.markReturned(eventId(), now());
+            break;
+          default:
+            order.transition(target, eventId(), now());
+        }
         return ok({ changed: true });
-      }
-
-      const target = MIRROR_TARGETS[input.shipmentStatus];
-      let attached = false;
-      if (
-        from === "packing_completed" &&
-        !NO_ATTACH_STATUSES.has(input.shipmentStatus) &&
-        input.carrier !== undefined &&
-        input.trackingNumber !== undefined &&
-        input.carrierShipmentId !== undefined
-      ) {
-        const reference = CarrierReference.create(input.carrier, input.carrierShipmentId);
-        const tracking = TrackingNumber.create(input.trackingNumber);
-        if (!reference.ok) return err(reference.error);
-        if (!tracking.ok) return err(tracking.error);
-        applyCarrierAttach(order, reference.value, tracking.value, eventId, now());
-        attached = true;
-        from = order.status.value;
-      }
-      if (target === undefined) return ok({ changed: attached });
-      const path = fulfillmentCarrierPathTo(from, target);
-      if (path === null || path.length === 0) return ok({ changed: attached });
-
-      for (const step of path.slice(0, -1)) order.transition(step, eventId(), now());
-      switch (target) {
-        case "delivered":
-          order.markDelivered(eventId(), now());
-          break;
-        case "delivery_failed":
-          order.markDeliveryFailed("carrier_reported", eventId(), now());
-          break;
-        case "returned":
-          order.markReturned(eventId(), now());
-          break;
-        default:
-          order.transition(target, eventId(), now());
-      }
-      return ok({ changed: true });
-    });
+      },
+      { lockOrder },
+    );
   }
 }

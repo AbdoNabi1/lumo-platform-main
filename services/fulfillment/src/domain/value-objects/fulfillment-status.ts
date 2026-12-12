@@ -66,6 +66,11 @@ const CARRIER_WALKABLE = new Set<FulfillmentStatusValue>([
   "out_for_delivery",
 ]);
 
+/** True when a carrier walk toward `status` may cross `shipment_dispatched` (the dispatch marker). */
+export function isCarrierWalkTarget(status: FulfillmentStatusValue): boolean {
+  return CARRIER_WALK_TARGETS.has(status);
+}
+
 /** Targets reachable by walking; every other target needs a direct edge. */
 const CARRIER_WALK_TARGETS = new Set<FulfillmentStatusValue>([
   "shipment_dispatched",

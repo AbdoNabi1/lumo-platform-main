@@ -10,6 +10,7 @@ import { FulfillmentItem } from "../domain/value-objects/fulfillment-item";
 import type { FulfillmentStatusValue } from "../domain/value-objects/fulfillment-status";
 import { FulfillmentEventTranslator } from "../infrastructure/fulfillment-event-translator";
 import { InMemoryFulfillmentOrderRepository } from "../infrastructure/in-memory-fulfillment-order-repository";
+import { InMemoryOrderStockGate } from "../infrastructure/in-memory-port-adapters";
 import { InMemoryUnitOfWork } from "../infrastructure/in-memory-unit-of-work";
 import {
   AttachCarrierShipment,
@@ -101,6 +102,7 @@ function harness(reserve: ReservationResult, extras: { failingNotify?: boolean }
     clock,
     ordersPort,
     notifications,
+    orderStockGate: new InMemoryOrderStockGate(),
   };
   const requestReservation = new RequestReservation({ ...deps, inventoryPort: inventory });
   const h = {
