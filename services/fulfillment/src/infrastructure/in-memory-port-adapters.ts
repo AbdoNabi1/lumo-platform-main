@@ -15,9 +15,10 @@ import type {
 } from "../application/ports";
 
 /**
- * Offline in-memory stub adapters for the 4 reference-only outbound ports + the carrier-webhook
- * dedup store. Production swaps these for the real Orders/Inventory adapters + per-carrier
- * `ShippingProviderPort` implementations at the composition root — unchanged interface.
+ * Offline in-memory stub adapters for the reference-only outbound ports + the carrier-webhook dedup
+ * store. Production swaps these for the real Orders/Inventory adapters at the composition root. The
+ * `InMemoryShippingProvider` below belongs to the in-memory graph ONLY: the Prisma graph never gets a
+ * fake carrier (it would fabricate `offline-carrier` shipments and tracking numbers on real rows).
  */
 export class InMemoryOrdersAdapter implements OrdersPort {
   async reportFulfillmentOutcome(): Promise<void> {

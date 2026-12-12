@@ -27,7 +27,7 @@ import {
   GetShipment,
 } from "./application/carrier-shipment.use-cases";
 import { CreateShipment } from "./application/create-shipment.use-case";
-import type { CarrierCredentialVault } from "./application/ports";
+import type { CarrierCredentialVault, CarrierProviderPort } from "./application/ports";
 import { ListShippableCountries, QuoteShippingRates } from "./application/quote-shipping.use-cases";
 import {
   AddRate,
@@ -82,9 +82,9 @@ export interface ShippingWiringDeps {
   /**
    * Production persistence (G-39/C-01). Present ⇒ `PrismaShipmentRepository` + `PrismaUnitOfWork`
    * (same `prisma?`/`tenantId?`-presence convention as `wireOrders`/`wirePayments`); absent ⇒
-   * in-memory, unchanged. `carrierProvider`/`fulfillmentPort`/`notifications`/
-   * `processedCarrierWebhooks` stay in-memory in both branches — reference-only outbound ports,
-   * out of scope for C-01.
+   * in-memory, unchanged. `fulfillmentPort`/`notifications` stay in-memory in both branches —
+   * reference-only outbound ports, out of scope for C-01. The offline `carrierProvider` stub exists ONLY
+   * in the in-memory branch: the Prisma graph has none and refuses a generic label request / void.
    */
   readonly prisma?: Database;
   /**
@@ -160,9 +160,9 @@ function buildController(
   unitOfWork: TransactionalUnitOfWork<unknown>,
   carriers: CarrierFoundation,
   deps: ShippingWiringDeps,
+  carrierProvider: CarrierProviderPort | undefined,
 ): ShippingController {
   const fulfillmentPort = new InMemoryFulfillmentAdapter();
-  const carrierProvider = new InMemoryCarrierProvider();
   const notifications = new InMemoryNotificationAdapter();
   const processedCarrierWebhooks =
     deps.prisma === undefined
@@ -230,7 +230,8 @@ function buildController(
 /**
  * Composition root for the Shipping context. Prisma slice (`PrismaShipmentRepository` +
  * `PrismaUnitOfWork`) when `prisma` is present; else in-memory, including an offline
- * `CarrierProviderPort` stub and the 2 reference-only outbound ports (production swaps these for
+ * `CarrierProviderPort` stub (in-memory ONLY — the Prisma graph refuses generic labels) and the 2
+ * reference-only outbound ports (production swaps these for
  * the real per-tenant carrier adapters + context adapters — untouched by this change).
  */
 export function wireShipping(deps: ShippingWiringDeps): WiredShipping {
@@ -257,7 +258,10 @@ export function wireShipping(deps: ShippingWiringDeps): WiredShipping {
     );
 
     return {
-      shipping: buildController(shipments, unitOfWork, carriers, deps),
+      // No generic `CarrierProviderPort` in the production graph: a generic label request / void is refused
+      // with 409 SHIPMENT_PROVIDER_UNAVAILABLE instead of fabricating `offline-carrier` shipments. Real
+      // carriers (Bosta, carrier-details) are the `carriers` foundation and are unaffected.
+      shipping: buildController(shipments, unitOfWork, carriers, deps, undefined),
       zones: buildZonesController(
         new PrismaShippingZoneRepository({ prisma: deps.prisma }),
         unitOfWork,
@@ -282,7 +286,13 @@ export function wireShipping(deps: ShippingWiringDeps): WiredShipping {
   const shipments = new InMemoryShipmentRepository({ outbox: outboxWriter, context });
   const unitOfWork = new InMemoryUnitOfWork();
   const carriers = buildCarrierFoundation(new InMemoryMerchantCarrierSettingsRepository(), deps);
-  const controller = buildController(shipments, unitOfWork, carriers, deps);
+  const controller = buildController(
+    shipments,
+    unitOfWork,
+    carriers,
+    deps,
+    new InMemoryCarrierProvider(),
+  );
 
   const bus = new InMemoryEventBus();
   const delivered: string[] = [];

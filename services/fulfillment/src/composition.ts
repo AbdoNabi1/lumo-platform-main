@@ -18,7 +18,12 @@ import {
   PrepareForCarrierShipment,
 } from "./application/carrier-fulfillment.use-cases";
 import { CreateFulfillment } from "./application/create-fulfillment.use-case";
-import type { NotificationPort, OrderLinesPort, OrderStockGatePort } from "./application/ports";
+import type {
+  NotificationPort,
+  OrderLinesPort,
+  OrderStockGatePort,
+  ShippingProviderPort,
+} from "./application/ports";
 import { CreateShipment } from "./application/create-shipment.use-case";
 import { AdvanceFulfillment } from "./application/fulfillment-lifecycle.use-cases";
 import { MarkFulfillmentShipped } from "./application/mark-fulfillment-shipped.use-case";
@@ -54,8 +59,10 @@ export interface FulfillmentWiringDeps {
   readonly clock: Clock;
   /**
    * Production persistence (G-39/C-01). Present ⇒ `PrismaFulfillmentOrderRepository` +
-   * `PrismaUnitOfWork`; absent ⇒ in-memory, unchanged. The 3 reference-only outbound ports stay
-   * in-memory in both branches — out of scope for C-01. ADR-0014 (WP-10, T10.3): the repository
+   * `PrismaUnitOfWork`; absent ⇒ in-memory, unchanged. The Orders/Inventory/Notification outbound
+   * ports stay in-memory in both branches — out of scope for C-01; the offline `ShippingProviderPort`
+   * stub exists ONLY in the in-memory branch (the Prisma graph has none and refuses a generic
+   * "request shipment" with 409 `SHIPMENT_PROVIDER_UNAVAILABLE`). ADR-0014 (WP-10, T10.3): the repository
    * built here is a tenant-agnostic singleton — no `tenantId` at composition time any more.
    */
   readonly prisma?: Database;
@@ -95,10 +102,10 @@ function buildController(
   unitOfWork: TransactionalUnitOfWork<unknown>,
   deps: FulfillmentWiringDeps,
   orderStockGate: OrderStockGatePort,
+  shippingProvider: ShippingProviderPort | undefined,
 ): FulfillmentController {
   const ordersPort = new InMemoryOrdersAdapter();
   const inventoryPort = new InMemoryInventoryAdapter();
-  const shippingProvider = new InMemoryShippingProvider();
   const notifications = deps.fulfillmentNotifications ?? new InMemoryNotificationAdapter();
   const processedCarrierWebhooks = new InMemoryProcessedCarrierWebhookStore();
 
@@ -151,9 +158,9 @@ function buildController(
 /**
  * Composition root for the Fulfillment context. Prisma slice
  * (`PrismaFulfillmentOrderRepository` + `PrismaUnitOfWork`) when `prisma` is present; else
- * in-memory, including an offline `ShippingProviderPort` stub and the 3 reference-only outbound
- * ports (production swaps these for the real per-tenant carrier adapters + context adapters —
- * untouched by this change).
+ * in-memory, including an offline `ShippingProviderPort` stub (in-memory ONLY) and the 3
+ * reference-only outbound ports (production swaps these for the real context adapters — untouched
+ * by this change). The Prisma graph wires NO shipping provider: generic shipment requests are refused.
  */
 export function wireFulfillment(deps: FulfillmentWiringDeps): WiredFulfillment {
   if (deps.prisma !== undefined) {
@@ -175,7 +182,16 @@ export function wireFulfillment(deps: FulfillmentWiringDeps): WiredFulfillment {
     const unitOfWork = new PrismaUnitOfWork(deps.prisma, FULFILLMENT_TRANSACTION_OPTIONS);
 
     return {
-      fulfillment: buildController(fulfillmentOrders, unitOfWork, deps, new PrismaOrderStockGate()),
+      // No `ShippingProviderPort` in the production graph: a generic "request shipment" is refused with
+      // 409 SHIPMENT_PROVIDER_UNAVAILABLE rather than fabricating a carrier id (the offline stub is the
+      // in-memory branch's, below). Real carriers attach through the carrier-shipping path.
+      fulfillment: buildController(
+        fulfillmentOrders,
+        unitOfWork,
+        deps,
+        new PrismaOrderStockGate(),
+        undefined,
+      ),
       fulfillmentOrders,
       drainOutbox: async () => 0,
       deliveredEventTypes: [],
@@ -202,6 +218,7 @@ export function wireFulfillment(deps: FulfillmentWiringDeps): WiredFulfillment {
     unitOfWork,
     deps,
     new InMemoryOrderStockGate(),
+    new InMemoryShippingProvider(),
   );
 
   const bus = new InMemoryEventBus();
