@@ -62,6 +62,14 @@ class PostgresLikeFulfillmentOrderRepository implements FulfillmentOrderReposito
     return null;
   }
 
+  findAllByOrderRef(orderRef: string): Promise<readonly FulfillmentOrder[]> {
+    return Promise.resolve(
+      [...this.rows.values()]
+        .map((row) => FulfillmentOrderMapper.toDomain(row))
+        .filter((order) => order.orderRef === orderRef),
+    );
+  }
+
   async findByOrderRefs(
     orderRefs: readonly string[],
   ): Promise<ReadonlyMap<string, FulfillmentOrder>> {

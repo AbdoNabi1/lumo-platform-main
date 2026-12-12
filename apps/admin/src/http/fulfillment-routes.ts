@@ -43,6 +43,10 @@ export interface FulfillmentDetailDto {
   readonly carrierShipmentId: string | null;
   readonly trackingNumber: string | null;
   readonly deliveredAt: string | null;
+  /** Wave 3b-1b, optional on the wire: the manual hand-off's tracking link. */
+  readonly trackingUrl?: string | null;
+  /** When the fulfilment first entered `shipment_dispatched` under new code; `null` for older ones. */
+  readonly dispatchedAt?: string | null;
   readonly packages: readonly {
     readonly reference: string;
     readonly itemRefs: readonly string[];
@@ -50,7 +54,7 @@ export interface FulfillmentDetailDto {
   }[];
 }
 
-function toFulfillmentDetailDto(fulfillmentOrder: FulfillmentOrder): FulfillmentDetailDto {
+export function toFulfillmentDetailDto(fulfillmentOrder: FulfillmentOrder): FulfillmentDetailDto {
   return {
     id: fulfillmentOrder.id.toString(),
     orderRef: fulfillmentOrder.orderRef,
@@ -61,10 +65,14 @@ function toFulfillmentDetailDto(fulfillmentOrder: FulfillmentOrder): Fulfillment
       ...(item.orderItemRef === undefined ? {} : { orderItemRef: item.orderItemRef }),
       ...(item.variantRef === undefined ? {} : { variantRef: item.variantRef }),
     })),
-    carrier: fulfillmentOrder.carrierReference?.carrier ?? null,
+    // The real carrier reference first, otherwise the manual hand-off's carrier name.
+    carrier:
+      fulfillmentOrder.carrierReference?.carrier ?? fulfillmentOrder.manualCarrierName ?? null,
     carrierShipmentId: fulfillmentOrder.carrierReference?.carrierShipmentId ?? null,
     trackingNumber: fulfillmentOrder.trackingNumber?.value ?? null,
     deliveredAt: fulfillmentOrder.deliveredAt?.toISOString() ?? null,
+    trackingUrl: fulfillmentOrder.trackingUrl ?? null,
+    dispatchedAt: fulfillmentOrder.dispatchedAt?.toISOString() ?? null,
     packages: fulfillmentOrder.packages.map((pkg) => ({
       reference: pkg.reference,
       itemRefs: pkg.itemRefs,

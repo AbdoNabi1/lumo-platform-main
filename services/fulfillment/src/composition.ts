@@ -21,8 +21,10 @@ import { CreateFulfillment } from "./application/create-fulfillment.use-case";
 import type { NotificationPort, OrderLinesPort } from "./application/ports";
 import { CreateShipment } from "./application/create-shipment.use-case";
 import { AdvanceFulfillment } from "./application/fulfillment-lifecycle.use-cases";
+import { GetFulfillmentById } from "./application/get-fulfillment-by-id.use-case";
 import { GetFulfillmentByOrder } from "./application/get-fulfillment-by-order.use-case";
 import { GetFulfillmentsByOrders } from "./application/get-fulfillments-by-orders.use-case";
+import { ListFulfillmentsByOrder } from "./application/list-fulfillments-by-order.use-case";
 import { RecordCarrierWebhook } from "./application/record-carrier-webhook.use-case";
 import { RequestReservation } from "./application/request-reservation.use-case";
 import type { FulfillmentOrderRepository } from "./domain/fulfillment-order-repository";
@@ -115,6 +117,8 @@ function buildController(
     }),
     getFulfillmentByOrder: new GetFulfillmentByOrder({ fulfillmentOrders }),
     getFulfillmentsByOrders: new GetFulfillmentsByOrders({ fulfillmentOrders }),
+    getFulfillmentById: new GetFulfillmentById({ fulfillmentOrders }),
+    listFulfillmentsByOrder: new ListFulfillmentsByOrder({ fulfillmentOrders }),
     prepareForCarrierShipment: new PrepareForCarrierShipment({
       ...lifecycleDeps,
       requestReservation,

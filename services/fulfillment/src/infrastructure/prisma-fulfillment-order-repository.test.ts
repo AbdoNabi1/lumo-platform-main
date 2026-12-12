@@ -1,6 +1,10 @@
 import type { Database, TransactionClient } from "@platform/db";
 import type { OutboxWriter } from "@platform/messaging";
 import { describe, expect, it, vi } from "vitest";
+import { ProductRef, UniqueEntityId } from "@platform/domain";
+import { FulfillmentOrder } from "../domain/fulfillment-order";
+import { FulfillmentItem } from "../domain/value-objects/fulfillment-item";
+import { FulfillmentStatus } from "../domain/value-objects/fulfillment-status";
 import { PrismaFulfillmentOrderRepository } from "./prisma-fulfillment-order-repository";
 
 interface FindManyArgs {
@@ -96,5 +100,119 @@ describe("PrismaFulfillmentOrderRepository.findByOrderRef", () => {
     expect(await repo().findById("fo-1", "tenant-a", tx)).toBeNull();
 
     expect((findFirst.mock.calls[0]?.[0] as FindManyArgs).orderBy).toBeUndefined();
+  });
+});
+
+function aggregate(version: number, status: "tracking_assigned" | "created") {
+  const product = ProductRef.create("product-1");
+  const item = product.ok ? FulfillmentItem.create(product.value, 1) : null;
+  if (item === null || !item.ok) throw new Error("invalid fixture");
+  return FulfillmentOrder.reconstitute(
+    UniqueEntityId.from("fo-1"),
+    "order-1",
+    [item.value],
+    FulfillmentStatus.from(status),
+    version,
+    { manualCarrierName: "Local Courier", trackingUrl: "https://track.example/1" },
+  );
+}
+
+function saveHarness() {
+  const updateMany = vi.fn().mockResolvedValue({ count: 1 });
+  const create = vi.fn().mockResolvedValue({});
+  const createMany = vi.fn().mockResolvedValue({ count: 0 });
+  const write = vi.fn().mockResolvedValue(undefined);
+  const tx = {
+    fulfillmentOrder: { updateMany, create },
+    fulfillmentAttempt: { createMany },
+  } as unknown as TransactionClient;
+  const repository = new PrismaFulfillmentOrderRepository({
+    prisma: {} as unknown as Database,
+    outbox: { write } as unknown as OutboxWriter<TransactionClient>,
+    context: {} as never,
+  });
+  return { repository, tx, updateMany, create, write };
+}
+
+describe("PrismaFulfillmentOrderRepository.save — wave 3b-1b columns", () => {
+  it("a status update writes the manual fields and the dispatch marker (never drops them)", async () => {
+    const { repository, tx, updateMany } = saveHarness();
+    const order = aggregate(3, "tracking_assigned");
+    order.dispatch("evt-1", new Date("2026-12-13T10:00:00.000Z"));
+
+    await repository.save(order, "tenant-a", tx);
+
+    const data = (updateMany.mock.calls[0]?.[0] as { data: Record<string, unknown> }).data;
+    expect(data).toMatchObject({
+      status: "shipment_dispatched",
+      manualCarrierName: "Local Courier",
+      trackingUrl: "https://track.example/1",
+      dispatchedAt: new Date("2026-12-13T10:00:00.000Z"),
+    });
+  });
+
+  it("a status-only update of a legacy row writes nulls for the new columns, not undefined", async () => {
+    const { repository, tx, updateMany } = saveHarness();
+    const order = FulfillmentOrder.reconstitute(
+      UniqueEntityId.from("fo-1"),
+      "order-1",
+      [],
+      FulfillmentStatus.from("shipment_dispatched"),
+      2,
+    );
+    order.markInTransit("evt-1", new Date(0));
+
+    await repository.save(order, "tenant-a", tx);
+
+    const data = (updateMany.mock.calls[0]?.[0] as { data: Record<string, unknown> }).data;
+    expect(data).toMatchObject({ manualCarrierName: null, trackingUrl: null, dispatchedAt: null });
+  });
+
+  it("an insert carries the three columns through the spread row", async () => {
+    const { repository, tx, create } = saveHarness();
+
+    await repository.save(aggregate(0, "created"), "tenant-a", tx);
+
+    const data = (create.mock.calls[0]?.[0] as { data: Record<string, unknown> }).data;
+    expect(data).toMatchObject({
+      manualCarrierName: "Local Courier",
+      trackingUrl: "https://track.example/1",
+      dispatchedAt: null,
+      tenantId: "tenant-a",
+    });
+  });
+
+  it("when the save throws, the aggregate's events were not published and the error escapes", async () => {
+    const { repository, tx, updateMany, write } = saveHarness();
+    updateMany.mockRejectedValue(new Error("db down"));
+    const order = aggregate(3, "tracking_assigned");
+    order.dispatch("evt-1", new Date(0));
+
+    await expect(repository.save(order, "tenant-a", tx)).rejects.toThrow("db down");
+
+    expect(write).not.toHaveBeenCalled();
+  });
+});
+
+describe("PrismaFulfillmentOrderRepository.findAllByOrderRef", () => {
+  it("reads every fulfilment of the order in this tenant, oldest first, in one query", async () => {
+    const { tx, findMany } = txReturning([
+      row("fo-old", "order-1", "cancelled"),
+      row("fo-new", "order-1", "shipment_dispatched"),
+    ]);
+
+    const found = await repo().findAllByOrderRef("order-1", "tenant-a", tx);
+
+    expect(findMany).toHaveBeenCalledTimes(1);
+    const args = findMany.mock.calls[0]?.[0] as FindManyArgs;
+    expect(args.where).toEqual({ tenantId: "tenant-a", orderRef: "order-1" });
+    expect(args.orderBy).toEqual({ createdAt: "asc" });
+    expect(found.map((order) => order.id.toString())).toEqual(["fo-old", "fo-new"]);
+  });
+
+  it("is an empty list for an order with none", async () => {
+    const { tx } = txReturning([]);
+
+    expect(await repo().findAllByOrderRef("order-9", "tenant-a", tx)).toEqual([]);
   });
 });

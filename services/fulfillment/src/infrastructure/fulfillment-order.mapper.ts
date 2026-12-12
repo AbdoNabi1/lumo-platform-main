@@ -42,6 +42,10 @@ export interface FulfillmentOrderRow {
   readonly packages: readonly ShipmentPackageJson[];
   readonly deliveredAt: Date | null;
   readonly version: number;
+  /** Wave 3b-1b columns: absent/null on rows written before the migration. */
+  readonly manualCarrierName?: string | null;
+  readonly trackingUrl?: string | null;
+  readonly dispatchedAt?: Date | null;
 }
 export interface AttemptRow {
   readonly id: string;
@@ -113,6 +117,9 @@ export class FulfillmentOrderMapper {
             ? undefined
             : must(TrackingNumber.create(row.trackingNumber), "tracking number"),
         deliveredAt: row.deliveredAt ?? undefined,
+        manualCarrierName: row.manualCarrierName ?? undefined,
+        trackingUrl: row.trackingUrl ?? undefined,
+        dispatchedAt: row.dispatchedAt ?? undefined,
       },
     );
   }
@@ -144,6 +151,9 @@ export class FulfillmentOrderMapper {
         weightGrams: pkg.weightGrams,
       })),
       deliveredAt: fulfillmentOrder.deliveredAt ?? null,
+      manualCarrierName: fulfillmentOrder.manualCarrierName ?? null,
+      trackingUrl: fulfillmentOrder.trackingUrl ?? null,
+      dispatchedAt: fulfillmentOrder.dispatchedAt ?? null,
       version: 1,
     };
   }

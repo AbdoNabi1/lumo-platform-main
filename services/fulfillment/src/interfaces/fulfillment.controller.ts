@@ -18,6 +18,10 @@ import type {
   FulfillmentOrderIdInput,
 } from "../application/fulfillment-lifecycle.use-cases";
 import type {
+  GetFulfillmentById,
+  GetFulfillmentByIdInput,
+} from "../application/get-fulfillment-by-id.use-case";
+import type {
   GetFulfillmentByOrder,
   GetFulfillmentByOrderInput,
 } from "../application/get-fulfillment-by-order.use-case";
@@ -29,6 +33,10 @@ import type {
   RecordCarrierWebhook,
   RecordCarrierWebhookInput,
 } from "../application/record-carrier-webhook.use-case";
+import type {
+  ListFulfillmentsByOrder,
+  ListFulfillmentsByOrderInput,
+} from "../application/list-fulfillments-by-order.use-case";
 import type { RequestReservation } from "../application/request-reservation.use-case";
 import { type ControllerResponse, present } from "./presenter";
 
@@ -40,6 +48,8 @@ export interface FulfillmentControllerDeps {
   readonly recordCarrierWebhook: RecordCarrierWebhook;
   readonly getFulfillmentByOrder: GetFulfillmentByOrder;
   readonly getFulfillmentsByOrders: GetFulfillmentsByOrders;
+  readonly getFulfillmentById: GetFulfillmentById;
+  readonly listFulfillmentsByOrder: ListFulfillmentsByOrder;
   readonly prepareForCarrierShipment: PrepareForCarrierShipment;
   readonly attachCarrierShipment: AttachCarrierShipment;
   readonly detachCarrierShipment: DetachCarrierShipment;
@@ -81,6 +91,16 @@ export class FulfillmentController {
   /** Plan 3B: the fulfillment orders of a whole page of orders, in one read. */
   async getByOrders(input: GetFulfillmentsByOrdersInput): Promise<ControllerResponse> {
     return present(await this.deps.getFulfillmentsByOrders.execute(input), 200);
+  }
+
+  /** One fulfilment by id (tenant-scoped; another tenant's id is a 404). */
+  async getById(input: GetFulfillmentByIdInput): Promise<ControllerResponse> {
+    return present(await this.deps.getFulfillmentById.execute(input), 200);
+  }
+
+  /** Every fulfilment of an order, oldest first. */
+  async listByOrder(input: ListFulfillmentsByOrderInput): Promise<ControllerResponse> {
+    return present(await this.deps.listFulfillmentsByOrder.execute(input), 200);
   }
 
   /** Local carriers (spec 9a.3): reserve, pick and pack in one call, ending at `packing_completed`. */

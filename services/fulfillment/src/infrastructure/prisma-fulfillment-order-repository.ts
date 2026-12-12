@@ -79,6 +79,10 @@ export class PrismaFulfillmentOrderRepository implements FulfillmentOrderReposit
           trackingNumber: row.trackingNumber,
           packages: row.packages,
           deliveredAt: row.deliveredAt,
+          // Wave 3b-1b: a status-only update must NOT drop the manual hand-off fields or the marker.
+          manualCarrierName: row.manualCarrierName,
+          trackingUrl: row.trackingUrl,
+          dispatchedAt: row.dispatchedAt,
           version: { increment: 1 },
         },
       });
@@ -104,6 +108,25 @@ export class PrismaFulfillmentOrderRepository implements FulfillmentOrderReposit
   /** ADR-0014: `tenantId` is an explicit parameter; reuse the caller's `tx` if given, else scope via `runReadScoped`. */
   async findById(id: string, tenantId: string, tx?: unknown): Promise<FulfillmentOrder | null> {
     return this.findOne({ id, tenantId }, tenantId, tx);
+  }
+
+  /** Every fulfilment of the order in this tenant, oldest first (cancellation cleanup reads all of them). */
+  async findAllByOrderRef(
+    orderRef: string,
+    tenantId: string,
+    tx?: unknown,
+  ): Promise<readonly FulfillmentOrder[]> {
+    const run = (client: TransactionClient) =>
+      client.fulfillmentOrder.findMany({
+        where: { tenantId, orderRef },
+        include: { attempts: { orderBy: { occurredAt: "asc" } } },
+        orderBy: { createdAt: "asc" },
+      });
+    const rows =
+      tx !== undefined && tx !== null
+        ? await run(tx as TransactionClient)
+        : await runReadScoped(this.deps.prisma, tenantId, run);
+    return rows.map(hydrate);
   }
 
   async findByOrderRef(

@@ -76,6 +76,60 @@ describe("FulfillmentItem refs", () => {
   });
 });
 
+describe("FulfillmentOrderMapper — manual hand-off fields and dispatch marker", () => {
+  const dispatchedAt = new Date("2026-12-13T10:00:00.000Z");
+
+  it("reads the three columns, treating null/absent as undefined", () => {
+    const filled = FulfillmentOrderMapper.toDomain({
+      ...rowOf([{ productRef: "product-1", quantity: 1 }]),
+      manualCarrierName: "Local Courier",
+      trackingUrl: "https://track.example/1",
+      dispatchedAt,
+    });
+    const nulls = FulfillmentOrderMapper.toDomain({
+      ...rowOf([{ productRef: "product-1", quantity: 1 }]),
+      manualCarrierName: null,
+      trackingUrl: null,
+      dispatchedAt: null,
+    });
+    const legacy = FulfillmentOrderMapper.toDomain(
+      rowOf([{ productRef: "product-1", quantity: 1 }]),
+    );
+
+    expect(filled.manualCarrierName).toBe("Local Courier");
+    expect(filled.trackingUrl).toBe("https://track.example/1");
+    expect(filled.dispatchedAt).toEqual(dispatchedAt);
+    for (const order of [nulls, legacy]) {
+      expect(order.manualCarrierName).toBeUndefined();
+      expect(order.trackingUrl).toBeUndefined();
+      expect(order.dispatchedAt).toBeUndefined();
+    }
+  });
+
+  it("writes them back, null when absent", () => {
+    const filled = FulfillmentOrderMapper.toRow(
+      FulfillmentOrderMapper.toDomain({
+        ...rowOf([{ productRef: "product-1", quantity: 1 }]),
+        manualCarrierName: "Local Courier",
+        trackingUrl: "https://track.example/1",
+        dispatchedAt,
+      }),
+      TENANT,
+    );
+    const empty = FulfillmentOrderMapper.toRow(
+      FulfillmentOrderMapper.toDomain(rowOf([{ productRef: "product-1", quantity: 1 }])),
+      TENANT,
+    );
+
+    expect(filled).toMatchObject({
+      manualCarrierName: "Local Courier",
+      trackingUrl: "https://track.example/1",
+      dispatchedAt,
+    });
+    expect(empty).toMatchObject({ manualCarrierName: null, trackingUrl: null, dispatchedAt: null });
+  });
+});
+
 describe("FulfillmentOrderMapper — item refs through the JSON column", () => {
   it("round-trips both refs", () => {
     const order = FulfillmentOrder.create(UniqueEntityId.from("ff-1"), "order-1", [
