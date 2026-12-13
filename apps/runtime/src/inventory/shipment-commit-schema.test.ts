@@ -2,6 +2,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeCore } from "../composition";
 import {
   SHIPMENT_COMMIT_SCHEMA_ITEMS,
+  SUPPORTED_KIND_CHECK_DEFINITIONS,
+  SUPPORTED_ORDER_SHIPMENT_CHECK_DEFINITIONS,
+  isSupportedCheckDefinition,
+  normalizeCheckDefinition,
   probeShipmentCommitSchema,
   shipmentCommitSchemaHealthCheck,
 } from "./shipment-commit-schema";
@@ -15,7 +19,12 @@ interface Recorded {
   readonly values: readonly unknown[];
 }
 
-function coreAnswering(answer: () => Promise<readonly { item: string }[]>): {
+interface Row {
+  readonly item: string;
+  readonly definition?: string | null;
+}
+
+function coreAnswering(answer: () => Promise<readonly Row[]>): {
   core: RuntimeCore;
   calls: Recorded[];
 } {
@@ -27,7 +36,26 @@ function coreAnswering(answer: () => Promise<readonly { item: string }[]>): {
   return { core: { prisma: { $queryRaw } } as unknown as RuntimeCore, calls };
 }
 
-const ALL = SHIPMENT_COMMIT_SCHEMA_ITEMS.map((item) => ({ item }));
+// The Postgres-deparsed text of the two CHECKs of migration 20261213000000_inventory_order_shipment
+// (what `pg_get_constraintdef` returns for the statements in that file).
+const MIGRATION_KIND_CHECK =
+  "CHECK ((kind = ANY (ARRAY['receive'::text, 'adjust'::text, 'transfer_out'::text, 'transfer_in'::text, 'order_shipment'::text])))";
+const MIGRATION_SHIPMENT_CHECK =
+  "CHECK (((kind <> 'order_shipment'::text) OR ((order_ref IS NOT NULL) AND (fulfillment_order_id IS NOT NULL) AND (delta < 0))))";
+
+const DEFINITIONS: Readonly<Record<string, string>> = {
+  "check:kind": MIGRATION_KIND_CHECK,
+  "check:order_shipment": MIGRATION_SHIPMENT_CHECK,
+};
+const ALL: readonly Row[] = SHIPMENT_COMMIT_SCHEMA_ITEMS.map((item) => ({
+  item,
+  definition: DEFINITIONS[item] ?? null,
+}));
+
+/** The full migrated catalog answer, with one CHECK's definition replaced. */
+function withDefinition(item: "check:kind" | "check:order_shipment", definition: string | null) {
+  return ALL.map((row) => (row.item === item ? { item, definition } : row));
+}
 
 describe("probeShipmentCommitSchema", () => {
   it("lists exactly the eight items the migration creates", () => {
@@ -99,6 +127,157 @@ describe("probeShipmentCommitSchema", () => {
     await expect(probeShipmentCommitSchema(core)).resolves.toEqual({
       ready: false,
       missing: ["index:unique"],
+    });
+  });
+
+  describe("CHECK predicates are judged on the COMPLETE deparsed expression (Sol T3-A finding 1)", () => {
+    const verdict = async (rows: readonly Row[]) => {
+      const { core } = coreAnswering(async () => rows);
+      return probeShipmentCommitSchema(core);
+    };
+
+    it("the migration's own two CHECK definitions are ready", async () => {
+      await expect(verdict(withDefinition("check:kind", MIGRATION_KIND_CHECK))).resolves.toEqual({
+        ready: true,
+        missing: [],
+      });
+      expect(SUPPORTED_KIND_CHECK_DEFINITIONS).toContain(MIGRATION_KIND_CHECK);
+      expect(SUPPORTED_ORDER_SHIPMENT_CHECK_DEFINITIONS).toContain(MIGRATION_SHIPMENT_CHECK);
+    });
+
+    it("harmless whitespace differences (newlines, indentation) stay ready", async () => {
+      const pretty = MIGRATION_SHIPMENT_CHECK.replace(" OR ", "\n    OR ").replace(
+        " AND (fulfillment",
+        "\n      AND (fulfillment",
+      );
+      const spaced = MIGRATION_KIND_CHECK.replace("(ARRAY[", "( ARRAY[").replace("])))", "] ) ) )");
+
+      await expect(verdict(withDefinition("check:order_shipment", pretty))).resolves.toEqual({
+        ready: true,
+        missing: [],
+      });
+      await expect(verdict(withDefinition("check:kind", spaced))).resolves.toEqual({
+        ready: true,
+        missing: [],
+      });
+    });
+
+    it("a WEAKENED shipment CHECK (OR inside the consequence) is NOT ready", async () => {
+      const weakened =
+        "CHECK (((kind <> 'order_shipment'::text) OR ((order_ref IS NOT NULL) OR (fulfillment_order_id IS NOT NULL) OR (delta < 0))))";
+      // every fragment the old strpos probe looked for is still present
+      for (const fragment of [
+        "order_shipment",
+        "order_ref IS NOT NULL",
+        "fulfillment_order_id IS NOT NULL",
+        "delta < 0",
+      ]) {
+        expect(weakened).toContain(fragment);
+      }
+
+      await expect(verdict(withDefinition("check:order_shipment", weakened))).resolves.toEqual({
+        ready: false,
+        missing: ["check:order_shipment"],
+      });
+    });
+
+    it("a kind CHECK that EXCLUDES order_shipment is NOT ready", async () => {
+      const excluding =
+        "CHECK (((kind = ANY (ARRAY['receive'::text, 'adjust'::text, 'transfer_out'::text, 'transfer_in'::text, 'order_shipment'::text])) AND (kind <> 'order_shipment'::text)))";
+      for (const kind of ["receive", "adjust", "transfer_out", "transfer_in", "order_shipment"]) {
+        expect(excluding).toContain(`'${kind}'`);
+      }
+
+      await expect(verdict(withDefinition("check:kind", excluding))).resolves.toEqual({
+        ready: false,
+        missing: ["check:kind"],
+      });
+    });
+
+    it.each([
+      [
+        "the pre-migration four-kind CHECK",
+        "CHECK ((kind = ANY (ARRAY['receive'::text, 'adjust'::text, 'transfer_out'::text, 'transfer_in'::text])))",
+      ],
+      [
+        "a kind CHECK missing a kind",
+        "CHECK ((kind = ANY (ARRAY['receive'::text, 'adjust'::text, 'order_shipment'::text])))",
+      ],
+      [
+        "a kind CHECK with an extra kind",
+        MIGRATION_KIND_CHECK.replace(
+          "'order_shipment'::text]",
+          "'order_shipment'::text, 'other'::text]",
+        ),
+      ],
+      [
+        "a kind CHECK with an OR disjunct",
+        "CHECK (((kind = ANY (ARRAY['receive'::text, 'order_shipment'::text])) OR (kind <> 'adjust'::text)))",
+      ],
+    ])("kind: %s is NOT ready", async (_name, definition) => {
+      await expect(verdict(withDefinition("check:kind", definition))).resolves.toEqual({
+        ready: false,
+        missing: ["check:kind"],
+      });
+    });
+
+    it.each([
+      ["delta > 0 instead of < 0", MIGRATION_SHIPMENT_CHECK.replace("delta < 0", "delta > 0")],
+      [
+        "no delta condition",
+        "CHECK (((kind <> 'order_shipment'::text) OR ((order_ref IS NOT NULL) AND (fulfillment_order_id IS NOT NULL))))",
+      ],
+      [
+        "no fulfilment reference",
+        "CHECK (((kind <> 'order_shipment'::text) OR ((order_ref IS NOT NULL) AND (delta < 0))))",
+      ],
+      ["AND at the top instead of OR", MIGRATION_SHIPMENT_CHECK.replace(" OR ", " AND ")],
+      [
+        "an extra disjunct",
+        MIGRATION_SHIPMENT_CHECK.replace("(delta < 0))))", "(delta < 0))) OR (delta > 5))"),
+      ],
+      [
+        "a different kind literal",
+        MIGRATION_SHIPMENT_CHECK.replace("<> 'order_shipment'", "<> 'receive'"),
+      ],
+      ["an unrelated CHECK", "CHECK ((delta <> 0))"],
+    ])("order_shipment: %s is NOT ready", async (_name, definition) => {
+      await expect(verdict(withDefinition("check:order_shipment", definition))).resolves.toEqual({
+        ready: false,
+        missing: ["check:order_shipment"],
+      });
+    });
+
+    it("a CHECK row that carries no definition (NULL / absent) is NOT ready", async () => {
+      await expect(verdict(withDefinition("check:kind", null))).resolves.toMatchObject({
+        ready: false,
+        missing: ["check:kind"],
+      });
+      await expect(
+        verdict(ALL.map((row) => (row.item === "check:order_shipment" ? { item: row.item } : row))),
+      ).resolves.toMatchObject({ ready: false, missing: ["check:order_shipment"] });
+    });
+
+    it("both weakened at once name both", async () => {
+      const rows = ALL.map((row) =>
+        row.item.startsWith("check:") ? { item: row.item, definition: "CHECK (true)" } : row,
+      );
+
+      await expect(verdict(rows)).resolves.toEqual({
+        ready: false,
+        missing: ["check:kind", "check:order_shipment"],
+      });
+    });
+
+    it("isSupportedCheckDefinition leaves non-CHECK items alone and normalises only whitespace", () => {
+      expect(isSupportedCheckDefinition("index:unique", null)).toBe(true);
+      expect(isSupportedCheckDefinition("check:kind", undefined)).toBe(false);
+      expect(isSupportedCheckDefinition("check:kind", 42)).toBe(false);
+      expect(normalizeCheckDefinition("CHECK (\n  (a  =  1) )")).toBe("CHECK ((a = 1))");
+      // grouping is never erased: these two differ and stay different
+      expect(normalizeCheckDefinition("(a OR b) AND c")).not.toBe(
+        normalizeCheckDefinition("a OR (b AND c)"),
+      );
     });
   });
 
@@ -200,25 +379,12 @@ describe("probeShipmentCommitSchema", () => {
       }
     });
 
-    it("pins the widened kind predicate: all five kinds", async () => {
+    it("returns each CHECK's complete deparsed definition for validation (no substring tests in SQL)", async () => {
       const sql = await statement();
 
-      for (const kind of ["receive", "adjust", "transfer_out", "transfer_in", "order_shipment"]) {
-        expect(sql).toContain(`strpos(pg_get_constraintdef(k.oid), '''${kind}''') > 0`);
-      }
-    });
-
-    it("pins the order_shipment predicate: non-null order_ref + fulfillment_order_id and delta < 0", async () => {
-      const sql = await statement();
-
-      for (const fragment of [
-        "order_ref IS NOT NULL",
-        "fulfillment_order_id IS NOT NULL",
-        "delta < 0",
-        "order_shipment",
-      ]) {
-        expect(sql).toContain(`strpos(pg_get_constraintdef(k.oid), '${fragment}') > 0`);
-      }
+      expect(sql).toContain("SELECT 'check:kind', pg_get_constraintdef(k.oid)");
+      expect(sql).toContain("SELECT 'check:order_shipment', pg_get_constraintdef(k.oid)");
+      expect(sql).not.toMatch(/strpos|LIKE|position\(/i);
     });
 
     it("pins the unique index: exactly (tenant_id, fulfillment_order_id, item_id) with the kind predicate", async () => {

@@ -37,8 +37,57 @@ export interface ShipmentCommitSchemaStatus {
   readonly error?: string;
 }
 
+/**
+ * The COMPLETE CHECK expressions the migration creates, exactly as Postgres deparses them
+ * (`pg_get_constraintdef`) — fail-closed (Sol T3-A finding 1): a CHECK is accepted only when its whole expression,
+ * including the AND/OR grouping, is one of these. Substring presence ("contains 'order_shipment'") is not a
+ * predicate: `kind IN (...) AND kind <> 'order_shipment'` contains every kind yet refuses every shipment row, and
+ * `... OR (order_ref IS NOT NULL OR fulfillment_order_id IS NOT NULL OR delta < 0)` contains every fragment yet
+ * accepts a shipment without an order/fulfilment reference.
+ *
+ *   CHECK ("kind" IN ('receive', 'adjust', 'transfer_out', 'transfer_in', 'order_shipment'))
+ *   CHECK ("kind" <> 'order_shipment' OR ("order_ref" IS NOT NULL AND "fulfillment_order_id" IS NOT NULL
+ *                                          AND "delta" < 0))
+ *
+ * `kind` is TEXT and `delta` INTEGER (migration 20261211000000), so Postgres prints the literals `::text`-cast and
+ * `delta < 0` bare. Only whitespace is normalised before comparing (see {@link normalizeCheckDefinition}).
+ */
+export const SUPPORTED_KIND_CHECK_DEFINITIONS: readonly string[] = [
+  "CHECK ((kind = ANY (ARRAY['receive'::text, 'adjust'::text, 'transfer_out'::text, " +
+    "'transfer_in'::text, 'order_shipment'::text])))",
+];
+
+export const SUPPORTED_ORDER_SHIPMENT_CHECK_DEFINITIONS: readonly string[] = [
+  "CHECK (((kind <> 'order_shipment'::text) OR ((order_ref IS NOT NULL) AND " +
+    "(fulfillment_order_id IS NOT NULL) AND (delta < 0))))",
+];
+
+/** Harmless representation differences only: runs of whitespace and spacing just inside parentheses. */
+export function normalizeCheckDefinition(definition: string): string {
+  return definition.replace(/\s+/g, " ").replace(/\( /g, "(").replace(/ \)/g, ")").trim();
+}
+
+const SUPPORTED_BY_ITEM: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ["check:kind", new Set(SUPPORTED_KIND_CHECK_DEFINITIONS.map(normalizeCheckDefinition))],
+  [
+    "check:order_shipment",
+    new Set(SUPPORTED_ORDER_SHIPMENT_CHECK_DEFINITIONS.map(normalizeCheckDefinition)),
+  ],
+]);
+
+/** True when `item` is not a CHECK item, or when its deparsed definition is exactly a supported expression. */
+export function isSupportedCheckDefinition(item: string, definition: unknown): boolean {
+  const supported = SUPPORTED_BY_ITEM.get(item);
+  if (supported === undefined) {
+    return true;
+  }
+  return typeof definition === "string" && supported.has(normalizeCheckDefinition(definition));
+}
+
 interface ProbeRow {
   readonly item: string;
+  /** `pg_get_constraintdef` for the two CHECK items, NULL otherwise. */
+  readonly definition?: string | null;
 }
 
 /**
@@ -50,7 +99,8 @@ export async function probeShipmentCommitSchema(
 ): Promise<ShipmentCommitSchemaStatus> {
   try {
     const rows = await core.prisma.$queryRaw<ProbeRow[]>`
-      SELECT 'column:' || c.table_schema || '.' || c.table_name || '.' || c.column_name AS item
+      SELECT 'column:' || c.table_schema || '.' || c.table_name || '.' || c.column_name AS item,
+             NULL::text AS definition
         FROM information_schema.columns c
        WHERE (c.table_schema = 'fulfillment'
               AND c.table_name = 'fulfillment_orders'
@@ -59,7 +109,7 @@ export async function probeShipmentCommitSchema(
               AND c.table_name = 'inventory_adjustments'
               AND c.column_name IN ('order_ref', 'fulfillment_order_id'))
       UNION ALL
-      SELECT 'check:kind'
+      SELECT 'check:kind', pg_get_constraintdef(k.oid)
         FROM pg_constraint k
         JOIN pg_class t ON t.oid = k.conrelid
         JOIN pg_namespace n ON n.oid = t.relnamespace
@@ -68,13 +118,8 @@ export async function probeShipmentCommitSchema(
          AND k.conname = 'inventory_adjustments_kind_check'
          AND k.contype = 'c'
          AND k.convalidated
-         AND strpos(pg_get_constraintdef(k.oid), '''receive''') > 0
-         AND strpos(pg_get_constraintdef(k.oid), '''adjust''') > 0
-         AND strpos(pg_get_constraintdef(k.oid), '''transfer_out''') > 0
-         AND strpos(pg_get_constraintdef(k.oid), '''transfer_in''') > 0
-         AND strpos(pg_get_constraintdef(k.oid), '''order_shipment''') > 0
       UNION ALL
-      SELECT 'check:order_shipment'
+      SELECT 'check:order_shipment', pg_get_constraintdef(k.oid)
         FROM pg_constraint k
         JOIN pg_class t ON t.oid = k.conrelid
         JOIN pg_namespace n ON n.oid = t.relnamespace
@@ -83,12 +128,8 @@ export async function probeShipmentCommitSchema(
          AND k.conname = 'inventory_adjustments_order_shipment_check'
          AND k.contype = 'c'
          AND k.convalidated
-         AND strpos(pg_get_constraintdef(k.oid), 'order_shipment') > 0
-         AND strpos(pg_get_constraintdef(k.oid), 'order_ref IS NOT NULL') > 0
-         AND strpos(pg_get_constraintdef(k.oid), 'fulfillment_order_id IS NOT NULL') > 0
-         AND strpos(pg_get_constraintdef(k.oid), 'delta < 0') > 0
       UNION ALL
-      SELECT 'index:unique'
+      SELECT 'index:unique', NULL::text
         FROM pg_index x
         JOIN pg_class i ON i.oid = x.indexrelid
         JOIN pg_class t ON t.oid = x.indrelid
@@ -108,7 +149,12 @@ export async function probeShipmentCommitSchema(
                WHERE a.attrelid = x.indrelid AND a.attnum = ANY (x.indkey::int2[]))
              = ARRAY['fulfillment_order_id', 'item_id', 'tenant_id']
     `;
-    const present = new Set(rows.map((row) => row.item));
+    // A CHECK counts as present only when its COMPLETE deparsed expression is a supported one (fail-closed).
+    const present = new Set(
+      rows
+        .filter((row) => isSupportedCheckDefinition(row.item, row.definition))
+        .map((row) => row.item),
+    );
     const missing = SHIPMENT_COMMIT_SCHEMA_ITEMS.filter((item) => !present.has(item));
     return { ready: missing.length === 0, missing };
   } catch (error) {
