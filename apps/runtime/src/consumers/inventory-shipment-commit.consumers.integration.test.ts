@@ -1804,7 +1804,7 @@ describe.runIf(Boolean(databaseUrl))(
         expect(scopedToAMerchant).toEqual([]); // a merchant scope never sees the platform's directory
       });
 
-      it("(23d) directory pagination: 120 directory rows are covered by pages of 50 / 50 / 20, then the cycle wraps", async () => {
+      it("(23d) directory pagination: 120 directory rows are covered over three ticks (49 + the platform scope / 50 / 21, never above 50), then the cycle wraps", async () => {
         const platform = newTenant();
         const directory = Array.from({ length: 120 }, () => newTenant()).sort();
         await addDirectoryTenants(
@@ -1828,13 +1828,16 @@ describe.runIf(Boolean(databaseUrl))(
         expect((await kit.stockOf(third)).ledger).toHaveLength(1);
         const four = await sweeper.tick();
 
-        // page 1 also visits the platform tenant once per cycle (it has no directory row of its own)
-        expect([
+        // the platform tenant (no directory row of its own) is visited once per cycle INSIDE the 50-tenant tick cap:
+        // page 1 is 49 directory rows + the platform scope, so 120 rows page as 49 / 50 / 21 and never exceed 50
+        const visited = [
           one.tenantsVisited,
           two.tenantsVisited,
           three.tenantsVisited,
           four.tenantsVisited,
-        ]).toEqual([51, 50, 20, 51]);
+        ];
+        expect(visited).toEqual([50, 50, 21, 50]);
+        for (const count of visited) expect(count).toBeLessThanOrEqual(50);
         expect([one.committed, two.committed, three.committed, four.committed]).toEqual([
           0, 1, 1, 0,
         ]);
