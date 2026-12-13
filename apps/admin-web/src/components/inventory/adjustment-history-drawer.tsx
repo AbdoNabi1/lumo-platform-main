@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import {
   Button,
   Dialog,
@@ -35,6 +36,44 @@ function formatWhen(locale: Locale, iso: string): string {
   return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(date);
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * "Shipped — order #1042", the whole phrase a link to the order when the API gave a real order id and a
+ * number; plain "Shipped" when the number is missing (never invented). The number is isolated with `bdi`
+ * so it reads correctly inside Arabic text.
+ */
+function ShipmentLabel({
+  entry,
+  copy,
+  onNavigate,
+}: {
+  readonly entry: InventoryAdjustmentDto;
+  readonly copy: Dictionary["adjustmentHistory"];
+  readonly onNavigate: () => void;
+}) {
+  const number = entry.orderNumber;
+  if (number === undefined || number.length === 0) return <>{copy.kinds.order_shipment}</>;
+  const [before = "", after = ""] = copy.orderShipment.split("{number}");
+  const label = (
+    <>
+      {before}
+      <bdi dir="auto">{number}</bdi>
+      {after}
+    </>
+  );
+  if (entry.orderRef === undefined || !UUID.test(entry.orderRef)) return label;
+  return (
+    <Link
+      href={`/orders/${entry.orderRef}`}
+      onClick={onNavigate}
+      className="underline underline-offset-2"
+    >
+      {label}
+    </Link>
+  );
+}
+
 /** "+3" / "−2" / "0" with the locale's digits; the sign is explicit so the direction is never ambiguous. */
 function formatDelta(locale: Locale, delta: number): string {
   return new Intl.NumberFormat(locale, { signDisplay: "exceptZero" }).format(delta);
@@ -43,8 +82,9 @@ function formatDelta(locale: Locale, delta: number): string {
 /**
  * The adjustment-history drawer of ONE variant (`GET /inventory/adjustments?productId&variantId`), newest
  * first, with Load more on the history cursor. It shows the date, what happened, the reason, the change,
- * On hand afterwards, the location and who did it by name — "Staff" when the account is gone. Ids and emails
- * never appear. Open/closed lives in the draft provider so a table refresh does not close it.
+ * On hand afterwards, the location and who did it by name — "Staff" when the account is gone, "System" for a
+ * shipped-order row (whose stored `correction` reason is a compatibility value and is never shown). Ids and
+ * emails never appear. Open/closed lives in the draft provider so a table refresh does not close it.
  */
 export function AdjustmentHistoryDrawer({
   rows,
@@ -77,6 +117,8 @@ export function AdjustmentHistoryDrawer({
         result = await loadAdjustmentsAction({
           productId,
           variantId,
+          // Wave 3b-1b: also ask for the system rows ("Shipped — order #N"); an older API ignores this.
+          includeOrderShipments: true,
           ...(after !== null ? { after } : {}),
         });
       } catch {
@@ -154,7 +196,13 @@ export function AdjustmentHistoryDrawer({
               <li key={entry.id} className="flex flex-col gap-0.5 py-3 text-sm">
                 <div className="flex items-baseline justify-between gap-3">
                   <span className="font-medium">
-                    {copy.kinds[entry.kind]} · {stock.reasons[entry.reason]}
+                    {entry.kind === "order_shipment" ? (
+                      <ShipmentLabel entry={entry} copy={copy} onNavigate={closeDrawer} />
+                    ) : (
+                      <>
+                        {copy.kinds[entry.kind]} · {stock.reasons[entry.reason]}
+                      </>
+                    )}
                   </span>
                   <span
                     className="font-semibold tabular-nums"
@@ -177,7 +225,11 @@ export function AdjustmentHistoryDrawer({
                 </span>
                 <span className="text-muted-foreground text-xs">
                   {formatWhen(locale, entry.createdAt)} ·{" "}
-                  <bdi dir="auto">{entry.actorLabel ?? copy.staff}</bdi>
+                  <bdi dir="auto">
+                    {entry.kind === "order_shipment"
+                      ? copy.system
+                      : (entry.actorLabel ?? copy.staff)}
+                  </bdi>
                 </span>
                 {entry.note !== null && (
                   <span className="text-xs">

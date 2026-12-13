@@ -1193,7 +1193,7 @@ export const en = {
    */
   inventoryLevels: {
     tableLabel: "Stock by variant",
-    help: "On hand = Available + Committed. History starts with this update and covers staff changes only.",
+    help: "On hand = Available + Committed. Stock leaves On hand when an order is marked as shipped (updated in the background); shipments made before this update are not corrected. History starts with this update.",
     columns: {
       product: "Product",
       sku: "SKU",
@@ -1308,7 +1308,8 @@ export const en = {
   },
   adjustmentHistory: {
     title: "Adjustment history",
-    description: "Staff changes to stock, newest first. History starts with this update.",
+    description:
+      "Stock changes, newest first — staff changes and orders marked as shipped. History starts with this update.",
     empty: "No changes recorded yet.",
     loading: "Loading…",
     loadMore: "Load more",
@@ -1316,12 +1317,17 @@ export const en = {
     unauthorized: "You don't have permission to see the history.",
     close: "Close",
     staff: "Staff",
+    /** Wave 3b-1b — the actor of a shipped-order row: the system, not a person. */
+    system: "System",
+    /** The whole phrase links to the order; `{number}` is the order number. */
+    orderShipment: "Shipped — order #{number}",
     onHandAfter: "On hand after: {onHand}",
     kinds: {
       receive: "Received",
       adjust: "Adjusted",
       transfer_out: "Transferred out",
       transfer_in: "Transferred in",
+      order_shipment: "Shipped",
     },
   },
   /**
