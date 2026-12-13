@@ -111,6 +111,8 @@ export function MarkShippedDialog({
   const dismiss = useRef<HTMLButtonElement>(null);
   // Set the instant this component dispatches; cleared when ITS result is handled.
   const dispatched = useRef(false);
+  // Whether the trigger is the element that currently holds focus (see the hand-off effect below).
+  const triggerHadFocus = useRef(false);
 
   const fieldId = (field: MarkShippedField) => `${formId}-${field}`;
 
@@ -225,19 +227,39 @@ export function MarkShippedDialog({
     },
   ];
 
+  const showTrigger = !done && (eligible || isPending);
+
+  // The dialog was dismissed while the request ran, so focus sits on the busy trigger. If the settled
+  // refusal makes the hand-off ineligible, that trigger goes away and the browser would drop focus to the
+  // body: hand it to the surviving Dismiss button — but only when the trigger really had focus and nothing
+  // else has taken it since (an unrelated control the merchant moved to is never overridden).
+  useEffect(() => {
+    if (showTrigger || !blocked || open || !triggerHadFocus.current) return;
+    triggerHadFocus.current = false;
+    const active = document.activeElement;
+    if (active === null || active === document.body) dismiss.current?.focus();
+  }, [showTrigger, blocked, open]);
+
   // Ineligible and nothing to finish: nothing to offer. (The state above is kept either way.)
   if (!eligible && !live) return null;
 
   return (
     <div className="flex flex-col items-start gap-1">
       <Dialog open={open} onOpenChange={setOpen}>
-        {!done && (eligible || isPending) && (
+        {showTrigger && (
           <DialogTrigger asChild>
             <Button
               type="button"
               size="sm"
               aria-disabled={isPending || undefined}
               className="aria-disabled:opacity-50"
+              onFocus={() => {
+                triggerHadFocus.current = true;
+              }}
+              onBlur={(event) => {
+                // A blur caused by the trigger being removed (already detached) is not the merchant moving on.
+                if (event.currentTarget.isConnected) triggerHadFocus.current = false;
+              }}
               onClick={(event) => {
                 // Pending: the one in-flight request is not reopened for a second one.
                 if (isPending) event.preventDefault();

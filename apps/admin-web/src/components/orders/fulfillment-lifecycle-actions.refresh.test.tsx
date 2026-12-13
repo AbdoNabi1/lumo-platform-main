@@ -212,24 +212,63 @@ describe("FulfillmentLifecycleActions — the dialog survives the page's re-read
     expect(mocks.mark).toHaveBeenCalledTimes(1);
   });
 
-  it("pending, dismissed with Cancel, then an eligibility-changing refusal: the refusal is shown and the in-flight owner is not lost", async () => {
-    const { finish } = deferredAction();
+  /** Submit, dismiss the dialog while the request runs (Radix hands focus back to the busy trigger). */
+  async function pendingDismissed(how: "cancel" | "escape") {
+    const deferred = deferredAction();
     const view = render(owner("packing_completed"));
     await openAndType();
     fireEvent.click(submitButton());
     await waitFor(() => expect(mocks.mark).toHaveBeenCalledTimes(1));
-    fireEvent.click(body().getByRole("button", { name: copy.cancel }));
+    if (how === "cancel") fireEvent.click(body().getByRole("button", { name: copy.cancel }));
+    else fireEvent.keyDown(await body().findByRole("dialog"), { key: "Escape" });
     await waitFor(() => expect(body().queryByRole("dialog")).toBeNull());
+    const busy = screen.getByRole("button", { name: copy.submitting });
+    await waitFor(() => expect(busy).toHaveFocus());
+    return { ...deferred, view, busy };
+  }
 
-    await finish(refusal(copy.errorCarrierManaged), () =>
-      view.rerender(owner("tracking_assigned")),
-    );
+  it.each(["cancel", "escape"] as const)(
+    "pending, dismissed with %s, then an eligibility-changing refusal: the refusal is shown and focus moves to Dismiss, not the body",
+    async (how) => {
+      const { finish, view, busy } = await pendingDismissed(how);
 
-    expect(await screen.findByRole("alert")).toHaveTextContent(copy.errorCarrierManaged);
-    expect(screen.getByRole("button", { name: copy.dismissRefusal })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: copy.markShipped })).toBeNull();
-    expect(mocks.mark).toHaveBeenCalledTimes(1);
-  });
+      await finish(refusal(copy.errorCarrierManaged), () =>
+        view.rerender(owner("tracking_assigned")),
+      );
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(copy.errorCarrierManaged);
+      const dismiss = screen.getByRole("button", { name: copy.dismissRefusal });
+      expect(busy.isConnected).toBe(false);
+      expect(screen.queryByRole("button", { name: copy.markShipped })).toBeNull();
+      await waitFor(() => expect(document.activeElement).toBe(dismiss));
+      expect(document.activeElement).not.toBe(document.body);
+      expect(mocks.mark).toHaveBeenCalledTimes(1);
+
+      fireEvent.click(dismiss);
+      expect(document.activeElement).toBe(heading());
+    },
+  );
+
+  it.each(["cancel", "escape"] as const)(
+    "pending, dismissed with %s, focus moved to an unrelated control before the refusal settles: it stays there",
+    async (how) => {
+      const { finish, view } = await pendingDismissed(how);
+      // `record webhook` is a control that survives the refresh (tracking_assigned)
+      view.rerender(owner("tracking_assigned"));
+      const other = screen.getByRole("button", { name: copy.recordWebhook });
+      other.focus();
+      expect(other).toHaveFocus();
+
+      await finish(refusal(copy.errorCarrierManaged), () =>
+        view.rerender(owner("tracking_assigned")),
+      );
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(copy.errorCarrierManaged);
+      expect(screen.getByRole("button", { name: copy.dismissRefusal })).toBeInTheDocument();
+      expect(document.activeElement).toBe(other);
+      expect(mocks.mark).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("a refusal that leaves the status eligible (ordinary retry) still offers the trigger and the draft, with no Dismiss", async () => {
     const { finish } = deferredAction();

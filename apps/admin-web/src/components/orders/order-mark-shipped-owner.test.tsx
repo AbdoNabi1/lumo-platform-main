@@ -45,6 +45,7 @@ async function page(options: { readonly allows?: boolean; readonly t?: Dictionar
       <h2 id={ORDER_FULFILLMENT_HEADING_ID} tabIndex={-1}>
         Fulfillment
       </h2>
+      <button type="button">Elsewhere</button>
       {card}
     </>
   );
@@ -205,18 +206,51 @@ describe("OrderMarkShippedCard + owner — the dialog survives the order page's 
     expect(mocks.mark).toHaveBeenCalledTimes(1);
   });
 
-  it("pending, dismissed with Cancel, then an eligibility-changing refusal: the refusal is shown with Dismiss", async () => {
-    const { finish } = deferredAction();
-    const { refresh } = await mountAndSubmit();
-    fireEvent.click(body().getByRole("button", { name: copy.cancel }));
+  /** Submit, dismiss the dialog while the request runs (Radix hands focus back to the busy trigger). */
+  async function pendingDismissed(how: "cancel" | "escape") {
+    const deferred = deferredAction();
+    const mounted = await mountAndSubmit();
+    if (how === "cancel") fireEvent.click(body().getByRole("button", { name: copy.cancel }));
+    else fireEvent.keyDown(await body().findByRole("dialog"), { key: "Escape" });
     await waitFor(() => expect(body().queryByRole("dialog")).toBeNull());
+    const busy = screen.getByRole("button", { name: copy.submitting });
+    await waitFor(() => expect(busy).toHaveFocus());
+    return { ...deferred, ...mounted, busy };
+  }
 
-    await finish(refusal(copy.errorAlreadyShipped), () => refresh("shipment_dispatched"));
+  it.each(["cancel", "escape"] as const)(
+    "pending, dismissed with %s, then an eligibility-changing refusal: the refusal is shown and focus moves to Dismiss, not the body",
+    async (how) => {
+      const { finish, refresh, busy } = await pendingDismissed(how);
 
-    expect(await screen.findByRole("alert")).toHaveTextContent(copy.errorAlreadyShipped);
-    expect(screen.getByRole("button", { name: copy.dismissRefusal })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: copy.markShipped })).toBeNull();
-  });
+      await finish(refusal(copy.errorAlreadyShipped), () => refresh("shipment_dispatched"));
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(copy.errorAlreadyShipped);
+      const dismiss = screen.getByRole("button", { name: copy.dismissRefusal });
+      expect(busy.isConnected).toBe(false);
+      expect(screen.queryByRole("button", { name: copy.markShipped })).toBeNull();
+      await waitFor(() => expect(document.activeElement).toBe(dismiss));
+      expect(document.activeElement).not.toBe(document.body);
+      expect(mocks.mark).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(["cancel", "escape"] as const)(
+    "pending, dismissed with %s, focus moved to an unrelated control before the refusal settles: it stays there",
+    async (how) => {
+      const { finish, refresh } = await pendingDismissed(how);
+      const other = screen.getByRole("button", { name: "Elsewhere" });
+      other.focus();
+      expect(other).toHaveFocus();
+
+      await finish(refusal(copy.errorAlreadyShipped), () => refresh("shipment_dispatched"));
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(copy.errorAlreadyShipped);
+      expect(screen.getByRole("button", { name: copy.dismissRefusal })).toBeInTheDocument();
+      expect(document.activeElement).toBe(other);
+      expect(mocks.mark).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("an idle ineligible card renders nothing and the viewer-free server gate is not re-decided on the client", async () => {
     mocks.fetchFulfillmentByOrder.mockResolvedValue(ok("tracking_assigned"));
