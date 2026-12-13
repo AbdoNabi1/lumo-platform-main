@@ -412,6 +412,21 @@ Notes:
   empty `notifications.sender_domains`), then `20261201000000_email_connection_smtp` (widens the
   `kind` CHECK to `('resend','smtp')`; nothing else changes).
 
+#### 4d-bis. Partial-quantity fulfilment, `PARTIAL_FULFILLMENT_ENABLED`
+
+| Service | Variable                      | Value                                           |
+| ------- | ----------------------------- | ----------------------------------------------- |
+| API     | `PARTIAL_FULFILLMENT_ENABLED` | `true` or `false` (default `false`; not secret) |
+
+- Read once at boot: **change it and redeploy `runtime-api`**. Only the exact word `true` (any case)
+  enables it; `1`, `on`, `yes` or a typo leave it off. No migration.
+- Off (default): the API enforces capacity (a whole-order request that no longer fits answers 409
+  `OVER_FULFILLMENT`) and refuses a second quantity-consuming fulfilment (409
+  `PARTIAL_FULFILLMENT_DISABLED`).
+- Turn it on only after BOTH `runtime-api` and `admin-web` run the release SHA and the previous
+  deployments are REMOVED. Rolling back to an old API or web once partial records exist is
+  unsupported: set it back to `false` and redeploy instead.
+
 #### 4e. Mailbox (SMTP) accounts, `EMAIL_SMTP_ENABLED`
 
 | Service | Variable             | Value                                           |

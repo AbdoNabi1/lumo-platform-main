@@ -72,10 +72,17 @@ export interface FulfillmentWiringDeps {
    */
   readonly fulfillmentNotifications?: NotificationPort;
   /**
-   * Wave 3b-1b: validates the order-line / variant refs a new fulfilment's items carry. Absent ⇒
-   * `NoOrderLines` (answers "no such order"), so a ref-bearing create is refused, never accepted unchecked.
+   * Wave 3b-1b-2: the transaction-aware reader of an order's lines, called inside the locked create
+   * transaction. Absent ⇒ `NoOrderLines` (answers "no such order"), so a create is refused with a
+   * 404, never accepted unchecked.
    */
   readonly orderLines?: OrderLinesPort;
+  /**
+   * Wave 3b-1b-2: `PARTIAL_FULFILLMENT_ENABLED` (read once at boot by the runtime). Absent or
+   * false ⇒ the API still enforces capacity but refuses a SECOND consuming fulfilment of an order
+   * (`PARTIAL_FULFILLMENT_DISABLED`), so no multi-fulfilment state is created.
+   */
+  readonly partialFulfillmentEnabled?: boolean;
 }
 
 /**
@@ -128,6 +135,8 @@ function buildController(
       idGenerator: deps.idGenerator,
       clock: deps.clock,
       orderLines: deps.orderLines ?? new NoOrderLines(),
+      orderStockGate,
+      partialFulfillmentEnabled: deps.partialFulfillmentEnabled === true,
     }),
     advanceFulfillment: new AdvanceFulfillment(lifecycleDeps),
     requestReservation,

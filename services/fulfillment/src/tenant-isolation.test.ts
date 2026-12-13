@@ -5,6 +5,7 @@ import { InMemoryEventSerializer } from "@platform/domain-events/testing";
 import { InMemoryOutboxStore, OutboxWriter, rootEventContext } from "@platform/messaging";
 import { assertWriteTimeTenant } from "@platform/messaging/testing";
 import { wireFulfillment } from "./composition";
+import { lifecycleWiring } from "./testing/lifecycle-order-lines";
 import { FulfillmentOrder } from "./domain/fulfillment-order";
 import { FulfillmentItem } from "./domain/value-objects/fulfillment-item";
 import { InMemoryFulfillmentOrderRepository } from "./infrastructure/in-memory-fulfillment-order-repository";
@@ -76,6 +77,7 @@ describe("fulfillment tenant isolation (ADR-0014)", () => {
       serializer: new InMemoryEventSerializer(),
       idGenerator: sequentialIds(),
       clock,
+      ...lifecycleWiring(),
     });
     const idA = await dispatchedOrder(app, "tenant-a");
     const idB = await dispatchedOrder(app, "tenant-b");

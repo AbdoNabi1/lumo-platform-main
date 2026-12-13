@@ -50,6 +50,8 @@ export function buildOrdersAdmin(
     readonly fulfillmentNotifications?: FulfillmentNotificationPort;
     /** Wave 3b-1b: wraps the real stock cleanup runner (observe it, or make it fail). */
     readonly wrapStockCleanupRunner?: AdminWiringDeps["wrapStockCleanupRunner"];
+    /** Wave 3b-1b-2: `PARTIAL_FULFILLMENT_ENABLED` (default false, like production). */
+    readonly partialFulfillmentEnabled?: boolean;
   } = {},
 ): WiredAdmin {
   let n = 0;
@@ -75,6 +77,9 @@ export function buildOrdersAdmin(
     ...(options.wrapStockCleanupRunner === undefined
       ? {}
       : { wrapStockCleanupRunner: options.wrapStockCleanupRunner }),
+    ...(options.partialFulfillmentEnabled === undefined
+      ? {}
+      : { partialFulfillmentEnabled: options.partialFulfillmentEnabled }),
   });
 }
 

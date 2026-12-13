@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { Clock, IdGenerator } from "@platform/contracts";
 import { InMemoryEventSerializer } from "@platform/domain-events/testing";
 import { wireFulfillment } from "./composition";
+import { lifecycleWiring } from "./testing/lifecycle-order-lines";
 
 beforeEach(() => {
   expect.hasAssertions();
@@ -13,7 +14,12 @@ const clock: Clock = { now: () => new Date("2026-11-12T10:00:00.000Z") };
 function app() {
   let n = 0;
   const idGenerator: IdGenerator = { generate: () => `id-${(n += 1)}` };
-  return wireFulfillment({ serializer: new InMemoryEventSerializer(), idGenerator, clock });
+  return wireFulfillment({
+    serializer: new InMemoryEventSerializer(),
+    idGenerator,
+    clock,
+    ...lifecycleWiring(),
+  });
 }
 
 async function created(wired: ReturnType<typeof app>, tenantId = T): Promise<string> {

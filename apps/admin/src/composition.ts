@@ -191,7 +191,7 @@ import { StoreProfileAdapter } from "./infrastructure/cross-context/store-profil
 import { CustomerRecipientResolver } from "./infrastructure/cross-context/customer-recipient.adapter";
 import { DraftInvoiceNotificationAdapter } from "./infrastructure/cross-context/draft-invoice-notification.adapter";
 import { FulfillmentNotificationAdapter } from "./infrastructure/cross-context/fulfillment-notification.adapter";
-import { OrdersLinesAdapter } from "./infrastructure/cross-context/fulfillment-order-lines.adapter";
+import { OrdersTxLinesAdapter } from "./infrastructure/cross-context/fulfillment-order-lines.adapter";
 import { UnannouncedOrders } from "./infrastructure/cross-context/notification-trigger";
 import { OrderPlacedNotificationAdapter } from "./infrastructure/cross-context/order-placed-notification.adapter";
 import { OrdersNotificationAdapter } from "./infrastructure/cross-context/orders-notification.adapter";
@@ -499,6 +499,12 @@ export interface AdminWiringDeps {
   /** Wave 2b2 Task 3: mailbox (SMTP) accounts may be connected and used (`EMAIL_SMTP_ENABLED`). */
   readonly smtpEnabled?: boolean;
   /**
+   * Wave 3b-1b-2: `PARTIAL_FULFILLMENT_ENABLED`, read once at boot. Absent/false ⇒ capacity is still
+   * enforced but a SECOND quantity-consuming fulfilment of an order is refused
+   * (`PARTIAL_FULFILLMENT_DISABLED`).
+   */
+  readonly partialFulfillmentEnabled?: boolean;
+  /**
    * Wave 1d: a sender that REALLY delivers (Resend). Staff invitations are sent only through it, and only
    * with `adminPublicUrl`; absent ⇒ inviting answers 503 NOT_CONFIGURED before anything is written. Kept
    * apart from `emailSender` on purpose: that one may be the logging fallback (reset requests still answer
@@ -722,6 +728,8 @@ export interface AdminWiringDeps {
 }
 
 export interface WiredAdmin {
+  /** Wave 3b-1b-2: whether partial-quantity fulfilment is active (`PARTIAL_FULFILLMENT_ENABLED`). */
+  readonly partialFulfillmentEnabled: boolean;
   /** Products screen → Catalog. */
   readonly products: ProductsAdminController;
   readonly collections: CollectionsAdminController;
@@ -1528,7 +1536,9 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
     fulfillmentNotifications:
       deps.fulfillmentNotifications ??
       new FulfillmentNotificationAdapter(notifications.notifier, orders.orders),
-    orderLines: deps.fulfillmentOrderLines ?? new OrdersLinesAdapter(orders.orders),
+    // Wave 3b-1b-2: the lines are read INSIDE the locked create transaction, from the Orders repository.
+    orderLines: deps.fulfillmentOrderLines ?? new OrdersTxLinesAdapter(orders.orderRepository),
+    partialFulfillmentEnabled: deps.partialFulfillmentEnabled === true,
   });
   fulfillmentControllerCell.controller = fulfillment.fulfillment;
   // R7 (synchronous half) + the worker's future consumers: ONE coordinator over the repositories of both
@@ -1819,6 +1829,7 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
           logger: adminLogger,
         }));
   return {
+    partialFulfillmentEnabled: deps.partialFulfillmentEnabled === true,
     collections: new CollectionsAdminController({
       collections: catalog.collections,
       products: catalog.products,

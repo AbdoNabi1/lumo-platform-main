@@ -114,6 +114,20 @@ const schema = z
       .string()
       .default("false")
       .transform((v) => v.trim().toLowerCase() === "true"),
+    /**
+     * Wave 3b-1b-2: partial-quantity fulfilment. Read ONCE at boot: changing it needs a redeploy of
+     * runtime-api. Off by default and fail-safe: only `true` (any case, surrounding spaces ignored)
+     * turns it on, so `1`, `on`, `yes` or a typo stay OFF. While off, the API still enforces
+     * capacity (an old whole-order request that no longer fits answers 409 `OVER_FULFILLMENT`) but
+     * refuses a SECOND quantity-consuming fulfilment of an order (409
+     * `PARTIAL_FULFILLMENT_DISABLED`), so no multi-fulfilment state exists. Activation order: deploy
+     * runtime-api (flag off) -> deploy admin-web -> verify both SHAs -> set true on runtime-api and
+     * redeploy it. Not a secret.
+     */
+    PARTIAL_FULFILLMENT_ENABLED: z
+      .string()
+      .default("false")
+      .transform((v) => v.trim().toLowerCase() === "true"),
     /** Plan 1C: public origin of admin-web; the password-reset email links to `${ADMIN_PUBLIC_URL}/reset-password`. */
     ADMIN_PUBLIC_URL: z.string().url().optional(),
     /** Plan 1B-2: first owner, created once at boot. Remove the password after first sign-in. */

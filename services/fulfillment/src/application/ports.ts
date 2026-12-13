@@ -96,11 +96,18 @@ export interface OrderLineFact {
 }
 
 /**
- * Reads the lines of an order in THIS tenant, for validating the refs a fulfilment item carries.
- * `null` = no such order in this tenant; a throw = facts unavailable (never answered as "no lines").
+ * Reads the lines of an order in THIS tenant INSIDE the caller's transaction (the scoped,
+ * already-locked one), for resolving what a new fulfilment's items ship and how much is left.
+ * `null` = no such order in this tenant (also another tenant's); a throw = facts unavailable (never
+ * answered as "no lines"). There is deliberately NO non-transactional read: it would consult a second
+ * transaction while the Orders row lock is held in the first (wave 3b-1b-2, Sol R2).
  */
 export interface OrderLinesPort {
-  linesOf(orderRef: string, tenantId: string): Promise<readonly OrderLineFact[] | null>;
+  linesOfInTx(
+    orderRef: string,
+    tenantId: string,
+    tx: unknown,
+  ): Promise<readonly OrderLineFact[] | null>;
 }
 
 /** Replay-safe carrier-webhook dedup — unique per `(tenant, carrier, event)`, backing `RecordCarrierWebhook`'s idempotency. ADR-0014 (WP-10, T10.3): `tenantId` is an explicit per-call parameter. */

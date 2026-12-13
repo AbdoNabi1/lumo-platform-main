@@ -804,8 +804,10 @@ describe("GET /orders/:orderId/fulfillment", () => {
       deliveredAt: null,
       packages: [],
     });
-    // A ref-less (old client) create leaves the optional ref keys OUT of the DTO — never null.
+    // A ref-less (old client) create is now resolved against the order: the canonical orderItemRef is
+    // persisted, the variant key stays OUT of the DTO when the order line has none — never null.
     expect(Object.keys((body as { items: object[] }).items[0] ?? {}).sort()).toEqual([
+      "orderItemRef",
       "productRef",
       "quantity",
     ]);

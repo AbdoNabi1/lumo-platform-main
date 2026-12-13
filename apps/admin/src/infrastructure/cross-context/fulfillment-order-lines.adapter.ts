@@ -1,28 +1,30 @@
 import type { OrderLineFact, OrderLinesPort } from "@platform/fulfillment";
-import type { Order, OrderController } from "@platform/orders";
+import type { OrderRepository } from "@platform/orders";
 
 /**
- * Wave 3b-1b: Fulfillment's {@link OrderLinesPort} over the Orders controller — the authoritative
- * order lines the refs on a new fulfilment's items are validated against. The tenant comes from the
- * caller's context, so another tenant's order answers 404 → `null` (never "no lines").
+ * Wave 3b-1b-2: Fulfillment's {@link OrderLinesPort} over the Orders REPOSITORY, read inside the
+ * caller's (already scoped and Orders-row-locked) transaction. It never calls the Orders controller:
+ * that would open a second transaction while the lock is held in the first, so the lines the
+ * capacity check sees would not be the ones that were locked.
  *
- * Any non-200/404 answer throws: unavailable facts must stop the create, never read as an order with
- * no lines (which would silently drop the refs' validation).
+ * `PrismaOrderRepository.findById` reuses a given `tx` and only scopes itself when none is passed.
+ * Another tenant's order answers `null` (the repository is tenant-filtered), never "no lines"; any
+ * other failure propagates so unavailable facts stop the create instead of reading as an empty order.
  */
-export class OrdersLinesAdapter implements OrderLinesPort {
-  private readonly orders: Pick<OrderController, "getOrder">;
+export class OrdersTxLinesAdapter implements OrderLinesPort {
+  private readonly orders: Pick<OrderRepository, "findById">;
 
-  constructor(orders: Pick<OrderController, "getOrder">) {
+  constructor(orders: Pick<OrderRepository, "findById">) {
     this.orders = orders;
   }
 
-  async linesOf(orderRef: string, tenantId: string): Promise<readonly OrderLineFact[] | null> {
-    const response = await this.orders.getOrder({ tenantId, orderId: orderRef });
-    if (response.status === 404) return null;
-    if (response.status !== 200) {
-      throw new Error(`order lines unavailable (status ${response.status})`);
-    }
-    const order = response.body as Order;
+  async linesOfInTx(
+    orderRef: string,
+    tenantId: string,
+    tx: unknown,
+  ): Promise<readonly OrderLineFact[] | null> {
+    const order = await this.orders.findById(orderRef, tenantId, tx);
+    if (order === null) return null;
     return order.items.map((item) => ({
       orderItemRef: item.id.toString(),
       productRef: item.snapshot.productId,

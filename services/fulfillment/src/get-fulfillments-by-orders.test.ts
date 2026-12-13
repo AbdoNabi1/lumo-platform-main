@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { Clock, IdGenerator } from "@platform/contracts";
 import { InMemoryEventSerializer } from "@platform/domain-events/testing";
 import { wireFulfillment } from "./composition";
+import { lifecycleWiring } from "./testing/lifecycle-order-lines";
 
 function sequentialIds(): IdGenerator {
   let counter = 0;
@@ -15,6 +16,7 @@ function wire() {
     serializer: new InMemoryEventSerializer(),
     idGenerator: sequentialIds(),
     clock,
+    ...lifecycleWiring(),
   });
 }
 

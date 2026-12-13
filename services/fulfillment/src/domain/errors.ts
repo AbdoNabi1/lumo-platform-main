@@ -11,6 +11,11 @@ export const FULFILLMENT_REFUSAL_CODES = [
   "ALREADY_SHIPPED",
   "FULFILLMENT_NOT_SHIPPABLE",
   "ORDER_NOT_OPEN",
+  // Wave 3b-1b-2: partial-quantity fulfilment refusals (409 through the presenter, never 422).
+  "OVER_FULFILLMENT",
+  "LEGACY_FULFILMENT_AMBIGUOUS",
+  "PARTIAL_FULFILLMENT_DISABLED",
+  "CARRIER_PARTIAL_UNSUPPORTED",
 ] as const;
 
 export type FulfillmentRefusalCode = (typeof FULFILLMENT_REFUSAL_CODES)[number];

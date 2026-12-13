@@ -67,3 +67,4 @@ export {
   type RequestFieldError,
   type RequestItemInput,
 } from "./domain/fulfillment-quantities";
+export { InMemoryOrderLines } from "./infrastructure/in-memory-port-adapters";

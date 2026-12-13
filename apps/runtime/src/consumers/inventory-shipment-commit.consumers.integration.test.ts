@@ -265,8 +265,10 @@ function createKit(
   enforced: Database = prisma,
 ) {
   const orderLines: OrderLinesPort = {
-    async linesOf(orderRef, tenantId): Promise<readonly OrderLineFact[] | null> {
-      const items = await prisma.orderItem.findMany({ where: { tenantId, orderId: orderRef } });
+    // Read INSIDE the caller's (scoped, locked) transaction, like production's OrdersTxLinesAdapter.
+    async linesOfInTx(orderRef, tenantId, tx): Promise<readonly OrderLineFact[] | null> {
+      const client = tx as TransactionClient;
+      const items = await client.orderItem.findMany({ where: { tenantId, orderId: orderRef } });
       if (items.length === 0) return null;
       return items.map((item) => ({
         orderItemRef: item.id,
@@ -283,6 +285,8 @@ function createKit(
     clock,
     prisma,
     orderLines,
+    // Several fulfilments per order are the point of these fixtures (wave 3b-1b-2: flag on).
+    partialFulfillmentEnabled: true,
   }).fulfillment;
   // The SAME production use cases the API runs for a dispatch (`MarkFulfillmentShipped`, `AdvanceFulfillment` + the
   // Orders-lock gate, the Prisma repository, `PrismaUnitOfWork`), but on the enforcing probe role with the tenant
@@ -294,6 +298,7 @@ function createKit(
     clock,
     prisma: hookingTransactions(enforced, producerHooks),
     orderLines,
+    partialFulfillmentEnabled: true,
   }).fulfillment;
 
   const body = (response: { readonly status: number; readonly body: unknown }, status: number) => {
@@ -1015,7 +1020,10 @@ describe.runIf(Boolean(databaseUrl))(
     });
 
     it("(3) two fulfilments of one order sharing a stock row, concurrent: decrement bounded by the reservation, both claims accounted, no DLQ", async () => {
-      const order = await kit.seedOrder(newTenant(), [{ onHand: 10, reserved: 5 }]);
+      // The order holds 6 units (creation refuses more), only 5 of them reserved: the second claim falls short.
+      const order = await kit.seedOrder(newTenant(), [
+        { onHand: 10, reserved: 5, orderQuantity: 6 },
+      ]);
       const one = await kit.dispatchedFulfilment(order, [{ line: 0, quantity: 3 }]);
       const two = await kit.dispatchedFulfilment(order, [{ line: 0, quantity: 3 }]);
       const set = consumers({ maxAttempts: 3 });
@@ -1276,6 +1284,22 @@ describe.runIf(Boolean(databaseUrl))(
             { line: 0, quantity: 2 },
             { line: 0, quantity: 3 },
           ]);
+          // Creation now sums duplicate entries of a line into ONE canonical entry (wave 3b-1b-2)...
+          const summed = await prisma.fulfillmentOrder.findUnique({ where: { id } });
+          expect(summed?.items).toEqual([
+            expect.objectContaining({ orderItemRef: order.lines[0]?.lineId, quantity: 5 }),
+          ]);
+          // ...so the grouped-source case is seeded as what OLD code persisted: two entries of ONE line.
+          const [canonical] = summed?.items as { quantity: number }[];
+          await prisma.fulfillmentOrder.update({
+            where: { id },
+            data: {
+              items: [
+                { ...canonical, quantity: 2 },
+                { ...canonical, quantity: 3 },
+              ],
+            },
+          });
           await kit.dispatch(order, id);
           tracked.messageIds.add(id);
           const persisted = await prisma.fulfillmentOrder.findUnique({ where: { id } });
@@ -1861,7 +1885,7 @@ describe.runIf(Boolean(databaseUrl))(
 
       it("(20) a fulfilment with only untracked lines is attempted once, marked, never selected again, and writes no ledger row", async () => {
         const tenantId = newTenant();
-        const order = await kit.seedOrder(tenantId, [{ onHand: 5, reserved: 0 }]);
+        const order = await kit.seedOrder(tenantId, [{ onHand: 5, reserved: 0, orderQuantity: 2 }]);
         // the order line has no stock row at all: nothing to commit
         await prisma.inventoryItem.deleteMany({ where: { tenantId, id: order.lines[0]?.itemId } });
         const id = await kit.dispatchedFulfilment(order, [{ line: 0, quantity: 2 }]);

@@ -34,7 +34,7 @@ async function harness() {
     ...deps,
     // The order's authoritative lines, so the item refs the carrier chain sends are validated.
     orderLines: {
-      linesOf: (orderRef) =>
+      linesOfInTx: (orderRef) =>
         Promise.resolve(
           orderRef === "o-1"
             ? [{ orderItemRef: "oi-1", productRef: "p-1", variantRef: null, quantity: 1 }]
