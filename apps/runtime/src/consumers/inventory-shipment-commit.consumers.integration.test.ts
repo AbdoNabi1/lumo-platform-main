@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { OrderStockCleanup } from "@platform/admin";
 import type { Clock, IdGenerator } from "@platform/contracts";
 import {
@@ -216,9 +216,42 @@ interface SeededOrder {
 interface LineSpec {
   readonly onHand: number;
   readonly reserved: number;
+  /** The order line's own quantity; default `max(reserved, 1)`. Set it to vary the reservation independently. */
+  readonly orderQuantity?: number;
 }
 
 type ControllerBody = Record<string, unknown>;
+
+/** Lets a test pause the producer's REAL transaction after its work ran (locks still held) and before its commit. */
+interface ProducerHooks {
+  beforeCommit?: (tx: TransactionClient) => Promise<void>;
+}
+
+/** One-shot hook between a producer transaction's last statement and its commit. Everything else is delegated. */
+function hookingTransactions(inner: Database, hooks: ProducerHooks): Database {
+  return new Proxy(inner, {
+    get(target, property) {
+      if (property === "$transaction") {
+        return (work: unknown, options?: unknown) =>
+          typeof work === "function"
+            ? target.$transaction(async (tx) => {
+                const result = await (work as (client: TransactionClient) => Promise<unknown>)(tx);
+                const hook = hooks.beforeCommit;
+                if (hook !== undefined) {
+                  delete hooks.beforeCommit;
+                  await hook(tx);
+                }
+                return result;
+              }, options as never)
+            : target.$transaction(work as never, options as never);
+      }
+      const value: unknown = Reflect.get(target, property, target);
+      return typeof value === "function"
+        ? (value as (...args: unknown[]) => unknown).bind(target)
+        : value;
+    },
+  });
+}
 
 /**
  * Seeding and read-back against ONE database, always through the production wiring. `serializer` is the one the
@@ -228,6 +261,8 @@ function createKit(
   prisma: Database,
   serializer: EventSerializer,
   tracked: { tenants: Set<string>; messageIds: Set<string> },
+  /** The client the PRODUCER wiring runs on (the enforcing, non-bypass one in the main suite). */
+  enforced: Database = prisma,
 ) {
   const orderLines: OrderLinesPort = {
     async linesOf(orderRef, tenantId): Promise<readonly OrderLineFact[] | null> {
@@ -247,6 +282,17 @@ function createKit(
     idGenerator: ids,
     clock,
     prisma,
+    orderLines,
+  }).fulfillment;
+  // The SAME production use cases the API runs for a dispatch (`MarkFulfillmentShipped`, `AdvanceFulfillment` + the
+  // Orders-lock gate, the Prisma repository, `PrismaUnitOfWork`), but on the enforcing probe role with the tenant
+  // scope initially unset: the gate's own scope-then-lock is what lets it see anything, exactly as in production.
+  const producerHooks: ProducerHooks = {};
+  const producer: FulfillmentController = wireFulfillment({
+    serializer,
+    idGenerator: ids,
+    clock,
+    prisma: hookingTransactions(enforced, producerHooks),
     orderLines,
   }).fulfillment;
 
@@ -305,7 +351,7 @@ function createKit(
           productRef: productId,
           name: "Item",
           unitPriceAmountMinor: 1000,
-          quantity: Math.max(spec.reserved, 1),
+          quantity: spec.orderQuantity ?? Math.max(spec.reserved, 1),
           variantRef: variantId,
           sku: "SKU",
         },
@@ -371,6 +417,36 @@ function createKit(
   /** The production manual hand-off: persists `shipment_dispatched`, stamps `dispatched_at`, writes the outbox events. */
   async function dispatch(order: SeededOrder, fulfillmentOrderId: string): Promise<void> {
     body(await fulfillment.markShipped({ tenantId: order.tenantId, fulfillmentOrderId }), 200);
+  }
+
+  /**
+   * A fulfilment a carrier already labelled (`tracking_assigned`), reached through the production use cases
+   * (`prepareForCarrier` walks reserve/pick/pack, `attachCarrierShipment` adds the label). Its dispatch edge is
+   * the carrier-state one `AdvanceFulfillment` owns — NOT the manual `packing_completed` hand-off.
+   */
+  async function createCarrierFulfilment(
+    order: SeededOrder,
+    picks: readonly { readonly line: number; readonly quantity: number }[],
+  ): Promise<string> {
+    const id = await createFulfilment(order, picks);
+    body(
+      await fulfillment.prepareForCarrier({ tenantId: order.tenantId, fulfillmentOrderId: id }),
+      200,
+    );
+    const labelled = body(
+      await fulfillment.attachCarrierShipment({
+        tenantId: order.tenantId,
+        fulfillmentOrderId: id,
+        carrier: "bosta",
+        carrierShipmentId: `shipment-${id.slice(0, 8)}`,
+        trackingNumber: `TRK-${id.slice(0, 8)}`,
+      }),
+      200,
+    );
+    if (labelled["status"] !== "tracking_assigned") {
+      throw new Error(`fixture: expected tracking_assigned, got ${String(labelled["status"])}`);
+    }
+    return id;
   }
 
   async function dispatchedFulfilment(
@@ -579,8 +655,11 @@ function createKit(
   return {
     inventory,
     fulfillment,
+    producer,
+    producerHooks,
     seedOrder,
     createFulfilment,
+    createCarrierFulfilment,
     dispatch,
     dispatchedFulfilment,
     setDispatchedAt,
@@ -786,6 +865,27 @@ describe.runIf(Boolean(databaseUrl))(
       );
     }
 
+    /** Orders' own cancellation transaction: the order lock, then the `cancelled` event, as the non-bypass role. */
+    function orderCancellationTx(order: SeededOrder): Promise<void> {
+      return runWithRlsRoleUnscoped(
+        prisma,
+        RLS_TABLES,
+        async (tx) => {
+          await lockOrderForStock(tx, order.tenantId, order.orderId);
+          await tx.orderEvent.create({
+            data: {
+              id: crypto.randomUUID(),
+              tenantId: order.tenantId,
+              orderId: order.orderId,
+              type: "cancelled",
+              occurredAt: new Date(),
+            },
+          });
+        },
+        LONG,
+      );
+    }
+
     function reconciler(options: {
       mode?: "single" | "multi";
       platformTenantId: string;
@@ -829,7 +929,7 @@ describe.runIf(Boolean(databaseUrl))(
       prisma = createTestPrismaClient(databaseUrl);
       await ensureRlsProbeRole(prisma, RLS_TABLES);
       rls = enforcing(prisma);
-      kit = createKit(prisma, serializer, tracked);
+      kit = createKit(prisma, serializer, tracked, rls);
     });
 
     beforeEach(() => {
@@ -973,7 +1073,11 @@ describe.runIf(Boolean(databaseUrl))(
       const id = await kit.dispatchedFulfilment(order, [{ line: 0, quantity: 3 }]);
       const itemId = order.lines[0]?.itemId ?? "";
       const set = consumers();
-      const delivery = kit.dispatchMessage(order, id);
+      const messageId = crypto.randomUUID();
+      const delivery = kit.dispatchMessage(order, id, { messageId });
+      // The baseline is read BEFORE the failing consume: a failed transaction that leaked a version bump (or any
+      // other write) would differ from it; comparing the database with a second read of itself could not.
+      const baseline = await kit.stockOf(order);
       const outboxBefore = await prisma.outboxEntry.count({ where: { key: itemId } });
       set.dispatchInbox.failRecord = true;
 
@@ -986,18 +1090,21 @@ describe.runIf(Boolean(databaseUrl))(
       expect(failed).toMatchObject({
         onHand: 10,
         reserved: 3,
-        version: (await kit.stockOf(order)).version,
+        version: baseline.version,
       });
       expect(failed.ledger).toEqual([]);
       expect(failed.reservations).toHaveLength(1);
       expect(await prisma.outboxEntry.count({ where: { key: itemId } })).toBe(outboxBefore);
+      expect(await kit.markers(INVENTORY_SHIPMENT_COMMIT_GROUP, [messageId])).toEqual([]);
 
       set.dispatchInbox.failRecord = false;
       await set.dispatch.consume(delivery);
 
       const retried = await kit.stockOf(order);
       expect(retried).toMatchObject({ onHand: 7, reserved: 0 });
+      expect(retried.version).toBeGreaterThan(baseline.version);
       expect(retried.ledger).toHaveLength(1);
+      expect(await kit.markers(INVENTORY_SHIPMENT_COMMIT_GROUP, [messageId])).toHaveLength(1);
       expect(await prisma.outboxEntry.count({ where: { key: itemId } })).toBeGreaterThan(
         outboxBefore,
       );
@@ -1146,6 +1253,82 @@ describe.runIf(Boolean(databaseUrl))(
       expect(stock).toMatchObject({ onHand: 10, reserved: 3 });
       expect(stock.ledger).toEqual([]);
       expect(await kit.markers(INVENTORY_SHIPMENT_COMMIT_GROUP, [messageId])).toHaveLength(1);
+    });
+
+    // ---------------------------------------------------------------------------------------------------------------
+    // Grouped source entries (Sol 3 #5): ONE persisted fulfilment, two entries of the SAME order line / stock row
+    // ---------------------------------------------------------------------------------------------------------------
+
+    describe("(28) one fulfilment, two entries (2 + 3) of the same order line, one stock row", () => {
+      // The order line's quantity is 5 in BOTH fixtures, so fulfilment creation never refuses the 2 + 3 allocation;
+      // only the INVENTORY reservation varies (5 = enough, 4 = one unit short).
+      const SCENARIOS = [
+        { name: "28a", reserved: 5, shipped: 5, onHand: 5, shortfallUnits: 0 },
+        { name: "28b", reserved: 4, shipped: 4, onHand: 6, shortfallUnits: 1 },
+      ] as const;
+
+      for (const scenario of SCENARIOS) {
+        it(`(${scenario.name}) reservation ${scenario.reserved}: ONE −${scenario.shipped} ledger row, on hand ${scenario.onHand}, reserved 0, one marker; a replay and a new message id change nothing`, async () => {
+          const order = await kit.seedOrder(newTenant(), [
+            { onHand: 10, reserved: scenario.reserved, orderQuantity: 5 },
+          ]);
+          const id = await kit.createFulfilment(order, [
+            { line: 0, quantity: 2 },
+            { line: 0, quantity: 3 },
+          ]);
+          await kit.dispatch(order, id);
+          tracked.messageIds.add(id);
+          const persisted = await prisma.fulfillmentOrder.findUnique({ where: { id } });
+          expect((persisted?.items as unknown[]).length).toBe(2); // two persisted source entries, one order line
+          const set = consumers();
+          const [first, second] = [crypto.randomUUID(), crypto.randomUUID()];
+
+          await set.dispatch.consume(kit.dispatchMessage(order, id, { messageId: first }));
+
+          const stock = await kit.stockOf(order);
+          expect(stock).toMatchObject({ onHand: scenario.onHand, reserved: 0 });
+          expect(stock.ledger).toHaveLength(1);
+          expect(stock.ledger[0]).toMatchObject({
+            kind: "order_shipment",
+            delta: -scenario.shipped,
+            fulfillmentOrderId: id,
+            orderRef: order.orderId,
+          });
+          expect(await kit.ledgerOf(order.tenantId, id)).toHaveLength(1);
+          expect(await kit.markers(INVENTORY_SHIPMENT_COMMIT_GROUP, [first])).toHaveLength(1);
+          // no duplicate-line refusal, no dead letter, no error
+          expect(set.deadLetters.snapshot()).toEqual([]);
+          expect(logs.filter((line) => line.level === "error")).toEqual([]);
+          const shortfall = warned("inventory.shipment_commit.shortfall");
+          const shortfallUnits = shortfall.reduce(
+            (sum, line) =>
+              sum + Number(line.fields["requested"]) - Number(line.fields["committed"]),
+            0,
+          );
+          expect(shortfallUnits).toBe(scenario.shortfallUnits);
+          expect(shortfall.length > 0).toBe(scenario.shortfallUnits > 0);
+
+          // the SAME event again (inbox skip) and a DIFFERENT event id for the same fulfilment (already committed)
+          await set.dispatch.consume(kit.dispatchMessage(order, id, { messageId: first }));
+          await set.dispatch.consume(kit.dispatchMessage(order, id, { messageId: second }));
+
+          const replayed = await kit.stockOf(order);
+          expect(replayed).toMatchObject({
+            onHand: scenario.onHand,
+            reserved: 0,
+            version: stock.version,
+          });
+          expect(replayed.ledger).toHaveLength(1);
+          expect(warned("inventory.shipment_commit.shortfall")).toHaveLength(shortfall.length);
+          expect(logged("inventory.shipment_commit.duplicate")).toHaveLength(1); // only the new id reached the coordinator
+          expect(
+            (await kit.markers(INVENTORY_SHIPMENT_COMMIT_GROUP, [first, second]))
+              .map((marker) => marker.messageId)
+              .sort(),
+          ).toEqual([first, second].sort());
+          expect(set.deadLetters.snapshot()).toEqual([]);
+        });
+      }
     });
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -1328,50 +1511,85 @@ describe.runIf(Boolean(databaseUrl))(
         }
       });
 
-      it("(12c) dispatch persistence blocked at the cleanup scan: a dispatch that wins the lock first IS included in the cleanup", async () => {
-        const order = await kit.seedOrder(newTenant(), [{ onHand: 10, reserved: 5 }]);
-        const id = await kit.createFulfilment(order, [{ line: 0, quantity: 3 }]);
-        const set = consumers();
-        const held = holdOrderLock(order);
-        const holderPid = await held.ready;
+      // Both dispatch-persisting producers, each the REAL use case + Orders-lock gate + Prisma repository + unit of
+      // work running on the enforcing (non-bypass) role with the tenant scope initially unset. They have separate
+      // entry/eligibility logic: the manual hand-off leaves `packing_completed`-or-earlier, `AdvanceFulfillment`
+      // takes the carrier edge `tracking_assigned -> shipment_dispatched` (the generic `packing_completed` edge stays
+      // refused there and is not driven by this test).
+      const DISPATCH_PRODUCERS = [
+        {
+          name: "12c",
+          label: "manual MarkFulfillmentShipped (packing-or-earlier hand-off)",
+          seed: (order: SeededOrder) => kit.createFulfilment(order, [{ line: 0, quantity: 3 }]),
+          run: (order: SeededOrder, id: string) =>
+            kit.producer.markShipped({ tenantId: order.tenantId, fulfillmentOrderId: id }),
+        },
+        {
+          name: "12c-carrier",
+          label: "real AdvanceFulfillment (carrier tracking_assigned -> shipment_dispatched)",
+          seed: (order: SeededOrder) =>
+            kit.createCarrierFulfilment(order, [{ line: 0, quantity: 3 }]),
+          run: (order: SeededOrder, id: string) =>
+            kit.producer.advance({
+              tenantId: order.tenantId,
+              fulfillmentOrderId: id,
+              toStatus: "shipment_dispatched",
+            }),
+        },
+      ] as const;
 
-        // Lock queue order (row locks are granted in request order): the real dispatch persistence, then Orders' own
-        // cancellation transaction (lock + cancelled event), then the cleanup the cancellation triggers.
-        const dispatching = kit.dispatch(order, id);
-        await untilBlocked(holderPid, 1);
-        const cancelling = runWithRlsRoleUnscoped(
-          prisma,
-          RLS_TABLES,
-          async (tx) => {
-            await lockOrderForStock(tx, order.tenantId, order.orderId);
-            await tx.orderEvent.create({
-              data: {
-                id: crypto.randomUUID(),
-                tenantId: order.tenantId,
-                orderId: order.orderId,
-                type: "cancelled",
-                occurredAt: new Date(),
-              },
-            });
-          },
-          LONG,
-        );
-        await untilBlocked(holderPid, 2);
-        const cleaning = set.cancel.consume(kit.cancelMessage(order));
-        await untilBlocked(holderPid, 3);
-        held.release();
-        await held.holder;
-        await Promise.all([dispatching, cancelling, cleaning]);
+      for (const producer of DISPATCH_PRODUCERS) {
+        it(`(${producer.name}) ${producer.label}: dispatch persistence queued ahead of the cleanup scan IS included in the cleanup`, async () => {
+          const order = await kit.seedOrder(newTenant(), [{ onHand: 10, reserved: 5 }]);
+          const id = await producer.seed(order);
+          const set = consumers();
+          const availableBefore = (await kit.stockOf(order)).available;
+          const held = holdOrderLock(order);
+          const holderPid = await held.ready;
 
-        // The dispatch (persisted before the locked scan) was committed by the cleanup, the rest released.
-        const stock = await kit.stockOf(order);
-        expect(stock).toMatchObject({ onHand: 7, reserved: 0 });
-        expect(stock.ledger).toHaveLength(1);
-        expect(
-          (await prisma.fulfillmentOrder.findUnique({ where: { id } }))?.dispatchedAt,
-        ).not.toBeNull();
-        expect(set.deadLetters.snapshot()).toEqual([]);
-      });
+          // Lock queue order (row locks are granted in request order): the real dispatch persistence, then Orders' own
+          // cancellation transaction (lock + cancelled event), then the cleanup the cancellation triggers. Each step
+          // is observed WAITING in pg_blocking_pids before the next starts and before the holder lets go.
+          const dispatching = producer.run(order, id);
+          await untilBlocked(holderPid, 1);
+          const cancelling = orderCancellationTx(order);
+          await untilBlocked(holderPid, 2);
+          const cleaning = set.cancel.consume(kit.cancelMessage(order));
+          await untilBlocked(holderPid, 3);
+          held.release();
+          await held.holder;
+          const [dispatched] = await Promise.all([dispatching, cancelling, cleaning]);
+
+          // The dispatch (persisted before the locked scan) was committed by the cleanup, the rest released.
+          expect(dispatched.status).toBe(200);
+          const persisted = await prisma.fulfillmentOrder.findUnique({ where: { id } });
+          expect(persisted?.status).toBe("shipment_dispatched");
+          expect(persisted?.dispatchedAt).not.toBeNull();
+          const stock = await kit.stockOf(order);
+          expect(stock).toMatchObject({ onHand: 7, reserved: 0 });
+          expect(stock.ledger).toHaveLength(1);
+          expect(stock.ledger[0]).toMatchObject({
+            kind: "order_shipment",
+            delta: -3,
+            fulfillmentOrderId: id,
+            orderRef: order.orderId,
+          });
+          // only the unshipped 2 units were released; the 3 shipped units never came back to Available
+          expect(stock.available).toBe(availableBefore + 2);
+          expect(logged("inventory.cancel_cleanup.settled")[0]?.fields).toMatchObject({
+            commits: 1,
+            released: 1,
+            units: 2,
+          });
+          expect(warned("inventory.shipment_commit.not_reserved")).toEqual([]);
+          expect(set.deadLetters.snapshot()).toEqual([]);
+          // the dispatch's own (late) live event is a pure replay of what the cleanup already committed
+          await consumers().dispatch.consume(kit.dispatchMessage(order, id));
+          const replayed = await kit.stockOf(order);
+          expect(replayed).toMatchObject({ onHand: 7, reserved: 0, version: stock.version });
+          expect(replayed.ledger).toHaveLength(1);
+        });
+      }
 
       it("(12c') a dispatch that persists AFTER the cleanup released ends as a reported not_reserved — never a silent restock", async () => {
         const order = await kit.seedOrder(newTenant(), [{ onHand: 10, reserved: 5 }]);
@@ -1427,7 +1645,7 @@ describe.runIf(Boolean(databaseUrl))(
         });
         const holderPid = await held.ready;
 
-        const marking = kit.fulfillment.markShipped({
+        const marking = kit.producer.markShipped({
           tenantId: order.tenantId,
           fulfillmentOrderId: id,
         });
@@ -1446,21 +1664,61 @@ describe.runIf(Boolean(databaseUrl))(
         expect(stock.ledger).toEqual([]);
       });
 
-      it("(12e') manual mark-shipped vs the cancellation, mark first: the dispatch persists and the cleanup then commits it — never both outcomes", async () => {
+      it("(12e') manual mark-shipped vs the cancellation, MARK first (concurrent): the cancellation waits behind the marking transaction's lock, the dispatch persists, the cleanup then commits it — never both outcomes", async () => {
         const order = await kit.seedOrder(newTenant(), [{ onHand: 10, reserved: 5 }]);
         const id = await kit.createFulfilment(order, [{ line: 0, quantity: 3 }]);
         const set = consumers();
+        const availableBefore = (await kit.stockOf(order)).available;
 
-        await kit.dispatch(order, id);
-        await kit.cancelOrder(order);
+        // The REAL marking transaction (non-bypass role, scope initially unset) pauses after its writes — the Orders
+        // lock still held, the dispatch marker written but uncommitted — until the test releases it.
+        const paused = deferred<number>();
+        const proceed = deferred();
+        kit.producerHooks.beforeCommit = async (tx) => {
+          const rows = await tx.$queryRaw<{ pid: number }[]>`SELECT pg_backend_pid()::int AS pid`;
+          paused.resolve(rows[0]?.pid ?? -1);
+          await proceed.promise;
+        };
+        const marking = kit.producer.markShipped({
+          tenantId: order.tenantId,
+          fulfillmentOrderId: id,
+        });
+        const markingPid = await Promise.race([paused.promise, marking.then(() => -1)]);
+        expect(markingPid).toBeGreaterThan(0);
+
+        // Orders' cancellation starts now and must be OBSERVED waiting on the marking transaction's lock.
+        const cancelling = orderCancellationTx(order);
+        await untilBlocked(markingPid, 1);
+        expect(
+          await prisma.orderEvent.count({ where: { orderId: order.orderId, type: "cancelled" } }),
+        ).toBe(0);
+        expect(
+          (await prisma.fulfillmentOrder.findUnique({ where: { id } }))?.dispatchedAt,
+        ).toBeNull(); // uncommitted: nobody else can see the marker yet
+
+        proceed.resolve();
+        const [marked] = await Promise.all([marking, cancelling]);
+
+        // Both settled: the marking won (it held the lock first), so the dispatch IS persisted and the cancellation
+        // followed it; the cleanup the cancellation triggers commits the marked dispatch and releases the rest.
+        expect(marked.status).toBe(200);
+        const persisted = await prisma.fulfillmentOrder.findUnique({ where: { id } });
+        expect(persisted?.status).toBe("shipment_dispatched");
+        expect(persisted?.dispatchedAt).not.toBeNull();
+        expect(
+          await prisma.orderEvent.count({ where: { orderId: order.orderId, type: "cancelled" } }),
+        ).toBe(1);
         await set.cancel.consume(kit.cancelMessage(order));
-
         const stock = await kit.stockOf(order);
         expect(stock).toMatchObject({ onHand: 7, reserved: 0 });
         expect(stock.ledger).toHaveLength(1);
-        expect(
-          (await prisma.fulfillmentOrder.findUnique({ where: { id } }))?.dispatchedAt,
-        ).not.toBeNull();
+        expect(stock.ledger[0]).toMatchObject({ delta: -3, fulfillmentOrderId: id });
+        expect(stock.available).toBe(availableBefore + 2);
+        expect(logged("inventory.cancel_cleanup.settled")[0]?.fields).toMatchObject({
+          commits: 1,
+          units: 2,
+        });
+        expect(set.deadLetters.snapshot()).toEqual([]);
       });
 
       it("(12f) a failure after the commit but before the release, and again before the inbox marker, rolls everything back; the retry completes once", async () => {
@@ -2197,12 +2455,24 @@ describe.runIf(Boolean(databaseUrl))(
       return { order, fulfilmentId, dispatchRowId: dispatchRow.id, cancelRowId };
     }
 
+    /** A queued dispatch ALONE (no cancellation): only the dispatch consumer can give it a stock effect. */
+    async function queueDispatchOnly() {
+      const order = await kit.seedOrder(crypto.randomUUID(), [{ onHand: 10, reserved: 5 }]);
+      const fulfilmentId = await kit.dispatchedFulfilment(order, [{ line: 0, quantity: 3 }]);
+      const dispatchRow = await kit.dispatchOutboxRow(fulfilmentId);
+      return { order, fulfilmentId, dispatchRowId: dispatchRow.id };
+    }
+
     const rowStatuses = async (rowIds: readonly string[]) =>
       (await db.outboxEntry.findMany({ where: { id: { in: [...rowIds] } } })).map((row) => ({
         id: row.id,
         status: row.status,
         attempts: row.attempts,
       }));
+
+    // Every booted worker is stopped after its test even when an assertion threw first, so a failing case can never
+    // leave a live delivery loop consuming the NEXT case's queued rows (`stop()` is idempotent).
+    const running: { stop: () => Promise<void> }[] = [];
 
     /** A worker process started the way production starts it: real probe, real config, real delivery loop. */
     async function boot() {
@@ -2252,6 +2522,7 @@ describe.runIf(Boolean(databaseUrl))(
       } as unknown as RuntimeCore;
 
       const shutdowns: (() => void)[] = [];
+      let stopRequested = false;
       const once = vi.spyOn(process, "once").mockImplementation(((
         event: string,
         listener: () => void,
@@ -2268,12 +2539,14 @@ describe.runIf(Boolean(databaseUrl))(
         const response = await fetch(`http://127.0.0.1:${port}${path}`);
         return { status: response.status, body: await response.text() };
       };
-      return {
+      const worker = {
         logs: sink,
         readyz: () => http("/readyz"),
         healthz: () => http("/healthz"),
         /** The worker's own SIGTERM handler: health server, sweeps, reconciler, delivery drain, database. */
         async stop(): Promise<void> {
+          if (stopRequested) return;
+          stopRequested = true;
           shutdowns[0]?.();
           await Promise.race([
             disconnected.promise,
@@ -2283,6 +2556,8 @@ describe.runIf(Boolean(databaseUrl))(
           ]);
         },
       };
+      running.push(worker);
+      return worker;
     }
 
     const noEffectYet = async (world: Awaited<ReturnType<typeof queueWorld>>) => {
@@ -2323,6 +2598,10 @@ describe.runIf(Boolean(databaseUrl))(
 
     beforeEach(() => {
       expect.hasAssertions();
+    });
+
+    afterEach(async () => {
+      await Promise.allSettled(running.splice(0).map((worker) => worker.stop()));
     });
 
     it("the migrated disposable schema is READY for the real probe (proves the CHECK whitelist matches Postgres' own deparse text)", async () => {
@@ -2379,21 +2658,36 @@ describe.runIf(Boolean(databaseUrl))(
       180_000,
     );
 
-    it("(24)(26) schema ABSENT: rows stay pending and unmarked and /readyz is 503; after the migration and a restart both effects execute exactly once", async () => {
-      await heal();
-      const world = await queueWorld();
-      const marks = `t3c_marks_${crypto.randomUUID().replace(/-/g, "").slice(0, 8)}`;
-      // `dispatched_at` is the cutover marker: it only ever exists where new code stamped it, so keep the already
-      // dispatched fulfilments' stamps across the removal of the column (the migration itself cannot restore them).
-      await db.$executeRawUnsafe(
-        `CREATE TABLE "public"."${marks}" AS SELECT "id", "dispatched_at" FROM "fulfillment"."fulfillment_orders" WHERE "dispatched_at" IS NOT NULL`,
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    const waitUntilPublished = (rowIds: readonly string[]) =>
+      vi.waitFor(
+        async () => {
+          const settled = await rowStatuses(rowIds);
+          expect(settled.map((row) => row.status)).toEqual(rowIds.map(() => "published"));
+        },
+        { timeout: 60_000, interval: 200 },
       );
+
+    const deadLettersOf = (messageIds: readonly string[]) =>
+      db.deadLetter.count({
+        where: {
+          consumerGroup: { in: [INVENTORY_SHIPMENT_COMMIT_GROUP, INVENTORY_CANCEL_CLEANUP_GROUP] },
+          messageId: { in: [...messageIds] },
+        },
+      });
+
+    it("(24) schema ABSENT, truly pre-migration queued rows: withheld and unmarked with /readyz 503; after the migration ALONE (no stamp restored) the dispatch is acknowledged as pre_cutover with no shipment ledger row and the cancellation releases the reservation", async () => {
+      await heal();
+      // A world seeded while the schema exists, then the schema is taken away WITH its data: `dispatched_at` is the
+      // cutover marker, so a dispatch that the old code persisted has no stamp. The migration cannot restore it and
+      // nothing here does either — a pre-migration dispatch stays `pre_cutover` by the accepted no-backfill rule.
+      const world = await queueWorld();
       await run(REGRESS);
 
-      // (24) absent
       const status = await probeShipmentCommitSchema({ prisma: db } as unknown as RuntimeCore);
       const absent = await boot();
-      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      await sleep(1_500);
 
       expect(status.ready).toBe(false);
       expect([...status.missing].sort()).toEqual(
@@ -2424,47 +2718,36 @@ describe.runIf(Boolean(databaseUrl))(
       await absent.stop();
       await noEffectYet(world);
 
-      // (26) apply the owner's migration, restore the stamps, restart
+      // the owner's migration — and NOTHING else — then a restart
       migrate();
-      await db.$executeRawUnsafe(
-        `UPDATE "fulfillment"."fulfillment_orders" f SET "dispatched_at" = m."dispatched_at" FROM "public"."${marks}" m WHERE f."id" = m."id"`,
-      );
-      await db.$executeRawUnsafe(`DROP TABLE "public"."${marks}"`);
       const ready = await boot();
-
-      await vi.waitFor(
-        async () => {
-          const settled = await rowStatuses([world.dispatchRowId, world.cancelRowId]);
-          expect(settled.map((row) => row.status)).toEqual(["published", "published"]);
-        },
-        { timeout: 60_000, interval: 200 },
-      );
+      await waitUntilPublished([world.dispatchRowId, world.cancelRowId]);
 
       expect((await ready.readyz()).status).toBe(200);
       expect(
         ready.logs.filter((line) => line.message === "inventory.shipment_commit.schema_missing"),
       ).toEqual([]);
-      const stock = await kit.stockOf(world.order);
-      // dispatch committed once (3 shipped), the cancellation released the remaining 2
-      expect(stock).toMatchObject({ onHand: 7, reserved: 0 });
-      expect(stock.ledger).toHaveLength(1);
-      expect(stock.ledger[0]).toMatchObject({ fulfillmentOrderId: world.fulfilmentId, delta: -3 });
+      // the dispatch event was ACKNOWLEDGED (marker, no dead letter) but is intentionally not a stock effect
       expect(
-        (await kit.markers(INVENTORY_SHIPMENT_COMMIT_GROUP, [world.dispatchRowId])).length,
-      ).toBe(1);
-      expect((await kit.markers(INVENTORY_CANCEL_CLEANUP_GROUP, [world.cancelRowId])).length).toBe(
+        await kit.markers(INVENTORY_SHIPMENT_COMMIT_GROUP, [world.dispatchRowId]),
+      ).toHaveLength(1);
+      expect(
+        ready.logs.filter(
+          (line) =>
+            line.level === "warn" &&
+            line.message === "inventory.shipment_commit.pre_cutover" &&
+            line.fields["fulfillmentOrderId"] === world.fulfilmentId,
+        ),
+      ).toHaveLength(1);
+      expect(await kit.ledgerOf(world.order.tenantId, world.fulfilmentId)).toEqual([]);
+      // the cancellation found no committed shipment and released everything the order still held (old behaviour)
+      expect(await kit.markers(INVENTORY_CANCEL_CLEANUP_GROUP, [world.cancelRowId])).toHaveLength(
         1,
       );
-      expect(
-        await db.deadLetter.count({
-          where: {
-            consumerGroup: {
-              in: [INVENTORY_SHIPMENT_COMMIT_GROUP, INVENTORY_CANCEL_CLEANUP_GROUP],
-            },
-          },
-        }),
-      ).toBe(0);
-      // the reconciler started only behind the ready probe
+      expect(await kit.stockOf(world.order)).toMatchObject({ onHand: 10, reserved: 0 });
+      expect((await kit.stockOf(world.order)).ledger).toEqual([]);
+      expect(await deadLettersOf([world.dispatchRowId, world.cancelRowId])).toBe(0);
+      // the reconciler runs behind the ready probe and does not invent a ledger row for an unstamped dispatch
       await vi.waitFor(
         () =>
           expect(
@@ -2472,7 +2755,116 @@ describe.runIf(Boolean(databaseUrl))(
           ).toBe(true),
         { timeout: 30_000, interval: 100 },
       );
+      expect(await kit.ledgerOf(world.order.tenantId, world.fulfilmentId)).toEqual([]);
+      expect(await kit.stockOf(world.order)).toMatchObject({ onHand: 10, reserved: 0 });
       await ready.stop();
+    }, 300_000);
+
+    it("(26) partial schema (25a: columns + CHECKs present, unique index missing): THIS world's queued dispatch and cancellation stay pending, then recover exactly once after the missing index is repaired, and a replay + restart change nothing", async () => {
+      await heal();
+      await db.$executeRawUnsafe(`DROP INDEX "inventory"."${ONCE_INDEX}"`);
+      // stamped by the real hand-off: the columns exist, so the dispatch carries its cutover marker
+      const world = await queueWorld();
+      // plus a dispatch with NO cancellation behind it: its stock effect can only come from the dispatch consumer
+      // (the cancellation cleanup of `world` also commits a stamped dispatch, so `world` alone cannot tell them apart)
+      const solo = await queueDispatchOnly();
+      const rows = [world.dispatchRowId, world.cancelRowId, solo.dispatchRowId];
+
+      const status = await probeShipmentCommitSchema({ prisma: db } as unknown as RuntimeCore);
+      const withheld = await boot();
+      await sleep(1_500);
+
+      expect(status).toEqual({ ready: false, missing: ["index:unique"] });
+      expect((await withheld.readyz()).status).toBe(503);
+      expect(await rowStatuses(rows)).toEqual(
+        expect.arrayContaining([
+          { id: world.dispatchRowId, status: "pending", attempts: 0 },
+          { id: world.cancelRowId, status: "pending", attempts: 0 },
+          { id: solo.dispatchRowId, status: "pending", attempts: 0 },
+        ]),
+      );
+      await withheld.stop();
+      await noEffectYet(world);
+      expect(await kit.stockOf(world.order)).toMatchObject({ onHand: 10, reserved: 5 });
+      expect(await kit.stockOf(solo.order)).toMatchObject({ onHand: 10, reserved: 5 });
+      expect((await kit.stockOf(solo.order)).ledger).toEqual([]);
+      expect(await kit.markers(INVENTORY_SHIPMENT_COMMIT_GROUP, [solo.dispatchRowId])).toEqual([]);
+
+      // repair exactly the missing object (no data is touched), restart the real worker
+      await db.$executeRawUnsafe(
+        `CREATE UNIQUE INDEX "${ONCE_INDEX}" ON ${LEDGER} ("tenant_id", "fulfillment_order_id", "item_id") WHERE "kind" = 'order_shipment'`,
+      );
+      expect(await probeShipmentCommitSchema({ prisma: db } as unknown as RuntimeCore)).toEqual({
+        ready: true,
+        missing: [],
+      });
+      const ready = await boot();
+      await waitUntilPublished(rows);
+
+      const effects = async () => {
+        const stock = await kit.stockOf(world.order);
+        expect(stock).toMatchObject({ onHand: 7, reserved: 0 });
+        expect(stock.ledger).toHaveLength(1);
+        expect(stock.ledger[0]).toMatchObject({
+          kind: "order_shipment",
+          delta: -3,
+          fulfillmentOrderId: world.fulfilmentId,
+          orderRef: world.order.orderId,
+        });
+        expect(
+          await kit.markers(INVENTORY_SHIPMENT_COMMIT_GROUP, [world.dispatchRowId]),
+        ).toHaveLength(1);
+        expect(await kit.markers(INVENTORY_CANCEL_CLEANUP_GROUP, [world.cancelRowId])).toHaveLength(
+          1,
+        );
+        // each group holds its OWN row's marker only (no cross-group marker for the other event)
+        expect(await kit.markers(INVENTORY_SHIPMENT_COMMIT_GROUP, [world.cancelRowId])).toEqual([]);
+        expect(await kit.markers(INVENTORY_CANCEL_CLEANUP_GROUP, [world.dispatchRowId])).toEqual(
+          [],
+        );
+        // the dispatch with no cancellation: shipped 3 of 5 reserved by the dispatch consumer alone, 2 still reserved
+        const alone = await kit.stockOf(solo.order);
+        expect(alone).toMatchObject({ onHand: 7, reserved: 2 });
+        expect(alone.ledger).toHaveLength(1);
+        expect(alone.ledger[0]).toMatchObject({ delta: -3, fulfillmentOrderId: solo.fulfilmentId });
+        expect(
+          await kit.markers(INVENTORY_SHIPMENT_COMMIT_GROUP, [solo.dispatchRowId]),
+        ).toHaveLength(1);
+        expect(await kit.markers(INVENTORY_CANCEL_CLEANUP_GROUP, [solo.dispatchRowId])).toEqual([]);
+        expect(await deadLettersOf(rows)).toBe(0);
+        return { stock, alone };
+      };
+      expect((await ready.readyz()).status).toBe(200);
+      const settled = await effects();
+      // the reconciler also runs behind the ready probe: the ledgered dispatch is not a candidate
+      await vi.waitFor(
+        () =>
+          expect(
+            ready.logs.some((line) => line.message === "inventory.shipment_commit.reconcile"),
+          ).toBe(true),
+        { timeout: 30_000, interval: 100 },
+      );
+      expect(
+        await kit.markers(SHIPMENT_COMMIT_RECONCILE_GROUP, [world.fulfilmentId, solo.fulfilmentId]),
+      ).toEqual([]);
+      await ready.stop();
+
+      // REPLAY + RESTART: both events are delivered again (a relay that died before recording publication)
+      await db.outboxEntry.updateMany({
+        where: { id: { in: rows } },
+        data: { status: "pending", publishedAt: null },
+      });
+      const restarted = await boot();
+      await waitUntilPublished(rows);
+      await sleep(1_000);
+
+      const replayed = await effects();
+      expect(replayed.stock.version).toBe(settled.stock.version);
+      expect(replayed.alone.version).toBe(settled.alone.version);
+      expect(
+        restarted.logs.filter((line) => line.message === "inventory.shipment_commit.duplicate"),
+      ).toEqual([]); // both ids are inbox hits: the coordinator was never reached again
+      await restarted.stop();
     }, 300_000);
 
     it("delivery stop DRAINS: stop() resolves only after the pass in flight finished and settled its row", async () => {
