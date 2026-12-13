@@ -8,6 +8,12 @@ import { ProductThumb } from "@/components/products/product-thumb";
 import { FulfillItemsButton } from "./fulfill-items-button";
 import { OrderFulfillmentStatusBadge } from "./order-status-badge";
 
+/**
+ * The card's heading. It is always on the page, so after "Mark as shipped" is recorded (and the control that
+ * opened the dialog is dropped by the re-read) focus can rest here instead of falling to the body.
+ */
+export const ORDER_FULFILLMENT_HEADING_ID = "order-fulfillment-heading";
+
 /** An order in one of these states is over: nothing is left to fulfill, so no "Fulfill items". */
 const NOTHING_TO_FULFILL: ReadonlySet<string> = new Set(["cancelled", "closed", "refunded"]);
 
@@ -60,7 +66,11 @@ export function OrderItemsCard({
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="flex items-center gap-2">
+        <CardTitle
+          id={ORDER_FULFILLMENT_HEADING_ID}
+          tabIndex={-1}
+          className="flex items-center gap-2 outline-none"
+        >
           <OrderFulfillmentStatusBadge status={order.fulfillmentStatus} count={itemCount} t={t} />
         </CardTitle>
         <p className="text-muted-foreground text-sm">

@@ -72,6 +72,7 @@ describe("orderActionPermissionsFor (the role table, decided on the server)", ()
     expect(orderActionPermissionsFor("operator")).toEqual({
       canArchive: true,
       canFulfill: true,
+      canShip: true,
       canCapture: true,
       canMarkCashReceived: false,
       canEditNote: true,
@@ -81,6 +82,7 @@ describe("orderActionPermissionsFor (the role table, decided on the server)", ()
     expect(orderActionPermissionsFor("admin")).toEqual({
       canArchive: true,
       canFulfill: true,
+      canShip: true,
       canCapture: true,
       canMarkCashReceived: true,
       canEditNote: true,

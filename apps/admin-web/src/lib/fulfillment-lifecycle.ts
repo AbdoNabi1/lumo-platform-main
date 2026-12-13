@@ -35,26 +35,45 @@ export const FULFILLMENT_LIFECYCLE_TRANSITIONS: Readonly<Record<string, readonly
  *   toward `reservation_requested` — offered at `created` and `failed`, the two statuses whose
  *   transition table lists `reservation_requested` as a target (`failed` is the retry path after a
  *   failed reservation attempt).
- * - `ship` ("Request a shipment from the carrier via the ShippingProviderPort") only ever moves the
- *   order toward `shipment_created` — offered at `packing_completed`, its sole predecessor.
+ * - `mark-shipped` (wave 3b-1b: the merchant hands the parcel to a courier themself — no carrier is
+ *   contacted and no label is created) moves the order straight to `shipment_dispatched` from any of
+ *   the seven statuses BEFORE a carrier label exists (`MARK_SHIPPED_START_STATUSES`). It replaces the
+ *   old "Request shipment" button, which asked a stub provider for a label and invented tracking
+ *   data; no label-less `shipment_created` / `tracking_assigned` is offered manually any more.
  * `record_webhook` ("Record a carrier webhook (replay-safe)") is not scoped to one status at all —
  * it is how the carrier/inventory side of this domain reports back over time (reservation
  * confirmed/failed, tracking updates, delivery events), so it is offered whenever the fulfillment
  * order is not yet terminal, alongside whatever dedicated/advance controls that status also offers.
  */
 const RESERVE_STATUSES: ReadonlySet<string> = new Set(["created", "failed"]);
-const SHIP_STATUSES: ReadonlySet<string> = new Set(["packing_completed"]);
+/** The seven statuses a manual hand-off may start from (the backend's `MANUAL_DISPATCH_START_STATUSES`). */
+const MARK_SHIPPED_START_STATUSES: ReadonlySet<string> = new Set([
+  "created",
+  "reservation_requested",
+  "confirmed",
+  "picking_started",
+  "picking_completed",
+  "packing_started",
+  "packing_completed",
+]);
 const WEBHOOK_HIDDEN_STATUSES: ReadonlySet<string> = new Set(["closed"]);
 
 /**
- * The transition targets each dedicated action above is understood to cover at its status — used
- * only to compute the generic advance dropdown's residual options below, never to decide whether
- * the dedicated action itself renders (that's `canReserveFrom`/`canShipFrom`).
+ * The transition targets each dedicated control is understood to cover at its status — used only to
+ * compute the generic advance dropdown's residual options below, never to decide whether the
+ * dedicated control itself renders (that's `canReserveFrom`/`canMarkShippedFrom`).
+ *
+ * `packing_completed`: the dialog covers `shipment_dispatched`; `shipment_created` belongs to a real
+ * carrier label. `shipment_created` / `tracking_assigned`: the carrier attach owns the next step, so
+ * the dropdown never offers `tracking_assigned` or `shipment_dispatched` there (the backend refuses
+ * both through the generic route too).
  */
 const DEDICATED_COVERED_TARGETS: Readonly<Record<string, readonly string[]>> = {
   created: ["reservation_requested"],
   failed: ["reservation_requested"],
-  packing_completed: ["shipment_created"],
+  packing_completed: ["shipment_created", "shipment_dispatched"],
+  shipment_created: ["tracking_assigned"],
+  tracking_assigned: ["shipment_dispatched"],
 };
 
 /** Whether `FulfillmentLifecycleActions` should render the "Request reservation" button at `status`. */
@@ -62,9 +81,9 @@ export function canReserveFrom(status: string): boolean {
   return RESERVE_STATUSES.has(status);
 }
 
-/** Whether `FulfillmentLifecycleActions` should render the "Request shipment" button at `status`. */
-export function canShipFrom(status: string): boolean {
-  return SHIP_STATUSES.has(status);
+/** Whether `FulfillmentLifecycleActions` should render the "Mark as shipped" dialog at `status`. */
+export function canMarkShippedFrom(status: string): boolean {
+  return MARK_SHIPPED_START_STATUSES.has(status);
 }
 
 /** Whether `FulfillmentLifecycleActions` should render the "Record carrier webhook" form at `status`. */
@@ -76,8 +95,8 @@ export function canRecordFulfillmentWebhookFrom(status: string): boolean {
  * The statuses the generic "advance to…" dropdown may offer from `status` — the full transition
  * table entry, minus whatever targets a dedicated action at this status already covers (so the
  * dropdown never duplicates a control the operator already has). Returns an empty array for a
- * terminal status, an unrecognized one, or a status whose only target is fully covered by a
- * dedicated action (e.g. `packing_completed`, covered entirely by `ship`) — the caller renders no
+ * terminal status, an unrecognized one, or a status whose only targets are fully covered by a
+ * dedicated control (e.g. `packing_completed`, covered by the dialog and the carrier) — the caller renders no
  * dropdown at all in that case, not a disabled one with nothing in it.
  */
 export function advanceableFulfillmentStatusesFrom(status: string): readonly string[] {

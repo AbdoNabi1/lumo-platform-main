@@ -6,11 +6,18 @@ import { newIdempotencyKey, toFormState, type FormState } from "@/lib/api/mutati
 import {
   advanceFulfillment,
   createFulfillment,
+  markFulfillmentShipped,
   recordFulfillmentWebhook,
   reserveFulfillment,
-  shipFulfillment,
   type CreateFulfillmentItemInput,
 } from "@/lib/api/fulfillment";
+import type { MutationResult } from "@/lib/api/client";
+import { markShippedFormState } from "@/lib/fulfillment/mark-shipped-errors";
+import {
+  MARK_SHIPPED_FIELD_ORDER,
+  MARK_SHIPPED_LIMITS,
+  validateMarkShippedInput,
+} from "@/lib/fulfillment/mark-shipped-input";
 import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE } from "@/lib/i18n";
 
 /**
@@ -31,14 +38,20 @@ function stringField(formData: FormData, name: string): string {
   return typeof value === "string" ? value : "";
 }
 
-async function formErrorDictionary() {
+async function fullDictionary() {
   const stored = (await cookies()).get(LOCALE_COOKIE)?.value;
   const locale = isLocale(stored) ? stored : DEFAULT_LOCALE;
-  return dictionaryFor(locale).formErrors;
+  return dictionaryFor(locale);
 }
 
-/** Both screens that show fulfillment data — the Order Detail card and this route's own page. */
+async function formErrorDictionary() {
+  return (await fullDictionary()).formErrors;
+}
+
+/** Every screen that shows fulfillment data — the orders list, the Order Detail page, this route's own page and the shipment page. */
 function revalidateFulfillmentScreens(orderId: string): void {
+  // The list's fulfilment column, the "to fulfil" counts and the order's own card all read the status.
+  revalidatePath("/orders");
   revalidatePath(`/orders/${orderId}`);
   revalidatePath(`/orders/${orderId}/fulfillment`);
   // The Shipping panel/screen resolve through the fulfillment order, so a fulfillment write can
@@ -117,24 +130,56 @@ export async function reserveFulfillmentAction(
   return toFormState(result, t);
 }
 
-/** Requests a shipment from the carrier (`ShipForm`, offered at `packing_completed`). */
-export async function shipFulfillmentAction(
+/**
+ * Records the merchant's own hand-off (`MarkShippedDialog`, offered at the seven statuses before a
+ * carrier label exists). The three optional facts are trimmed and checked here with the dialog's own
+ * rules (the API checks them a third time), a fresh idempotency key is minted per submit, and EVERY
+ * outcome of a request that reached the API — success, refusal, even a thrown rejection — revalidates
+ * the screens that show the status, because a refusal such as ALREADY_SHIPPED means the page is stale.
+ * Only a 2xx is success: an old API's 404 comes back as an explicit error, never as "shipped".
+ */
+export async function markFulfillmentShippedAction(
   _previous: FormState,
   formData: FormData,
 ): Promise<FormState> {
-  const t = await formErrorDictionary();
+  const dictionary = await fullDictionary();
+  const t = dictionary.formErrors;
   const orderId = stringField(formData, "orderId");
   const fulfillmentOrderId = stringField(formData, "fulfillmentOrderId");
   if (orderId.length === 0 || fulfillmentOrderId.length === 0) {
     return { status: "error", message: t.invalid, fieldErrors: {} };
   }
 
-  const result = await shipFulfillment(fulfillmentOrderId, newIdempotencyKey());
-  if (result.outcome === "ok") {
-    revalidateFulfillmentScreens(orderId);
-    return { status: "success" };
+  const checked = validateMarkShippedInput({
+    carrierName: stringField(formData, "carrierName"),
+    trackingNumber: stringField(formData, "trackingNumber"),
+    trackingUrl: stringField(formData, "trackingUrl"),
+  });
+  if (!checked.ok) {
+    const fieldErrors: Record<string, string> = {};
+    for (const field of MARK_SHIPPED_FIELD_ORDER) {
+      const problem = checked.errors[field];
+      if (problem === undefined) continue;
+      fieldErrors[field] =
+        problem === "tooLong"
+          ? dictionary.fulfillmentLifecycle.errorFieldTooLong.replace(
+              "{max}",
+              String(MARK_SHIPPED_LIMITS[field]),
+            )
+          : dictionary.fulfillmentLifecycle.errorTrackingUrl;
+    }
+    return { status: "error", message: t.invalid, fieldErrors };
   }
-  return toFormState(result, t);
+
+  let result: MutationResult<unknown>;
+  try {
+    result = await markFulfillmentShipped(fulfillmentOrderId, checked.value, newIdempotencyKey());
+  } catch {
+    // The request may have reached the API before it failed: re-read the pages either way.
+    result = { outcome: "error", message: "The request did not complete" };
+  }
+  revalidateFulfillmentScreens(orderId);
+  return markShippedFormState(result, dictionary);
 }
 
 /** Records a carrier webhook (`WebhookForm`, offered at any non-terminal status). */

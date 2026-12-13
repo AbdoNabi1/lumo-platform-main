@@ -1,29 +1,43 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
   advanceableShipmentStatusesFrom,
-  canCreateLabelFrom,
   canRecordShipmentWebhookFrom,
   canRetryFrom,
   canUpdateTrackingFrom,
-  canVoidLabelFrom,
   SHIPMENT_LIFECYCLE_TRANSITIONS,
+  showsCarrierLabelNote,
 } from "./shipping-lifecycle";
 
-describe("canCreateLabelFrom", () => {
-  it("is true only at created", () => {
-    expect(canCreateLabelFrom("created")).toBe(true);
-  });
-  it("is false everywhere else", () => {
-    expect(canCreateLabelFrom("label_created")).toBe(false);
+beforeEach(() => {
+  expect.hasAssertions();
+});
+
+describe("the removed generic label helpers", () => {
+  it("canCreateLabelFrom / canVoidLabelFrom are no longer exported", async () => {
+    const lifecycle: Record<string, unknown> = await import("./shipping-lifecycle");
+    expect(lifecycle["canCreateLabelFrom"]).toBeUndefined();
+    expect(lifecycle["canVoidLabelFrom"]).toBeUndefined();
   });
 });
 
-describe("canVoidLabelFrom", () => {
-  it("is true only at label_created", () => {
-    expect(canVoidLabelFrom("label_created")).toBe(true);
+describe("showsCarrierLabelNote", () => {
+  it("is true at created and label_created, where the old Create / Void label buttons stood", () => {
+    expect(showsCarrierLabelNote("created")).toBe(true);
+    expect(showsCarrierLabelNote("label_created")).toBe(true);
   });
   it("is false everywhere else", () => {
-    expect(canVoidLabelFrom("created")).toBe(false);
+    for (const status of Object.keys(SHIPMENT_LIFECYCLE_TRANSITIONS)) {
+      if (status === "created" || status === "label_created") continue;
+      expect(showsCarrierLabelNote(status)).toBe(false);
+    }
+    expect(showsCarrierLabelNote("not-a-real-status")).toBe(false);
+  });
+});
+
+describe("the advance dropdown cannot fake the states the removed buttons produced", () => {
+  it("never offers label_created from created, nor voided from label_created", () => {
+    expect(advanceableShipmentStatusesFrom("created")).not.toContain("label_created");
+    expect(advanceableShipmentStatusesFrom("label_created")).not.toContain("voided");
   });
 });
 
@@ -83,7 +97,10 @@ describe("advanceableShipmentStatusesFrom", () => {
     expect(advanceableShipmentStatusesFrom("delivery_failed")).toEqual(["exception", "closed"]);
   });
   it("returns the full transition table entry for a status with no dedicated coverage", () => {
-    expect(advanceableShipmentStatusesFrom("carrier_accepted")).toEqual(["in_transit", "cancelled"]);
+    expect(advanceableShipmentStatusesFrom("carrier_accepted")).toEqual([
+      "in_transit",
+      "cancelled",
+    ]);
     expect(advanceableShipmentStatusesFrom("voided")).toEqual(["created", "closed"]);
   });
   it("returns an empty array for the terminal status", () => {

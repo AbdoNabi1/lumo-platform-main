@@ -10,7 +10,10 @@ import { FulfillmentLifecycleActions } from "@/components/orders/fulfillment-lif
 import { fetchOrder } from "@/lib/api/orders";
 import { fetchFulfillmentByOrder } from "@/lib/api/fulfillment";
 import { getCurrentUser } from "@/lib/auth/current-user";
+import { highestRole, readSession } from "@/lib/auth/session";
 import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE } from "@/lib/i18n";
+import { orderAllowsManualShipping } from "@/lib/orders/order-shippable";
+import { orderActionPermissionsFor } from "@/lib/orders/order-views";
 
 interface OrderFulfillmentPageProps {
   readonly params: Promise<{ readonly orderId: string }>;
@@ -76,6 +79,10 @@ export default async function OrderFulfillmentPage({ params }: OrderFulfillmentP
 
   const order = orderResult.order;
   const fulfillmentResult = await fetchFulfillmentByOrder(orderId);
+  // "Mark as shipped" is `fulfillment:ship` (operator, admin): a viewer sees no such control, and an
+  // order that is over or fully refunded has nothing left to ship (the API would refuse it).
+  const permissions = orderActionPermissionsFor(highestRole((await readSession())?.roles ?? []));
+  const canMarkShipped = permissions.canShip && orderAllowsManualShipping(order);
 
   return (
     <AppShell t={t} locale={locale} activeNavId="orders" user={user}>
@@ -109,6 +116,7 @@ export default async function OrderFulfillmentPage({ params }: OrderFulfillmentP
               orderId={orderId}
               fulfillmentOrderId={fulfillmentResult.fulfillment.id}
               status={fulfillmentResult.fulfillment.status}
+              canMarkShipped={canMarkShipped}
               t={t}
             />
           </>

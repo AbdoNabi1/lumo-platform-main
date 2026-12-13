@@ -1054,8 +1054,34 @@ export const en = {
     title: "Actions",
     reserve: "Request reservation",
     reserving: "Requesting…",
-    ship: "Request shipment",
-    shipping: "Requesting…",
+    /** Wave 3b-1b: the manual hand-off replaces "Request shipment" (no carrier, no label, nothing generated). */
+    markShipped: "Mark as shipped",
+    markShippedTitle: "Mark this fulfillment as shipped",
+    markShippedHelp:
+      "No carrier is contacted and no label is created. Add tracking if you have it — nothing is generated for you.",
+    markShippedStockNote:
+      "Stock for the shipped items leaves On hand once this is recorded. That update runs in the background, and shipments from before this release are not corrected.",
+    markShippedOrderHint: "Handed this order to a courier yourself? Record it here.",
+    orderCardTitle: "Ship it yourself",
+    carrierName: "Carrier (optional)",
+    trackingNumber: "Tracking number (optional)",
+    trackingUrl: "Tracking link (optional)",
+    trackingUrlPlaceholder: "https://",
+    submit: "Mark as shipped",
+    submitting: "Marking as shipped…",
+    cancel: "Cancel",
+    markedShipped: "Marked as shipped.",
+    errorFieldTooLong: "Use {max} characters or fewer.",
+    errorTrackingUrl: "Enter a link that starts with http:// or https://.",
+    errorCarrierManaged:
+      "A carrier handles this fulfillment, so it can't be marked as shipped by hand.",
+    errorAlreadyShipped: "Already shipped.",
+    errorNotShippable: "This fulfillment can't be shipped.",
+    errorOrderNotOpen: "A cancelled or closed order can't be shipped.",
+    errorProviderUnavailable: "No carrier is connected.",
+    errorPaymentRefunded: "This order has been refunded, so it can't be shipped.",
+    errorNotAvailable:
+      "Mark as shipped isn't available here — the fulfillment wasn't found, or the server hasn't been updated yet. Nothing was changed.",
     webhookCarrierLabel: "Carrier",
     webhookEventIdLabel: "Event ID",
     webhookKindLabel: "Kind",
@@ -1096,10 +1122,9 @@ export const en = {
    */
   shipmentLifecycle: {
     title: "Actions",
-    createLabel: "Create label",
-    creatingLabel: "Creating…",
-    voidLabel: "Void label",
-    voidingLabel: "Voiding…",
+    /** Wave 3b-1b: the generic fake-label buttons are gone; labels come only from a connected carrier. */
+    carrierLabelsNote:
+      "Labels are created and cancelled by a connected carrier, from the order page. This screen can't make one.",
     trackingDescriptionLabel: "Description",
     trackingLocationLabel: "Location (optional)",
     addTracking: "Add tracking scan",

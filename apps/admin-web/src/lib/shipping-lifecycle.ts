@@ -24,10 +24,12 @@ export const SHIPMENT_LIFECYCLE_TRANSITIONS: Readonly<Record<string, readonly st
 /**
  * Same "dedicated route covers only some of a status's targets" situation as
  * `lib/fulfillment-lifecycle.ts` (unlike Returns' exact XOR split):
- * - `label` ("Request a label from the carrier via the CarrierProviderPort") only ever moves the
- *   shipment toward `label_created` — offered at `created`, the sole predecessor.
- * - `label-void` ("Void the shipment's label at the carrier") only ever moves the shipment toward
- *   `voided` — offered at `label_created`, where a real label exists to void.
+ * - Wave 3b-1b removed the generic "Create label" / "Void label" buttons: with no carrier attached they
+ *   asked a stub for a label and invented tracking data, and their routes now refuse (409
+ *   SHIPMENT_PROVIDER_UNAVAILABLE). A real carrier's label is made and cancelled from the order page. The
+ *   `label_created` (from `created`) and `voided` (from `label_created`) entries of
+ *   `DEDICATED_COVERED_TARGETS` stay on purpose, so the generic advance dropdown cannot be used to fake the
+ *   states those buttons used to produce.
  * - `tracking` ("Append a carrier tracking scan to the shipment's history") is not a status
  *   transition at all, just a log append — offered at the three "in motion" statuses where a scan
  *   is meaningful (`carrier_accepted`, `in_transit`, `out_for_delivery`).
@@ -40,8 +42,7 @@ export const SHIPMENT_LIFECYCLE_TRANSITIONS: Readonly<Record<string, readonly st
  * `record_webhook` is, like Fulfillment's, not scoped to one status — offered whenever the
  * shipment is not yet terminal.
  */
-const LABEL_STATUSES: ReadonlySet<string> = new Set(["created"]);
-const LABEL_VOID_STATUSES: ReadonlySet<string> = new Set(["label_created"]);
+const CARRIER_LABEL_NOTE_STATUSES: ReadonlySet<string> = new Set(["created", "label_created"]);
 const TRACKING_STATUSES: ReadonlySet<string> = new Set([
   "carrier_accepted",
   "in_transit",
@@ -63,14 +64,13 @@ const DEDICATED_COVERED_TARGETS: Readonly<Record<string, readonly string[]>> = {
   exception: ["created"],
 };
 
-/** Whether `ShipmentLifecycleActions` should render the "Create label" button at `status`. */
-export function canCreateLabelFrom(status: string): boolean {
-  return LABEL_STATUSES.has(status);
-}
-
-/** Whether `ShipmentLifecycleActions` should render the "Void label" button at `status`. */
-export function canVoidLabelFrom(status: string): boolean {
-  return LABEL_VOID_STATUSES.has(status);
+/**
+ * Whether `ShipmentLifecycleActions` should say that labels come from a connected carrier, not from this
+ * screen: at `created` (nothing to do here but wait for the carrier) and `label_created` (a real
+ * carrier's label exists; it is cancelled from the order page).
+ */
+export function showsCarrierLabelNote(status: string): boolean {
+  return CARRIER_LABEL_NOTE_STATUSES.has(status);
 }
 
 /** Whether `ShipmentLifecycleActions` should render the "Add tracking scan" form at `status`. */

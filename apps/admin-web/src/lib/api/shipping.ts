@@ -104,29 +104,12 @@ export function advanceShipment(
   );
 }
 
-/** Requests a label from the carrier via the CarrierProviderPort (`POST /shipments/:shipmentId/label`, `idempotent: true`, `shipping:create_label`). */
-export function createShipmentLabel(
-  shipmentId: string,
-  idempotencyKey: string,
-): Promise<MutationResult<unknown>> {
-  return mutateAdminApi(
-    shipmentPath(shipmentId, "/label"),
-    { method: "POST", idempotencyKey },
-    isUnknown,
-  );
-}
-
-/** Voids the shipment's label at the carrier (`POST /shipments/:shipmentId/label-void`, `idempotent: true`, `shipping:void_label`). */
-export function voidShipmentLabel(
-  shipmentId: string,
-  idempotencyKey: string,
-): Promise<MutationResult<unknown>> {
-  return mutateAdminApi(
-    shipmentPath(shipmentId, "/label-void"),
-    { method: "POST", idempotencyKey },
-    isUnknown,
-  );
-}
+/*
+ * Wave 3b-1b: there is no generic "create label" / "void label" client here any more. Both routes
+ * (`POST /shipments/:id/label`, `POST /shipments/:id/label-void`) answer 409 SHIPMENT_PROVIDER_UNAVAILABLE
+ * unless a real carrier (Bosta) is attached, and a real carrier's label is made from the order page
+ * (`lib/api/carrier-shipments.ts`), never from this screen.
+ */
 
 export interface UpdateShipmentTrackingInput {
   readonly description: string;

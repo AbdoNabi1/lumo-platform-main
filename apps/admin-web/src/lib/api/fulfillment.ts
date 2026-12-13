@@ -130,20 +130,32 @@ export function reserveFulfillment(
   );
 }
 
+export interface MarkFulfillmentShippedInput {
+  readonly carrierName?: string;
+  readonly trackingNumber?: string;
+  readonly trackingUrl?: string;
+}
+
 /**
- * Requests a shipment from the carrier via the ShippingProviderPort (`POST
- * /fulfillments/:fulfillmentOrderId/shipments`, `idempotent: true`, `fulfillment:ship`). Distinct
- * from Shipping's own `createShipment` (`lib/api/shipping.ts`, `POST /shipments`) — this route asks
- * Fulfillment to request one from the carrier with no body; Shipping's `createShipment` is the
- * separate write that opens the `Shipment` aggregate itself with an explicit package list.
+ * Records that the merchant handed the parcel over themself (`POST
+ * /fulfillments/:fulfillmentOrderId/mark-shipped`, `fulfillment:ship`, wave 3b-1b). No carrier is
+ * contacted and nothing is generated: the three optional facts are stored exactly as sent. The API
+ * refuses with a 409 whose `code` is one of `SHIPMENT_PROVIDER_UNAVAILABLE`, `CARRIER_MANAGED`,
+ * `ALREADY_SHIPPED`, `FULFILLMENT_NOT_SHIPPABLE`, `PAYMENT_REFUNDED`, `ORDER_NOT_OPEN` (it arrives as a
+ * `conflict` outcome carrying `code`). An API that predates the route answers 404, which is `not_found`
+ * — never `ok`. Success is a 2xx only; the caller revalidates the screens that show the status.
+ *
+ * This replaces the old generic "Request shipment" (`POST /fulfillments/:id/shipments`), which now only
+ * answers 409 `SHIPMENT_PROVIDER_UNAVAILABLE` and has no client here any more.
  */
-export function shipFulfillment(
+export function markFulfillmentShipped(
   fulfillmentOrderId: string,
+  input: MarkFulfillmentShippedInput,
   idempotencyKey: string,
 ): Promise<MutationResult<unknown>> {
   return mutateAdminApi(
-    fulfillmentPath(fulfillmentOrderId, "/shipments"),
-    { method: "POST", idempotencyKey },
+    fulfillmentPath(fulfillmentOrderId, "/mark-shipped"),
+    { method: "POST", body: input, idempotencyKey },
     isUnknown,
   );
 }
