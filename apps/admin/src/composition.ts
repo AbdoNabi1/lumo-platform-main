@@ -39,7 +39,7 @@ import type {
 } from "@platform/contracts";
 import { wireCoupons } from "@platform/coupons";
 import { wireCustomer360 } from "@platform/customer-360";
-import type { Database } from "@platform/db";
+import { lockOrderForStock, type Database, type TransactionClient } from "@platform/db";
 import type { EventSerializer } from "@platform/domain-events";
 import { wireExperience } from "@platform/experience";
 import { wireExperimentation } from "@platform/experimentation";
@@ -89,6 +89,7 @@ import {
   type StoreEmailProvider,
 } from "@platform/notifications";
 import {
+  isOpenOrder,
   wireOrders,
   type InventoryPort as OrdersInventoryPort,
   type NotificationPort as OrdersNotificationPort,
@@ -212,6 +213,12 @@ import type { StockProductVariantsReader } from "./interfaces/stock-product-vari
 import { OrdersPaymentAdapter } from "./infrastructure/cross-context/orders-payment.adapter";
 import { OrdersFulfillmentCancelAdapter } from "./infrastructure/cross-context/orders-fulfillment-cancel.adapter";
 import { OrdersPaymentVoidAdapter } from "./infrastructure/cross-context/orders-payment-void.adapter";
+import {
+  createStockCleanupRunner,
+  OrderStockCleanup,
+  type LockedOrderState,
+  type StockCleanupRunner,
+} from "./infrastructure/cross-context/order-stock-cleanup";
 import { OrdersStockReleaseAdapter } from "./infrastructure/cross-context/orders-stock-release.adapter";
 import {
   CheckoutOrderCancellationAdapter,
@@ -1271,6 +1278,20 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
   const fulfillmentControllerCell: {
     controller?: Pick<FulfillmentController, "getByOrder" | "advance">;
   } = {};
+  // Wave 3b-1b (R7): the stock cleanup needs Fulfillment's repository AND Orders' — both wired later — so the
+  // runner behind the cancellation adapters is a lazy cell, filled right after `wireFulfillment`. Calling it
+  // earlier throws, and `OrdersStockReleaseAdapter` swallows that (the cancel-cleanup consumer retries).
+  const stockCleanupCell: { runner?: StockCleanupRunner } = {};
+  const lazyStockCleanupRunner: StockCleanupRunner = {
+    run: (tenantId, orderId) => {
+      if (stockCleanupCell.runner === undefined) {
+        throw new Error(
+          "OrdersStockReleaseAdapter: cleanup requested before wireFulfillment() completed",
+        );
+      }
+      return stockCleanupCell.runner.run(tenantId, orderId);
+    },
+  };
   const lazyFulfillmentController: Pick<FulfillmentController, "getByOrder" | "advance"> = {
     getByOrder: (input) => {
       if (fulfillmentControllerCell.controller === undefined) {
@@ -1309,13 +1330,7 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
     // G-130: cancelling an order cancels its open fulfillment order and releases its held stock.
     fulfillmentCancel:
       deps.fulfillmentCancel ?? new OrdersFulfillmentCancelAdapter(lazyFulfillmentController),
-    stockRelease:
-      deps.stockRelease ??
-      new OrdersStockReleaseAdapter(
-        lazyOrdersController,
-        inventory.inventoryItemRepository,
-        inventory.inventory,
-      ),
+    stockRelease: deps.stockRelease ?? new OrdersStockReleaseAdapter(lazyStockCleanupRunner),
     paymentPort:
       deps.paymentPort ??
       new OrdersPaymentAdapter(lazyPaymentsController, async (orderId, tenantId) => {
@@ -1445,11 +1460,7 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
                 inventory.inventoryItemRepository,
                 orders.orders,
               ),
-              new OrdersStockReleaseAdapter(
-                orders.orders,
-                inventory.inventoryItemRepository,
-                inventory.inventory,
-              ),
+              new OrdersStockReleaseAdapter(lazyStockCleanupRunner),
             ),
           orderCancellation:
             deps.orderCancellation ??
@@ -1513,6 +1524,29 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
     orderLines: deps.fulfillmentOrderLines ?? new OrdersLinesAdapter(orders.orders),
   });
   fulfillmentControllerCell.controller = fulfillment.fulfillment;
+  // R7 (synchronous half) + the worker's future consumers: ONE coordinator over the repositories of both
+  // contexts and Inventory's tx-aware use cases. Production locks the Orders row in the caller's transaction;
+  // the in-memory graph has no locks (its stores share no journal across contexts — test/dev only).
+  const lockOrder = (tx: unknown, tenantId: string, orderId: string): Promise<LockedOrderState> => {
+    if (deps.prisma !== undefined)
+      return lockOrderForStock(tx as TransactionClient, tenantId, orderId);
+    return orders.orderRepository.findById(orderId, tenantId).then((order) => ({
+      exists: order !== null,
+      open: order !== null && isOpenOrder(order.history),
+    }));
+  };
+  const stockCleanup = new OrderStockCleanup({
+    fulfilments: fulfillment.fulfillmentOrders,
+    orders: orders.orderRepository,
+    ledger: inventory.adjustmentLog,
+    commit: inventory.commitFulfillmentStock,
+    release: inventory.releaseOrderReservations,
+    lockOrder,
+  });
+  stockCleanupCell.runner = createStockCleanupRunner({
+    tenantUnitOfWork: inventory.tenantUnitOfWork,
+    cleanup: stockCleanup,
+  });
   const recommendations = wireRecommendations(deps);
   const reporting = wireReporting(deps);
   const returns = wireReturns(deps);

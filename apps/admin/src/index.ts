@@ -1,4 +1,13 @@
 export { wireAdmin } from "./composition";
+export {
+  createStockCleanupRunner,
+  OrderStockCleanup,
+  type CleanupOutcome,
+  type DispatchCommitOutcome,
+  type LockedOrderState,
+  type OrderStockCleanupDeps,
+  type StockCleanupRunner,
+} from "./infrastructure/cross-context/order-stock-cleanup";
 export type { AdminWiringDeps, WiredAdmin } from "./composition";
 export type { AdminResponse } from "./interfaces/admin-response";
 export { ProductsAdminController } from "./interfaces/products.admin-controller";
