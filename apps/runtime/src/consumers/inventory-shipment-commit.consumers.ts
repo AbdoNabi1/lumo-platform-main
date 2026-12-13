@@ -45,7 +45,11 @@ const CONSUMER_TRANSACTION_OPTIONS = { timeoutMs: 30_000, maxWaitMs: 10_000 } as
  * The ONE stock coordinator both handlers share — the same class the synchronous cancellation adapter and the
  * reconciler use, over the production Prisma stores (the worker has no `wireAdmin`).
  */
-export function buildOrderStockCleanup(core: RuntimeCore): OrderStockCleanup {
+export function buildOrderStockCleanup(
+  core: RuntimeCore,
+  /** The coordinator's logger; defaults to the core's. The reconciler's instance gets an anomaly-throttled one. */
+  logger: RuntimeCore["logger"] = core.logger,
+): OrderStockCleanup {
   const stock = {
     prisma: core.prisma,
     serializer: core.serializer,
@@ -81,7 +85,7 @@ export function buildOrderStockCleanup(core: RuntimeCore): OrderStockCleanup {
     release: wireReleaseOrderReservations(stock),
     lockOrder: (tx, tenantId, orderId) =>
       lockOrderForStock(tx as TransactionClient, tenantId, orderId),
-    logger: core.logger,
+    logger,
   });
 }
 

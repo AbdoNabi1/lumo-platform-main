@@ -1,9 +1,10 @@
-import type { DispatchCommitOutcome } from "@platform/admin";
+import { OrderStockCleanup, type DispatchCommitOutcome } from "@platform/admin";
 import type { CommitFulfillmentStockResult, CommitLineOutcome } from "@platform/inventory";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeCore } from "../composition";
 import {
   buildShipmentCommitReconciler,
+  createAnomalyLogThrottle,
   RECONCILE_MAX_ATTEMPTS_PER_TICK,
   RECONCILE_SLICE_PER_VISIT,
   SHIPMENT_COMMIT_RECONCILE_GROUP,
@@ -725,30 +726,131 @@ describe("tenant discovery", () => {
     expect(report.tenantsVisited).toBe(1);
   });
 
-  it("multi mode: reads the directory with a 50 page, suspended or not (the reader does not filter)", async () => {
+  it("multi mode: reads at most one directory page, sized so the platform scope still fits the 50 (suspended or not: the reader does not filter)", async () => {
     const { readDirectory, reconciler } = setup({ mode: "multi", directoryIds: ["a", "b"] });
 
     await reconciler.tick();
 
-    expect(readDirectory).toHaveBeenCalledWith(undefined, 50);
+    expect(readDirectory).toHaveBeenCalledTimes(1);
+    expect(readDirectory).toHaveBeenCalledWith(undefined, 49);
   });
 
-  it("pages a 120-row directory 50 / 50 / 20 over three ticks, then wraps to the first page", async () => {
+  it("pages a 120-row directory over three ticks — 49 + the platform scope, 50, 21 — then wraps, never above 50 scopes a tick", async () => {
     const ids = Array.from({ length: 120 }, (_, i) => `shop-${String(i + 1).padStart(3, "0")}`);
     const { reconciler, readDirectory, world } = setup({ mode: "multi", directoryIds: ids });
 
     const reports = [];
-    for (let i = 0; i < 4; i += 1) reports.push(await reconciler.tick());
+    const scopesPerTick: string[][] = [];
+    for (let i = 0; i < 4; i += 1) {
+      const before = world.queries.length;
+      reports.push(await reconciler.tick());
+      scopesPerTick.push([...new Set(world.queries.slice(before).map((q) => String(q.values[0])))]);
+    }
 
-    expect(readDirectory.mock.calls.map((c) => c[0])).toEqual([
-      undefined,
-      "shop-050",
-      "shop-100",
-      undefined,
+    expect(readDirectory.mock.calls).toEqual([
+      [undefined, 49],
+      ["shop-049", 50],
+      ["shop-099", 50],
+      [undefined, 49],
     ]);
-    // tenants visited: page sizes + the platform tenant once per cycle start (ticks 1 and 4)
-    expect(reports.map((r) => r.tenantsVisited)).toEqual([51, 50, 20, 51]);
-    expect(visitedTenants(world)).toContain(PLATFORM);
+    // the platform scope is INSIDE the 50, once at the start of each directory cycle (ticks 1 and 4)
+    expect(reports.map((r) => r.tenantsVisited)).toEqual([50, 50, 21, 50]);
+    expect(scopesPerTick.map((scopes) => scopes.length)).toEqual([50, 50, 21, 50]);
+    for (const report of reports) expect(report.tenantsVisited).toBeLessThanOrEqual(50);
+    expect(scopesPerTick.map((scopes) => scopes.includes(PLATFORM))).toEqual([
+      true,
+      false,
+      false,
+      true,
+    ]);
+    // every directory tenant AND the platform scope (not in the directory) were covered in the first cycle
+    const firstCycle = new Set(scopesPerTick.slice(0, 3).flat());
+    expect(firstCycle).toEqual(new Set([...ids, PLATFORM]));
+  });
+
+  it("50 empty merchant scopes plus a platform scope outside the directory: 50 on tick 1, the last shop alone on tick 2, then the cycle restarts", async () => {
+    const ids = Array.from({ length: 50 }, (_, i) => `shop-${String(i).padStart(2, "0")}`);
+    const { reconciler, world } = setup({ mode: "multi", directoryIds: ids });
+
+    const reports = [];
+    const queried = [];
+    for (let i = 0; i < 3; i += 1) {
+      const before = world.queries.length;
+      reports.push(await reconciler.tick());
+      queried.push(new Set(world.queries.slice(before).map((q) => String(q.values[0]))).size);
+    }
+
+    expect(reports.map((r) => r.tenantsVisited)).toEqual([50, 1, 50]);
+    expect(queried).toEqual([50, 1, 50]); // distinct tenant scopes actually queried: never 51
+    expect(reports.every((r) => r.deferred === 0 && r.attempted === 0)).toBe(true);
+  });
+
+  it("a scope the attempt budget never reached is CARRIED (not skipped past) and served first, the platform scope included, with every tick under 50 scopes", async () => {
+    const ids = Array.from({ length: 30 }, (_, i) => `shop-${String(i).padStart(2, "0")}`);
+    const { reconciler, world, readDirectory } = setup({ mode: "multi", directoryIds: ids });
+    for (const tenant of ids)
+      for (const id of world.seed(tenant, 100)) world.behaviours.set(id, "zero");
+
+    const first = await reconciler.tick();
+    // 200 attempts / 10 per visit = 20 visits: shop-20..29 and the platform scope were not reached
+    expect(first.attempted).toBe(200);
+    expect(new Set(world.attempts.map((a) => a.tenantId)).size).toBe(20);
+    expect(visitedTenants(world)).not.toContain(PLATFORM);
+    expect(first.deferred).toBe(31);
+
+    // a directory outage does not lose the obligation either (the plan is committed only once the read succeeded)
+    readDirectory.mockRejectedValueOnce(new Error("directory unreachable"));
+    await expect(reconciler.tick()).rejects.toThrow("directory unreachable");
+
+    world.attempts.length = 0;
+    world.queries.length = 0;
+    const second = await reconciler.tick();
+    expect(second.tenantsVisited).toBeLessThanOrEqual(50);
+    // the deferred merchants lead the tick and the platform scope is read exactly once in it
+    expect(world.attempts.slice(0, 100).every((a) => ids.indexOf(a.tenantId) >= 20)).toBe(true);
+    expect(world.queries.filter((q) => q.values[0] === PLATFORM)).toHaveLength(1);
+    for (const tenant of ids.slice(20)) {
+      expect(world.attempts.filter((a) => a.tenantId === tenant).length).toBeGreaterThanOrEqual(10);
+    }
+  });
+
+  it("120 shops with backlog and the platform scope outside the directory: every tick <= 50 scopes, nobody dropped, every fulfilment settled", async () => {
+    const ids = Array.from({ length: 120 }, (_, i) => `shop-${String(i + 1).padStart(3, "0")}`);
+    const { reconciler, world } = setup({ mode: "multi", directoryIds: ids });
+    for (const tenant of ids)
+      for (const id of world.seed(tenant, 5)) world.behaviours.set(id, "zero");
+    world.seed(PLATFORM, 3);
+
+    const visitedPerTick: number[] = [];
+    let ticks = 0;
+    while (world.markers.size < 120 * 5 + 3 && ticks < 40) {
+      const before = world.queries.length;
+      const report = await reconciler.tick();
+      ticks += 1;
+      expect(report.tenantsVisited).toBeLessThanOrEqual(50);
+      visitedPerTick.push(
+        new Set(world.queries.slice(before).map((q) => String(q.values[0]))).size,
+      );
+    }
+
+    expect(Math.max(...visitedPerTick)).toBeLessThanOrEqual(50);
+    expect(world.markers.size).toBe(120 * 5 + 3); // every deferred tenant (and the platform scope) was eventually served
+    expect(ticks).toBeLessThan(40);
+  });
+
+  it("a tick stopped before any visit carries its WHOLE list: the next tick reads no directory page and serves it first", async () => {
+    const ids = Array.from({ length: 120 }, (_, i) => `shop-${String(i + 1).padStart(3, "0")}`);
+    const { reconciler, readDirectory, world } = setup({ mode: "multi", directoryIds: ids });
+
+    const stopped = await reconciler.tick({ shouldStop: () => true });
+    expect(stopped).toMatchObject({ stopped: true, tenantsVisited: 0, deferred: 50 });
+
+    const next = await reconciler.tick();
+
+    expect(readDirectory).toHaveBeenCalledTimes(1); // the carried 50 filled the tick: no second page read
+    expect(next.tenantsVisited).toBe(50);
+    expect(new Set(world.queries.map((q) => String(q.values[0]))).has(PLATFORM)).toBe(true);
+    expect(next.deferred).toBe(0);
   });
 
   it("visits the platform tenant once per cycle, deduplicated when the directory already lists it", async () => {
@@ -945,5 +1047,160 @@ describe("stopping", () => {
     await reconciler.tick();
 
     expect(world.queries[0]?.values[3]).toBe(ids[1]); // resumes after the second row
+  });
+});
+
+describe("anomaly warnings of the reconciler's coordinator are rate-limited per (tenant, fulfilment, reason)", () => {
+  const ANOMALY = "inventory.shipment_commit.ambiguous_variant";
+  const HOUR = 60 * 60_000;
+
+  /** The REAL `OrderStockCleanup` (the logging owner) over fake stores, reporting one ambiguous line per fulfilment. */
+  function realCoordinator(world: World, logger: ReturnType<typeof buildLogger>) {
+    const throttle = createAnomalyLogThrottle(logger as never, () => world.clock.at);
+    const commit = vi.fn(async (input: { fulfillmentOrderId: string }) => ({
+      ok: true as const,
+      value: world.resultOf(input.fulfillmentOrderId, [world.line("ambiguous_variant")], 0),
+    }));
+    const cleanup = new OrderStockCleanup({
+      fulfilments: {
+        findById: async (id: string) =>
+          ({
+            id: { toString: () => id },
+            orderRef: "order-1",
+            dispatchedAt: new Date(T0),
+            items: [{ productRef: { value: "p-1" }, quantity: 2 }],
+          }) as never,
+        findAllByOrderRef: async () => [],
+      },
+      orders: {
+        findById: async () =>
+          ({
+            items: [
+              {
+                id: { toString: () => "line-1" },
+                snapshot: { productId: "p-1", variantRef: null },
+              },
+            ],
+          }) as never,
+      },
+      ledger: { findOrderShipments: async () => [] },
+      commit: { executeIn: commit as never },
+      release: { executeIn: vi.fn() as never },
+      lockOrder: async () => ({ exists: true, open: true }),
+      logger: throttle.logger as never,
+    });
+    return { cleanup, throttle, commit };
+  }
+
+  function wire(world: World) {
+    const logger = buildLogger();
+    const { cleanup, throttle, commit } = realCoordinator(world, logger);
+    const core = {
+      prisma: world.prisma,
+      platformTenantId: PLATFORM,
+      logger,
+      clock: { now: () => new Date(world.clock.at) },
+      config: { TENANT_MODE: "single" },
+    } as unknown as RuntimeCore;
+    const reconciler = buildShipmentCommitReconciler(core, {
+      cleanup,
+      anomalyLog: throttle,
+      markers: world.markerStore,
+    });
+    const anomalies = (): number =>
+      logger.warn.mock.calls.filter((call: unknown[]) => call[0] === ANOMALY).length;
+    return { logger, reconciler, commit, anomalies };
+  }
+
+  it("a marker failure retried inside the hour warns ONCE, counts every attempt, and warns again after the hour", async () => {
+    const world = buildWorld();
+    const [id] = world.seed(PLATFORM, 1);
+    world.markerStore.recordIfNew.mockRejectedValue(new Error("marker store down"));
+    const { reconciler, commit, anomalies, logger } = wire(world);
+
+    const first = await reconciler.tick();
+    world.clock.at += 10 * 60_000;
+    const second = await reconciler.tick();
+
+    // both attempts really ran and are counted — the throttle filters log lines, never counters or work
+    expect(commit).toHaveBeenCalledTimes(2);
+    expect([first, second]).toEqual([
+      expect.objectContaining({ attempted: 1, failed: 1, committed: 0 }),
+      expect.objectContaining({ attempted: 1, failed: 1, committed: 0 }),
+    ]);
+    expect(anomalies()).toBe(1);
+    expect(logger.warn).toHaveBeenCalledWith(
+      ANOMALY,
+      expect.objectContaining({ fulfillmentOrderId: id }),
+    );
+    // the reconciler's own failure warning keeps its existing throttle: also once
+    expect(
+      logger.warn.mock.calls.filter(
+        (call: unknown[]) => call[0] === "inventory.shipment_commit.reconcile_attempt_failed",
+      ),
+    ).toHaveLength(1);
+
+    world.clock.at += HOUR; // more than an hour after the first warning
+    const third = await reconciler.tick();
+    expect(third).toMatchObject({ attempted: 1, failed: 1 });
+    expect(commit).toHaveBeenCalledTimes(3);
+    expect(anomalies()).toBe(2);
+  });
+
+  it("a lost marker race (noop) is throttled the same way, and still counted as a noop each time", async () => {
+    const world = buildWorld();
+    world.seed(PLATFORM, 1);
+    world.markerStore.recordIfNew.mockResolvedValue(false);
+    const { reconciler, anomalies } = wire(world);
+
+    const reports = [await reconciler.tick(), await reconciler.tick()];
+
+    expect(reports.map((r) => r.noop)).toEqual([1, 1]);
+    expect(anomalies()).toBe(1);
+  });
+
+  it("is keyed per fulfilment: a second candidate's identical anomaly still warns", async () => {
+    const world = buildWorld();
+    world.seed(PLATFORM, 2);
+    world.markerStore.recordIfNew.mockRejectedValue(new Error("marker store down"));
+    const { reconciler, anomalies } = wire(world);
+
+    await reconciler.tick();
+    await reconciler.tick();
+
+    expect(anomalies()).toBe(2); // one per fulfilment, not one per tick
+  });
+
+  it("the throttle itself: tenant, fulfilment and reason are all part of the key; other levels and fulfilment-less warnings pass through", async () => {
+    const base = buildLogger();
+    let at = T0;
+    const throttle = createAnomalyLogThrottle(base as never, () => at);
+    const warn = (tenant: string, fulfilment: string, reason: string): Promise<void> =>
+      throttle.forTenant(tenant, async () => {
+        throttle.logger.warn(reason, { fulfillmentOrderId: fulfilment });
+      });
+
+    await warn("t1", "f1", "inventory.shipment_commit.shortfall");
+    await warn("t1", "f1", "inventory.shipment_commit.shortfall"); // same key: held back
+    await warn("t2", "f1", "inventory.shipment_commit.shortfall"); // another tenant
+    await warn("t1", "f2", "inventory.shipment_commit.shortfall"); // another fulfilment
+    await warn("t1", "f1", "inventory.shipment_commit.not_reserved"); // another reason
+    expect(base.warn).toHaveBeenCalledTimes(4);
+
+    at += HOUR - 1;
+    await warn("t1", "f1", "inventory.shipment_commit.shortfall");
+    expect(base.warn).toHaveBeenCalledTimes(4); // still inside the hour
+    at += 1;
+    await warn("t1", "f1", "inventory.shipment_commit.shortfall");
+    expect(base.warn).toHaveBeenCalledTimes(5); // the hour has passed
+
+    throttle.logger.warn("no.fulfilment.id", { orderId: "o-1" });
+    throttle.logger.warn("no.fulfilment.id", { orderId: "o-1" });
+    throttle.logger.info("x");
+    throttle.logger.info("x");
+    throttle.logger.error("y");
+    expect(base.warn).toHaveBeenCalledTimes(7);
+    expect(base.info).toHaveBeenCalledTimes(2);
+    expect(base.error).toHaveBeenCalledTimes(1);
   });
 });

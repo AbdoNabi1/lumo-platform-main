@@ -1,6 +1,7 @@
 import type { DispatchCommitOutcome, OrderStockCleanup } from "@platform/admin";
 import { PrismaProcessedEventStore, runInTenantTransaction } from "@platform/db";
 import type { ProcessedEventStore } from "@platform/messaging";
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { RuntimeCore } from "../composition";
 import { readTenantDirectoryPage, TENANT_DIRECTORY_PAGE_SIZE } from "./tenant-directory-reader";
 
@@ -63,6 +64,11 @@ type ReconcilerCore = Pick<RuntimeCore, "prisma" | "platformTenantId" | "logger"
 export interface ShipmentCommitReconcilerDeps {
   /** The ONE coordinator the live consumers and the synchronous cancel adapter use. Only `commitDispatchedById` is called. */
   readonly cleanup: Pick<OrderStockCleanup, "commitDispatchedById">;
+  /**
+   * The throttle whose `logger` the coordinator in `cleanup` was built with: each attempt runs inside its tenant scope
+   * so the coordinator's anomaly warnings are rate-limited per (tenant, fulfilment, reason). Omitted = no throttling.
+   */
+  readonly anomalyLog?: AnomalyLogThrottle;
   readonly now?: () => Date;
   /** Defaults to the Postgres inbox under {@link SHIPMENT_COMMIT_RECONCILE_GROUP}. */
   readonly markers?: ProcessedEventStore;
@@ -82,6 +88,67 @@ interface Cursor {
   /** ISO instant of the last row passed. */
   readonly at: string;
   readonly id: string;
+}
+
+/** A repeat anomaly warning for one (tenant, fulfilment, reason) is emitted at most this often. */
+const ANOMALY_LOG_INTERVAL_MS = 60 * 60_000;
+/** Throttle map size above which expired keys are dropped (a long-lived worker must not grow it without bound). */
+const ANOMALY_LOG_PRUNE_AT = 5_000;
+
+type CoreLogger = ReconcilerCore["logger"];
+
+/**
+ * The reconciler coordinator's logger. The coordinator (`OrderStockCleanup`) stays the ONE logging owner of the
+ * per-line anomalies (`ambiguous_variant`, `shortfall`, a closed order's `not_reserved`); this wraps ONLY that
+ * coordinator instance's logger so a candidate that keeps coming back (marker failure → rollback → retry, a lost marker
+ * race) warns once per hour per `(tenant, fulfilment, reason)` instead of once per traversal. It filters log lines and
+ * nothing else: outcomes, the attempt, and every report counter are untouched, and the other levels pass straight
+ * through. The tenant comes from the attempt in progress ({@link AnomalyLogThrottle.forTenant}); the fulfilment and the
+ * reason (the message name) from the warning itself. A warning that names no fulfilment is never held back.
+ */
+export interface AnomalyLogThrottle {
+  readonly logger: CoreLogger;
+  /** Runs one attempt with `tenantId` as the scope of every anomaly warning it emits. */
+  forTenant<T>(tenantId: string, run: () => Promise<T>): Promise<T>;
+}
+
+export function createAnomalyLogThrottle(
+  base: CoreLogger,
+  nowMs: () => number,
+  intervalMs: number = ANOMALY_LOG_INTERVAL_MS,
+): AnomalyLogThrottle {
+  const scope = new AsyncLocalStorage<string>();
+  const lastLoggedAt = new Map<string, number>();
+
+  const wrap = (inner: CoreLogger): CoreLogger => ({
+    debug: (message, fields) => inner.debug(message, fields),
+    info: (message, fields) => inner.info(message, fields),
+    error: (message, fields) => inner.error(message, fields),
+    child: (name) => wrap(inner.child(name)),
+    warn: (message, fields) => {
+      const fulfilment = fields?.fulfillmentOrderId;
+      if (typeof fulfilment !== "string") {
+        inner.warn(message, fields);
+        return;
+      }
+      const key = `${scope.getStore() ?? "unscoped"}:${fulfilment}:${message}`;
+      const at = nowMs();
+      const last = lastLoggedAt.get(key);
+      if (last !== undefined && at - last < intervalMs) return;
+      if (lastLoggedAt.size >= ANOMALY_LOG_PRUNE_AT) {
+        for (const [existing, loggedAt] of lastLoggedAt) {
+          if (at - loggedAt >= intervalMs) lastLoggedAt.delete(existing);
+        }
+      }
+      lastLoggedAt.set(key, at);
+      inner.warn(message, fields);
+    },
+  });
+
+  return {
+    logger: wrap(base),
+    forTenant: (tenantId, run) => scope.run(tenantId, run),
+  };
 }
 
 /** The marker insert lost to a concurrent reconciler: roll this attempt back, count a noop. */
@@ -140,8 +207,9 @@ function classify(outcome: DispatchCommitOutcome): Attempt {
  * reconcile marker written in that same transaction — any COMPLETED attempt (committed, not_reserved, zero effect, …)
  * leaves the candidate set through its marker, never through a fake ledger row; a failure rolls back that attempt only.
  *
- * Bounds per tick: 200 attempts in total, one directory page of 50 tenants, 10 candidates per tenant visit, round-robin
- * across the tenants, strictly sequential. Tenants the budget did not reach are served first on the next tick. The
+ * Bounds per tick: 200 attempts in total, at most 50 tenant scopes IN TOTAL (one directory page, with the platform scope
+ * counted inside the 50), 10 candidates per tenant visit, round-robin across the tenants, strictly sequential. A scope
+ * the tick could not reach (budget spent, shutdown, a full list) is carried and served first on the next tick. The
  * continuation state (per-tenant keyset cursors, directory cursor) is in memory: a restart begins again from the oldest
  * candidate, which is harmless because every attempt is idempotent.
  *
@@ -165,16 +233,56 @@ export function buildShipmentCommitReconciler(
   const lastFailureLogAt = new Map<string, number>();
   let directoryCursor: string | null = null;
   let tickNumber = 0;
+  /** True at the start of every directory cycle: the platform scope is owed one visit in it. */
+  let cycleStart = true;
+  /**
+   * Tenant scopes owed a visit that a tick could not reach (attempt budget spent, shutdown, or a full list): served
+   * FIRST on the next tick, so no directory id and no platform visit is ever dropped by advancing past it.
+   */
+  let carried: string[] = [];
 
-  const discoverTenants = async (): Promise<string[]> => {
-    if (core.config.TENANT_MODE === "single") return [core.platformTenantId];
-    const cycleStart = directoryCursor === null;
-    const page = await readDirectory(directoryCursor ?? undefined, RECONCILE_MAX_TENANTS_PER_TICK);
-    const ids = [...page.ids];
-    // The platform's own shop is not guaranteed a directory row: visit it once per full cycle, deduplicated.
-    if (cycleStart && !ids.includes(core.platformTenantId)) ids.push(core.platformTenantId);
-    directoryCursor = page.next;
-    return ids;
+  interface TickPlan {
+    /** At most {@link RECONCILE_MAX_TENANTS_PER_TICK} scopes, the platform scope included. */
+    readonly tenantIds: string[];
+    /** Owed scopes that did not fit under the cap this tick (only possible when the carry itself is full). */
+    readonly overflow: string[];
+    readonly commit: () => void;
+  }
+
+  /**
+   * ONE list per tick, hard-capped at 50 tenant scopes IN TOTAL (the platform scope is inside the budget, not beside
+   * it): the carried obligations first, then one directory page sized to the room left — with a slot reserved for the
+   * platform scope at the start of a cycle, since the directory is not guaranteed to list it. Nothing is truncated: what
+   * does not fit is carried. State changes only when the tick's plan is committed, so a failed directory read does not
+   * advance the cursor or lose an obligation.
+   */
+  const planTick = async (): Promise<TickPlan> => {
+    if (core.config.TENANT_MODE === "single") {
+      return { tenantIds: [core.platformTenantId], overflow: [], commit: () => undefined };
+    }
+    const queue = [...carried];
+    const platformOwed = cycleStart && !queue.includes(core.platformTenantId);
+    const room = RECONCILE_MAX_TENANTS_PER_TICK - queue.length - (platformOwed ? 1 : 0);
+    let nextCursor = directoryCursor;
+    let wrapped = false;
+    if (room > 0) {
+      const page = await readDirectory(directoryCursor ?? undefined, room);
+      for (const id of page.ids) if (!queue.includes(id)) queue.push(id);
+      nextCursor = page.next;
+      wrapped = page.next === null;
+    }
+    // The platform's own shop is not guaranteed a directory row: one visit per cycle, deduplicated, in the reserved slot.
+    if (platformOwed && !queue.includes(core.platformTenantId)) queue.push(core.platformTenantId);
+    const tenantIds = queue.slice(0, RECONCILE_MAX_TENANTS_PER_TICK);
+    return {
+      tenantIds,
+      overflow: queue.slice(RECONCILE_MAX_TENANTS_PER_TICK),
+      commit: () => {
+        // The platform obligation was handed to this tick's list (or to the carry, via the overflow) either way.
+        cycleStart = room > 0 ? wrapped : false;
+        directoryCursor = nextCursor;
+      },
+    };
   };
 
   const readCandidates = (
@@ -206,18 +314,26 @@ export function buildShipmentCommitReconciler(
   /** ONE transaction: coordinator, then the marker. Anything thrown rolls both back. */
   const attempt = async (tenantId: string, fulfillmentOrderId: string): Promise<Attempt> => {
     try {
-      return await runInTenantTransaction(
-        core.prisma,
-        tenantId,
-        async (tx) => {
-          // No `expectedOrderRef`: that is the live consumer's payload check; the persisted fulfilment is the truth here.
-          const outcome = await deps.cleanup.commitDispatchedById(tenantId, fulfillmentOrderId, tx);
-          const fresh = await markers.recordIfNew(fulfillmentOrderId, now().toISOString(), tx);
-          if (!fresh) throw new ReconcileRaced();
-          return classify(outcome);
-        },
-        ATTEMPT_TRANSACTION_OPTIONS,
-      );
+      const run = (): Promise<Attempt> =>
+        runInTenantTransaction(
+          core.prisma,
+          tenantId,
+          async (tx) => {
+            // No `expectedOrderRef`: that is the live consumer's payload check; the persisted fulfilment is the truth here.
+            const outcome = await deps.cleanup.commitDispatchedById(
+              tenantId,
+              fulfillmentOrderId,
+              tx,
+            );
+            const fresh = await markers.recordIfNew(fulfillmentOrderId, now().toISOString(), tx);
+            if (!fresh) throw new ReconcileRaced();
+            return classify(outcome);
+          },
+          ATTEMPT_TRANSACTION_OPTIONS,
+        );
+      return await (deps.anomalyLog === undefined
+        ? run()
+        : deps.anomalyLog.forTenant(tenantId, run));
     } catch (error) {
       if (error instanceof ReconcileRaced) return { kind: "noop" };
       throw error;
@@ -248,7 +364,9 @@ export function buildShipmentCommitReconciler(
       const startedAt = now().getTime();
       tickNumber += 1;
 
-      const tenantIds = await discoverTenants();
+      const plan = await planTick();
+      const tenantIds = plan.tenantIds;
+      plan.commit();
       const order = tenantIds
         .map((tenantId, index) => ({ tenantId, index, last: served.get(tenantId) ?? 0 }))
         .sort((a, b) => a.last - b.last || a.index - b.index)
@@ -319,27 +437,34 @@ export function buildShipmentCommitReconciler(
         }
       };
 
-      outer: while (attemptsLeft > 0 && !stopped && !shouldStop()) {
-        let progressed = false;
-        for (const tenantId of order) {
-          if (finished.has(tenantId)) continue;
-          if (attemptsLeft <= 0) break;
-          if (shouldStop()) {
-            stopped = true;
-            break outer;
+      try {
+        outer: while (attemptsLeft > 0 && !stopped && !shouldStop()) {
+          let progressed = false;
+          for (const tenantId of order) {
+            if (finished.has(tenantId)) continue;
+            if (attemptsLeft <= 0) break;
+            if (shouldStop()) {
+              stopped = true;
+              break outer;
+            }
+            progressed = true;
+            await visit(tenantId);
+            if (stopped) break outer;
           }
-          progressed = true;
-          await visit(tenantId);
-          if (stopped) break outer;
+          if (!progressed) break;
         }
-        if (!progressed) break;
+      } finally {
+        // Owed but not reached (budget spent / shutdown): served first next tick, never dropped. Visited tenants are not
+        // carried — their continuation is their own keyset cursor, picked up when the directory lists them again.
+        carried = [...plan.overflow, ...tenantIds.filter((tenantId) => !visited.has(tenantId))];
       }
       if (!stopped && shouldStop()) stopped = true;
 
       const report: ShipmentReconcileReport = {
         tenantsVisited: visited.size,
         ...totals,
-        deferred: tenantIds.filter((tenantId) => !finished.has(tenantId)).length,
+        deferred:
+          tenantIds.filter((tenantId) => !finished.has(tenantId)).length + plan.overflow.length,
         stopped,
         durationMs: Math.max(0, now().getTime() - startedAt),
       };
