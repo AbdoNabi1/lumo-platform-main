@@ -1002,7 +1002,7 @@ export const ar: Dictionary = {
     carrierName: "شركة الشحن (اختياري)",
     trackingNumber: "رقم التتبع (اختياري)",
     trackingUrl: "رابط التتبع (اختياري)",
-    trackingUrlPlaceholder: "https://",
+    trackingUrlPlaceholder: "رابط يبدأ بـ https://",
     submit: "تحديد كمشحون",
     submitting: "جارٍ التسجيل…",
     cancel: "إلغاء",

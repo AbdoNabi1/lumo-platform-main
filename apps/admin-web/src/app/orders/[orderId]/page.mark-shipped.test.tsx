@@ -35,23 +35,25 @@ vi.mock("@/components/orders/order-mark-shipped-card", () => ({
     <div data-testid="mark-shipped-card">{orderId}</div>
   ),
 }));
-for (const [path, names] of [
-  ["order-advanced-section", ["OrderAdvancedSection"]],
-  ["order-addresses-card", ["OrderBillingAddressCard", "OrderShippingAddressCard"]],
-  ["order-customer-card", ["OrderCustomerCard", "OrderCustomerCardSkeleton"]],
-  ["order-carrier-card", ["OrderCarrierCard"]],
-  ["order-header", ["OrderHeader"]],
-  ["order-items-card", ["OrderItemsCard"]],
-  ["order-notes-card", ["OrderNotesCard"]],
-  ["order-payment-card", ["OrderPaymentCard", "OrderPaymentCardSkeleton"]],
-  ["order-tags-card", ["OrderTagsCard"]],
-  ["order-timeline", ["OrderTimeline"]],
-] as const) {
-  vi.mock(`@/components/orders/${path}`, () =>
-    Object.fromEntries(names.map((name) => [name, () => null])),
-  );
-}
-
+vi.mock("@/components/orders/order-advanced-section", () => ({ OrderAdvancedSection: () => null }));
+vi.mock("@/components/orders/order-addresses-card", () => ({
+  OrderBillingAddressCard: () => null,
+  OrderShippingAddressCard: () => null,
+}));
+vi.mock("@/components/orders/order-customer-card", () => ({
+  OrderCustomerCard: () => null,
+  OrderCustomerCardSkeleton: () => null,
+}));
+vi.mock("@/components/orders/order-carrier-card", () => ({ OrderCarrierCard: () => null }));
+vi.mock("@/components/orders/order-header", () => ({ OrderHeader: () => null }));
+vi.mock("@/components/orders/order-items-card", () => ({ OrderItemsCard: () => null }));
+vi.mock("@/components/orders/order-notes-card", () => ({ OrderNotesCard: () => null }));
+vi.mock("@/components/orders/order-payment-card", () => ({
+  OrderPaymentCard: () => null,
+  OrderPaymentCardSkeleton: () => null,
+}));
+vi.mock("@/components/orders/order-tags-card", () => ({ OrderTagsCard: () => null }));
+vi.mock("@/components/orders/order-timeline", () => ({ OrderTimeline: () => null }));
 const { default: OrderDetailPage } = await import("./page");
 
 const ID = "00000000-0000-4000-8000-000000000001";
