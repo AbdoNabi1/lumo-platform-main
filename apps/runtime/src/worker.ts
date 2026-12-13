@@ -12,6 +12,12 @@ import {
 } from "./composition";
 import { buildDunningNotificationsConsumerRuntimes } from "./consumers/dunning-notifications.consumers";
 import { buildFinanceSettlementConsumerRuntimes } from "./consumers/finance-settlement.consumers";
+import { buildInventoryShipmentCommitConsumerRuntimes } from "./consumers/inventory-shipment-commit.consumers";
+import {
+  probeShipmentCommitSchema,
+  shipmentCommitSchemaHealthCheck,
+  type ShipmentCommitSchemaStatus,
+} from "./inventory/shipment-commit-schema";
 import { buildOrdersPaidConsumerRuntimes } from "./consumers/orders-paid.consumers";
 import { buildOrdersRefundCompletedConsumerRuntimes } from "./consumers/orders-refund-completed.consumers";
 import { buildTrackingBusinessConsumerRuntimes } from "./consumers/tracking-business.consumers";
@@ -111,6 +117,30 @@ export function asDirectConsumers(
   });
 }
 
+export interface StartWorkerOptions {
+  /**
+   * Answers "is the shipment-commit schema (migration `20261213000000_inventory_order_shipment`) in place?". Defaults
+   * to the real catalog probe. Tests inject one: their `core.prisma` points at nothing.
+   */
+  readonly schemaProbe?: (core: RuntimeCore) => Promise<ShipmentCommitSchemaStatus>;
+}
+
+/** The probe never rejects by contract; an injected one that does is treated exactly like a failed probe. */
+async function resolveShipmentCommitSchema(
+  runtime: RuntimeCore,
+  probe: (core: RuntimeCore) => Promise<ShipmentCommitSchemaStatus>,
+): Promise<ShipmentCommitSchemaStatus> {
+  try {
+    return await probe(runtime);
+  } catch (error) {
+    return {
+      ready: false,
+      missing: [],
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
 /**
  * Worker entrypoint (Sprint 2.9): the Kafka consumer fleet under the `ConsumerSupervisor`
  * (health = readiness; lag via admin), starting with the platform's first real cross-context
@@ -128,10 +158,14 @@ export function asDirectConsumers(
  * supervisor is still built and returned (it is the list of what is registered), but under that
  * transport its `status()` reports every consumer as not running — they have no Kafka consumer to
  * run — and its health check is not registered; the delivery loop's is.
+ *
+ * Wave 3b-1b-1: a catalog-only schema probe runs first and gates the two inventory shipment-commit
+ * consumers and — under postgres — the whole delivery loop (see the comment at the probe).
  */
 export async function startWorker(
   config: RuntimeConfig,
   core?: RuntimeCore,
+  options: StartWorkerOptions = {},
 ): Promise<ConsumerSupervisor> {
   // T10.4 / G-64: the consumers route by the envelope's tenant, so multi mode is possible here. The
   // guard still refuses for anything genuinely bound to one tenant (see tenant-mode-guard.ts).
@@ -140,6 +174,25 @@ export async function startWorker(
   const runtime = core ?? buildRuntimeCore(config);
   // H-03: see api.ts — same activation, this process's role suffix.
   const telemetry = startRuntimeTelemetry(config, "worker");
+
+  // Wave 3b-1b-1 (S2): is the database ready for the shipment-commit consumers? Decided BEFORE anything is registered
+  // or delivered, because under EVENT_TRANSPORT=postgres a delivery loop that runs without these consumers would mark
+  // `fulfillment.order.shipment_dispatched.v1` / `orders.order.cancelled.v1` rows delivered or unrouted, and the stock
+  // effect would be lost for good. Not ready (or cannot tell): the process stays alive and reports unhealthy
+  // (`/readyz` 503); under postgres NO delivery loop starts, under Kafka the two new groups are not started. There is
+  // no automatic re-probe: migration applied, then a verified worker restart.
+  const schema = await resolveShipmentCommitSchema(
+    runtime,
+    options.schemaProbe ?? probeShipmentCommitSchema,
+  );
+  if (!schema.ready) {
+    runtime.logger.error("inventory.shipment_commit.schema_missing", {
+      missing: schema.missing,
+      ...(schema.error === undefined ? {} : { error: schema.error }),
+    });
+    runtime.health.register(shipmentCommitSchemaHealthCheck(schema));
+  }
+
   const supervisor = new ConsumerSupervisor(runtime.kafka, runtime.logger);
   const registered: SupervisedConsumer[] = [];
   const register = (consumerRuntime: SupervisedConsumer): void => {
@@ -173,8 +226,31 @@ export async function startWorker(
     for (const consumerRuntime of securityProvisioning.runtimes) register(consumerRuntime);
   }
 
+  // Wave 3b-1b-1: reserved stock becomes shipped stock on dispatch, and a cancelled order settles its stock. Only with
+  // the schema in place — otherwise neither group exists in this process (see the probe above).
+  if (schema.ready) {
+    for (const consumerRuntime of buildInventoryShipmentCommitConsumerRuntimes(
+      runtime,
+      runtime.metrics,
+    )) {
+      register(consumerRuntime);
+    }
+  }
+
+  // Work that must be stopped, and AWAITED, before the delivery loop is: it may still be inside a handler's
+  // transaction, and `stopDelivery` is what lets the process disconnect from the database. Populated only behind the
+  // schema gate (the reconciler of the next checkpoint registers its single-flight stop here).
+  const stopBeforeDelivery: (() => Promise<void>)[] = [];
+
   let stopDelivery: () => Promise<void>;
-  if (config.EVENT_TRANSPORT === "postgres") {
+  if (config.EVENT_TRANSPORT === "postgres" && !schema.ready) {
+    // No delivery loop at all: nothing may be marked delivered, unrouted or dead-lettered while the consumers that
+    // would handle these rows are absent. The rows stay pending until a restart finds the migration applied.
+    runtime.logger.error("inventory.shipment_commit.delivery_withheld", {
+      reason: "schema probe not ready",
+    });
+    stopDelivery = () => Promise.resolve();
+  } else if (config.EVENT_TRANSPORT === "postgres") {
     // No broker: nothing is started against Kafka and no producer is connected. Checked BEFORE the
     // loop starts, so a consumer that cannot be delivered to fails the boot, not the first event.
     const delivery = startOutboxDelivery(runtime, asDirectConsumers(registered));
@@ -235,6 +311,7 @@ export async function startWorker(
     retryHandle?.stop();
     retentionHandle.stop();
     leadSweepHandle?.stop();
+    for (const stop of stopBeforeDelivery) await stop();
     await stopDelivery();
     await supervisor.stopAll();
     await runtime.redis.disconnect();

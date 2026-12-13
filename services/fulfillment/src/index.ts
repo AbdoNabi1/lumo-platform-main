@@ -9,7 +9,10 @@ export {
   PrismaFulfillmentOrderRepository,
   type PrismaFulfillmentOrderRepositoryDeps,
 } from "./infrastructure/prisma-fulfillment-order-repository";
-export { FULFILLMENT_PUBLISHED_EVENTS } from "./infrastructure/fulfillment-event-translator";
+export {
+  FULFILLMENT_PUBLISHED_EVENTS,
+  FulfillmentEventTranslator,
+} from "./infrastructure/fulfillment-event-translator";
 export type {
   FulfillmentNotificationDetail,
   NotificationPort as FulfillmentNotificationPort,

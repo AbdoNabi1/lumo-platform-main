@@ -143,7 +143,9 @@ fulfillment.order.returned.v1 base 2592000000 full
 fulfillment.order.returned.v1.dlq dlq 34128000000 single
 fulfillment.order.returned.v1.retry retry 2592000000 full
 fulfillment.order.shipment_created.v1 base 2592000000 single
-fulfillment.order.shipment_dispatched.v1 base 2592000000 single
+fulfillment.order.shipment_dispatched.v1 base 2592000000 full
+fulfillment.order.shipment_dispatched.v1.dlq dlq 34128000000 single
+fulfillment.order.shipment_dispatched.v1.retry retry 2592000000 full
 fulfillment.order.tracking_assigned.v1 base 2592000000 single
 identity.customer.consent_changed.v1 base 220752000000 single
 identity.customer.registered.v1 base 34128000000 single

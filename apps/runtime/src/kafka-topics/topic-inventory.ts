@@ -125,6 +125,7 @@ export const TOPICS_OUTSIDE_TRANSLATORS: Readonly<Record<string, string>> = {
 export const WORKER_CONSUMED_TOPICS: readonly string[] = [
   "fulfillment.order.delivered.v1",
   "fulfillment.order.returned.v1",
+  "fulfillment.order.shipment_dispatched.v1",
   "identity.membership.created.v1",
   "identity.user.created.v1",
   "identity.user.deactivated.v1",
