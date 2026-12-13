@@ -1486,6 +1486,128 @@ describe.runIf(Boolean(databaseUrl))(
       expect(logged("inventory.cancel_cleanup.settled")[0]?.fields).toMatchObject({ units: 2 });
     });
 
+    // Wave 3b-1b-2 / T2-B (R11/R12): partial-quantity fulfilment end to end on the real stock rows. Inventory itself is
+    // unchanged (D6): one ledger row per (fulfilment, stock row) and a commit-before-release cancellation.
+    it("(28) 2-of-5 then 3-of-5 dispatched, in either order, and replayed: one ledger row per fulfilment, On hand falls by exactly 5, no double decrement", async () => {
+      for (const picks of [
+        [2, 3],
+        [3, 2],
+      ] as const) {
+        const order = await kit.seedOrder(newTenant(), [{ onHand: 10, reserved: 5 }]);
+        const first = await kit.dispatchedFulfilment(order, [{ line: 0, quantity: picks[0] }]);
+        const second = await kit.dispatchedFulfilment(order, [{ line: 0, quantity: picks[1] }]);
+        const set = consumers();
+        const [firstMessage, secondMessage] = [crypto.randomUUID(), crypto.randomUUID()];
+
+        await set.dispatch.consume(kit.dispatchMessage(order, first, { messageId: firstMessage }));
+        expect(await kit.stockOf(order)).toMatchObject({
+          onHand: 10 - picks[0],
+          reserved: 5 - picks[0],
+        });
+        await set.dispatch.consume(
+          kit.dispatchMessage(order, second, { messageId: secondMessage }),
+        );
+
+        const settled = await kit.stockOf(order);
+        expect(settled).toMatchObject({ onHand: 5, reserved: 0 });
+        expect(settled.ledger.map((row) => row.delta).sort((a, b) => a - b)).toEqual(
+          [-3, -2].sort((a, b) => a - b),
+        );
+        expect(await kit.ledgerOf(order.tenantId, first)).toHaveLength(1);
+        expect(await kit.ledgerOf(order.tenantId, second)).toHaveLength(1);
+
+        // Replay of each: the SAME message id (inbox skip) and a FRESH id for the same fulfilment (already committed).
+        await set.dispatch.consume(kit.dispatchMessage(order, first, { messageId: firstMessage }));
+        await set.dispatch.consume(
+          kit.dispatchMessage(order, first, { messageId: crypto.randomUUID() }),
+        );
+        await set.dispatch.consume(
+          kit.dispatchMessage(order, second, { messageId: secondMessage }),
+        );
+        await set.dispatch.consume(
+          kit.dispatchMessage(order, second, { messageId: crypto.randomUUID() }),
+        );
+
+        const replayed = await kit.stockOf(order);
+        expect(replayed).toMatchObject({ onHand: 5, reserved: 0, version: settled.version });
+        expect(replayed.ledger).toHaveLength(2);
+        expect(await kit.ledgerOf(order.tenantId, first)).toHaveLength(1);
+        expect(await kit.ledgerOf(order.tenantId, second)).toHaveLength(1);
+        expect(set.deadLetters.snapshot()).toEqual([]);
+      }
+      expect(warned("inventory.shipment_commit.shortfall")).toEqual([]);
+    });
+
+    it("(29) a cancellation after ONLY the first partial committed releases exactly the unshipped remainder (3) without a double decrement", async () => {
+      const order = await kit.seedOrder(newTenant(), [{ onHand: 10, reserved: 5 }]);
+      const first = await kit.dispatchedFulfilment(order, [{ line: 0, quantity: 2 }]);
+      await kit.createFulfilment(order, [{ line: 0, quantity: 3 }]); // allocated, never dispatched
+      const set = consumers();
+      await set.dispatch.consume(kit.dispatchMessage(order, first));
+      expect(await kit.stockOf(order)).toMatchObject({ onHand: 8, reserved: 3 });
+      await kit.cancelOrder(order);
+
+      await set.cancel.consume(kit.cancelMessage(order));
+
+      const stock = await kit.stockOf(order);
+      expect(stock).toMatchObject({ onHand: 8, reserved: 0 });
+      expect(stock.ledger).toHaveLength(1);
+      expect(stock.ledger[0]).toMatchObject({ delta: -2, fulfillmentOrderId: first });
+      expect(logged("inventory.cancel_cleanup.settled")[0]?.fields).toMatchObject({
+        released: 1,
+        units: 3,
+      });
+      // A duplicate cancellation (distinct id) and a replay of the first dispatch change nothing at all.
+      await set.cancel.consume(kit.cancelMessage(order, crypto.randomUUID()));
+      await set.dispatch.consume(
+        kit.dispatchMessage(order, first, { messageId: crypto.randomUUID() }),
+      );
+      const after = await kit.stockOf(order);
+      expect(after).toMatchObject({ onHand: 8, reserved: 0, version: stock.version });
+      expect(after.ledger).toHaveLength(1);
+      expect(set.deadLetters.snapshot()).toEqual([]);
+    });
+
+    it("(30) the cancel cleanup running BEFORE the first partial's delayed dispatch: it commits the proven 2 shipped units, releases the remaining 3, and the late dispatch changes nothing", async () => {
+      const order = await kit.seedOrder(newTenant(), [{ onHand: 10, reserved: 5 }]);
+      const first = await kit.dispatchedFulfilment(order, [{ line: 0, quantity: 2 }]);
+      await kit.createFulfilment(order, [{ line: 0, quantity: 3 }]);
+      const set = consumers();
+      await kit.cancelOrder(order);
+
+      await set.cancel.consume(kit.cancelMessage(order));
+      const afterCancel = await kit.stockOf(order);
+      await set.dispatch.consume(kit.dispatchMessage(order, first));
+
+      expect(afterCancel).toMatchObject({ onHand: 8, reserved: 0 });
+      const stock = await kit.stockOf(order);
+      expect(stock).toMatchObject({ onHand: 8, reserved: 0, version: afterCancel.version });
+      expect(stock.ledger).toHaveLength(1);
+      expect(stock.ledger[0]).toMatchObject({ delta: -2, fulfillmentOrderId: first });
+      expect(set.deadLetters.snapshot()).toEqual([]);
+    });
+
+    it("(31) both partials dispatched but the worker withheld: the cancel cleanup commits BOTH (2 and 3), releases nothing, and the late dispatches change nothing", async () => {
+      const order = await kit.seedOrder(newTenant(), [{ onHand: 10, reserved: 5 }]);
+      const first = await kit.dispatchedFulfilment(order, [{ line: 0, quantity: 2 }]);
+      const second = await kit.dispatchedFulfilment(order, [{ line: 0, quantity: 3 }]);
+      const set = consumers();
+      await kit.cancelOrder(order);
+
+      await set.cancel.consume(kit.cancelMessage(order));
+      const afterCancel = await kit.stockOf(order);
+      await set.dispatch.consume(kit.dispatchMessage(order, first));
+      await set.dispatch.consume(kit.dispatchMessage(order, second));
+
+      expect(afterCancel).toMatchObject({ onHand: 5, reserved: 0 });
+      const stock = await kit.stockOf(order);
+      expect(stock).toMatchObject({ onHand: 5, reserved: 0, version: afterCancel.version });
+      expect(stock.ledger.map((row) => row.delta).sort((a, b) => a - b)).toEqual([-3, -2]);
+      expect(await kit.ledgerOf(order.tenantId, first)).toHaveLength(1);
+      expect(await kit.ledgerOf(order.tenantId, second)).toHaveLength(1);
+      expect(set.deadLetters.snapshot()).toEqual([]);
+    });
+
     describe("cancel / lock races (S4, real lockOrderForStock)", () => {
       it("(12a) the reconciler and the live dispatch consumer on one fulfilment, concurrent: one ledger row, one decrement; the loser is a no-op", async () => {
         const order = await kit.seedOrder(newTenant(), [{ onHand: 10, reserved: 3 }]);
