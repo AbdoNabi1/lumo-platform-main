@@ -99,6 +99,44 @@ export async function placeTestOrder(
   return (response.body as { orderId: string }).orderId;
 }
 
+export interface TestOrderLine {
+  readonly productId: string;
+  readonly quantity: number;
+  readonly variantRef?: string;
+}
+
+/**
+ * A legacy `placed` order with exactly these lines (wave 3b-1b-2: quantity fixtures). Returns its id and each
+ * line's canonical `orderItemRef` (the order item id), in the order given.
+ */
+export async function placeTestOrderWithLines(
+  admin: WiredAdmin,
+  lines: readonly TestOrderLine[],
+  tenantId = HARNESS_TENANT,
+): Promise<{ readonly orderId: string; readonly lineRefs: readonly string[] }> {
+  const response = await admin.orders.placeOrder(adminStaff, {
+    tenantId,
+    customerRef: "customer-1",
+    currency: "EGP",
+    items: lines.map((line) => ({
+      productId: line.productId,
+      name: `Item ${line.productId}`,
+      unitPriceAmountMinor: 1000,
+      quantity: line.quantity,
+      ...(line.variantRef === undefined
+        ? {}
+        : { variantRef: line.variantRef, sku: `SKU-${line.variantRef}`, variantTitle: null }),
+    })),
+    shippingAddress: { line1: "1 Main St", city: "Cairo", postalCode: "11511", country: "EG" },
+  });
+  if (response.status !== 201) throw new Error(`placeOrder answered ${response.status}`);
+  const orderId = (response.body as { orderId: string }).orderId;
+  const loaded = await admin.orders.getOrder(adminStaff, { tenantId, orderId });
+  if (loaded.status !== 200) throw new Error(`getOrder answered ${loaded.status}`);
+  const placed = loaded.body as { items: readonly { id: { toString(): string } }[] };
+  return { orderId, lineRefs: placed.items.map((item) => item.id.toString()) };
+}
+
 /**
  * A lifecycle order (`createFromCheckout`, total 1000) advanced and paid up to `ready_for_fulfillment` —
  * the state an old-web "Request fulfillment" button is offered in. Returns its id.

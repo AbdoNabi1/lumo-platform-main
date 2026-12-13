@@ -126,9 +126,7 @@ describe("a manual dispatch with no tracking that is later closed stays fulfille
       expect(seen.ordersToFulfill).toBe(1);
       expect(seen.bulk).toEqual({
         ok: true,
-        results: [
-          { orderId: shippedOrder, outcome: "skipped", reason: "fulfillment_already_open" },
-        ],
+        results: [{ orderId: shippedOrder, outcome: "skipped", reason: "nothing_remaining" }],
       });
     },
   );
@@ -146,8 +144,7 @@ describe("a manual dispatch with no tracking that is later closed stays fulfille
     expect(seen.listStatus).toBe("unfulfilled");
     expect(seen.unfulfilledIds).toEqual([orderId]);
     expect(seen.ordersToFulfill).toBe(1);
-    expect(seen.bulk.ok && seen.bulk.results[0]).not.toMatchObject({
-      reason: "fulfillment_already_open",
-    });
+    // Released (never dispatched) work frees its units again: bulk Fulfill opens a fulfilment for them.
+    expect(seen.bulk).toEqual({ ok: true, results: [{ orderId, outcome: "ok" }] });
   });
 });

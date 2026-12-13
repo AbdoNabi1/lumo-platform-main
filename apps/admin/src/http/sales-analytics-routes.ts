@@ -14,10 +14,15 @@ import {
 } from "@platform/orders";
 import type { WiredAdmin } from "../composition";
 import type { AdminResponse } from "../interfaces/admin-response";
-import { fulfillmentStatusesOf } from "./fulfillment-statuses-of";
+import {
+  countsAsToFulfil,
+  fulfillmentFactsOf,
+  needsReview,
+  orderLinesOf,
+} from "./fulfillment-statuses-of";
 import { lineKey, resolveLineImages, type ImageDto } from "./product-images";
 
-/** Orders are looked up in Fulfillment this many at a time (one batched read per chunk). */
+/** Orders are looked up (lines in Orders, fulfilments in Fulfillment) this many at a time: one batched read each per chunk. */
 const FULFILLMENT_BATCH = 500;
 
 /**
@@ -51,8 +56,14 @@ export interface SalesAnalyticsRangeDto {
 
 export interface SalesAnalyticsDto {
   readonly current: SalesAnalyticsRangeDto & {
-    /** All-time, not range-bound: orders still waiting to be fulfilled. */
+    /** All-time, not range-bound: open orders with units still to allocate (`remainingToAllocate > 0`). */
     readonly ordersToFulfill: number;
+    /**
+     * All-time, not range-bound: open orders whose legacy fulfilment data cannot be attributed to lines and
+     * that have nothing KNOWN left to allocate. Never a guessed remaining, never a false zero: the
+     * Unfulfilled tab holds `ordersToFulfill + ordersToFulfillNeedReview` rows.
+     */
+    readonly ordersToFulfillNeedReview: number;
     readonly topProducts: readonly SalesTopProductDto[];
   };
   readonly previous: SalesAnalyticsRangeDto;
@@ -73,27 +84,34 @@ function rangeOf(summary: SalesSummary): SalesAnalyticsRangeDto {
 }
 
 /**
- * How many of the shop's open orders still have to be fulfilled. Whether one does is Fulfillment's
- * fact, derived with the Plan 3B function in `fulfillmentStatusesOf` (the same one the orders list
- * uses), so the Home card and the list's "Unfulfilled" never disagree. A read that fails is answered
- * as the failure: a count of 0 would be a made-up number.
+ * How many of the shop's open orders still have to be fulfilled, and how many need a human look first.
+ * Whether one does is Fulfillment's fact folded with the order's own lines: per chunk of ≤500 ids ONE
+ * Orders read of the lines and, inside {@link fulfillmentFactsOf}, ONE read of every fulfilment — the very
+ * function (and the very predicates) the orders list and its Unfulfilled tab use, so the Home card and the
+ * tab never disagree. A read that fails is answered as the failure: a count of 0 would be a made-up number.
  */
 async function countOrdersToFulfill(
   admin: WiredAdmin,
-  principal: Parameters<typeof fulfillmentStatusesOf>[1],
+  principal: Parameters<typeof fulfillmentFactsOf>[1],
   tenantId: string,
   openOrderIds: readonly string[],
-): Promise<{ readonly count: number } | { readonly response: AdminResponse }> {
+): Promise<
+  { readonly count: number; readonly needReview: number } | { readonly response: AdminResponse }
+> {
   let count = 0;
+  let needReview = 0;
   for (let start = 0; start < openOrderIds.length; start += FULFILLMENT_BATCH) {
     const chunk = openOrderIds.slice(start, start + FULFILLMENT_BATCH);
-    const statuses = await fulfillmentStatusesOf(admin, principal, tenantId, chunk);
-    if (!statuses.ok) return { response: statuses.response };
-    count += chunk.filter(
-      (id) => (statuses.byOrder.get(id) ?? "unfulfilled") === "unfulfilled",
-    ).length;
+    const lines = await orderLinesOf(admin, principal, tenantId, chunk);
+    if (!lines.ok) return { response: lines.response };
+    const facts = await fulfillmentFactsOf(admin, principal, tenantId, lines.orders);
+    if (!facts.ok) return { response: facts.response };
+    for (const orderFacts of facts.byOrder.values()) {
+      if (countsAsToFulfil(orderFacts)) count += 1;
+      else if (needsReview(orderFacts)) needReview += 1;
+    }
   }
-  return { count };
+  return { count, needReview };
 }
 
 /** Plan 3D — the Home dashboard's and the Analytics page's numbers, computed from the shop's orders. */
@@ -175,6 +193,7 @@ export function salesAnalyticsRoutes(
           current: {
             ...rangeOf(report.current),
             ordersToFulfill: toFulfill.count,
+            ordersToFulfillNeedReview: toFulfill.needReview,
             topProducts: report.current.topProducts.map((product) => ({
               ...product,
               imageUrl: images.get(lineKey(product.productRef, product.variantRef))?.url ?? null,

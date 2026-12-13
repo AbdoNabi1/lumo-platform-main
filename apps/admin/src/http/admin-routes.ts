@@ -23,7 +23,13 @@ import { logger, UnexpectedError } from "@platform/utils";
 import type { WiredAdmin } from "../composition";
 import type { AdminResponse } from "../interfaces/admin-response";
 import type { OrderTimelineView } from "../interfaces/orders.admin-controller";
-import { fulfillmentStatusesOf } from "./fulfillment-statuses-of";
+import {
+  factsOfOrder,
+  fulfilmentSummaryOf,
+  fulfillmentFactsOf,
+  linesOfOrder,
+  type OrderFulfilmentFacts,
+} from "./fulfillment-statuses-of";
 import { customerNameOf, customerNamesFor } from "./order-customer-names";
 import {
   ORDER_STATUS_VALUES,
@@ -262,8 +268,17 @@ export interface OrderListItemDto {
   readonly shippingName: string | null;
   /** Plan 3B: Shopify's payment status, derived from the order's history WITH its recorded refunds. */
   readonly paymentStatus: OrderPaymentStatus;
-  /** Plan 3B: Shopify's fulfillment status, derived from the Fulfillment context. */
+  /**
+   * Plan 3B / wave 3b-1b-2: Shopify's fulfillment status, the aggregate of ALL the order's fulfilments
+   * against its lines (`partially_fulfilled` when some, not all, units have shipped).
+   */
   readonly fulfillmentStatus: OrderFulfillmentStatus;
+  /** Units SHIPPED (never allocated); `null` when legacy data makes it unknown. Always sent by the new API. */
+  readonly fulfilledUnits: number | null;
+  /** Ordered units. Always sent by the new API. */
+  readonly totalUnits: number;
+  /** Data-quality warning CODES of the quantity accounting (no ids); empty when the facts are exact. */
+  readonly fulfillmentWarnings: readonly string[];
   /** Order operations Part 1: when the order was archived (Shopify's badge); null when not. */
   readonly archivedAt: string | null;
   /** Order operations Part 2: the order's tags, sorted (the list's Tags column). */
@@ -272,7 +287,7 @@ export interface OrderListItemDto {
 
 function toOrderListItemDto(
   order: Order,
-  fulfillmentStatus: OrderFulfillmentStatus,
+  fulfilment: OrderFulfilmentFacts,
   customerNames: ReadonlyMap<string, string>,
   annotations: OrderAnnotations | undefined,
   refundedMinor: number,
@@ -294,7 +309,8 @@ function toOrderListItemDto(
     shippingMethod: order.totals?.shippingMethod ?? null,
     shippingName: order.totals?.shippingName ?? null,
     paymentStatus: derivePaymentStatus(order.history, refundTotalsOf(order, refundedMinor)),
-    fulfillmentStatus,
+    fulfillmentStatus: fulfilment.status,
+    ...fulfilmentSummaryOf(fulfilment),
     archivedAt: annotations?.archivedAt?.toISOString() ?? null,
     tags: annotations?.tags ?? [],
   };
@@ -377,8 +393,14 @@ export interface OrderDetailDto {
   readonly history: readonly OrderHistoryEntryDto[];
   /** Plan 3B: Shopify's payment status, derived from the order's history WITH its recorded refunds. */
   readonly paymentStatus: OrderPaymentStatus;
-  /** Plan 3B: Shopify's fulfillment status, derived from the Fulfillment context. */
+  /** Plan 3B / wave 3b-1b-2: the aggregate of ALL the order's fulfilments against its lines. */
   readonly fulfillmentStatus: OrderFulfillmentStatus;
+  /** Units SHIPPED (never allocated); `null` when legacy data makes it unknown. Always sent by the new API. */
+  readonly fulfilledUnits: number | null;
+  /** Ordered units. Always sent by the new API. */
+  readonly totalUnits: number;
+  /** Data-quality warning CODES of the quantity accounting (no ids); empty when the facts are exact. */
+  readonly fulfillmentWarnings: readonly string[];
   /** Plan 3B: how the customer pays ("cod", "stripe", …), from the linked payment; null until one is linked. */
   readonly paymentProvider: string | null;
   /** Plan 3B: the shipping method the shopper selected; null on orders placed before it was captured. */
@@ -437,7 +459,7 @@ function toOrderRecipientAddressDto(address: Order["shippingAddress"]): OrderRec
 
 function toOrderDetailDto(
   order: Order,
-  fulfillmentStatus: OrderFulfillmentStatus,
+  fulfilment: OrderFulfilmentFacts,
   paymentProvider: string | null,
   refundFacts: OrderRefundFields,
   lineImages: ReadonlyMap<string, ImageDto | null>,
@@ -503,7 +525,8 @@ function toOrderDetailDto(
       occurredAt: entry.occurredAt.toISOString(),
     })),
     paymentStatus: refundFacts.paymentStatus,
-    fulfillmentStatus,
+    fulfillmentStatus: fulfilment.status,
+    ...fulfilmentSummaryOf(fulfilment),
     paymentProvider,
     shippingMethod: order.totals?.shippingMethod ?? null,
     refundable: refundFacts.canRefund,
@@ -1784,7 +1807,7 @@ export function adminRoutes(
             items: orders.map((order) =>
               toOrderListItemDto(
                 order,
-                found.statuses.get(order.id.toString()) ?? "unfulfilled",
+                factsOfOrder(found.facts, order.id.toString()),
                 customerNames,
                 annotations.byOrder.get(order.id.toString()),
                 completedMinorOf(refunds.byOrder, order.id.toString()),
@@ -1814,10 +1837,10 @@ export function adminRoutes(
           return response;
         }
         const order = response.body as Order;
-        const statuses = await fulfillmentStatusesOf(admin, context.principal, context.tenantId, [
-          order.id.toString(),
+        const facts = await fulfillmentFactsOf(admin, context.principal, context.tenantId, [
+          linesOfOrder(order),
         ]);
-        if (!statuses.ok) return statuses.response;
+        if (!facts.ok) return facts.response;
         const annotations = await orderAnnotationsFor(admin, context.principal, context.tenantId, [
           order.id.toString(),
         ]);
@@ -1878,7 +1901,7 @@ export function adminRoutes(
           status: 200,
           body: toOrderDetailDto(
             order,
-            statuses.byOrder.get(order.id.toString()) ?? "unfulfilled",
+            factsOfOrder(facts.byOrder, order.id.toString()),
             paymentProvider,
             orderRefundFieldsOf(order, records.records, intentRemainingMinor),
             lineImages,

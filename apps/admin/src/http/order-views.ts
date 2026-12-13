@@ -1,10 +1,14 @@
 import { z } from "zod";
 import type { Principal } from "@platform/contracts";
-import type { Order, OrderAnnotations, OrderFulfillmentStatus } from "@platform/orders";
+import type { Order, OrderAnnotations } from "@platform/orders";
 import type { Paginated } from "@platform/types";
 import type { WiredAdmin } from "../composition";
 import type { AdminResponse } from "../interfaces/admin-response";
-import { fulfillmentStatusesOf } from "./fulfillment-statuses-of";
+import {
+  fulfillmentFactsOf,
+  linesOfOrder,
+  type OrderFulfilmentFacts,
+} from "./fulfillment-statuses-of";
 import { listUnfulfilledOrders } from "./unfulfilled-orders";
 
 /** Shopify's default views, in Shopify's order (spec §1.1). */
@@ -81,11 +85,15 @@ export type OrderViewPage =
   | {
       readonly ok: true;
       readonly page: Paginated<Order>;
-      readonly statuses: ReadonlyMap<string, OrderFulfillmentStatus>;
+      /** The fulfilment facts of EVERY order of the page (status, units, warnings), keyed by order id. */
+      readonly facts: ReadonlyMap<string, OrderFulfilmentFacts>;
     }
   | { readonly ok: false; readonly response: AdminResponse };
 
-/** One page of a view, with each order's Plan 3B fulfillment status (one batched Fulfillment read). */
+/**
+ * One page of a view, with each order's fulfilment facts (ONE batched read of every fulfilment of the page,
+ * folded with the loaded orders' own lines). The Unfulfilled view returns the REAL facts of its rows.
+ */
 export async function listOrdersForView(
   admin: Pick<WiredAdmin, "orders">,
   principal: Principal,
@@ -104,19 +112,14 @@ export async function listOrdersForView(
   };
   if (view === "unfulfilled") {
     const found = await listUnfulfilledOrders(admin, principal, tenantId, query);
-    return found.ok ? { ok: true, page: found.page, statuses: found.statuses } : found;
+    return found.ok ? { ok: true, page: found.page, facts: found.facts } : found;
   }
   const response = await admin.orders.listOrders(principal, { ...query, tenantId });
   if (response.status !== 200) return { ok: false, response };
   const page = response.body as Paginated<Order>;
-  const statuses = await fulfillmentStatusesOf(
-    admin,
-    principal,
-    tenantId,
-    page.items.map((order) => order.id.toString()),
-  );
-  if (!statuses.ok) return { ok: false, response: statuses.response };
-  return { ok: true, page, statuses: statuses.byOrder };
+  const facts = await fulfillmentFactsOf(admin, principal, tenantId, page.items.map(linesOfOrder));
+  if (!facts.ok) return { ok: false, response: facts.response };
+  return { ok: true, page, facts: facts.byOrder };
 }
 
 /** Each order's annotations from ONE read; a failed read is answered as the failure. */

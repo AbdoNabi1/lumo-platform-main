@@ -85,7 +85,7 @@ describe("POST /orders/bulk on the real in-memory composition", () => {
 
     expect((response.body as BulkBody).results).toEqual([{ orderId, outcome: "ok" }]);
     expect((again.body as BulkBody).results).toEqual([
-      { orderId, outcome: "skipped", reason: "fulfillment_already_open" },
+      { orderId, outcome: "skipped", reason: "nothing_remaining" },
     ]);
   });
 
@@ -191,7 +191,7 @@ describe("GET /orders/export-rows (order operations Part 1)", () => {
           status: 200,
           body: { items: [order], pageInfo: { hasNextPage: false, endCursor: null } },
         }),
-        fulfillmentsOfOrders: vi.fn().mockResolvedValue({ status: 200, body: [] }),
+        allFulfillmentsOfOrders: vi.fn().mockResolvedValue({ status: 200, body: new Map() }),
         orderAnnotations: vi.fn().mockResolvedValue({ status: 200, body: new Map() }),
         paymentIntentsOf: vi
           .fn()
@@ -262,7 +262,7 @@ describe("GET /orders/packing-slips", () => {
           status: 200,
           body: { items: [order], pageInfo: { hasNextPage: false, endCursor: null } },
         }),
-        fulfillmentsOfOrders: vi.fn().mockResolvedValue({ status: 200, body: [] }),
+        allFulfillmentsOfOrders: vi.fn().mockResolvedValue({ status: 200, body: new Map() }),
         orderAnnotations: vi.fn().mockResolvedValue({ status: 200, body: new Map() }),
         paymentIntentsOf: vi.fn().mockResolvedValue({ status: 200, body: [] }),
         refundTotalsOf: vi.fn().mockResolvedValue({ status: 200, body: new Map() }),
@@ -285,7 +285,7 @@ describe("GET /orders/packing-slips", () => {
       ids: ["o-1", "o-2"],
       first: 2,
     });
-    expect(admin.orders.fulfillmentsOfOrders).not.toHaveBeenCalled();
+    expect(admin.orders.allFulfillmentsOfOrders).not.toHaveBeenCalled();
     // One batched read of the recorded refund sums for the slips' orders.
     expect(admin.orders.refundTotalsOf).toHaveBeenCalledTimes(1);
     expect(admin.orders.refundTotalsOf).toHaveBeenCalledWith(viewerStaff, {

@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { Order } from "@platform/orders";
 import type { PaymentIntentSummary } from "@platform/payments";
 import { logger } from "@platform/utils";
-import { BULK_RUNNERS } from "./order-bulk-actions";
+import { BULK_RUNNERS, codeOf } from "./order-bulk-actions";
+import { fakeFulfilment, groupedFulfilments } from "./testing/fulfilment-fakes";
 
 const principal = { id: "staff-1", kind: "staff", roles: ["admin"], tenantId: "t-1" } as never;
 
@@ -42,7 +43,7 @@ function stubAdmin(orders: readonly Order[]) {
   return {
     orders: {
       listOrders: vi.fn().mockResolvedValue(page(orders)),
-      fulfillmentsOfOrders: vi.fn().mockResolvedValue({ status: 200, body: [] }),
+      allFulfillmentsOfOrders: vi.fn().mockResolvedValue(groupedFulfilments([])),
       requestPaymentCapture: vi.fn().mockResolvedValue({ status: 200, body: {} }),
       paymentIntentsOf: vi.fn().mockResolvedValue({ status: 200, body: [] }),
       refundTotalsOf: vi.fn().mockResolvedValue({ status: 200, body: new Map<string, number>() }),
@@ -50,6 +51,7 @@ function stubAdmin(orders: readonly Order[]) {
       unarchiveOrders: vi.fn(),
     },
     fulfillment: { create: vi.fn().mockResolvedValue({ status: 201, body: {} }) },
+    partialFulfillmentEnabled: true,
     payments: { confirmCodCollection: vi.fn().mockResolvedValue({ status: 200, body: {} }) },
   };
 }
@@ -60,51 +62,223 @@ const run = (
   orderIds: readonly string[],
 ) => BULK_RUNNERS[action]({ admin: admin as never, principal, tenantId: "t-1", orderIds });
 
-describe("bulk fulfill (Fulfill items)", () => {
-  it("opens a fulfillment for every item of each eligible order, and skips or fails the rest", async () => {
+/** An open order with ONE line of `quantity` units: line `line-<id>`, product `p-<id>`. */
+function orderOf(id: string, quantity: number, events: readonly string[] = ["placed"]): Order {
+  return {
+    ...order(id, events),
+    items: [{ id: { toString: () => `line-${id}` }, snapshot: { productId: `p-${id}` }, quantity }],
+  } as unknown as Order;
+}
+
+/** One stored fulfilment of `orderId`'s only line. */
+const stored = (
+  fulfilmentId: string,
+  orderId: string,
+  status: string,
+  quantity: number,
+  extra: { readonly dispatchedAt?: Date } = {},
+) =>
+  fakeFulfilment({
+    id: fulfilmentId,
+    orderRef: orderId,
+    status,
+    items: [{ productRef: `p-${orderId}`, quantity, orderItemRef: `line-${orderId}` }],
+    ...extra,
+  });
+
+const SHIPPED = { dispatchedAt: new Date("2026-12-13T10:00:00.000Z") };
+
+describe("bulk fulfill (Fulfill items) — wave 3b-1b-2: only what is still left to allocate", () => {
+  it("opens a fulfillment for the remaining items of each eligible order, and skips or fails the rest", async () => {
     const admin = stubAdmin([
       order("o-1", ["placed"]),
       order("o-2", ["placed"]),
       order("o-3", ["placed", "cancelled"]),
       order("o-5", ["placed"]),
       order("o-6", ["placed"]),
+      order("o-7", ["placed"]),
     ]);
-    admin.orders.fulfillmentsOfOrders.mockResolvedValue({
-      status: 200,
-      body: [{ orderRef: "o-2", status: { value: "picking_started" } }],
-    });
+    // o-2: everything (2 units) is already allocated to a fulfilment being prepared.
+    admin.orders.allFulfillmentsOfOrders.mockResolvedValue(
+      groupedFulfilments([stored("f-2", "o-2", "picking_started", 2)]),
+    );
     admin.fulfillment.create.mockImplementation(
       async (_p: unknown, input: { orderRef: string }) => {
         if (input.orderRef === "o-5") return { status: 409, body: { message: "Out of stock" } };
         if (input.orderRef === "o-6") throw new Error("boom");
+        if (input.orderRef === "o-7") {
+          return {
+            status: 409,
+            body: { code: "OVER_FULFILLMENT", message: "OVER_FULFILLMENT: too many" },
+          };
+        }
         return { status: 201, body: {} };
       },
     );
 
-    const outcome = await run("fulfill", admin, ["o-1", "o-2", "o-3", "o-4", "o-5", "o-6"]);
+    const outcome = await run("fulfill", admin, ["o-1", "o-2", "o-3", "o-4", "o-5", "o-6", "o-7"]);
 
     expect(outcome).toEqual({
       ok: true,
       results: [
         { orderId: "o-1", outcome: "ok" },
-        { orderId: "o-2", outcome: "skipped", reason: "fulfillment_already_open" },
+        { orderId: "o-2", outcome: "skipped", reason: "nothing_remaining" },
         { orderId: "o-3", outcome: "skipped", reason: "order_not_open" },
         { orderId: "o-4", outcome: "failed", reason: "not_found" },
         { orderId: "o-5", outcome: "failed", reason: "Out of stock" },
         { orderId: "o-6", outcome: "failed", reason: "unexpected_error" },
+        { orderId: "o-7", outcome: "failed", reason: "OVER_FULFILLMENT" },
       ],
     });
     expect(admin.orders.listOrders).toHaveBeenCalledTimes(1);
     expect(admin.orders.listOrders).toHaveBeenCalledWith(principal, {
       tenantId: "t-1",
-      ids: ["o-1", "o-2", "o-3", "o-4", "o-5", "o-6"],
-      first: 6,
+      ids: ["o-1", "o-2", "o-3", "o-4", "o-5", "o-6", "o-7"],
+      first: 7,
     });
+    // ONE batched read of every fulfilment of the loaded orders, never one per order.
+    expect(admin.orders.allFulfillmentsOfOrders).toHaveBeenCalledTimes(1);
     expect(admin.fulfillment.create).toHaveBeenCalledWith(principal, {
       tenantId: "t-1",
       orderRef: "o-1",
       items: [{ productRef: "p-o-1", quantity: 2, orderItemRef: "line-o-1" }],
     });
+  });
+
+  it("2 shipped of 5 creates exactly the remaining 3, through the same create call", async () => {
+    const admin = stubAdmin([orderOf("o-1", 5)]);
+    admin.orders.allFulfillmentsOfOrders.mockResolvedValue(
+      groupedFulfilments([stored("f-1", "o-1", "shipment_dispatched", 2, SHIPPED)]),
+    );
+
+    const outcome = await run("fulfill", admin, ["o-1"]);
+
+    expect(outcome.ok && outcome.results).toEqual([{ orderId: "o-1", outcome: "ok" }]);
+    expect(admin.fulfillment.create).toHaveBeenCalledTimes(1);
+    expect(admin.fulfillment.create).toHaveBeenCalledWith(principal, {
+      tenantId: "t-1",
+      orderRef: "o-1",
+      items: [{ productRef: "p-o-1", quantity: 3, orderItemRef: "line-o-1" }],
+    });
+  });
+
+  it("2 allocated (not shipped) of 5 creates exactly the remaining 3", async () => {
+    const admin = stubAdmin([orderOf("o-1", 5)]);
+    admin.orders.allFulfillmentsOfOrders.mockResolvedValue(
+      groupedFulfilments([stored("f-1", "o-1", "picking_started", 2)]),
+    );
+
+    await run("fulfill", admin, ["o-1"]);
+
+    expect(admin.fulfillment.create).toHaveBeenCalledWith(principal, {
+      tenantId: "t-1",
+      orderRef: "o-1",
+      items: [{ productRef: "p-o-1", quantity: 3, orderItemRef: "line-o-1" }],
+    });
+  });
+
+  it("5 allocated (not shipped) of 5 creates nothing: it is skipped as nothing_remaining", async () => {
+    const admin = stubAdmin([orderOf("o-1", 5)]);
+    admin.orders.allFulfillmentsOfOrders.mockResolvedValue(
+      groupedFulfilments([
+        stored("f-1", "o-1", "picking_started", 2),
+        stored("f-2", "o-1", "created", 3),
+      ]),
+    );
+
+    const outcome = await run("fulfill", admin, ["o-1"]);
+
+    expect(outcome.ok && outcome.results).toEqual([
+      { orderId: "o-1", outcome: "skipped", reason: "nothing_remaining" },
+    ]);
+    expect(admin.fulfillment.create).not.toHaveBeenCalled();
+  });
+
+  it("a failed (reservation) fulfilment keeps its allocation: nothing is created over it", async () => {
+    const admin = stubAdmin([orderOf("o-1", 5)]);
+    admin.orders.allFulfillmentsOfOrders.mockResolvedValue(
+      groupedFulfilments([stored("f-1", "o-1", "failed", 5)]),
+    );
+
+    const outcome = await run("fulfill", admin, ["o-1"]);
+
+    expect(outcome.ok && outcome.results).toEqual([
+      { orderId: "o-1", outcome: "skipped", reason: "nothing_remaining" },
+    ]);
+    expect(admin.fulfillment.create).not.toHaveBeenCalled();
+  });
+
+  it("a stale positive remaining that loses the race is an explicit failure with the code, never a success or a whole-order retry", async () => {
+    const admin = stubAdmin([orderOf("o-1", 5)]);
+    admin.orders.allFulfillmentsOfOrders.mockResolvedValue(
+      groupedFulfilments([stored("f-1", "o-1", "shipment_dispatched", 2, SHIPPED)]),
+    );
+    admin.fulfillment.create.mockResolvedValue({
+      status: 409,
+      body: { code: "OVER_FULFILLMENT", message: "OVER_FULFILLMENT: the quantities exceed" },
+    });
+
+    const outcome = await run("fulfill", admin, ["o-1"]);
+
+    expect(outcome.ok && outcome.results).toEqual([
+      { orderId: "o-1", outcome: "failed", reason: "OVER_FULFILLMENT" },
+    ]);
+    expect(admin.fulfillment.create).toHaveBeenCalledTimes(1);
+  });
+
+  it("codeOf reads only the fulfilment refusal codes of a 409; every other answer keeps its message", () => {
+    expect(codeOf({ status: 409, body: { code: "OVER_FULFILLMENT" } })).toBe("OVER_FULFILLMENT");
+    expect(codeOf({ status: 409, body: { code: "ORDER_NOT_OPEN" } })).toBe("ORDER_NOT_OPEN");
+    expect(codeOf({ status: 409, body: { code: "CARRIER_MANAGED" } })).toBeUndefined();
+    expect(codeOf({ status: 422, body: { code: "OVER_FULFILLMENT" } })).toBeUndefined();
+    expect(codeOf({ status: 409, body: null })).toBeUndefined();
+  });
+
+  it("legacy data that cannot be matched to a line is skipped as fulfillment_unresolved, never guessed", async () => {
+    const admin = stubAdmin([orderOf("o-1", 5)]);
+    // A ref-less consuming legacy item of the product, on an order with TWO lines of that product.
+    const twoLines = {
+      ...orderOf("o-1", 5),
+      items: [
+        { id: { toString: () => "line-a" }, snapshot: { productId: "p-1" }, quantity: 3 },
+        { id: { toString: () => "line-b" }, snapshot: { productId: "p-1" }, quantity: 2 },
+      ],
+    } as unknown as Order;
+    admin.orders.listOrders.mockResolvedValue(page([twoLines]));
+    admin.orders.allFulfillmentsOfOrders.mockResolvedValue(
+      groupedFulfilments([
+        fakeFulfilment({
+          id: "f-legacy",
+          orderRef: "o-1",
+          status: "shipment_dispatched",
+          items: [{ productRef: "p-1", quantity: 2 }],
+          ...SHIPPED,
+        }),
+      ]),
+    );
+
+    const outcome = await run("fulfill", admin, ["o-1"]);
+
+    expect(outcome.ok && outcome.results).toEqual([
+      { orderId: "o-1", outcome: "skipped", reason: "fulfillment_unresolved" },
+    ]);
+    expect(admin.fulfillment.create).not.toHaveBeenCalled();
+  });
+
+  it("while partial fulfilment is not enabled, an order that already has a fulfilment is skipped as partial_fulfillment_disabled", async () => {
+    const admin = stubAdmin([orderOf("o-1", 5), orderOf("o-2", 5)]);
+    admin.partialFulfillmentEnabled = false;
+    admin.orders.allFulfillmentsOfOrders.mockResolvedValue(
+      groupedFulfilments([stored("f-1", "o-1", "shipment_dispatched", 2, SHIPPED)]),
+    );
+
+    const outcome = await run("fulfill", admin, ["o-1", "o-2"]);
+
+    expect(outcome.ok && outcome.results).toEqual([
+      { orderId: "o-1", outcome: "skipped", reason: "partial_fulfillment_disabled" },
+      { orderId: "o-2", outcome: "ok" },
+    ]);
+    expect(admin.fulfillment.create).toHaveBeenCalledTimes(1);
   });
 
   it("carries each line's id and, when the line has one, its variant onto the fulfilment items", async () => {
@@ -151,6 +325,21 @@ describe("bulk fulfill (Fulfill items)", () => {
       ok: false,
       response: { status: 500, body: {} },
     });
+    expect(admin.fulfillment.create).not.toHaveBeenCalled();
+  });
+
+  it("a failed fulfilment-facts read fails the whole action before any order is touched (never 'unfulfilled')", async () => {
+    const admin = stubAdmin([orderOf("o-1", 5)]);
+    admin.orders.allFulfillmentsOfOrders.mockResolvedValue({ status: 500, body: { message: "x" } });
+
+    expect(await run("fulfill", admin, ["o-1"])).toEqual({
+      ok: false,
+      response: { status: 500, body: { message: "x" } },
+    });
+
+    admin.orders.allFulfillmentsOfOrders.mockRejectedValue(new Error("db down"));
+    const thrown = await run("fulfill", admin, ["o-1"]);
+    expect(!thrown.ok && thrown.response.status).toBe(503);
     expect(admin.fulfillment.create).not.toHaveBeenCalled();
   });
 });

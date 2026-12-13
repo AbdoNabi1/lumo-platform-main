@@ -9,6 +9,8 @@ import type { FulfillmentController } from "@platform/fulfillment";
 import type { OrderController, OrderTimelineEntry } from "@platform/orders";
 import type { PaymentController } from "@platform/payments";
 import { logger } from "@platform/utils";
+import fs from "node:fs";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { AdminGuard } from "./admin-guard";
 import { OrdersAdminController, type OrderTimelineView } from "./orders.admin-controller";
@@ -48,7 +50,10 @@ function controller(
 ) {
   return new OrdersAdminController({
     orders: unreachable<OrderController>("OrderController"),
-    fulfillment: unreachable<Pick<FulfillmentController, "getByOrders">>("FulfillmentController"),
+    fulfillment:
+      unreachable<Pick<FulfillmentController, "getByOrders" | "getAllByOrders">>(
+        "FulfillmentController",
+      ),
     payments:
       unreachable<
         Pick<PaymentController, "getPaymentIntent" | "refundLifecycle" | "getPaymentIntentsByIds">
@@ -89,6 +94,8 @@ describe("OrdersAdminController", () => {
         "getOrder",
         "listOrders",
         "fulfillmentsOfOrders",
+        "allFulfillmentsOfOrders",
+        "orderLinesOfOrders",
         "paymentIntentOf",
         "paymentIntentsOf",
         "salesReport",
@@ -123,7 +130,9 @@ describe("OrdersAdminController", () => {
     it("asks for orders:read — not fulfillment:read — and reads the whole page in one call", async () => {
       const { guard, asked } = guardAnswering(true);
       const getByOrders = vi.fn().mockResolvedValue({ status: 200, body: [] });
-      const target = controller(guard, { fulfillment: { getByOrders } });
+      const target = controller(guard, {
+        fulfillment: { getByOrders, getAllByOrders: vi.fn() },
+      });
 
       const response = await target.fulfillmentsOfOrders(staff, {
         tenantId: "t-1",
@@ -137,6 +146,76 @@ describe("OrdersAdminController", () => {
         tenantId: "t-1",
         orderRefs: ["o-1", "o-2", "o-3"],
       });
+    });
+  });
+
+  describe("allFulfillmentsOfOrders / orderLinesOfOrders (wave 3b-1b-2: the batch reads of every status reader)", () => {
+    it("allFulfillmentsOfOrders asks for orders:read — not fulfillment:read — and reads the whole page in one call", async () => {
+      const { guard, asked } = guardAnswering(true);
+      const getAllByOrders = vi.fn().mockResolvedValue({ status: 200, body: new Map() });
+      const target = controller(guard, { fulfillment: { getByOrders: vi.fn(), getAllByOrders } });
+
+      const response = await target.allFulfillmentsOfOrders(staff, {
+        tenantId: "t-1",
+        orderIds: ["o-1", "o-2"],
+      });
+
+      expect(response.status).toBe(200);
+      expect(asked).toEqual(["orders:read"]);
+      expect(getAllByOrders).toHaveBeenCalledTimes(1);
+      expect(getAllByOrders).toHaveBeenCalledWith({ tenantId: "t-1", orderRefs: ["o-1", "o-2"] });
+    });
+
+    it("a denied caller never reaches Fulfillment (403, no read)", async () => {
+      const { guard } = guardAnswering(false);
+      const getAllByOrders = vi.fn();
+      const target = controller(guard, { fulfillment: { getByOrders: vi.fn(), getAllByOrders } });
+
+      const response = await target.allFulfillmentsOfOrders(staff, {
+        tenantId: "t-1",
+        orderIds: ["o-1"],
+      });
+
+      expect(response.status).toBe(403);
+      expect(getAllByOrders).not.toHaveBeenCalled();
+    });
+
+    it("orderLinesOfOrders asks for orders:read and forwards the exact tenant and ids", async () => {
+      const { guard, asked } = guardAnswering(true);
+      const orderLinesOfOrders = vi.fn().mockResolvedValue({ status: 200, body: new Map() });
+      const target = controller(guard, {
+        orders: { orderLinesOfOrders } as unknown as OrderController,
+      });
+
+      const response = await target.orderLinesOfOrders(staff, {
+        tenantId: "t-1",
+        orderIds: ["o-1", "o-2"],
+      });
+
+      expect(response.status).toBe(200);
+      expect(asked).toEqual(["orders:read"]);
+      expect(orderLinesOfOrders).toHaveBeenCalledWith({
+        tenantId: "t-1",
+        orderIds: ["o-1", "o-2"],
+      });
+    });
+
+    it("no production file calls the deprecated newest-only fulfillmentsOfOrders", () => {
+      const root = path.resolve(__dirname, "..");
+      const offenders: string[] = [];
+      const walk = (directory: string): void => {
+        for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+          const full = path.join(directory, entry.name);
+          if (entry.isDirectory()) walk(full);
+          else if (/\.tsx?$/.test(entry.name) && !/\.(test|spec)\.tsx?$/.test(entry.name)) {
+            if (/\.fulfillmentsOfOrders\(/.test(fs.readFileSync(full, "utf8")))
+              offenders.push(full);
+          }
+        }
+      };
+      walk(root);
+
+      expect(offenders).toEqual([]);
     });
   });
 

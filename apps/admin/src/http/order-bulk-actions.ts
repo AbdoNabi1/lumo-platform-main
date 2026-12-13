@@ -1,4 +1,5 @@
 import type { Principal } from "@platform/contracts";
+import { createAvailability, remainingRequest } from "@platform/fulfillment";
 import {
   derivePaymentStatus,
   isOpenOrder,
@@ -13,7 +14,7 @@ import type { WiredAdmin } from "../composition";
 import type { AdminResponse } from "../interfaces/admin-response";
 import type { BulkOrderAction } from "../interfaces/bulk-order-actions";
 import { codCollectionState } from "./cod-collection";
-import { fulfillmentStatusesOf } from "./fulfillment-statuses-of";
+import { fulfillmentFactsOf, linesOfOrder } from "./fulfillment-statuses-of";
 import { paymentIntentsOfOrders } from "./order-payment-intents";
 import { completedMinorOf, refundTotalsFor } from "./order-refund-facts";
 
@@ -22,7 +23,14 @@ export type BulkSkipReason =
   | "not_archived"
   | "order_not_open"
   | "payment_refunded"
+  /** Kept for results/dictionaries of older clients: "nothing left" is now {@link nothing_remaining}. */
   | "fulfillment_already_open"
+  /** Wave 3b-1b-2: every ordered unit is already allocated to a fulfilment (shipped or still being prepared). */
+  | "nothing_remaining"
+  /** Wave 3b-1b-2: earlier legacy fulfilment data cannot be matched to the order's lines — resolve it first. */
+  | "fulfillment_unresolved"
+  /** Wave 3b-1b-2: the order already has a fulfilment and partial fulfilment is not enabled yet. */
+  | "partial_fulfillment_disabled"
   | "payment_not_pending"
   | "payment_already_requested"
   | "not_cash_on_delivery"
@@ -36,7 +44,8 @@ export interface BulkOrderResultDto {
   readonly reason?: string;
 }
 
-type BulkAdmin = Pick<WiredAdmin, "orders" | "fulfillment" | "payments">;
+type BulkAdmin = Pick<WiredAdmin, "orders" | "fulfillment" | "payments"> &
+  Partial<Pick<WiredAdmin, "partialFulfillmentEnabled">>;
 
 export interface BulkContext {
   readonly admin: BulkAdmin;
@@ -67,6 +76,25 @@ const failed = (orderId: string, reason: string): BulkOrderResultDto => ({
 });
 
 const succeeded = (response: AdminResponse) => response.status >= 200 && response.status < 300;
+
+/**
+ * The fulfilment refusal codes a bulk Fulfill result carries as its `reason` (the dictionary localizes
+ * them): the 409 body's `code`, so a stale positive quantity that loses the race reads as
+ * `OVER_FULFILLMENT` instead of a raw English sentence — and is never reported as success.
+ */
+const FULFILLMENT_RESULT_CODES: ReadonlySet<string> = new Set([
+  "OVER_FULFILLMENT",
+  "LEGACY_FULFILMENT_AMBIGUOUS",
+  "ORDER_NOT_OPEN",
+  "PARTIAL_FULFILLMENT_DISABLED",
+]);
+
+/** The refusal code of a 409 answer, when it is one of {@link FULFILLMENT_RESULT_CODES}; else `undefined`. */
+export function codeOf(response: AdminResponse): string | undefined {
+  if (response.status !== 409) return undefined;
+  const code = (response.body as { readonly code?: unknown } | null)?.code;
+  return typeof code === "string" && FULFILLMENT_RESULT_CODES.has(code) ? code : undefined;
+}
 
 /** The refusing call's message (what the merchant reads in the details list), else its status. */
 export function reasonOf(response: AdminResponse): string {
@@ -190,14 +218,24 @@ function tagsRunner(add: boolean): BulkRunner {
   };
 }
 
-/** "Fulfill items": the order page's button — open a fulfillment for every item (spec decision 7). */
+/**
+ * "Fulfill items": opens a fulfilment for what is STILL LEFT to allocate on each order (wave 3b-1b-2) —
+ * the positive `remainingToAllocate` of every canonical line, from the SAME all-fulfilments facts the list
+ * and the Unfulfilled view use. It delegates to the same locked `CreateFulfillment` as the order page, so
+ * a stale remaining that loses the race is an explicit conflict (`failed OVER_FULFILLMENT`), never a
+ * success and never a whole-order fallback. 2 shipped of 5 creates exactly 3; 2 allocated of 5 creates
+ * exactly 3; 5 allocated is skipped (`nothing_remaining`).
+ */
 const fulfillRunner: BulkRunner = async (context) => {
   const loaded = await loadOrders(context);
   if (!loaded.ok) return loaded;
-  const statuses = await fulfillmentStatusesOf(context.admin, context.principal, context.tenantId, [
-    ...loaded.byId.keys(),
-  ]);
-  if (!statuses.ok) return { ok: false, response: statuses.response };
+  const facts = await fulfillmentFactsOf(
+    context.admin,
+    context.principal,
+    context.tenantId,
+    [...loaded.byId.values()].map(linesOfOrder),
+  );
+  if (!facts.ok) return { ok: false, response: facts.response };
   const results = await perOrder("fulfill", context.tenantId, context.orderIds, async (orderId) => {
     const order = loaded.byId.get(orderId);
     if (order === undefined) return failed(orderId, "not_found");
@@ -208,20 +246,39 @@ const fulfillRunner: BulkRunner = async (context) => {
     if (paymentStatusOf(order, loaded.refunded) === "refunded") {
       return skipped(orderId, "payment_refunded");
     }
-    if ((statuses.byOrder.get(orderId) ?? "unfulfilled") !== "unfulfilled") {
-      return skipped(orderId, "fulfillment_already_open");
+    const orderFacts = facts.byOrder.get(orderId);
+    if (orderFacts === undefined) return failed(orderId, "unexpected_error");
+    const available = createAvailability(orderFacts.quantities, {
+      orderOpen: true,
+      partialEnabled: context.admin.partialFulfillmentEnabled === true,
+    });
+    if (!available.allowed) {
+      if (available.reason === "LEGACY_FULFILMENT_AMBIGUOUS") {
+        return skipped(orderId, "fulfillment_unresolved");
+      }
+      if (available.reason === "PARTIAL_FULFILLMENT_DISABLED") {
+        return skipped(orderId, "partial_fulfillment_disabled");
+      }
+      return skipped(
+        orderId,
+        available.reason === "ORDER_NOT_OPEN" ? "order_not_open" : "nothing_remaining",
+      );
     }
+    const remaining = remainingRequest(orderFacts.quantities);
+    if (remaining.length === 0) return skipped(orderId, "nothing_remaining");
     const response = await context.admin.fulfillment.create(context.principal, {
       tenantId: context.tenantId,
       orderRef: orderId,
-      items: order.items.map((item) => ({
-        productRef: item.snapshot.productId,
-        quantity: item.quantity,
-        orderItemRef: item.id.toString(),
-        ...(item.snapshot.variantRef ? { variantRef: item.snapshot.variantRef } : {}),
+      items: remaining.map((line) => ({
+        productRef: line.productRef,
+        quantity: line.quantity,
+        orderItemRef: line.orderItemRef,
+        ...(line.variantRef === null ? {} : { variantRef: line.variantRef }),
       })),
     });
-    return succeeded(response) ? done(orderId) : failed(orderId, reasonOf(response));
+    return succeeded(response)
+      ? done(orderId)
+      : failed(orderId, codeOf(response) ?? reasonOf(response));
   });
   return { ok: true, results };
 };

@@ -294,6 +294,9 @@ describe("GET /orders (list)", () => {
         shippingName: null,
         paymentStatus: "pending",
         fulfillmentStatus: "unfulfilled",
+        fulfilledUnits: 0,
+        totalUnits: 1,
+        fulfillmentWarnings: [],
         archivedAt: null,
         tags: [],
       });

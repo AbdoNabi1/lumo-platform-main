@@ -25,7 +25,7 @@ export interface OrdersAdminControllerDeps {
    * Plan 3B: the two read-only facts an order screen derives its Shopify-style statuses from. Both are
    * reached under `orders:read` — see {@link OrdersAdminController.fulfillmentsOfOrders}.
    */
-  readonly fulfillment: Pick<FulfillmentController, "getByOrders">;
+  readonly fulfillment: Pick<FulfillmentController, "getByOrders" | "getAllByOrders">;
   readonly payments: Pick<
     PaymentController,
     "getPaymentIntent" | "refundLifecycle" | "getPaymentIntentsByIds"
@@ -319,7 +319,7 @@ async function refundOrderThroughPayments(
  */
 export class OrdersAdminController {
   private readonly orders: OrderController;
-  private readonly fulfillment: Pick<FulfillmentController, "getByOrders">;
+  private readonly fulfillment: Pick<FulfillmentController, "getByOrders" | "getAllByOrders">;
   private readonly payments: Pick<
     PaymentController,
     "getPaymentIntent" | "refundLifecycle" | "getPaymentIntentsByIds"
@@ -500,8 +500,40 @@ export class OrdersAdminController {
   }
 
   /**
-   * The fulfillment orders of a page of orders, in ONE read (Plan 3B) — what the orders list and the
-   * order page derive `fulfillmentStatus` from. Authorized as `orders:read`, not `fulfillment:read`:
+   * Wave 3b-1b-2: EVERY fulfilment of each order of a page/chunk, grouped per order and oldest first, in
+   * ONE read — what `fulfillmentFactsOf` (the single status/quantity reader of the list, detail, Unfulfilled
+   * view, bulk Fulfill, Home and export) folds with the orders' own lines. Authorized as `orders:read`
+   * exactly like {@link fulfillmentsOfOrders} (same rationale). The body is a
+   * `ReadonlyMap<orderRef, FulfillmentOrder[]>`; an order without a fulfilment is ABSENT.
+   */
+  async allFulfillmentsOfOrders(
+    principal: Principal,
+    input: { readonly tenantId: string; readonly orderIds: readonly string[] },
+  ): Promise<AdminResponse> {
+    const denied = await this.guard.ensure(principal, "orders:read");
+    if (denied) return denied;
+    return this.fulfillment.getAllByOrders({ tenantId: input.tenantId, orderRefs: input.orderIds });
+  }
+
+  /**
+   * Wave 3b-1b-2: the lines of many orders in ONE read (Home only has order ids). Part of reading an
+   * order, so `orders:read`. The body is a `ReadonlyMap<orderId, OrderLineSummary[]>`.
+   */
+  async orderLinesOfOrders(
+    principal: Principal,
+    input: Parameters<OrderController["orderLinesOfOrders"]>[0],
+  ): Promise<AdminResponse> {
+    const denied = await this.guard.ensure(principal, "orders:read");
+    if (denied) return denied;
+    return this.orders.orderLinesOfOrders(input);
+  }
+
+  /**
+   * @deprecated NEWEST-ONLY: loses every older fulfilment of a partially fulfilled order. Kept for old
+   * internal callers only — no production reader may use it (a guard test greps for it); readers use
+   * {@link allFulfillmentsOfOrders} through `fulfillmentFactsOf`.
+   *
+   * The fulfillment orders of a page of orders, in ONE read (Plan 3B). Authorized as `orders:read`, not `fulfillment:read`:
    * the status is part of what reading an order shows, and a staff member who may read orders must not
    * see a half-empty list because they lack the separate fulfillment screen's permission. It exposes
    * the fulfillment orders only to the order routes' own mapping, which keeps nothing but the status.
