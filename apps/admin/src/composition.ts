@@ -1288,10 +1288,10 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
     },
   };
   // G-130: Fulfillment is wired AFTER Orders, so cancelling an order reaches it through the same
-  // one-shot lazy cell as Payments above; it is filled right after `wireFulfillment(deps)` below, long
+  // one-shot lazy cell as Payments above (it cancels EVERY open fulfilment of the order: `listByOrder`); it is filled right after `wireFulfillment(deps)` below, long
   // before any order can be cancelled.
   const fulfillmentControllerCell: {
-    controller?: Pick<FulfillmentController, "getByOrder" | "advance">;
+    controller?: Pick<FulfillmentController, "listByOrder" | "advance">;
   } = {};
   // Wave 3b-1b (R7): the stock cleanup needs Fulfillment's repository AND Orders' — both wired later — so the
   // runner behind the cancellation adapters is a lazy cell, filled right after `wireFulfillment`. Calling it
@@ -1307,12 +1307,12 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
       return stockCleanupCell.runner.run(tenantId, orderId);
     },
   };
-  const lazyFulfillmentController: Pick<FulfillmentController, "getByOrder" | "advance"> = {
-    getByOrder: (input) => {
+  const lazyFulfillmentController: Pick<FulfillmentController, "listByOrder" | "advance"> = {
+    listByOrder: (input) => {
       if (fulfillmentControllerCell.controller === undefined) {
         throw new Error("FulfillmentController requested before wireFulfillment() completed");
       }
-      return fulfillmentControllerCell.controller.getByOrder(input);
+      return fulfillmentControllerCell.controller.listByOrder(input);
     },
     advance: (input) => {
       if (fulfillmentControllerCell.controller === undefined) {
