@@ -16,7 +16,10 @@ import {
   buildInventoryShipmentCommitConsumerRuntimes,
   buildOrderStockCleanup,
 } from "./consumers/inventory-shipment-commit.consumers";
-import { buildShipmentCommitReconciler } from "./inventory/shipment-commit-reconciler";
+import {
+  buildShipmentCommitReconciler,
+  createAnomalyLogThrottle,
+} from "./inventory/shipment-commit-reconciler";
 import {
   probeShipmentCommitSchema,
   shipmentCommitSchemaHealthCheck,
@@ -119,6 +122,27 @@ export function asDirectConsumers(
       );
     }
     return candidate as DirectConsumer;
+  });
+}
+
+/**
+ * The activation evidence of the rollout runbook (step 9): one log line naming EVERY registered consumer by
+ * `consumerGroup` and `topic`. `ConsumerSupervisor.register()` is silent and only the Kafka `startAll()` logs a group, so
+ * under `EVENT_TRANSPORT=postgres` nothing else would say which consumers a healthy worker actually serves.
+ * `delivery` says where the list goes: `direct` (handed to the broker-less delivery loop), `kafka` (started by the
+ * supervisor), or `withheld` (postgres, schema not ready: registered but nothing is delivered to them).
+ */
+function logRegisteredConsumers(
+  runtime: RuntimeCore,
+  transport: RuntimeConfig["EVENT_TRANSPORT"],
+  consumers: readonly { readonly consumerGroup: string; readonly topic: string }[],
+  delivery: "direct" | "kafka" | "withheld",
+): void {
+  runtime.logger.info("worker.consumers_registered", {
+    transport,
+    delivery,
+    count: consumers.length,
+    consumers: consumers.map(({ consumerGroup, topic }) => ({ consumerGroup, topic })),
   });
 }
 
@@ -254,11 +278,15 @@ export async function startWorker(
     runtime.logger.error("inventory.shipment_commit.delivery_withheld", {
       reason: "schema probe not ready",
     });
+    logRegisteredConsumers(runtime, config.EVENT_TRANSPORT, registered, "withheld");
     stopDelivery = () => Promise.resolve();
   } else if (config.EVENT_TRANSPORT === "postgres") {
     // No broker: nothing is started against Kafka and no producer is connected. Checked BEFORE the
     // loop starts, so a consumer that cannot be delivered to fails the boot, not the first event.
-    const delivery = startOutboxDelivery(runtime, asDirectConsumers(registered));
+    const direct = asDirectConsumers(registered);
+    // Activation evidence: the list logged is the very list handed to delivery below, nothing derived from it.
+    logRegisteredConsumers(runtime, config.EVENT_TRANSPORT, direct, "direct");
+    const delivery = startOutboxDelivery(runtime, direct);
     runtime.health.register(delivery.healthCheck());
     // `stop()` DRAINS: it resolves after the pass in flight settled (bounded, logged if exceeded), so the shutdown below
     // never closes the database under a handler's transaction.
@@ -266,6 +294,7 @@ export async function startWorker(
   } else {
     runtime.health.register(supervisor.healthCheck());
 
+    logRegisteredConsumers(runtime, config.EVENT_TRANSPORT, registered, "kafka");
     await supervisor.startAll();
 
     // C-8: the publishing half of the outbox pattern. Without this the rows every repository writes
@@ -302,9 +331,17 @@ export async function startWorker(
   // very columns/index the probe vouched for. Ticks once now and every SHIPMENT_COMMIT_RECONCILE_INTERVAL_MS; its stop is
   // AWAITED before the delivery loop stops (it may be inside an attempt's transaction).
   if (schema.ready) {
+    // The reconciler's own coordinator instance (the consumers keep theirs, unthrottled) warns about a repeating anomaly
+    // once an hour per (tenant, fulfilment, reason); the report counters are unaffected.
+    const anomalyLog = createAnomalyLogThrottle(runtime.logger, () =>
+      runtime.clock.now().getTime(),
+    );
     const reconcilerHandle = startShipmentCommitReconciler(
       runtime,
-      buildShipmentCommitReconciler(runtime, { cleanup: buildOrderStockCleanup(runtime) }),
+      buildShipmentCommitReconciler(runtime, {
+        cleanup: buildOrderStockCleanup(runtime, anomalyLog.logger),
+        anomalyLog,
+      }),
     );
     stopBeforeDelivery.push(() => reconcilerHandle.stop());
   }

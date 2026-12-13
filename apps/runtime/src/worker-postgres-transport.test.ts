@@ -536,6 +536,81 @@ describe("shipment-commit schema gate (S2): probe → consumers, delivery, readi
     await supervisor.stopAll();
   });
 
+  describe("startup registration log — the runbook's worker-group evidence", () => {
+    const SHIPMENT = {
+      consumerGroup: "inventory.shipment-commit",
+      topic: "fulfillment.order.shipment_dispatched.v1",
+    };
+    const CANCEL = {
+      consumerGroup: "inventory.cancel-cleanup",
+      topic: "orders.order.cancelled.v1",
+    };
+
+    const registrationLogs = (info: { mock: { calls: unknown[][] } }): unknown[][] =>
+      info.mock.calls.filter((call) => call[0] === "worker.consumers_registered");
+
+    it("postgres + ready schema: ONE log names both inventory consumerGroup+topic pairs, and it is the very list handed to delivery", async () => {
+      const { core, brokerCalls } = coreWithoutBroker(POSTGRES_ENV);
+      const info = vi.spyOn(core.logger, "info").mockImplementation(() => undefined);
+
+      const supervisor = await startWorker(loadRuntimeConfig(POSTGRES_ENV), core, READY_SCHEMA);
+
+      const logs = registrationLogs(info);
+      expect(logs).toHaveLength(1);
+      const fields = logs[0]?.[1] as {
+        transport: string;
+        delivery: string;
+        count: number;
+        consumers: { consumerGroup: string; topic: string }[];
+      };
+      expect(fields).toMatchObject({ transport: "postgres", delivery: "direct" });
+      expect(fields.consumers).toEqual(expect.arrayContaining([SHIPMENT, CANCEL]));
+      // not a derived or hand-written list: exactly what `startOutboxDelivery` received, in order
+      expect(fields.consumers).toEqual(
+        (deliveryStarts[0]?.consumers ?? []).map((c) => ({
+          consumerGroup: c.consumerGroup,
+          topic: c.topic,
+        })),
+      );
+      expect(fields.count).toBe(fields.consumers.length);
+      // the Kafka-only `consumer started` lines are NOT what provides this evidence, and no broker API was touched
+      expect(info.mock.calls.some((call) => call[0] === "consumer started")).toBe(false);
+      expect(brokerCalls).toEqual([]);
+      info.mockRestore();
+      await supervisor.stopAll();
+      expect(brokerCalls).toEqual([]);
+    });
+
+    it("postgres + schema not ready: the registration evidence carries NEITHER inventory pair and says delivery is withheld", async () => {
+      const { core, brokerCalls } = coreWithoutBroker(POSTGRES_ENV);
+      const info = vi.spyOn(core.logger, "info").mockImplementation(() => undefined);
+      const error = vi.spyOn(core.logger, "error").mockImplementation(() => undefined);
+
+      const supervisor = await startWorker(loadRuntimeConfig(POSTGRES_ENV), core, {
+        schemaProbe: async () => ({ ready: false, missing: ["index:unique"] }),
+      });
+
+      const logs = registrationLogs(info);
+      expect(logs).toHaveLength(1);
+      const fields = logs[0]?.[1] as {
+        delivery: string;
+        consumers: { consumerGroup: string; topic: string }[];
+      };
+      expect(fields.delivery).toBe("withheld");
+      const groups = fields.consumers.map((c) => c.consumerGroup);
+      expect(groups).toContain("orders.refund-completed"); // the rest of the worker is registered
+      expect(groups).not.toContain(SHIPMENT.consumerGroup);
+      expect(groups).not.toContain(CANCEL.consumerGroup);
+      expect(JSON.stringify(info.mock.calls)).not.toContain("inventory.shipment-commit");
+      expect(JSON.stringify(info.mock.calls)).not.toContain("inventory.cancel-cleanup");
+      expect(deliveryStarts).toEqual([]);
+      expect(brokerCalls).toEqual([]);
+      info.mockRestore();
+      error.mockRestore();
+      await supervisor.stopAll();
+    });
+  });
+
   it("the DEFAULT probe is the real catalog probe: a database that cannot answer withholds delivery", async () => {
     const { core, workerHealthChecks } = coreWithProbeAnswer(POSTGRES_ENV, async () => {
       throw new Error("database down");
