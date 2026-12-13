@@ -79,10 +79,12 @@ export default async function OrderFulfillmentPage({ params }: OrderFulfillmentP
 
   const order = orderResult.order;
   const fulfillmentResult = await fetchFulfillmentByOrder(orderId);
-  // "Mark as shipped" is `fulfillment:ship` (operator, admin): a viewer sees no such control, and an
-  // order that is over or fully refunded has nothing left to ship (the API would refuse it).
+  // "Mark as shipped" is `fulfillment:ship` (operator, admin): a viewer sees no such control. An order
+  // that is over or fully refunded has nothing left to ship (the API would refuse it): that gates only
+  // a NEW hand-off, never the owner of one already open, refused or recorded (it survives the re-read).
   const permissions = orderActionPermissionsFor(highestRole((await readSession())?.roles ?? []));
-  const canMarkShipped = permissions.canShip && orderAllowsManualShipping(order);
+  const canMarkShipped = permissions.canShip;
+  const orderAllowsShipping = orderAllowsManualShipping(order);
 
   return (
     <AppShell t={t} locale={locale} activeNavId="orders" user={user}>
@@ -117,6 +119,7 @@ export default async function OrderFulfillmentPage({ params }: OrderFulfillmentP
               fulfillmentOrderId={fulfillmentResult.fulfillment.id}
               status={fulfillmentResult.fulfillment.status}
               canMarkShipped={canMarkShipped}
+              orderAllowsShipping={orderAllowsShipping}
               t={t}
             />
           </>

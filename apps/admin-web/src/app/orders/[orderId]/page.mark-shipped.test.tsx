@@ -31,8 +31,16 @@ vi.mock("@/components/app-shell", () => ({
   AppShell: ({ children }: { children: ReactNode }) => <main>{children}</main>,
 }));
 vi.mock("@/components/orders/order-mark-shipped-card", () => ({
-  OrderMarkShippedCard: ({ orderId }: { orderId: string }) => (
-    <div data-testid="mark-shipped-card">{orderId}</div>
+  OrderMarkShippedCard: ({
+    orderId,
+    orderAllowsShipping,
+  }: {
+    orderId: string;
+    orderAllowsShipping: boolean;
+  }) => (
+    <div data-testid="mark-shipped-card" data-allows={String(orderAllowsShipping)}>
+      {orderId}
+    </div>
   ),
 }));
 vi.mock("@/components/orders/order-advanced-section", () => ({ OrderAdvancedSection: () => null }));
@@ -109,6 +117,25 @@ describe("OrderDetailPage — the Mark as shipped card gate", () => {
   ])("an order that is %s / payment %s has nothing left to ship", async (status, paymentStatus) => {
     mocks.readSession.mockResolvedValue({ roles: ["operator"] });
     mocks.fetchOrder.mockResolvedValue({ outcome: "ok", order: order({ status, paymentStatus }) });
+    await show();
+    // The owner stays mounted (an open / refused / recorded hand-off must survive this very re-read);
+    // the order only tells it that a NEW hand-off may not start.
+    expect(screen.getByTestId("mark-shipped-card")).toHaveAttribute("data-allows", "false");
+  });
+
+  it("a live order tells the owner a new hand-off may start", async () => {
+    mocks.readSession.mockResolvedValue({ roles: ["operator"] });
+    mocks.fetchOrder.mockResolvedValue({ outcome: "ok", order: order() });
+    await show();
+    expect(screen.getByTestId("mark-shipped-card")).toHaveAttribute("data-allows", "true");
+  });
+
+  it("a viewer on a cancelled order still never gets the owner (permission stays on the server)", async () => {
+    mocks.readSession.mockResolvedValue({ roles: ["viewer"] });
+    mocks.fetchOrder.mockResolvedValue({
+      outcome: "ok",
+      order: order({ status: "cancelled" }),
+    });
     await show();
     expect(screen.queryByTestId("mark-shipped-card")).toBeNull();
   });

@@ -74,12 +74,23 @@ export function MarkShippedDialog({
   orderId,
   fulfillmentOrderId,
   focusAfterSuccessId,
+  eligible = true,
+  onLiveChange,
   t,
 }: {
   readonly orderId: string;
   readonly fulfillmentOrderId: string;
   /** The id of an element that stays on the page after the hand-off (a heading with `tabIndex={-1}`). */
   readonly focusAfterSuccessId: string;
+  /**
+   * Whether the LATEST read of the page still allows a NEW hand-off (permission, order and fulfillment
+   * status, all decided on the server). It gates only starting an operation: an operation that is
+   * already open, in flight, refused or recorded stays here — the page's re-read after any outcome must
+   * not take the owner of that operation away. Ineligible and idle, this renders nothing.
+   */
+  readonly eligible?: boolean;
+  /** Tells the parent whether this owner still has something to show or finish (keep it mounted). */
+  readonly onLiveChange?: (live: boolean) => void;
   readonly t: Dictionary;
 }) {
   const copy = t.fulfillmentLifecycle;
@@ -92,18 +103,29 @@ export function MarkShippedDialog({
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
   const [refusal, setRefusal] = useState<string | null>(null);
   const [done, setDone] = useState(false);
+  // The last result already handled, so a re-render with the same result never handles it twice. It is
+  // state (not a ref) so a result that has arrived but is not handled yet still counts as "live".
+  const [handled, setHandled] = useState<FormState>(INITIAL_STATE);
   const formId = useId();
   const cancel = useRef<HTMLButtonElement>(null);
+  const dismiss = useRef<HTMLButtonElement>(null);
   // Set the instant this component dispatches; cleared when ITS result is handled.
   const dispatched = useRef(false);
-  // The last result already handled, so a re-render with the same result never handles it twice.
-  const handled = useRef<FormState>(INITIAL_STATE);
 
   const fieldId = (field: MarkShippedField) => `${formId}-${field}`;
 
+  // Something is open, in flight, arrived-but-unhandled, refused or recorded: the owner must stay.
+  const live = open || isPending || state !== handled || refusal !== null || done;
+  // A refusal that made the hand-off ineligible cannot be retried; it is shown until it is dismissed.
+  const blocked = !eligible && refusal !== null;
+
   useEffect(() => {
-    if (state === handled.current || !dispatched.current) return;
-    handled.current = state;
+    onLiveChange?.(live);
+  }, [live, onLiveChange]);
+
+  useEffect(() => {
+    if (state === handled || !dispatched.current) return;
+    setHandled(state);
     dispatched.current = false;
 
     if (state.status === "success") {
@@ -121,7 +143,7 @@ export function MarkShippedDialog({
       const first = MARK_SHIPPED_FIELD_ORDER.find((field) => errors[field] !== undefined);
       if (first !== undefined && open) document.getElementById(`${formId}-${first}`)?.focus();
     }
-  }, [state, open, formId]);
+  }, [state, handled, open, formId]);
 
   // The hand-off is recorded: the trigger is about to disappear with the page's re-read, so focus
   // moves to a control that stays (the focus the closing dialog would hand to the trigger is refused below).
@@ -131,7 +153,8 @@ export function MarkShippedDialog({
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (dispatched.current || isPending) return;
+    // `blocked`: the last save was refused and the page now says a new hand-off is not allowed.
+    if (dispatched.current || isPending || blocked) return;
 
     const checked = validateMarkShippedInput(draft);
     if (!checked.ok) {
@@ -173,6 +196,15 @@ export function MarkShippedDialog({
     });
   };
 
+  // The merchant has read the refusal of a hand-off that can no longer be retried: retire it and put
+  // focus on a control that stays (the Dismiss button is about to go).
+  const dismissRefusal = () => {
+    setRefusal(null);
+    setFieldErrors({});
+    setDraft(EMPTY_DRAFT);
+    document.getElementById(focusAfterSuccessId)?.focus();
+  };
+
   const hasFieldErrors = MARK_SHIPPED_FIELD_ORDER.some((field) => fieldErrors[field] !== undefined);
 
   const inputs: readonly {
@@ -193,10 +225,13 @@ export function MarkShippedDialog({
     },
   ];
 
+  // Ineligible and nothing to finish: nothing to offer. (The state above is kept either way.)
+  if (!eligible && !live) return null;
+
   return (
     <div className="flex flex-col items-start gap-1">
       <Dialog open={open} onOpenChange={setOpen}>
-        {!done && (
+        {!done && (eligible || isPending) && (
           <DialogTrigger asChild>
             <Button
               type="button"
@@ -218,9 +253,14 @@ export function MarkShippedDialog({
             cancel.current?.focus();
           }}
           onCloseAutoFocus={(event) => {
-            if (!done) return;
-            event.preventDefault();
-            document.getElementById(focusAfterSuccessId)?.focus();
+            if (done) {
+              event.preventDefault();
+              document.getElementById(focusAfterSuccessId)?.focus();
+            } else if (blocked) {
+              // No trigger to return to: the refusal's Dismiss button is the next stop.
+              event.preventDefault();
+              dismiss.current?.focus();
+            }
           }}
         >
           <DialogHeader>
@@ -267,7 +307,7 @@ export function MarkShippedDialog({
               <Button ref={cancel} type="button" variant="outline" onClick={() => setOpen(false)}>
                 {copy.cancel}
               </Button>
-              <Button type="submit" loading={isPending} disabled={isPending}>
+              <Button type="submit" loading={isPending} disabled={isPending || blocked}>
                 {isPending ? copy.submitting : copy.submit}
               </Button>
             </DialogFooter>
@@ -280,9 +320,22 @@ export function MarkShippedDialog({
         </p>
       )}
       {refusal !== null && !open && (
-        <p role="alert" className="text-destructive text-xs">
-          {refusal}
-        </p>
+        <div className="flex flex-col items-start gap-1">
+          <p role="alert" className="text-destructive text-xs">
+            {refusal}
+          </p>
+          {blocked && (
+            <Button
+              ref={dismiss}
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={dismissRefusal}
+            >
+              {copy.dismissRefusal}
+            </Button>
+          )}
+        </div>
       )}
     </div>
   );

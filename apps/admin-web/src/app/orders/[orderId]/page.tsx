@@ -107,9 +107,15 @@ export default async function OrderDetailPage({ params }: OrderDetailPageProps) 
           <div className="flex flex-col gap-6 xl:col-span-2">
             <OrderItemsCard order={order} t={t} locale={locale} />
 
-            {permissions.canShip && orderAllowsManualShipping(order) && (
+            {/* Mounted for everyone who may ship, whatever the order looks like NOW: an order the
+                re-read shows cancelled/refunded only gates a NEW hand-off, not the dialog owner. */}
+            {permissions.canShip && (
               <Suspense fallback={null}>
-                <OrderMarkShippedCard orderId={order.id} t={t} />
+                <OrderMarkShippedCard
+                  orderId={order.id}
+                  orderAllowsShipping={orderAllowsManualShipping(order)}
+                  t={t}
+                />
               </Suspense>
             )}
 

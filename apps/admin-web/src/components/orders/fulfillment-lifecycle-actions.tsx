@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useId, type ReactNode } from "react";
+import { useActionState, useCallback, useId, useState, type ReactNode } from "react";
 import { Button, Card, CardContent, CardHeader, CardTitle, Input, Label } from "@platform/ui";
 import {
   advanceFulfillmentAction,
@@ -175,14 +175,18 @@ function AdvanceForm({
  * (dedicated-uncovered) target exists, and the webhook recorder at any non-terminal status. Renders
  * nothing at all when none of them apply (only the terminal `closed` status).
  *
- * The heading carries `focusAfterSuccessId` (`tabIndex={-1}`) so that, once a hand-off is recorded
- * and the dialog's own trigger goes away, focus lands on a control that stays mounted.
+ * The page re-reads after EVERY mark-shipped outcome, refusals included, so the `status` / order flags
+ * seen here change under a hand-off in progress. They therefore gate only whether a NEW hand-off may
+ * start (`markShippedEligible`); the dialog — which owns the request, the draft, the refusal and the
+ * success focus — stays mounted for as long as it has anything open, in flight, refused or recorded, and
+ * so does this card (its heading is the stable focus target after a hand-off).
  */
 export function FulfillmentLifecycleActions({
   orderId,
   fulfillmentOrderId,
   status,
   canMarkShipped,
+  orderAllowsShipping = true,
   t,
 }: {
   readonly orderId: string;
@@ -190,21 +194,34 @@ export function FulfillmentLifecycleActions({
   readonly status: string;
   /** `fulfillment:ship` (operator, admin): decided on the server from the session's role. */
   readonly canMarkShipped: boolean;
+  /** The order is not over or fully refunded (decided on the server); gates only a NEW hand-off. */
+  readonly orderAllowsShipping?: boolean;
   readonly t: Dictionary;
 }) {
+  // Once a hand-off has been opened here the card stays, so its heading can take focus afterwards.
+  const [engaged, setEngaged] = useState(false);
+  const onLiveChange = useCallback((live: boolean) => {
+    if (live) setEngaged(true);
+  }, []);
+
+  const markShippedEligible = orderAllowsShipping && canMarkShippedFrom(status);
   const sections: ReactNode[] = [];
   if (canReserveFrom(status)) {
     sections.push(
       <ReserveForm key="reserve" orderId={orderId} fulfillmentOrderId={fulfillmentOrderId} t={t} />,
     );
   }
-  if (canMarkShipped && canMarkShippedFrom(status)) {
+  // Mounted while a new hand-off is allowed OR one has been opened here (it may still be open, in
+  // flight, refused or recorded): the latest read never takes that owner away.
+  if (canMarkShipped && (markShippedEligible || engaged)) {
     sections.push(
       <MarkShippedDialog
-        key="mark-shipped"
+        key={`mark-shipped-${fulfillmentOrderId}`}
         orderId={orderId}
         fulfillmentOrderId={fulfillmentOrderId}
         focusAfterSuccessId={FULFILLMENT_ACTIONS_HEADING_ID}
+        eligible={markShippedEligible}
+        onLiveChange={onLiveChange}
         t={t}
       />,
     );

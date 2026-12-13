@@ -1009,6 +1009,7 @@ export const ar: Dictionary = {
     submitting: "جارٍ التسجيل…",
     cancel: "إلغاء",
     markedShipped: "تم تحديد الطلب كمشحون.",
+    dismissRefusal: "تجاهل",
     errorFieldTooLong: "استخدم {max} حرفًا أو أقل.",
     errorTrackingUrl: "أدخل رابطًا يبدأ بـ http:// أو https://.",
     errorCarrierManaged: "شركة شحن تتولى أمر التجهيز هذا، فلا يمكن تحديده كمشحون يدويًا.",

@@ -16,8 +16,8 @@ vi.mock("./fulfill-items-button", () => ({ FulfillItemsButton: () => null }));
 const { OrderMarkShippedCard } = await import("./order-mark-shipped-card");
 const { ORDER_FULFILLMENT_HEADING_ID } = await import("./order-items-card");
 
-async function show(t: Dictionary = en) {
-  return render(await OrderMarkShippedCard({ orderId: "order-1", t }));
+async function show(t: Dictionary = en, orderAllowsShipping = true) {
+  return render(await OrderMarkShippedCard({ orderId: "order-1", orderAllowsShipping, t }));
 }
 const ok = (status: string) => ({
   outcome: "ok",
@@ -64,6 +64,12 @@ describe("OrderMarkShippedCard", () => {
   ])("renders nothing when there is no readable fulfillment (%j)", async (result) => {
     mocks.fetchFulfillmentByOrder.mockResolvedValue(result);
     const view = await show();
+    expect(view.container).toBeEmptyDOMElement();
+  });
+
+  it("renders nothing for an order that can no longer ship (cancelled, closed or refunded), whatever the fulfillment says", async () => {
+    mocks.fetchFulfillmentByOrder.mockResolvedValue(ok("packing_completed"));
+    const view = await show(en, false);
     expect(view.container).toBeEmptyDOMElement();
   });
 

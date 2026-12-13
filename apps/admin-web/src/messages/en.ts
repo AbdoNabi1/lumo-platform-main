@@ -1074,6 +1074,7 @@ export const en = {
     submitting: "Marking as shipped…",
     cancel: "Cancel",
     markedShipped: "Marked as shipped.",
+    dismissRefusal: "Dismiss",
     errorFieldTooLong: "Use {max} characters or fewer.",
     errorTrackingUrl: "Enter a link that starts with http:// or https://.",
     errorCarrierManaged:
