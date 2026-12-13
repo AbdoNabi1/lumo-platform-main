@@ -4,20 +4,17 @@ import { useActionState, useId, type ReactNode } from "react";
 import { Button, Card, CardContent, CardHeader, CardTitle, Input, Label } from "@platform/ui";
 import {
   advanceShipmentAction,
-  createShipmentLabelAction,
   recordShipmentWebhookAction,
   retryShipmentAction,
   updateShipmentTrackingAction,
-  voidShipmentLabelAction,
 } from "@/app/orders/[orderId]/shipment/actions";
 import type { FormState } from "@/lib/api/mutation";
 import {
   advanceableShipmentStatusesFrom,
-  canCreateLabelFrom,
   canRecordShipmentWebhookFrom,
   canRetryFrom,
   canUpdateTrackingFrom,
-  canVoidLabelFrom,
+  showsCarrierLabelNote,
 } from "@/lib/shipping-lifecycle";
 import type { Dictionary } from "@/messages/en";
 
@@ -32,58 +29,6 @@ function FormError({ state }: { readonly state: FormState }) {
   );
 }
 
-/** `created` → `label_created` (`POST /shipments/:id/label`, no body). */
-function LabelForm({
-  orderId,
-  shipmentId,
-  t,
-}: {
-  readonly orderId: string;
-  readonly shipmentId: string;
-  readonly t: Dictionary;
-}) {
-  const [state, formAction, isPending] = useActionState(createShipmentLabelAction, INITIAL_STATE);
-  return (
-    <form action={formAction} className="flex flex-col items-start gap-1">
-      <input type="hidden" name="orderId" value={orderId} />
-      <input type="hidden" name="shipmentId" value={shipmentId} />
-      <Button type="submit" size="sm" loading={isPending} disabled={isPending}>
-        {isPending ? t.shipmentLifecycle.creatingLabel : t.shipmentLifecycle.createLabel}
-      </Button>
-      <FormError state={state} />
-    </form>
-  );
-}
-
-/** `label_created` → `voided` (`POST /shipments/:id/label-void`, no body). */
-function LabelVoidForm({
-  orderId,
-  shipmentId,
-  t,
-}: {
-  readonly orderId: string;
-  readonly shipmentId: string;
-  readonly t: Dictionary;
-}) {
-  const [state, formAction, isPending] = useActionState(voidShipmentLabelAction, INITIAL_STATE);
-  return (
-    <form action={formAction} className="flex flex-col items-start gap-1">
-      <input type="hidden" name="orderId" value={orderId} />
-      <input type="hidden" name="shipmentId" value={shipmentId} />
-      <Button
-        type="submit"
-        size="sm"
-        variant="destructive"
-        loading={isPending}
-        disabled={isPending}
-      >
-        {isPending ? t.shipmentLifecycle.voidingLabel : t.shipmentLifecycle.voidLabel}
-      </Button>
-      <FormError state={state} />
-    </form>
-  );
-}
-
 /** Appends a carrier tracking scan (`POST /shipments/:id/tracking`) — offered at the "in motion" statuses. */
 function TrackingForm({
   orderId,
@@ -94,7 +39,10 @@ function TrackingForm({
   readonly shipmentId: string;
   readonly t: Dictionary;
 }) {
-  const [state, formAction, isPending] = useActionState(updateShipmentTrackingAction, INITIAL_STATE);
+  const [state, formAction, isPending] = useActionState(
+    updateShipmentTrackingAction,
+    INITIAL_STATE,
+  );
   const formId = useId();
   const fieldErrors = state.status === "error" ? state.fieldErrors : {};
 
@@ -261,7 +209,8 @@ function AdvanceForm({
 /**
  * The shipment detail screen's gated write actions (T5.4). Same co-rendering discipline as
  * `FulfillmentLifecycleActions` (`lib/shipping-lifecycle.ts`'s doc comment explains the per-action
- * gating): `Create label` at `created`, `Void label` at `label_created`, tracking-scan entry at the
+ * gating): a note that labels come from a connected carrier (the generic "Create label" / "Void
+ * label" buttons were removed in wave 3b-1b), tracking-scan entry at the
  * three "in motion" statuses, `Retry` at the brief's named 3 recoverable states, the generic
  * advance dropdown whenever a residual target exists, and the webhook recorder at any non-terminal
  * status. Renders nothing at all when none of these apply (only the terminal `closed` status).
@@ -278,12 +227,12 @@ export function ShipmentLifecycleActions({
   readonly t: Dictionary;
 }) {
   const sections: ReactNode[] = [];
-  if (canCreateLabelFrom(status)) {
-    sections.push(<LabelForm key="label" orderId={orderId} shipmentId={shipmentId} t={t} />);
-  }
-  if (canVoidLabelFrom(status)) {
+  if (showsCarrierLabelNote(status)) {
+    // The generic "Create label" / "Void label" buttons are gone (wave 3b-1b): a label belongs to a real carrier.
     sections.push(
-      <LabelVoidForm key="label-void" orderId={orderId} shipmentId={shipmentId} t={t} />,
+      <p key="carrier-labels" role="note" className="text-muted-foreground text-sm">
+        {t.shipmentLifecycle.carrierLabelsNote}
+      </p>,
     );
   }
   if (canUpdateTrackingFrom(status)) {

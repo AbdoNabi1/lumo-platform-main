@@ -75,13 +75,18 @@ model InventoryAdjustment {
   productRef    String   @map("product_ref")
   variantRef    String?  @map("variant_ref")
   warehouseId   String   @map("warehouse_id")
-  kind          String // receive | adjust | transfer_out | transfer_in (CHECK in the migration)
+  kind          String // receive | adjust | transfer_out | transfer_in | order_shipment (CHECK in the migration)
   reason        String   @default("correction") // the 7 StockAdjustmentReason values (CHECK in the migration)
   delta         Int
   onHandAfter   Int      @map("on_hand_after")
   reservedAfter Int      @map("reserved_after")
   actorId       String?  @map("actor_id")
   note          String?
+  /// order_shipment rows only: bare order id (never an FK). The unique index
+  /// `(tenant_id, fulfillment_order_id, item_id) WHERE kind = 'order_shipment'` exists only in the migration
+  /// (Prisma cannot express a partial index; same precedent as licensing.prisma).
+  orderRef            String?  @map("order_ref")
+  fulfillmentOrderId  String?  @map("fulfillment_order_id") @db.Uuid // order_shipment rows only; bare id (never an FK)
   createdAt     DateTime @default(now()) @map("created_at")
 
   @@index([tenantId, createdAt(sort: Desc), id(sort: Desc)], map: "inventory_adjustments_tenant_created_idx")

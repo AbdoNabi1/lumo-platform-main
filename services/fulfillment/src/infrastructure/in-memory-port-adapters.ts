@@ -2,7 +2,11 @@ import type {
   CreateShipmentRequest,
   InventoryPort,
   NotificationPort,
+  OrderLineFact,
+  OrderLinesPort,
+  OrderLockState,
   OrdersPort,
+  OrderStockGatePort,
   ProcessedCarrierWebhookStore,
   ProviderShipment,
   ReservationItem,
@@ -11,9 +15,10 @@ import type {
 } from "../application/ports";
 
 /**
- * Offline in-memory stub adapters for the 4 reference-only outbound ports + the carrier-webhook
- * dedup store. Production swaps these for the real Orders/Inventory adapters + per-carrier
- * `ShippingProviderPort` implementations at the composition root — unchanged interface.
+ * Offline in-memory stub adapters for the reference-only outbound ports + the carrier-webhook dedup
+ * store. Production swaps these for the real Orders/Inventory adapters at the composition root. The
+ * `InMemoryShippingProvider` below belongs to the in-memory graph ONLY: the Prisma graph never gets a
+ * fake carrier (it would fabricate `offline-carrier` shipments and tracking numbers on real rows).
  */
 export class InMemoryOrdersAdapter implements OrdersPort {
   async reportFulfillmentOutcome(): Promise<void> {
@@ -24,6 +29,41 @@ export class InMemoryOrdersAdapter implements OrdersPort {
 export class InMemoryInventoryAdapter implements InventoryPort {
   async reserve(_orderRef: string, _items: readonly ReservationItem[]): Promise<ReservationResult> {
     return { confirmed: true };
+  }
+}
+
+/**
+ * The default {@link OrderLinesPort} when no real reader is wired: it knows no order, so a
+ * ref-bearing create is REFUSED (never accepted unvalidated). Ref-less creates never reach it.
+ */
+export class NoOrderLines implements OrderLinesPort {
+  linesOf(): Promise<readonly OrderLineFact[] | null> {
+    return Promise.resolve(null);
+  }
+}
+
+/**
+ * The in-memory {@link OrderStockGatePort}: never blocks. Answers `{ exists: true, open: true }`
+ * unless a test seeds `closedOrders` / `missingOrders`, and records every call so tests can assert
+ * scope-before-peek and lock-before-eligibility ordering. The in-memory graph's stores share no
+ * journal with Orders, so this is test/dev only and documented as non-atomic across contexts.
+ */
+export class InMemoryOrderStockGate implements OrderStockGatePort {
+  readonly closedOrders = new Set<string>();
+  readonly missingOrders = new Set<string>();
+  readonly calls: { readonly kind: "scope" | "lock"; readonly ref: string }[] = [];
+
+  scope(tenantId: string): Promise<void> {
+    this.calls.push({ kind: "scope", ref: tenantId });
+    return Promise.resolve();
+  }
+
+  lock(orderRef: string): Promise<OrderLockState> {
+    this.calls.push({ kind: "lock", ref: orderRef });
+    return Promise.resolve({
+      exists: !this.missingOrders.has(orderRef),
+      open: !this.closedOrders.has(orderRef),
+    });
   }
 }
 

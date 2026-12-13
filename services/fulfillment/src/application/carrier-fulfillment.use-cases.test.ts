@@ -10,6 +10,7 @@ import { FulfillmentItem } from "../domain/value-objects/fulfillment-item";
 import type { FulfillmentStatusValue } from "../domain/value-objects/fulfillment-status";
 import { FulfillmentEventTranslator } from "../infrastructure/fulfillment-event-translator";
 import { InMemoryFulfillmentOrderRepository } from "../infrastructure/in-memory-fulfillment-order-repository";
+import { InMemoryOrderStockGate } from "../infrastructure/in-memory-port-adapters";
 import { InMemoryUnitOfWork } from "../infrastructure/in-memory-unit-of-work";
 import {
   AttachCarrierShipment,
@@ -101,6 +102,7 @@ function harness(reserve: ReservationResult, extras: { failingNotify?: boolean }
     clock,
     ordersPort,
     notifications,
+    orderStockGate: new InMemoryOrderStockGate(),
   };
   const requestReservation = new RequestReservation({ ...deps, inventoryPort: inventory });
   const h = {
@@ -295,6 +297,16 @@ describe("shipping notification detail (Wave 2b)", () => {
         { fulfillmentOrderId: id, trackingNumber: "5108002", carrier: "bosta" },
       ],
     ]);
+  });
+
+  it("a carrier-managed shipment never carries a tracking link it was not given", async () => {
+    expect.hasAssertions();
+    const h = harness({ confirmed: true });
+    const id = await h.packedOrder("order-11");
+    await h.attach.execute(attachInput(id));
+    for (const call of h.notified.filter((c) => c[1] === "tracking_assigned")) {
+      expect(call[3]).not.toHaveProperty("trackingUrl");
+    }
   });
 
   it("a status without tracking carries only the fulfillment id", async () => {

@@ -57,6 +57,50 @@ export interface FulfillmentNotificationDetail {
   readonly fulfillmentOrderId: string;
   readonly trackingNumber?: string;
   readonly carrier?: string;
+  /** The merchant's own tracking link of a manual hand-off; never synthesized. */
+  readonly trackingUrl?: string;
+}
+
+/** What the Orders row says once it is locked: does it exist for this tenant, and is it still open? */
+export interface OrderLockState {
+  readonly exists: boolean;
+  readonly open: boolean;
+}
+
+/**
+ * The lock seam for every transaction that persists a dispatch (wave 3b-1b, S4): the stock commit
+ * for a dispatch and the cancellation cleanup both start by locking the order's Orders row
+ * `FOR UPDATE`, so a cancellation and a dispatch persistence of the same order serialise.
+ * Required (not optional) on the lifecycle deps so no composition can silently run unlocked.
+ */
+export interface OrderStockGatePort {
+  /**
+   * Sets the tenant scope on `tx` BEFORE the first read. A `PrismaUnitOfWork` transaction starts with
+   * none, and an RLS-enforcing role would then see no fulfilment and never reach the lock.
+   * The in-memory implementation is a no-op.
+   */
+  scope(tenantId: string, tx: unknown): Promise<void>;
+  /**
+   * Takes the tenant's Orders row `FOR UPDATE` inside `tx` and reports its openness, read under the
+   * lock. `exists: false` also covers a non-UUID reference (it can name no order).
+   */
+  lock(orderRef: string, tenantId: string, tx: unknown): Promise<OrderLockState>;
+}
+
+/** One line of an order, as Orders knows it — the authority a fulfilment item's refs are checked against. */
+export interface OrderLineFact {
+  readonly orderItemRef: string;
+  readonly productRef: string;
+  readonly variantRef: string | null;
+  readonly quantity: number;
+}
+
+/**
+ * Reads the lines of an order in THIS tenant, for validating the refs a fulfilment item carries.
+ * `null` = no such order in this tenant; a throw = facts unavailable (never answered as "no lines").
+ */
+export interface OrderLinesPort {
+  linesOf(orderRef: string, tenantId: string): Promise<readonly OrderLineFact[] | null>;
 }
 
 /** Replay-safe carrier-webhook dedup — unique per `(tenant, carrier, event)`, backing `RecordCarrierWebhook`'s idempotency. ADR-0014 (WP-10, T10.3): `tenantId` is an explicit per-call parameter. */

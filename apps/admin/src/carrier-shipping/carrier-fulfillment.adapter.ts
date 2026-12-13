@@ -39,7 +39,12 @@ export class CarrierFulfillmentAdapter {
       const created = await this.fulfillment.create({
         tenantId,
         orderRef: order.orderId,
-        items: order.items.map((item) => ({ productRef: item.productId, quantity: item.quantity })),
+        items: order.items.map((item) => ({
+          productRef: item.productId,
+          quantity: item.quantity,
+          orderItemRef: item.orderItemRef,
+          ...(item.variantId === null ? {} : { variantRef: item.variantId }),
+        })),
       });
       if (!successful(created)) return failure(created);
       fulfillmentOrderId = (created.body as { fulfillmentOrderId: string }).fulfillmentOrderId;

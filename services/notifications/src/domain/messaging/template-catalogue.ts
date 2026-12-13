@@ -109,15 +109,19 @@ export const TEMPLATE_CATALOGUE: Readonly<Record<TemplateKey, TemplateDefinition
       { name: "tracking_number", kind: "text", sample: "EG123456789" },
       { name: "tracking_url", kind: "url", sample: "https://example.com/track/EG123456789" },
       { name: "carrier", kind: "text", sample: "Bosta" },
+      // A block the code builds from whichever of carrier / tracking number / link exist, so a hand-off
+      // with no tracking prints no empty "Tracking number:" label. The three variables above stay listed
+      // so a merchant's saved custom template that uses them keeps rendering as before.
+      { name: "tracking_details", kind: "block", sample: "" },
     ],
     defaults: {
       en: {
         subject: "Your order {{order_number}} is on its way",
-        body: "Hi {{customer_name}},\n\nGood news: your order {{order_number}} from {{store_name}} has shipped.\n\nTracking number: {{tracking_number}}\n{{tracking_url}}",
+        body: "Hi {{customer_name}},\n\nGood news: your order {{order_number}} from {{store_name}} has shipped.{{tracking_details}}",
       },
       ar: {
         subject: "طلبك {{order_number}} في الطريق إليك",
-        body: "أهلاً {{customer_name}}،\n\nأخبار سارة: تم شحن طلبك رقم {{order_number}} من {{store_name}}.\n\nرقم التتبع: {{tracking_number}}\n{{tracking_url}}",
+        body: "أهلاً {{customer_name}}،\n\nأخبار سارة: تم شحن طلبك رقم {{order_number}} من {{store_name}}.{{tracking_details}}",
       },
     },
   },

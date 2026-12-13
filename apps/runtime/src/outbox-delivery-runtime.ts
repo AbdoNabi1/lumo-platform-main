@@ -9,7 +9,13 @@ import {
 import type { RuntimeCore } from "./composition";
 
 export interface OutboxDeliveryHandle {
-  stop(): void;
+  /**
+   * Stops polling and DRAINS: resolves only once the pass that is in flight (if any) has settled and released its lock,
+   * so a caller that goes on to disconnect from the database never cuts a handler's transaction off. Bounded by
+   * `stopTimeoutMs`; when that is exceeded the overrun is logged and the promise still resolves (a process that has been
+   * asked to stop cannot wait forever). A timer stop alone is not a drain.
+   */
+  stop(): Promise<void>;
   /** Readiness: unhealthy while the most recent pass failed (database unreachable, say). */
   healthCheck(): HealthCheck;
 }
@@ -20,6 +26,16 @@ export interface OutboxDeliveryHandle {
  * worker's successor waits at most that long before taking over.
  */
 const MIN_LOCK_TTL_MS = 60_000;
+
+/**
+ * How long `stop()` waits for the in-flight pass. A pass is sequential over its batch, so this bounds the wait, not the
+ * work: it is shorter than the lock TTL and, with the reconciler's own wait, inside the runbook's draining window.
+ */
+const DEFAULT_STOP_TIMEOUT_MS = 30_000;
+
+export interface OutboxDeliveryOptions {
+  readonly stopTimeoutMs?: number;
+}
 
 /**
  * The broker-less event transport (`EVENT_TRANSPORT=postgres`): on a timer, hands every due
@@ -55,6 +71,7 @@ export function startOutboxDelivery(
   core: RuntimeCore,
   consumers: readonly DirectConsumer[],
   queue: OutboxDeliveryQueue = new PrismaOutboxDeliveryQueue(core.prisma),
+  options: OutboxDeliveryOptions = {},
 ): OutboxDeliveryHandle {
   const relay = new OutboxDeliveryRelay({
     queue,
@@ -66,12 +83,13 @@ export function startOutboxDelivery(
   });
 
   const intervalMs = core.config.OUTBOX_RELAY_INTERVAL_MS;
-  let passRunning = false;
+  const stopTimeoutMs = options.stopTimeoutMs ?? DEFAULT_STOP_TIMEOUT_MS;
+  /** The pass in flight, if any: what `stop()` drains. Never rejects (a pass logs and absorbs its own failure). */
+  let inFlight: Promise<void> | null = null;
+  let stopping = false;
   let lastError: string | null = null;
 
-  const tick = async (): Promise<void> => {
-    if (passRunning) return;
-    passRunning = true;
+  const pass = async (): Promise<void> => {
     try {
       const handle = await core.distributedLock.acquire(
         "outbox-relay",
@@ -93,15 +111,40 @@ export function startOutboxDelivery(
       lastError = error instanceof Error ? error.message : String(error);
       core.logger.error("outbox delivery failed", { error: lastError });
       core.metrics.recordOutboxRelayFailure();
-    } finally {
-      passRunning = false;
     }
   };
 
-  const timer = setInterval(() => void tick(), intervalMs);
+  const tick = (): void => {
+    // A slow pass is not overlapped by the next tick, and nothing new starts once stop() was called.
+    if (stopping || inFlight !== null) return;
+    const current = pass();
+    inFlight = current;
+    void current.finally(() => {
+      if (inFlight === current) inFlight = null;
+    });
+  };
+
+  const timer = setInterval(tick, intervalMs);
 
   return {
-    stop: () => clearInterval(timer),
+    stop: async (): Promise<void> => {
+      stopping = true;
+      clearInterval(timer);
+      const pending = inFlight;
+      if (pending === null) return;
+      let timeout: ReturnType<typeof setTimeout> | undefined;
+      const overrun = new Promise<"timeout">((resolve) => {
+        timeout = setTimeout(() => resolve("timeout"), stopTimeoutMs);
+      });
+      try {
+        const winner = await Promise.race([pending.then(() => "drained" as const), overrun]);
+        if (winner === "timeout") {
+          core.logger.error("outbox delivery stop timed out", { timeoutMs: stopTimeoutMs });
+        }
+      } finally {
+        if (timeout !== undefined) clearTimeout(timeout);
+      }
+    },
     healthCheck: () => ({
       name: "outbox-delivery",
       probe: (): Promise<void> =>

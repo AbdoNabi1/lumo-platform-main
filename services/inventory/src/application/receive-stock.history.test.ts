@@ -104,6 +104,8 @@ describe("receive stock history", () => {
     const failing = {
       record: () => Promise.reject(new Error("history store down")),
       list: app.adjustments.list.bind(app.adjustments),
+      claimOrderShipment: app.adjustments.claimOrderShipment.bind(app.adjustments),
+      findOrderShipments: app.adjustments.findOrderShipments.bind(app.adjustments),
     };
     const { ReceiveStock } = await import("./receive-stock.use-case");
     const receive = new ReceiveStock({ ...app.deps, adjustments: failing });

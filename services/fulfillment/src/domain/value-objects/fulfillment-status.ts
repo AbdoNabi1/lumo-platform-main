@@ -33,7 +33,9 @@ const TRANSITIONS: Readonly<Record<FulfillmentStatusValue, readonly FulfillmentS
   picking_started: ["picking_completed"],
   picking_completed: ["packing_started"],
   packing_started: ["packing_completed"],
-  packing_completed: ["shipment_created"],
+  // Wave 3b-1b D1: the manual "Mark as shipped" edge. A merchant hands a packed parcel over without a
+  // label; the carrier walk and the generic webhook must NOT use it (see `fulfillmentCarrierPathTo`).
+  packing_completed: ["shipment_created", "shipment_dispatched"],
   shipment_created: ["tracking_assigned", "packing_completed"],
   tracking_assigned: ["shipment_dispatched", "packing_completed"],
   shipment_dispatched: ["in_transit"],
@@ -45,6 +47,21 @@ const TRANSITIONS: Readonly<Record<FulfillmentStatusValue, readonly FulfillmentS
   cancelled: ["closed"],
   closed: [],
 };
+
+/**
+ * The seven statuses a MANUAL hand-off ("Mark as shipped") may start from: everything before a carrier
+ * label exists. `shipment_created` / `tracking_assigned` belong to a carrier; `failed` and everything
+ * after dispatch do not qualify.
+ */
+export const MANUAL_DISPATCH_START_STATUSES: readonly FulfillmentStatusValue[] = [
+  "created",
+  "reservation_requested",
+  "confirmed",
+  "picking_started",
+  "picking_completed",
+  "packing_started",
+  "packing_completed",
+];
 
 /** Whether a transition from `from` to `to` is allowed by the fulfillment lifecycle's transition table. */
 export function canTransitionFulfillment(
@@ -65,6 +82,11 @@ const CARRIER_WALKABLE = new Set<FulfillmentStatusValue>([
   "in_transit",
   "out_for_delivery",
 ]);
+
+/** True when a carrier walk toward `status` may cross `shipment_dispatched` (the dispatch marker). */
+export function isCarrierWalkTarget(status: FulfillmentStatusValue): boolean {
+  return CARRIER_WALK_TARGETS.has(status);
+}
 
 /** Targets reachable by walking; every other target needs a direct edge. */
 const CARRIER_WALK_TARGETS = new Set<FulfillmentStatusValue>([
@@ -93,6 +115,8 @@ export function fulfillmentCarrierPathTo(
     const node = queue.shift() as FulfillmentStatusValue;
     for (const next of TRANSITIONS[node]) {
       if (previous.has(next) || next === from) continue;
+      // The manual hand-off edge is not a carrier step: a scan for a packed (label-less) order stays a no-op.
+      if (node === "packing_completed" && next === "shipment_dispatched") continue;
       if (next !== to && !CARRIER_WALKABLE.has(next)) continue;
       previous.set(next, node);
       if (next === to) {

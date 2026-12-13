@@ -10,6 +10,7 @@ import type { ObjectStoragePort } from "@platform/media";
 import type { FastifyInstance } from "fastify";
 import { InMemoryAuditTrail } from "../../infrastructure/in-memory-audit-trail";
 import type { ActorLabelReader } from "../../interfaces/actor-label-reader";
+import type { OrderNumberReader } from "../../interfaces/order-number-reader";
 import { createAdminHttpApi } from "../server";
 
 /**
@@ -32,6 +33,7 @@ export interface HarnessOptions {
   /** Supplied by the test (an app file may not import `@platform/domain-events/testing`). */
   readonly serializer: EventSerializer;
   readonly actorLabelReader?: ActorLabelReader;
+  readonly orderNumberReader?: OrderNumberReader;
   /** Defaults to the real `RoleTableAccessControl`. */
   readonly accessControl?: AccessControl;
   /** Present ⇒ real image upload works and resolved image urls are produced. */
@@ -105,6 +107,9 @@ export function createInventoryHttpHarness(options: HarnessOptions) {
       ...(options.actorLabelReader === undefined
         ? {}
         : { actorLabelReader: options.actorLabelReader }),
+      ...(options.orderNumberReader === undefined
+        ? {}
+        : { orderNumberReader: options.orderNumberReader }),
       ...(options.objectStorage === undefined ? {} : { objectStorage: options.objectStorage }),
       ...(options.publicMediaBaseUrl === undefined
         ? {}

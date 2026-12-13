@@ -18,11 +18,19 @@ import {
   PrepareForCarrierShipment,
 } from "./application/carrier-fulfillment.use-cases";
 import { CreateFulfillment } from "./application/create-fulfillment.use-case";
-import type { NotificationPort } from "./application/ports";
+import type {
+  NotificationPort,
+  OrderLinesPort,
+  OrderStockGatePort,
+  ShippingProviderPort,
+} from "./application/ports";
 import { CreateShipment } from "./application/create-shipment.use-case";
 import { AdvanceFulfillment } from "./application/fulfillment-lifecycle.use-cases";
+import { MarkFulfillmentShipped } from "./application/mark-fulfillment-shipped.use-case";
+import { GetFulfillmentById } from "./application/get-fulfillment-by-id.use-case";
 import { GetFulfillmentByOrder } from "./application/get-fulfillment-by-order.use-case";
 import { GetFulfillmentsByOrders } from "./application/get-fulfillments-by-orders.use-case";
+import { ListFulfillmentsByOrder } from "./application/list-fulfillments-by-order.use-case";
 import { RecordCarrierWebhook } from "./application/record-carrier-webhook.use-case";
 import { RequestReservation } from "./application/request-reservation.use-case";
 import type { FulfillmentOrderRepository } from "./domain/fulfillment-order-repository";
@@ -30,9 +38,11 @@ import { InMemoryFulfillmentOrderRepository } from "./infrastructure/in-memory-f
 import {
   InMemoryInventoryAdapter,
   InMemoryNotificationAdapter,
+  InMemoryOrderStockGate,
   InMemoryOrdersAdapter,
   InMemoryProcessedCarrierWebhookStore,
   InMemoryShippingProvider,
+  NoOrderLines,
 } from "./infrastructure/in-memory-port-adapters";
 import { InMemoryUnitOfWork } from "./infrastructure/in-memory-unit-of-work";
 import {
@@ -40,6 +50,7 @@ import {
   FulfillmentEventTranslator,
 } from "./infrastructure/fulfillment-event-translator";
 import { PrismaFulfillmentOrderRepository } from "./infrastructure/prisma-fulfillment-order-repository";
+import { PrismaOrderStockGate } from "./infrastructure/prisma-order-stock-gate";
 import { FulfillmentController } from "./interfaces/fulfillment.controller";
 
 export interface FulfillmentWiringDeps {
@@ -48,8 +59,10 @@ export interface FulfillmentWiringDeps {
   readonly clock: Clock;
   /**
    * Production persistence (G-39/C-01). Present ⇒ `PrismaFulfillmentOrderRepository` +
-   * `PrismaUnitOfWork`; absent ⇒ in-memory, unchanged. The 3 reference-only outbound ports stay
-   * in-memory in both branches — out of scope for C-01. ADR-0014 (WP-10, T10.3): the repository
+   * `PrismaUnitOfWork`; absent ⇒ in-memory, unchanged. The Orders/Inventory/Notification outbound
+   * ports stay in-memory in both branches — out of scope for C-01; the offline `ShippingProviderPort`
+   * stub exists ONLY in the in-memory branch (the Prisma graph has none and refuses a generic
+   * "request shipment" with 409 `SHIPMENT_PROVIDER_UNAVAILABLE`). ADR-0014 (WP-10, T10.3): the repository
    * built here is a tenant-agnostic singleton — no `tenantId` at composition time any more.
    */
   readonly prisma?: Database;
@@ -58,10 +71,27 @@ export interface FulfillmentWiringDeps {
    * apart from the other contexts' `notifications` fields because one deps object feeds them all.
    */
   readonly fulfillmentNotifications?: NotificationPort;
+  /**
+   * Wave 3b-1b: validates the order-line / variant refs a new fulfilment's items carry. Absent ⇒
+   * `NoOrderLines` (answers "no such order"), so a ref-bearing create is refused, never accepted unchecked.
+   */
+  readonly orderLines?: OrderLinesPort;
 }
+
+/**
+ * The Fulfillment unit of work's transaction budget. A dispatch-persisting transaction waits on the
+ * Orders row lock (up to its 15 s `lock_timeout`) before it can write, so Prisma's 5 s interactive
+ * default would abort it first. Same numbers as Inventory's production unit of work.
+ */
+export const FULFILLMENT_TRANSACTION_OPTIONS = { timeoutMs: 30_000, maxWaitMs: 10_000 } as const;
 
 export interface WiredFulfillment {
   readonly fulfillment: FulfillmentController;
+  /**
+   * The repository behind the controller, exposed (both branches) so the cancellation cleanup in
+   * `@platform/admin` can read fulfilments with ITS transaction instead of going through the controller.
+   */
+  readonly fulfillmentOrders: FulfillmentOrderRepository;
   readonly drainOutbox: () => Promise<number>;
   readonly deliveredEventTypes: readonly string[];
 }
@@ -71,10 +101,11 @@ function buildController(
   fulfillmentOrders: FulfillmentOrderRepository,
   unitOfWork: TransactionalUnitOfWork<unknown>,
   deps: FulfillmentWiringDeps,
+  orderStockGate: OrderStockGatePort,
+  shippingProvider: ShippingProviderPort | undefined,
 ): FulfillmentController {
   const ordersPort = new InMemoryOrdersAdapter();
   const inventoryPort = new InMemoryInventoryAdapter();
-  const shippingProvider = new InMemoryShippingProvider();
   const notifications = deps.fulfillmentNotifications ?? new InMemoryNotificationAdapter();
   const processedCarrierWebhooks = new InMemoryProcessedCarrierWebhookStore();
 
@@ -85,6 +116,7 @@ function buildController(
     clock: deps.clock,
     ordersPort,
     notifications,
+    orderStockGate,
   };
 
   const requestReservation = new RequestReservation({ ...lifecycleDeps, inventoryPort });
@@ -95,6 +127,7 @@ function buildController(
       unitOfWork,
       idGenerator: deps.idGenerator,
       clock: deps.clock,
+      orderLines: deps.orderLines ?? new NoOrderLines(),
     }),
     advanceFulfillment: new AdvanceFulfillment(lifecycleDeps),
     requestReservation,
@@ -105,9 +138,13 @@ function buildController(
       idGenerator: deps.idGenerator,
       clock: deps.clock,
       processedCarrierWebhooks,
+      orderStockGate,
     }),
     getFulfillmentByOrder: new GetFulfillmentByOrder({ fulfillmentOrders }),
     getFulfillmentsByOrders: new GetFulfillmentsByOrders({ fulfillmentOrders }),
+    getFulfillmentById: new GetFulfillmentById({ fulfillmentOrders }),
+    listFulfillmentsByOrder: new ListFulfillmentsByOrder({ fulfillmentOrders }),
+    markFulfillmentShipped: new MarkFulfillmentShipped(lifecycleDeps),
     prepareForCarrierShipment: new PrepareForCarrierShipment({
       ...lifecycleDeps,
       requestReservation,
@@ -121,9 +158,9 @@ function buildController(
 /**
  * Composition root for the Fulfillment context. Prisma slice
  * (`PrismaFulfillmentOrderRepository` + `PrismaUnitOfWork`) when `prisma` is present; else
- * in-memory, including an offline `ShippingProviderPort` stub and the 3 reference-only outbound
- * ports (production swaps these for the real per-tenant carrier adapters + context adapters —
- * untouched by this change).
+ * in-memory, including an offline `ShippingProviderPort` stub (in-memory ONLY) and the 3
+ * reference-only outbound ports (production swaps these for the real context adapters — untouched
+ * by this change). The Prisma graph wires NO shipping provider: generic shipment requests are refused.
  */
 export function wireFulfillment(deps: FulfillmentWiringDeps): WiredFulfillment {
   if (deps.prisma !== undefined) {
@@ -142,10 +179,20 @@ export function wireFulfillment(deps: FulfillmentWiringDeps): WiredFulfillment {
       outbox,
       context,
     });
-    const unitOfWork = new PrismaUnitOfWork(deps.prisma);
+    const unitOfWork = new PrismaUnitOfWork(deps.prisma, FULFILLMENT_TRANSACTION_OPTIONS);
 
     return {
-      fulfillment: buildController(fulfillmentOrders, unitOfWork, deps),
+      // No `ShippingProviderPort` in the production graph: a generic "request shipment" is refused with
+      // 409 SHIPMENT_PROVIDER_UNAVAILABLE rather than fabricating a carrier id (the offline stub is the
+      // in-memory branch's, below). Real carriers attach through the carrier-shipping path.
+      fulfillment: buildController(
+        fulfillmentOrders,
+        unitOfWork,
+        deps,
+        new PrismaOrderStockGate(),
+        undefined,
+      ),
+      fulfillmentOrders,
       drainOutbox: async () => 0,
       deliveredEventTypes: [],
     };
@@ -166,7 +213,13 @@ export function wireFulfillment(deps: FulfillmentWiringDeps): WiredFulfillment {
     context,
   });
   const unitOfWork = new InMemoryUnitOfWork();
-  const controller = buildController(fulfillmentOrders, unitOfWork, deps);
+  const controller = buildController(
+    fulfillmentOrders,
+    unitOfWork,
+    deps,
+    new InMemoryOrderStockGate(),
+    new InMemoryShippingProvider(),
+  );
 
   const bus = new InMemoryEventBus();
   const delivered: string[] = [];
@@ -185,6 +238,7 @@ export function wireFulfillment(deps: FulfillmentWiringDeps): WiredFulfillment {
 
   return {
     fulfillment: controller,
+    fulfillmentOrders,
     drainOutbox: () => relay.drainOnce(),
     deliveredEventTypes: delivered,
   };

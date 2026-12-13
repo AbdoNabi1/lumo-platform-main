@@ -7,6 +7,8 @@ import type { OrderFulfillmentStatus } from "@platform/orders";
 export interface FulfillmentFacts {
   readonly status: { readonly value: string };
   readonly deliveredAt?: Date | undefined;
+  /** First dispatch under new code (wave 3b-1b); `undefined` for what old code dispatched. */
+  readonly dispatchedAt?: Date | undefined;
   readonly trackingNumber?: { readonly value: string } | undefined;
 }
 
@@ -59,8 +61,9 @@ const BY_STATUS = new Map(FULFILLMENT_STATUS_MAPPING.map((row) => [row.status, r
  * be fulfilled while its payment is still pending.
  *
  * `closed` is the terminal state after delivery, a return, a failed delivery OR a cancellation, so on
- * its own it is ambiguous: delivered when `deliveredAt` is set, fulfilled when a tracking number says
- * it shipped, otherwise it never shipped. A status this table does not know reads as `in_progress`,
+ * its own it is ambiguous: delivered when `deliveredAt` is set, fulfilled when `dispatchedAt` says it
+ * was dispatched (a manual hand-off may carry no tracking number) or, for legacy rows, when a tracking
+ * number says it shipped, otherwise it never shipped. A status this table does not know reads as `in_progress`,
  * never as shipped.
  */
 export function deriveFulfillmentStatus(
@@ -71,6 +74,7 @@ export function deriveFulfillmentStatus(
   if (shows === undefined) return "in_progress";
   if (shows !== "depends") return shows;
   if (fulfillmentOrder.deliveredAt !== undefined) return "delivered";
+  if (fulfillmentOrder.dispatchedAt !== undefined) return "fulfilled";
   if (fulfillmentOrder.trackingNumber !== undefined) return "fulfilled";
   return "unfulfilled";
 }

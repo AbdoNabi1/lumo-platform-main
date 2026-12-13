@@ -167,3 +167,142 @@ describe("InMemoryInventoryAdjustmentLog", () => {
     ]);
   });
 });
+
+describe("InMemoryInventoryAdjustmentLog order_shipment claim", () => {
+  const shipment = (n: number, overrides: Partial<InventoryAdjustmentAppend> = {}) =>
+    append(n, {
+      kind: "order_shipment",
+      delta: -2,
+      onHandAfter: 3,
+      actorId: null,
+      orderRef: fid(0x401),
+      fulfillmentOrderId: fid(0x501),
+      itemId: fid(0x201),
+      ...overrides,
+    });
+
+  it("claim inserts the first row (true) and refuses a second for the same tenant+fulfilment+item (false)", async () => {
+    const { log } = build();
+    expect(await log.claimOrderShipment(shipment(1), TENANT_A, {})).toBe(true);
+    expect(await log.claimOrderShipment(shipment(2), TENANT_A, {})).toBe(false);
+    const rows = await log.findOrderShipments(fid(0x501), TENANT_A, {});
+    expect(rows.map((row) => row.id)).toEqual([fid(0x301)]);
+  });
+
+  it("claim allows another item, another fulfilment and another tenant", async () => {
+    const { log } = build();
+    expect(await log.claimOrderShipment(shipment(1), TENANT_A, {})).toBe(true);
+    expect(await log.claimOrderShipment(shipment(2, { itemId: fid(0x202) }), TENANT_A, {})).toBe(
+      true,
+    );
+    expect(
+      await log.claimOrderShipment(shipment(3, { fulfillmentOrderId: fid(0x502) }), TENANT_A, {}),
+    ).toBe(true);
+    expect(await log.claimOrderShipment(shipment(4, { tenantId: TENANT_B }), TENANT_B, {})).toBe(
+      true,
+    );
+    expect(await log.findOrderShipments(fid(0x501), TENANT_A, {})).toHaveLength(2);
+    expect(await log.findOrderShipments(fid(0x501), TENANT_B, {})).toHaveLength(1);
+  });
+
+  it("a reused history-row id is a failure, never 'already claimed'", async () => {
+    const { log } = build();
+    await log.claimOrderShipment(shipment(1), TENANT_A, {});
+    await expect(
+      log.claimOrderShipment(shipment(1, { itemId: fid(0x202) }), TENANT_A, {}),
+    ).rejects.toThrow(/already exists/);
+  });
+
+  it("claim rejects non-shipment kinds and tenant mismatches", async () => {
+    const { log } = build();
+    await expect(log.claimOrderShipment(append(1), TENANT_A, {})).rejects.toThrow();
+    await expect(log.claimOrderShipment(shipment(1), TENANT_B, {})).rejects.toThrow();
+    expect(await log.findOrderShipments(fid(0x501), TENANT_A, {})).toEqual([]);
+  });
+
+  it("a rolled-back claim leaves no row and the key can be claimed again", async () => {
+    const { log } = build();
+    const tx = new InMemoryTransaction();
+    expect(await log.claimOrderShipment(shipment(1), TENANT_A, tx)).toBe(true);
+    tx.rollback();
+    expect(await log.findOrderShipments(fid(0x501), TENANT_A, {})).toEqual([]);
+    expect(await log.claimOrderShipment(shipment(2), TENANT_A, {})).toBe(true);
+  });
+
+  it("findOrderShipments returns only order_shipment rows of that fulfilment and tenant, oldest first", async () => {
+    const { log, setNow } = build();
+    await log.record([append(9)], TENANT_A, {});
+    await log.claimOrderShipment(shipment(2, { itemId: fid(0x202) }), TENANT_A, {});
+    setNow(new Date(FIXED_NOW.getTime() + 1000));
+    await log.claimOrderShipment(shipment(1), TENANT_A, {});
+    await log.claimOrderShipment(
+      shipment(3, { fulfillmentOrderId: fid(0x502), itemId: fid(0x203) }),
+      TENANT_A,
+      {},
+    );
+    const rows = await log.findOrderShipments(fid(0x501), TENANT_A, {});
+    expect(rows.map((row) => row.id)).toEqual([fid(0x302), fid(0x301)]);
+    expect(rows[0]).toMatchObject({
+      orderRef: fid(0x401),
+      fulfillmentOrderId: fid(0x501),
+      actorId: null,
+    });
+  });
+
+  it("list excludes order_shipment rows by default, with includeOrderShipments=false, and returns them on opt-in", async () => {
+    const { log } = build();
+    await log.claimOrderShipment(shipment(1), TENANT_A, {});
+    await log.record([append(2)], TENANT_A, {});
+    const staff = [fid(0x302)];
+    expect((await log.list({ first: 10 }, TENANT_A)).map((row) => row.id)).toEqual(staff);
+    expect(
+      (await log.list({ first: 10, includeOrderShipments: false }, TENANT_A)).map((row) => row.id),
+    ).toEqual(staff);
+    const all = await log.list({ first: 10, includeOrderShipments: true }, TENANT_A);
+    expect(all.map((row) => row.id).sort()).toEqual([fid(0x301), fid(0x302)]);
+    expect(all.find((row) => row.id === fid(0x301))).toMatchObject({
+      kind: "order_shipment",
+      actorId: null,
+      reason: "correction",
+      orderRef: fid(0x401),
+      fulfillmentOrderId: fid(0x501),
+    });
+  });
+
+  it("the exclusion is applied before the page is cut: excluded rows never take a slot of `first`", async () => {
+    const { log, setNow } = build();
+    // newest three rows are system shipments, the two older ones are staff changes
+    await log.record([append(1)], TENANT_A, {});
+    setNow(new Date(FIXED_NOW.getTime() + 1000));
+    await log.record([append(2)], TENANT_A, {});
+    for (const n of [3, 4, 5]) {
+      setNow(new Date(FIXED_NOW.getTime() + n * 1000));
+      await log.claimOrderShipment(shipment(n, { itemId: fid(0x210 + n) }), TENANT_A, {});
+    }
+    const page = await log.list({ first: 2 }, TENANT_A);
+    expect(page.map((row) => row.id)).toEqual([fid(0x302), fid(0x301)]);
+    const optIn = await log.list({ first: 2, includeOrderShipments: true }, TENANT_A);
+    expect(optIn.map((row) => row.id)).toEqual([fid(0x305), fid(0x304), fid(0x303)]);
+  });
+
+  it("a keyset cursor lands the same way with and without the opt-in (excluded rows are invisible, not skipped)", async () => {
+    const { log, setNow } = build();
+    await log.record([append(1)], TENANT_A, {});
+    setNow(new Date(FIXED_NOW.getTime() + 1000));
+    await log.claimOrderShipment(shipment(2), TENANT_A, {});
+    setNow(new Date(FIXED_NOW.getTime() + 2000));
+    await log.record([append(3)], TENANT_A, {});
+    const after = {
+      createdAt: new Date(FIXED_NOW.getTime() + 2000).toISOString(),
+      id: fid(0x303),
+    };
+    expect((await log.list({ first: 5, after }, TENANT_A)).map((row) => row.id)).toEqual([
+      fid(0x301),
+    ]);
+    expect(
+      (await log.list({ first: 5, after, includeOrderShipments: true }, TENANT_A)).map(
+        (row) => row.id,
+      ),
+    ).toEqual([fid(0x302), fid(0x301)]);
+  });
+});

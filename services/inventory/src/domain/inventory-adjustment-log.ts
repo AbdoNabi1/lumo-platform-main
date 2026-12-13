@@ -20,6 +20,12 @@ export interface InventoryAdjustmentQuery {
    * (R7). Matches `(variant_ref = variantId) OR (variant_ref IS NULL AND item_id IN legacyItemIds)`.
    */
   readonly legacyItemIds?: readonly string[];
+  /**
+   * Opt-in (R9): `true` also returns the system `order_shipment` rows. Absent/`false` — every old client — excludes
+   * that kind in the query itself, BEFORE the page is cut, so a page is always `first` visible rows and a client
+   * that does not know the kind never receives it.
+   */
+  readonly includeOrderShipments?: boolean;
   /** Already normalised to 1..100. */
   readonly first: number;
   readonly after?: HistoryCursor;
@@ -48,5 +54,23 @@ export interface InventoryAdjustmentLog {
     query: InventoryAdjustmentQuery,
     tenantId: string,
     tx?: unknown,
+  ): Promise<readonly InventoryAdjustmentEntry[]>;
+  /**
+   * Insert-if-absent against the partial unique key `(tenant, fulfillment_order_id, item_id) WHERE kind =
+   * 'order_shipment'`. `true` = this call inserted the row (the caller may now save the stock effect); `false` = a
+   * row already existed for that key (touch nothing). Only a conflict on THAT key returns `false`: any other
+   * failure (e.g. a reused history-row id, a CHECK) throws, so the caller's whole attempt rolls back. `tx` is the
+   * caller's open tenant-scoped transaction and is required.
+   */
+  claimOrderShipment(
+    entry: InventoryAdjustmentAppend,
+    tenantId: string,
+    tx: unknown,
+  ): Promise<boolean>;
+  /** Every `order_shipment` row of one fulfilment (any item), tenant-scoped, inside the caller's transaction. */
+  findOrderShipments(
+    fulfillmentOrderId: string,
+    tenantId: string,
+    tx: unknown,
   ): Promise<readonly InventoryAdjustmentEntry[]>;
 }

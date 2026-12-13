@@ -871,6 +871,9 @@ export const en = {
     fulfillmentCarrierShipmentId: "Carrier shipment ID",
     fulfillmentTracking: "Tracking number",
     fulfillmentDelivered: "Delivered {date}",
+    /** Wave 3b-1b — a hand-off the merchant recorded with "Mark as shipped". */
+    fulfillmentDispatched: "Shipped {date}",
+    fulfillmentTrackingLink: "Tracking link",
     fulfillmentNotRequested: "No fulfillment has been opened for this order yet.",
     fulfillmentUnavailable: "Couldn't load fulfillment details.",
     /** T5.4 — the Fulfillment card's link to the full write screen, both when a fulfillment already exists and when none has been opened yet. */
@@ -1054,8 +1057,35 @@ export const en = {
     title: "Actions",
     reserve: "Request reservation",
     reserving: "Requesting…",
-    ship: "Request shipment",
-    shipping: "Requesting…",
+    /** Wave 3b-1b: the manual hand-off replaces "Request shipment" (no carrier, no label, nothing generated). */
+    markShipped: "Mark as shipped",
+    markShippedTitle: "Mark this fulfillment as shipped",
+    markShippedHelp:
+      "No carrier is contacted and no label is created. Add tracking if you have it — nothing is generated for you.",
+    markShippedStockNote:
+      "Stock for the shipped items leaves On hand once this is recorded. That update runs in the background, and shipments from before this release are not corrected.",
+    markShippedOrderHint: "Handed this order to a courier yourself? Record it here.",
+    orderCardTitle: "Ship it yourself",
+    carrierName: "Carrier (optional)",
+    trackingNumber: "Tracking number (optional)",
+    trackingUrl: "Tracking link (optional)",
+    trackingUrlPlaceholder: "https://",
+    submit: "Mark as shipped",
+    submitting: "Marking as shipped…",
+    cancel: "Cancel",
+    markedShipped: "Marked as shipped.",
+    dismissRefusal: "Dismiss",
+    errorFieldTooLong: "Use {max} characters or fewer.",
+    errorTrackingUrl: "Enter a link that starts with http:// or https://.",
+    errorCarrierManaged:
+      "A carrier handles this fulfillment, so it can't be marked as shipped by hand.",
+    errorAlreadyShipped: "Already shipped.",
+    errorNotShippable: "This fulfillment can't be shipped.",
+    errorOrderNotOpen: "A cancelled or closed order can't be shipped.",
+    errorProviderUnavailable: "No carrier is connected.",
+    errorPaymentRefunded: "This order has been refunded, so it can't be shipped.",
+    errorNotAvailable:
+      "Mark as shipped isn't available here — the fulfillment wasn't found, or the server hasn't been updated yet. Nothing was changed.",
     webhookCarrierLabel: "Carrier",
     webhookEventIdLabel: "Event ID",
     webhookKindLabel: "Kind",
@@ -1096,10 +1126,9 @@ export const en = {
    */
   shipmentLifecycle: {
     title: "Actions",
-    createLabel: "Create label",
-    creatingLabel: "Creating…",
-    voidLabel: "Void label",
-    voidingLabel: "Voiding…",
+    /** Wave 3b-1b: the generic fake-label buttons are gone; labels come only from a connected carrier. */
+    carrierLabelsNote:
+      "Labels are created and cancelled by a connected carrier, from the order page. This screen can't make one.",
     trackingDescriptionLabel: "Description",
     trackingLocationLabel: "Location (optional)",
     addTracking: "Add tracking scan",
@@ -1165,7 +1194,7 @@ export const en = {
    */
   inventoryLevels: {
     tableLabel: "Stock by variant",
-    help: "On hand = Available + Committed. History starts with this update and covers staff changes only.",
+    help: "On hand = Available + Committed. Stock leaves On hand when an order is marked as shipped (updated in the background); shipments made before this update are not corrected. History starts with this update.",
     columns: {
       product: "Product",
       sku: "SKU",
@@ -1280,7 +1309,8 @@ export const en = {
   },
   adjustmentHistory: {
     title: "Adjustment history",
-    description: "Staff changes to stock, newest first. History starts with this update.",
+    description:
+      "Stock changes, newest first — staff changes and orders marked as shipped. History starts with this update.",
     empty: "No changes recorded yet.",
     loading: "Loading…",
     loadMore: "Load more",
@@ -1288,12 +1318,17 @@ export const en = {
     unauthorized: "You don't have permission to see the history.",
     close: "Close",
     staff: "Staff",
+    /** Wave 3b-1b — the actor of a shipped-order row: the system, not a person. */
+    system: "System",
+    /** The whole phrase links to the order; `{number}` is the order number. */
+    orderShipment: "Shipped — order #{number}",
     onHandAfter: "On hand after: {onHand}",
     kinds: {
       receive: "Received",
       adjust: "Adjusted",
       transfer_out: "Transferred out",
       transfer_in: "Transferred in",
+      order_shipment: "Shipped",
     },
   },
   /**

@@ -804,6 +804,70 @@ describe("GET /orders/:orderId/fulfillment", () => {
       deliveredAt: null,
       packages: [],
     });
+    // A ref-less (old client) create leaves the optional ref keys OUT of the DTO — never null.
+    expect(Object.keys((body as { items: object[] }).items[0] ?? {}).sort()).toEqual([
+      "productRef",
+      "quantity",
+    ]);
+  });
+
+  it("validates, stores and returns the order-line refs a create carries (wave 3b-1b)", async () => {
+    const placed = await app.inject({
+      method: "POST",
+      url: "/api/v1/orders",
+      headers: authed,
+      payload: {
+        customerRef: "customer-1",
+        currency: "USD",
+        items: [{ productId: "p-1", name: "Toy Wagon", unitPriceAmountMinor: 1999, quantity: 2 }],
+        shippingAddress: { line1: "1 Main St", city: "Town", postalCode: "12345", country: "US" },
+      },
+    });
+    const orderId = placed.json().orderId as string;
+    const order = (
+      await app.inject({ method: "GET", url: `/api/v1/orders/${orderId}`, headers: authed })
+    ).json() as { items: readonly { id: string }[] };
+    const lineId = order.items[0]?.id ?? "";
+
+    const mismatched = await app.inject({
+      method: "POST",
+      url: "/api/v1/fulfillments",
+      headers: authed,
+      payload: {
+        orderRef: orderId,
+        items: [{ productRef: "p-other", quantity: 2, orderItemRef: lineId }],
+      },
+    });
+    const unknown = await app.inject({
+      method: "POST",
+      url: "/api/v1/fulfillments",
+      headers: authed,
+      payload: {
+        orderRef: orderId,
+        items: [{ productRef: "p-1", quantity: 2, orderItemRef: "not-a-line" }],
+      },
+    });
+    const created = await app.inject({
+      method: "POST",
+      url: "/api/v1/fulfillments",
+      headers: authed,
+      payload: {
+        orderRef: orderId,
+        items: [{ productRef: "p-1", quantity: 2, orderItemRef: lineId }],
+      },
+    });
+    const detail = await app.inject({
+      method: "GET",
+      url: `/api/v1/orders/${orderId}/fulfillment`,
+      headers: authed,
+    });
+
+    expect(mismatched.statusCode).toBe(422);
+    expect(unknown.statusCode).toBe(422);
+    expect(created.statusCode).toBe(201);
+    expect((detail.json() as { items: unknown[] }).items).toEqual([
+      { productRef: "p-1", quantity: 2, orderItemRef: lineId },
+    ]);
   });
 });
 

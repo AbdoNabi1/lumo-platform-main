@@ -124,7 +124,12 @@ export interface CreateLabelOutput extends ShipmentStatusOutput {
 }
 export const IN_FLIGHT_GRACE_MS = 120_000;
 export interface CreateLabelDeps extends ShipmentLifecycleDeps {
-  readonly carrierProvider: CarrierProviderPort;
+  /**
+   * The generic (non-carrier) label provider. ABSENT in production (Prisma graph): a generic label request is
+   * refused with 409 `SHIPMENT_PROVIDER_UNAVAILABLE`; real carriers go through `input.carrier` (Bosta,
+   * carrier-details) and are unaffected. Present only in the in-memory graph (offline stub).
+   */
+  readonly carrierProvider?: CarrierProviderPort | undefined;
   readonly carriers?: CarrierResolver;
 }
 
@@ -173,6 +178,18 @@ export class CreateLabel implements UseCase<CreateLabelInput, CreateLabelOutput,
 
   async execute(input: CreateLabelInput): Promise<Result<CreateLabelOutput, DomainError>> {
     if (input.carrier !== undefined) return this.executeCarrier(input, input.carrier);
+    // Before the precheck: with no provider nothing is read, called or written — a fake label (the stub's
+    // `offline-carrier` + `track-…` tracking number) can never reach a real shipment.
+    const { carrierProvider } = this.deps;
+    if (carrierProvider === undefined) {
+      return err(
+        new CarrierError(
+          "SHIPMENT_PROVIDER_UNAVAILABLE",
+          "No carrier is connected for this shipment",
+          409,
+        ),
+      );
+    }
     const precheck = await this.precheck(input.shipmentId, input.tenantId);
     if (!precheck.ok) return err(precheck.error);
     if (precheck.value.alreadyLabeled) {
@@ -180,7 +197,7 @@ export class CreateLabel implements UseCase<CreateLabelInput, CreateLabelOutput,
     }
     const { fulfillmentRef } = precheck.value;
 
-    const providerLabel = await this.deps.carrierProvider.createLabel({
+    const providerLabel = await carrierProvider.createLabel({
       shipmentId: input.shipmentId,
       fulfillmentRef,
       idempotencyKey: `${input.shipmentId}:label`,
@@ -538,7 +555,8 @@ export class CreateLabel implements UseCase<CreateLabelInput, CreateLabelOutput,
 }
 
 export interface VoidLabelDeps extends ShipmentLifecycleDeps {
-  readonly carrierProvider: CarrierProviderPort;
+  /** Same rule as {@link CreateLabelDeps.carrierProvider}: absent in production, so a stub void is never reported as a real cancellation. */
+  readonly carrierProvider?: CarrierProviderPort | undefined;
 }
 
 interface VoidLabelPrecheck {
@@ -577,6 +595,18 @@ export class VoidLabel implements UseCase<ShipmentIdInput, ShipmentStatusOutput,
   }
 
   async execute(input: ShipmentIdInput): Promise<Result<ShipmentStatusOutput, DomainError>> {
+    // First statement: carrier-managed shipments already answer CARRIER_USE_CANCEL; for the rest a stub
+    // void must never read as a real cancellation at a carrier.
+    const { carrierProvider } = this.deps;
+    if (carrierProvider === undefined) {
+      return err(
+        new CarrierError(
+          "SHIPMENT_PROVIDER_UNAVAILABLE",
+          "No carrier is connected for this shipment",
+          409,
+        ),
+      );
+    }
     const precheck = await this.precheck(input.shipmentId, input.tenantId);
     if (!precheck.ok) return err(precheck.error);
     if (precheck.value.alreadyVoided) {
@@ -584,7 +614,7 @@ export class VoidLabel implements UseCase<ShipmentIdInput, ShipmentStatusOutput,
     }
     const { labelId } = precheck.value;
 
-    await this.deps.carrierProvider.voidLabel({
+    await carrierProvider.voidLabel({
       labelId,
       idempotencyKey: `${input.shipmentId}:void`,
     });

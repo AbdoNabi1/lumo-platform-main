@@ -1,10 +1,8 @@
-import type { InventoryItem } from "./inventory-item";
-
-/** The Plan 2B-1 lookup rule over one product's rows at one warehouse. */
-export function resolveStockRow(
-  rows: readonly InventoryItem[],
+/** The Plan 2B-1 lookup rule over one product's rows at one warehouse. Generic so plain row facts can use it too. */
+export function resolveStockRow<T extends { readonly variantRef: string | null }>(
+  rows: readonly T[],
   variantId: string | undefined,
-): InventoryItem | null {
+): T | null {
   if (variantId !== undefined) {
     const exact = rows.find((row) => row.variantRef === variantId);
     if (exact !== undefined) return exact;

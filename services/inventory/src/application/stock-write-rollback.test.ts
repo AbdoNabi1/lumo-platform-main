@@ -18,6 +18,8 @@ describe("staff stock writes roll back as one unit (in-memory tenant transaction
     const failing = {
       record: () => Promise.reject(new Error("history append failed")),
       list: app.adjustments.list.bind(app.adjustments),
+      claimOrderShipment: app.adjustments.claimOrderShipment.bind(app.adjustments),
+      findOrderShipments: app.adjustments.findOrderShipments.bind(app.adjustments),
     };
     const adjust = new AdjustInventory({ ...app.deps, adjustments: failing });
 
@@ -77,6 +79,8 @@ describe("staff stock writes roll back as one unit (in-memory tenant transaction
         return app.adjustments.record(...args);
       },
       list: app.adjustments.list.bind(app.adjustments),
+      claimOrderShipment: app.adjustments.claimOrderShipment.bind(app.adjustments),
+      findOrderShipments: app.adjustments.findOrderShipments.bind(app.adjustments),
     };
     const adjust = new AdjustInventory({ ...app.deps, adjustments: flaky });
     const input = { ...target, mode: "delta", delta: 4, actorId: "staff-1" } as const;

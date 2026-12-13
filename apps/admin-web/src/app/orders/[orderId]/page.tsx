@@ -17,6 +17,7 @@ import {
 import { OrderCarrierCard } from "@/components/orders/order-carrier-card";
 import { OrderHeader } from "@/components/orders/order-header";
 import { OrderItemsCard } from "@/components/orders/order-items-card";
+import { OrderMarkShippedCard } from "@/components/orders/order-mark-shipped-card";
 import { OrderNotesCard } from "@/components/orders/order-notes-card";
 import { OrderPaymentCard, OrderPaymentCardSkeleton } from "@/components/orders/order-payment-card";
 import { OrderTagsCard } from "@/components/orders/order-tags-card";
@@ -27,6 +28,7 @@ import { storeSettingsOrDefaults } from "@/lib/api/store-settings";
 import { getCurrentUser } from "@/lib/auth/current-user";
 import { highestRole, readSession } from "@/lib/auth/session";
 import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE, type Locale } from "@/lib/i18n";
+import { orderAllowsManualShipping } from "@/lib/orders/order-shippable";
 import { orderActionPermissionsFor } from "@/lib/orders/order-views";
 import type { Dictionary } from "@/messages/en";
 
@@ -104,6 +106,18 @@ export default async function OrderDetailPage({ params }: OrderDetailPageProps) 
         <div className="grid gap-6 xl:grid-cols-3 [&>*]:min-w-0">
           <div className="flex flex-col gap-6 xl:col-span-2">
             <OrderItemsCard order={order} t={t} locale={locale} />
+
+            {/* Mounted for everyone who may ship, whatever the order looks like NOW: an order the
+                re-read shows cancelled/refunded only gates a NEW hand-off, not the dialog owner. */}
+            {permissions.canShip && (
+              <Suspense fallback={null}>
+                <OrderMarkShippedCard
+                  orderId={order.id}
+                  orderAllowsShipping={orderAllowsManualShipping(order)}
+                  t={t}
+                />
+              </Suspense>
+            )}
 
             <Suspense fallback={null}>
               <OrderCarrierSection order={order} t={t} locale={locale} />

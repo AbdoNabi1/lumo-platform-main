@@ -396,7 +396,9 @@ describe("startWorker — orders.order.paid registration (Task 17b, C-2)", () =>
   it("registers all four orders.order.paid consumer groups on the supervisor it returns", async () => {
     const config = loadRuntimeConfig(WORKER_ENV);
 
-    const supervisor = await startWorker(config, fakeKafkaCore());
+    const supervisor = await startWorker(config, fakeKafkaCore(), {
+      schemaProbe: async () => ({ ready: true, missing: [] }),
+    });
 
     const groups = supervisor.status().map((status) => status.consumerGroup);
     expect(groups).toEqual(expect.arrayContaining(ORDERS_PAID_GROUPS));

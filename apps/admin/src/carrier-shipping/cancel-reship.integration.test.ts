@@ -30,7 +30,18 @@ async function harness() {
     carrierRegistrations: [fake.registration],
     carrierCredentialVault: new InMemoryCarrierCredentialVault(),
   });
-  const { fulfillment } = wireFulfillment(deps);
+  const { fulfillment } = wireFulfillment({
+    ...deps,
+    // The order's authoritative lines, so the item refs the carrier chain sends are validated.
+    orderLines: {
+      linesOf: (orderRef) =>
+        Promise.resolve(
+          orderRef === "o-1"
+            ? [{ orderItemRef: "oi-1", productRef: "p-1", variantRef: null, quantity: 1 }]
+            : null,
+        ),
+    },
+  });
   const adapter = new CarrierFulfillmentAdapter(fulfillment);
   const orders: CarrierOrderReader = {
     read: () =>
@@ -50,7 +61,15 @@ async function harness() {
           country: "EG",
         },
         items: [
-          { productId: "p-1", name: "Shirt", quantity: 1, imageUrl: null, variantTitle: null },
+          {
+            productId: "p-1",
+            orderItemRef: "oi-1",
+            variantId: null,
+            name: "Shirt",
+            quantity: 1,
+            imageUrl: null,
+            variantTitle: null,
+          },
         ],
       }),
     codIntent: () => Promise.resolve(null),

@@ -11,7 +11,8 @@ import type {
 /**
  * Offline in-memory stub adapters for the 3 reference-only outbound ports + the carrier-webhook
  * dedup store. Production swaps these for the real Fulfillment adapter + per-carrier
- * `CarrierProviderPort` implementations at the composition root — unchanged interface.
+ * `CarrierProviderPort` implementations at the composition root. `InMemoryCarrierProvider` belongs to the
+ * in-memory graph ONLY: the Prisma graph never gets it (it would fabricate `offline-carrier` labels).
  */
 export class InMemoryFulfillmentAdapter implements FulfillmentPort {
   async reportShipmentOutcome(): Promise<void> {

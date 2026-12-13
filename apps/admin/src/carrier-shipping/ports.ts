@@ -10,6 +10,10 @@ export interface ShippableOrder {
   readonly paymentRef?: string;
   readonly items: readonly {
     readonly productId: string;
+    /** The order line (`OrderItem` id) this row is — carried onto the fulfilment item (wave 3b-1b). */
+    readonly orderItemRef: string;
+    /** The stock variant of the line, `null` when the line has none. */
+    readonly variantId: string | null;
     readonly name: string;
     readonly variantTitle: string | null;
     readonly quantity: number;

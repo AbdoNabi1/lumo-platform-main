@@ -69,6 +69,36 @@ export class FulfillmentAdminController {
     return this.fulfillment.getByOrder(input);
   }
 
+  /** Wave 3b-1b: one fulfilment by id (tenant-scoped; another tenant's id is a 404). */
+  async getById(
+    principal: Principal,
+    input: Parameters<FulfillmentController["getById"]>[0],
+  ): Promise<AdminResponse> {
+    const denied = await this.guard.ensure(principal, "fulfillment:read");
+    if (denied) return denied;
+    return this.fulfillment.getById(input);
+  }
+
+  /** Wave 3b-1b: every fulfilment of an order, oldest first. */
+  async listByOrder(
+    principal: Principal,
+    input: Parameters<FulfillmentController["listByOrder"]>[0],
+  ): Promise<AdminResponse> {
+    const denied = await this.guard.ensure(principal, "fulfillment:read");
+    if (denied) return denied;
+    return this.fulfillment.listByOrder(input);
+  }
+
+  /** Wave 3b-1b: "Mark as shipped" — a manual hand-off. Needs `fulfillment:ship`, like the carrier shipment. */
+  async markShipped(
+    principal: Principal,
+    input: Parameters<FulfillmentController["markShipped"]>[0],
+  ): Promise<AdminResponse> {
+    const denied = await this.guard.ensure(principal, "fulfillment:ship");
+    if (denied) return denied;
+    return this.fulfillment.markShipped(input);
+  }
+
   async recordWebhook(
     principal: Principal,
     input: Parameters<FulfillmentController["recordWebhook"]>[0],

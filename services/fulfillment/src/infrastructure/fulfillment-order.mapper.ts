@@ -18,6 +18,9 @@ import { ShipmentPackage } from "../domain/value-objects/shipment-package";
 export interface FulfillmentItemJson {
   readonly productRef: string;
   readonly quantity: number;
+  /** Wave 3b-1b: absent on rows written before the refs existed. */
+  readonly orderItemRef?: string | undefined;
+  readonly variantRef?: string | undefined;
 }
 export interface CarrierReferenceJson {
   readonly carrier: string;
@@ -39,6 +42,10 @@ export interface FulfillmentOrderRow {
   readonly packages: readonly ShipmentPackageJson[];
   readonly deliveredAt: Date | null;
   readonly version: number;
+  /** Wave 3b-1b columns: absent/null on rows written before the migration. */
+  readonly manualCarrierName?: string | null;
+  readonly trackingUrl?: string | null;
+  readonly dispatchedAt?: Date | null;
 }
 export interface AttemptRow {
   readonly id: string;
@@ -73,6 +80,7 @@ export class FulfillmentOrderMapper {
           FulfillmentItem.create(
             must(ProductRef.create(itemJson.productRef), "item productRef"),
             itemJson.quantity,
+            { orderItemRef: itemJson.orderItemRef, variantRef: itemJson.variantRef },
           ),
           "fulfillment item",
         ),
@@ -109,6 +117,9 @@ export class FulfillmentOrderMapper {
             ? undefined
             : must(TrackingNumber.create(row.trackingNumber), "tracking number"),
         deliveredAt: row.deliveredAt ?? undefined,
+        manualCarrierName: row.manualCarrierName ?? undefined,
+        trackingUrl: row.trackingUrl ?? undefined,
+        dispatchedAt: row.dispatchedAt ?? undefined,
       },
     );
   }
@@ -121,6 +132,9 @@ export class FulfillmentOrderMapper {
       items: fulfillmentOrder.items.map((item) => ({
         productRef: item.productRef.value,
         quantity: item.quantity,
+        // Emitted only when defined, so legacy rows' JSON stays byte-identical.
+        ...(item.orderItemRef === undefined ? {} : { orderItemRef: item.orderItemRef }),
+        ...(item.variantRef === undefined ? {} : { variantRef: item.variantRef }),
       })),
       status: fulfillmentOrder.status.value,
       carrierReference:
@@ -137,6 +151,9 @@ export class FulfillmentOrderMapper {
         weightGrams: pkg.weightGrams,
       })),
       deliveredAt: fulfillmentOrder.deliveredAt ?? null,
+      manualCarrierName: fulfillmentOrder.manualCarrierName ?? null,
+      trackingUrl: fulfillmentOrder.trackingUrl ?? null,
+      dispatchedAt: fulfillmentOrder.dispatchedAt ?? null,
       version: 1,
     };
   }

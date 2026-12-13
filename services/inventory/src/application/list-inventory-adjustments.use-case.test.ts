@@ -195,4 +195,91 @@ describe("ListInventoryAdjustments", () => {
     expect(seenByB.items).toHaveLength(1);
     expect(seenByB.items[0]?.tenantId).toBe(TENANT_B);
   });
+
+  describe("order_shipment rows (includeOrderShipments opt-in)", () => {
+    const shipment = (n: number): Partial<InventoryAdjustmentAppend> => ({
+      kind: "order_shipment",
+      delta: -1,
+      actorId: null,
+      itemId: itemId(10 + n),
+      orderRef: fid(0x401),
+      fulfillmentOrderId: fid(0x500 + n),
+    });
+
+    it("a mixed page: default and includeOrderShipments=false list the staff rows only; the opt-in lists every row, system actor null", async () => {
+      const h = build();
+      const staffOld = await h.record({}, minute(0));
+      const system = await h.record(shipment(1), minute(1));
+      const staffNew = await h.record({}, minute(2));
+      const byDefault = await h.list({ tenantId: TENANT_A });
+      expect(byDefault.items.map((entry) => entry.id)).toEqual([staffNew, staffOld]);
+      const off = await h.list({ tenantId: TENANT_A, includeOrderShipments: false });
+      expect(off.items.map((entry) => entry.id)).toEqual([staffNew, staffOld]);
+      const on = await h.list({ tenantId: TENANT_A, includeOrderShipments: true });
+      expect(on.items.map((entry) => entry.id)).toEqual([staffNew, system, staffOld]);
+      expect(on.items[1]).toMatchObject({
+        kind: "order_shipment",
+        actorId: null,
+        reason: "correction",
+        orderRef: fid(0x401),
+        fulfillmentOrderId: fid(0x501),
+      });
+    });
+
+    it("pagination is unaffected by the excluded rows: pages of 2 walk every staff row exactly once, with no short or empty page", async () => {
+      const h = build();
+      const staff: string[] = [];
+      // 5 staff rows interleaved with 6 system rows; the newest rows are system rows
+      for (let i = 0; i < 5; i += 1) {
+        staff.unshift(await h.record({}, minute(i * 2)));
+        await h.record(shipment(i + 1), minute(i * 2 + 1));
+      }
+      await h.record(shipment(6), minute(20));
+      const seen: string[] = [];
+      let after: string | undefined;
+      const sizes: number[] = [];
+      for (let guard = 0; guard < 10; guard += 1) {
+        const page = await h.list({ tenantId: TENANT_A, first: 2, ...(after ? { after } : {}) });
+        sizes.push(page.items.length);
+        seen.push(...page.items.map((entry) => entry.id));
+        if (!page.pageInfo.hasNextPage) break;
+        after = page.pageInfo.endCursor ?? undefined;
+      }
+      expect(seen).toEqual(staff);
+      expect(sizes).toEqual([2, 2, 1]);
+
+      const all: string[] = [];
+      let cursor: string | undefined;
+      for (let guard = 0; guard < 10; guard += 1) {
+        const page = await h.list({
+          tenantId: TENANT_A,
+          first: 4,
+          includeOrderShipments: true,
+          ...(cursor ? { after: cursor } : {}),
+        });
+        all.push(...page.items.map((entry) => entry.id));
+        if (!page.pageInfo.hasNextPage) break;
+        cursor = page.pageInfo.endCursor ?? undefined;
+      }
+      expect(all).toHaveLength(11);
+    });
+
+    it("a page whose newest rows are all system rows is still a FULL page of staff rows (hasNextPage reflects staff rows only)", async () => {
+      const h = build();
+      const a = await h.record({}, minute(0));
+      const b = await h.record({}, minute(1));
+      for (let n = 1; n <= 4; n += 1) await h.record(shipment(n), minute(1 + n));
+      const page = await h.list({ tenantId: TENANT_A, first: 2 });
+      expect(page.items.map((entry) => entry.id)).toEqual([b, a]);
+      expect(page.pageInfo.hasNextPage).toBe(false);
+    });
+
+    it("tenant isolation holds for the opt-in too", async () => {
+      const h = build();
+      await h.record({ ...shipment(1), tenantId: TENANT_B }, minute(0));
+      const mine = await h.record(shipment(2), minute(1));
+      const seen = await h.list({ tenantId: TENANT_A, includeOrderShipments: true });
+      expect(seen.items.map((entry) => entry.id)).toEqual([mine]);
+    });
+  });
 });

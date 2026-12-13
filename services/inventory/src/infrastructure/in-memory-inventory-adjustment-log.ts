@@ -59,6 +59,67 @@ export class InMemoryInventoryAdjustmentLog implements InventoryAdjustmentLog {
     return Promise.resolve(this.select(query, tenantId));
   }
 
+  /**
+   * Hand-written twin of the Prisma claim: a row for the same (tenant, fulfilment, item) `order_shipment` key already
+   * exists → `false` and nothing is touched; else the row is appended (undone on rollback) → `true`. Like the
+   * database, a reused history-row id is a failure (throws), never "already claimed".
+   */
+  claimOrderShipment(
+    entry: InventoryAdjustmentAppend,
+    tenantId: string,
+    tx: unknown,
+  ): Promise<boolean> {
+    return new Promise((resolve) => {
+      assertAdjustmentAppend(entry, tenantId);
+      if (entry.kind !== "order_shipment") {
+        throw new Error("claimOrderShipment only claims kind 'order_shipment' rows");
+      }
+      const exists = this.rows.some(
+        (row) =>
+          row.kind === "order_shipment" &&
+          row.tenantId === tenantId &&
+          row.fulfillmentOrderId === entry.fulfillmentOrderId &&
+          row.itemId === entry.itemId,
+      );
+      if (exists) {
+        resolve(false);
+        return;
+      }
+      if (this.rows.some((row) => row.id === entry.id)) {
+        throw new Error("inventory adjustment id already exists");
+      }
+      const appended = { ...entry, createdAt: new Date(this.clock.now().getTime()) };
+      this.rows.push(appended);
+      journalWrite(tx, () => {
+        const index = this.rows.indexOf(appended);
+        if (index !== -1) this.rows.splice(index, 1);
+      });
+      resolve(true);
+    });
+  }
+
+  findOrderShipments(
+    fulfillmentOrderId: string,
+    tenantId: string,
+    _tx: unknown,
+  ): Promise<readonly InventoryAdjustmentEntry[]> {
+    return Promise.resolve(
+      this.rows
+        .filter(
+          (row) =>
+            row.kind === "order_shipment" &&
+            row.tenantId === tenantId &&
+            row.fulfillmentOrderId === fulfillmentOrderId,
+        )
+        .sort((a, b) => {
+          const byTime = a.createdAt.getTime() - b.createdAt.getTime();
+          if (byTime !== 0) return byTime;
+          return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+        })
+        .map((row) => ({ ...row, createdAt: new Date(row.createdAt.getTime()) })),
+    );
+  }
+
   private select(
     query: InventoryAdjustmentQuery,
     tenantId: string,
@@ -67,6 +128,7 @@ export class InMemoryInventoryAdjustmentLog implements InventoryAdjustmentLog {
     const afterTime = after === undefined ? 0 : new Date(after.createdAt).getTime();
     return this.rows
       .filter((row) => row.tenantId === tenantId)
+      .filter((row) => query.includeOrderShipments === true || row.kind !== "order_shipment")
       .filter((row) => query.productId === undefined || row.productRef === query.productId)
       .filter((row) => {
         if (query.variantId === undefined) return true;

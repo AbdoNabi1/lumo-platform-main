@@ -15,9 +15,23 @@ import type { CarrierReference, TrackingNumber } from "./value-objects/fulfillme
 import {
   canTransitionFulfillment,
   FulfillmentStatus,
+  MANUAL_DISPATCH_START_STATUSES,
   type FulfillmentStatusValue,
 } from "./value-objects/fulfillment-status";
+import type { ManualDispatchMeta } from "./value-objects/manual-dispatch";
 import type { ShipmentPackage } from "./value-objects/shipment-package";
+
+/** The statuses a manual hand-off walks through, in order; the last is the dispatch. */
+const MANUAL_DISPATCH_WALK: readonly FulfillmentStatusValue[] = [
+  "created",
+  "reservation_requested",
+  "confirmed",
+  "picking_started",
+  "picking_completed",
+  "packing_started",
+  "packing_completed",
+  "shipment_dispatched",
+];
 
 interface FulfillmentOrderProps {
   readonly orderRef: string;
@@ -28,6 +42,17 @@ interface FulfillmentOrderProps {
   carrierReference?: CarrierReference;
   trackingNumber?: TrackingNumber;
   deliveredAt?: Date;
+  /** Merchant-typed carrier name of a manual hand-off (never a {@link CarrierReference}). */
+  manualCarrierName?: string;
+  /** Merchant-typed tracking link of a manual hand-off (http/https, validated at the boundary). */
+  trackingUrl?: string;
+  /**
+   * When this fulfilment FIRST entered `shipment_dispatched` under code that stamps it. It is the
+   * cutover marker of wave 3b-1b: old code never set it and nothing backfills it, so
+   * `dispatchedAt` present ⇔ dispatched by new code ⇔ stock commit applies. Set only in
+   * {@link FulfillmentOrder.transition}; never on reconstitution, replay or later transitions.
+   */
+  dispatchedAt?: Date;
 }
 
 /**
@@ -75,6 +100,9 @@ export class FulfillmentOrder extends AggregateRoot<FulfillmentOrderProps> {
       readonly carrierReference?: CarrierReference;
       readonly trackingNumber?: TrackingNumber;
       readonly deliveredAt?: Date;
+      readonly manualCarrierName?: string;
+      readonly trackingUrl?: string;
+      readonly dispatchedAt?: Date;
     } = {},
   ): FulfillmentOrder {
     return new FulfillmentOrder(
@@ -87,6 +115,9 @@ export class FulfillmentOrder extends AggregateRoot<FulfillmentOrderProps> {
         carrierReference: extra.carrierReference,
         trackingNumber: extra.trackingNumber,
         deliveredAt: extra.deliveredAt,
+        manualCarrierName: extra.manualCarrierName,
+        trackingUrl: extra.trackingUrl,
+        dispatchedAt: extra.dispatchedAt,
       },
       id,
       version,
@@ -102,6 +133,12 @@ export class FulfillmentOrder extends AggregateRoot<FulfillmentOrderProps> {
       );
     }
     this.props.status = FulfillmentStatus.from(toStatus);
+    // The single place the cutover marker is stamped (R5/R8): every path to `shipment_dispatched`
+    // (manual hand-off, generic advance, webhook, carrier mirror) goes through here, exactly once,
+    // atomically with the status and the outbox event in the same `save`. Never cleared.
+    if (toStatus === "shipment_dispatched" && this.props.dispatchedAt === undefined) {
+      this.props.dispatchedAt = occurredAt;
+    }
     this.addDomainEvent(
       new FulfillmentTransitioned(
         { eventId, aggregateId: this.id, occurredAt },
@@ -161,6 +198,32 @@ export class FulfillmentOrder extends AggregateRoot<FulfillmentOrderProps> {
 
   dispatch(eventId: string, occurredAt: Date): void {
     this.transition("shipment_dispatched", eventId, occurredAt);
+  }
+
+  /**
+   * A merchant hands the parcel over by hand ("Mark as shipped"): walks every missing step from the
+   * current status to `packing_completed` and then `shipment_dispatched`, each through the validated
+   * {@link transition} (one `FulfillmentTransitioned` per step — Inventory only reacts to the dispatch,
+   * `dispatchedAt` is stamped by the last). Deliberately does NOT call {@link requestReservation}: that
+   * records a `reservation`/`succeeded` attempt although Inventory was never asked. A fulfilment that
+   * never reserved stock simply commits nothing downstream (`not_reserved`, logged there).
+   *
+   * Only the seven statuses before a label may start a manual hand-off; the use case answers the
+   * merchant-facing refusal codes, this guard keeps the aggregate honest on its own. Metadata is set
+   * after the walk and only when given: manual carrier text is NOT a {@link CarrierReference}.
+   */
+  dispatchManually(meta: ManualDispatchMeta, newEventId: () => string, occurredAt: Date): void {
+    const from = this.props.status.value;
+    const start = MANUAL_DISPATCH_START_STATUSES.indexOf(from);
+    if (start === -1) {
+      throw new BusinessRuleError(`Cannot hand over a fulfillment from "${from}" by hand`);
+    }
+    for (const step of MANUAL_DISPATCH_WALK.slice(start + 1)) {
+      this.transition(step, newEventId(), occurredAt);
+    }
+    if (meta.carrierName !== undefined) this.props.manualCarrierName = meta.carrierName;
+    if (meta.trackingNumber !== undefined) this.props.trackingNumber = meta.trackingNumber;
+    if (meta.trackingUrl !== undefined) this.props.trackingUrl = meta.trackingUrl;
   }
 
   markInTransit(eventId: string, occurredAt: Date): void {
@@ -254,5 +317,19 @@ export class FulfillmentOrder extends AggregateRoot<FulfillmentOrderProps> {
 
   get deliveredAt(): Date | undefined {
     return this.props.deliveredAt;
+  }
+
+  /** Manual hand-off carrier name; `carrierReference` is the real carrier's and stays separate. */
+  get manualCarrierName(): string | undefined {
+    return this.props.manualCarrierName;
+  }
+
+  get trackingUrl(): string | undefined {
+    return this.props.trackingUrl;
+  }
+
+  /** First dispatch under marker-stamping code; `undefined` for anything old code dispatched. */
+  get dispatchedAt(): Date | undefined {
+    return this.props.dispatchedAt;
   }
 }

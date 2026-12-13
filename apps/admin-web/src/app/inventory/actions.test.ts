@@ -428,3 +428,39 @@ describe("loadAdjustmentsAction (the history drawer's read)", () => {
     expect(inventory.fetchAdjustments).not.toHaveBeenCalled();
   });
 });
+
+describe("loadAdjustmentsAction — the shipped-order opt-in (wave 3b-1b)", () => {
+  it("forwards includeOrderShipments only when the drawer sends the literal true", async () => {
+    expect.hasAssertions();
+    inventory.fetchAdjustments.mockReset();
+    inventory.fetchAdjustments.mockResolvedValue({ outcome: "ok", items: [], pageInfo: {} });
+    await loadAdjustmentsAction({ productId: "p1", variantId: "v1", includeOrderShipments: true });
+    expect(inventory.fetchAdjustments).toHaveBeenLastCalledWith({
+      productId: "p1",
+      variantId: "v1",
+      first: 30,
+      includeOrderShipments: true,
+    });
+    for (const bad of ["true", 1, null, {}]) {
+      const result = await loadAdjustmentsAction({
+        productId: "p1",
+        variantId: "v1",
+        includeOrderShipments: bad,
+      });
+      expect(result.outcome).toBe("error");
+    }
+    expect(inventory.fetchAdjustments).toHaveBeenCalledTimes(1);
+  });
+
+  it("false is the same as absent: nothing is forwarded", async () => {
+    expect.hasAssertions();
+    inventory.fetchAdjustments.mockReset();
+    inventory.fetchAdjustments.mockResolvedValue({ outcome: "ok", items: [], pageInfo: {} });
+    await loadAdjustmentsAction({ productId: "p1", variantId: "v1", includeOrderShipments: false });
+    expect(inventory.fetchAdjustments).toHaveBeenLastCalledWith({
+      productId: "p1",
+      variantId: "v1",
+      first: 30,
+    });
+  });
+});

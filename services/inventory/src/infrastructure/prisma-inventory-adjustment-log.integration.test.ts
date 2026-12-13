@@ -230,6 +230,128 @@ describe.runIf(Boolean(databaseUrl))("PrismaInventoryAdjustmentLog (integration)
     );
     expect(rows.map((row) => row.id).sort()).toEqual([mine.id, legacy.id].sort());
   });
+
+  // ---- wave 3b-1b T1-C (c2 §7): order_shipment rows in the history read model --------------------------------
+  function shipment(tenantId: string, overrides: Partial<InventoryAdjustmentAppend> = {}) {
+    return append(tenantId, {
+      kind: "order_shipment",
+      reason: "correction",
+      delta: -2,
+      onHandAfter: 6,
+      reservedAfter: 1,
+      actorId: null,
+      note: null,
+      orderRef: crypto.randomUUID(),
+      fulfillmentOrderId: crypto.randomUUID(),
+      ...overrides,
+    });
+  }
+
+  async function recordTx(tenantId: string, entries: readonly InventoryAdjustmentAppend[]) {
+    await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT set_config('app.tenant_id', ${tenantId}, true)`;
+      await log.record(entries, tenantId, tx);
+    });
+  }
+
+  it("history default read excludes order_shipment; includeOrderShipments=false is the same; the opt-in returns it with its order fields and no actor (real SQL)", async () => {
+    const staff = append(tenantA);
+    const system = shipment(tenantA);
+    await recordTx(tenantA, [staff, system]);
+
+    const byDefault = await log.list({ first: 10 }, tenantA);
+    expect(byDefault.map((row) => row.id)).toEqual([staff.id]);
+    const off = await log.list({ first: 10, includeOrderShipments: false }, tenantA);
+    expect(off.map((row) => row.id)).toEqual([staff.id]);
+
+    const on = await log.list({ first: 10, includeOrderShipments: true }, tenantA);
+    expect(on.map((row) => row.id).sort()).toEqual([staff.id, system.id].sort());
+    const returned = on.find((row) => row.id === system.id);
+    expect(returned).toMatchObject({
+      kind: "order_shipment",
+      reason: "correction",
+      actorId: null,
+      orderRef: system.orderRef,
+      fulfillmentOrderId: system.fulfillmentOrderId,
+    });
+    const plain = on.find((row) => row.id === staff.id);
+    expect(Object.keys(plain ?? {})).not.toContain("orderRef");
+  });
+
+  it("history pagination is unaffected by the excluded kind: the newest rows are shipments, pages of 2 still walk every staff row exactly once with no short page (real SQL)", async () => {
+    const staff = Array.from({ length: 5 }, () => append(tenantA));
+    await recordTx(tenantA, staff);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await recordTx(
+      tenantA,
+      Array.from({ length: 4 }, () => shipment(tenantA, { itemId: crypto.randomUUID() })),
+    );
+
+    const seen: string[] = [];
+    const sizes: number[] = [];
+    let after: { createdAt: string; id: string } | undefined;
+    for (let page = 0; page < 6; page += 1) {
+      const rows = await log.list({ first: 2, ...(after ? { after } : {}) }, tenantA);
+      const visible = rows.slice(0, 2);
+      sizes.push(visible.length);
+      seen.push(...visible.map((row) => row.id));
+      if (rows.length <= 2) break;
+      const last = visible[visible.length - 1];
+      if (last === undefined) break;
+      after = { createdAt: last.createdAt.toISOString(), id: last.id };
+    }
+    expect(sizes).toEqual([2, 2, 1]);
+    expect([...seen].sort()).toEqual(staff.map((row) => row.id).sort());
+    expect(new Set(seen).size).toBe(5);
+
+    // with the opt-in the same walk sees all nine rows once, shipments first (they are newer)
+    const all: string[] = [];
+    let cursor: { createdAt: string; id: string } | undefined;
+    for (let page = 0; page < 6; page += 1) {
+      const rows = await log.list(
+        { first: 4, includeOrderShipments: true, ...(cursor ? { after: cursor } : {}) },
+        tenantA,
+      );
+      const visible = rows.slice(0, 4);
+      all.push(...visible.map((row) => row.id));
+      if (rows.length <= 4) break;
+      const last = visible[visible.length - 1];
+      if (last === undefined) break;
+      cursor = { createdAt: last.createdAt.toISOString(), id: last.id };
+    }
+    expect(all).toHaveLength(9);
+    expect(new Set(all).size).toBe(9);
+    expect(
+      (await log.list({ first: 9, includeOrderShipments: true }, tenantA))
+        .slice(0, 4)
+        .every((row) => row.kind === "order_shipment"),
+    ).toBe(true);
+  });
+
+  it("history exclusion composes with the product, warehouse and legacy-item filters and stays tenant-scoped (real SQL)", async () => {
+    const legacyItem = crypto.randomUUID();
+    const mine = append(tenantA);
+    const legacy = append(tenantA, { variantRef: null, itemId: legacyItem });
+    const system = shipment(tenantA, { itemId: legacyItem, variantRef: "variant-itest" });
+    const foreign = shipment(tenantB);
+    await recordTx(tenantA, [mine, legacy, system]);
+    await recordTx(tenantB, [foreign]);
+    const filtered = {
+      first: 10,
+      productId: "product-itest",
+      variantId: "variant-itest",
+      legacyItemIds: [legacyItem],
+    };
+    expect((await log.list(filtered, tenantA)).map((row) => row.id).sort()).toEqual(
+      [mine.id, legacy.id].sort(),
+    );
+    expect(
+      (await log.list({ ...filtered, includeOrderShipments: true }, tenantA))
+        .map((row) => row.id)
+        .sort(),
+    ).toEqual([mine.id, legacy.id, system.id].sort());
+    expect(await log.list({ first: 10, includeOrderShipments: true }, "tenant-nobody")).toEqual([]);
+  });
 });
 
 function toData(entry: InventoryAdjustmentAppend) {

@@ -376,7 +376,9 @@ describe("startWorker — usage-recorded registration (G-79 link 2)", () => {
       },
     } as unknown as ReturnType<typeof buildRuntimeCore>;
 
-    const supervisor = await startWorker(loadRuntimeConfig(WORKER_ENV), core);
+    const supervisor = await startWorker(loadRuntimeConfig(WORKER_ENV), core, {
+      schemaProbe: async () => ({ ready: true, missing: [] }),
+    });
 
     const groups = supervisor.status().map((status) => status.consumerGroup);
     expect(groups).toContain(USAGE_RECORDED_CONSUMER_GROUP);

@@ -8,6 +8,11 @@ import {
   DisablePrincipalOnUserDeactivated,
   ProvisionPrincipalOnUserCreated,
 } from "./security/security-provisioning.consumers";
+import {
+  InventoryCancelCleanupHandler,
+  InventoryShipmentCommitHandler,
+} from "./consumers/inventory-shipment-commit.handlers";
+import { buildInventoryShipmentCommitConsumerRuntimes } from "./consumers/inventory-shipment-commit.consumers";
 import { trackingBusinessHandlers } from "./consumers/tracking-business.consumers";
 import { TrackingIngestHandler } from "./tracking/tracking-ingest";
 import { buildAlwaysOnConsumerRuntimes } from "./worker";
@@ -51,6 +56,11 @@ const GATED_HANDLERS = [
   new TrackingIngestHandler(inert()),
   // Tracking P2-D3: the five order consumers (created, placed, cancelled, returned, delivered), gated like ingest.
   ...trackingBusinessHandlers(inert()).map(({ handler }) => handler),
+  // Wave 3b-1b-1: registered by `startWorker` only behind the schema probe (it is async), so they are not in
+  // `buildAlwaysOnConsumerRuntimes`; the dispatch topic needs provisioning (+ .retry/.dlq) the day this lands, the
+  // cancel topic is shared with the tracking consumer above.
+  new InventoryShipmentCommitHandler({ cleanup: inert(), logger: inert() }),
+  new InventoryCancelCleanupHandler({ cleanup: inert(), logger: inert() }),
 ];
 
 function subscribedTopics(): readonly string[] {
@@ -73,7 +83,20 @@ describe("every topic the worker subscribes to is provisioned", () => {
     // Guards the guard: an emptied builder would make every check below vacuous.
     expect(subscribedTopics()).toContain("orders.order.paid.v1");
     expect(subscribedTopics()).toContain("payments.refund.completed.v1");
+    expect(subscribedTopics()).toContain("fulfillment.order.shipment_dispatched.v1");
     expect(subscribedTopics().length).toBeGreaterThanOrEqual(10);
+  });
+
+  it("the gated inventory handlers list exactly the topics the real builder subscribes to", () => {
+    const built = buildInventoryShipmentCommitConsumerRuntimes(inert() as RuntimeCore)
+      .map((r) => r.topic)
+      .sort();
+
+    expect(built).toEqual([
+      "fulfillment.order.shipment_dispatched.v1",
+      "orders.order.cancelled.v1",
+    ]);
+    for (const topic of built) expect(WORKER_CONSUMED_TOPICS).toContain(topic);
   });
 
   it("WORKER_CONSUMED_TOPICS is exactly what the worker subscribes to", () => {

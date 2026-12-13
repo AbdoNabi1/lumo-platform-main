@@ -2,6 +2,7 @@ import type { UseCase } from "@platform/application";
 import { BusinessRuleError, isDomainError } from "@platform/domain";
 import { err, ok, type Result } from "@platform/types";
 import { type DomainError, NotFoundError } from "@platform/utils";
+import { FulfillmentRefusalError } from "../domain/errors";
 import type { FulfillmentOrderRepository } from "../domain/fulfillment-order-repository";
 import { CarrierReference, TrackingNumber } from "../domain/value-objects/fulfillment-refs";
 import { withConcurrencyRetry } from "./concurrency-retry";
@@ -12,7 +13,13 @@ import type { ProviderShipment, ShippingProviderPort } from "./ports";
 
 export interface CreateShipmentDeps extends FulfillmentLifecycleDeps {
   readonly fulfillmentOrders: FulfillmentOrderRepository;
-  readonly shippingProvider: ShippingProviderPort;
+  /**
+   * The carrier behind the generic "request a shipment" call. ABSENT in production (Prisma graph): no real
+   * carrier is wired at this seam — carriers attach through the carrier-shipping path — so the call is refused
+   * with 409 `SHIPMENT_PROVIDER_UNAVAILABLE` before anything is read or written. Present only in the in-memory
+   * graph, where an offline stub stands in for tests and local development.
+   */
+  readonly shippingProvider?: ShippingProviderPort | undefined;
 }
 
 interface ShipmentPrecheck {
@@ -75,6 +82,17 @@ export class CreateShipment implements UseCase<
   async execute(
     input: FulfillmentOrderIdInput,
   ): Promise<Result<FulfillmentOrderStatusOutput, DomainError>> {
+    // First statement, before the precheck: no provider means nothing is read, called or written, so a
+    // fabricated carrier id / tracking number can never reach a real fulfilment.
+    const { shippingProvider } = this.deps;
+    if (shippingProvider === undefined) {
+      return err(
+        new FulfillmentRefusalError(
+          "SHIPMENT_PROVIDER_UNAVAILABLE",
+          "No carrier is connected for this shipment",
+        ),
+      );
+    }
     const precheck = await this.precheck(input.fulfillmentOrderId, input.tenantId);
     if (!precheck.ok) return err(precheck.error);
     if (precheck.value.alreadyShipped) {
@@ -82,7 +100,7 @@ export class CreateShipment implements UseCase<
     }
     const { orderRef } = precheck.value;
 
-    const providerShipment = await this.deps.shippingProvider.createShipment({
+    const providerShipment = await shippingProvider.createShipment({
       tenantId: input.tenantId,
       fulfillmentOrderId: input.fulfillmentOrderId,
       orderRef,

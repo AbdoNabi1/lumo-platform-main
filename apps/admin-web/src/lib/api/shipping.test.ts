@@ -14,8 +14,6 @@ const {
   fetchShipmentByFulfillment,
   createShipment,
   advanceShipment,
-  createShipmentLabel,
-  voidShipmentLabel,
   updateShipmentTracking,
   retryShipment,
   recordShipmentWebhook,
@@ -108,20 +106,10 @@ describe("T5.4 shipping write functions", () => {
     expect(JSON.parse(init.body as string)).toEqual({ toStatus: "cancelled" });
   });
 
-  it("createShipmentLabel posts to /shipments/:id/label with no body", async () => {
-    const fetchMock = stubOk();
-    await createShipmentLabel("shipment-1", "key-3");
-    const [url, init] = requestOf(fetchMock);
-    expect(url).toBe("http://runtime.test/api/v1/shipments/shipment-1/label");
-    expect(init.body).toBeUndefined();
-  });
-
-  it("voidShipmentLabel posts to /shipments/:id/label-void with no body", async () => {
-    const fetchMock = stubOk();
-    await voidShipmentLabel("shipment-1", "key-4");
-    const [url, init] = requestOf(fetchMock);
-    expect(url).toBe("http://runtime.test/api/v1/shipments/shipment-1/label-void");
-    expect(init.body).toBeUndefined();
+  it("has no generic create-label / void-label client (the fake-label routes answer 409 SHIPMENT_PROVIDER_UNAVAILABLE)", async () => {
+    const exported: Record<string, unknown> = await import("./shipping");
+    expect(exported["createShipmentLabel"]).toBeUndefined();
+    expect(exported["voidShipmentLabel"]).toBeUndefined();
   });
 
   it("updateShipmentTracking posts description and an optional location to /shipments/:id/tracking, with the idempotency header even though the route itself is not idempotent", async () => {
@@ -174,7 +162,7 @@ describe("T5.4 shipping write functions", () => {
   it("maps a 409 to conflict with the server's message", async () => {
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse(409, { message: "Already labeled" }));
     vi.stubGlobal("fetch", fetchMock);
-    const result = await createShipmentLabel("shipment-1", "key-8");
+    const result = await advanceShipment("shipment-1", "cancelled", "key-8");
     expect(result).toEqual({ outcome: "conflict", message: "Already labeled" });
   });
 });

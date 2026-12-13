@@ -149,6 +149,12 @@ export interface OrdersWiringDeps {
 
 export interface WiredOrders {
   readonly orders: OrderController;
+  /**
+   * The repository behind the controller, exposed (both branches) so the stock cleanup in `@platform/admin`
+   * can read an order's immutable line snapshots with ITS transaction (`findById(id, tenantId, tx)`) instead of
+   * going through the controller.
+   */
+  readonly orderRepository: OrderRepository;
   readonly drainOutbox: () => Promise<number>;
   readonly deliveredEventTypes: readonly string[];
 }
@@ -315,6 +321,7 @@ export function wireOrders(deps: OrdersWiringDeps): WiredOrders {
     const unitOfWork = new PrismaUnitOfWork(deps.prisma);
 
     return {
+      orderRepository: orders,
       orders: buildController(
         orders,
         unitOfWork,
@@ -380,6 +387,7 @@ export function wireOrders(deps: OrdersWiringDeps): WiredOrders {
 
   return {
     orders: controller,
+    orderRepository: orders,
     drainOutbox: () => relay.drainOnce(),
     deliveredEventTypes: delivered,
   };

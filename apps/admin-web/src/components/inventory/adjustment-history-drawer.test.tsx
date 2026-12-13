@@ -97,7 +97,11 @@ describe("AdjustmentHistoryDrawer", () => {
     expect(items[2]).toHaveTextContent("Adjusted · Correction");
     expect(items[0]).toHaveTextContent("On hand after: 8");
     expect(items[0]).toHaveTextContent("Main shop");
-    expect(mocks.load).toHaveBeenCalledWith({ productId: "p1", variantId: "v1" });
+    expect(mocks.load).toHaveBeenCalledWith({
+      productId: "p1",
+      variantId: "v1",
+      includeOrderShipments: true,
+    });
     expect(within(dialog).getByText("Linen Tee").closest('bdi[dir="auto"]')).not.toBeNull();
 
     // every one of the seven reasons has a label in both languages
@@ -163,6 +167,7 @@ describe("AdjustmentHistoryDrawer", () => {
     expect(mocks.load).toHaveBeenLastCalledWith({
       productId: "p1",
       variantId: "v1",
+      includeOrderShipments: true,
       after: "cursor-2",
     });
     expect(within(dialog).queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
@@ -205,5 +210,103 @@ describe("AdjustmentHistoryDrawer", () => {
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
       "Couldn't load the history.",
     );
+  });
+});
+
+describe("AdjustmentHistoryDrawer — shipped-order rows (wave 3b-1b, R9)", () => {
+  const ORDER = "7b0c1f2e-5a3d-4c8e-9f10-2a6b8d4e1c33";
+  const shipment = (n: number, over: Partial<InventoryAdjustmentDto> = {}) =>
+    entry(n, {
+      kind: "order_shipment",
+      reason: "correction",
+      delta: -3,
+      actorLabel: null,
+      orderRef: ORDER,
+      fulfillmentOrderId: "ful-1",
+      orderNumber: "1042",
+      ...over,
+    });
+  const page = (items: InventoryAdjustmentDto[]) =>
+    mocks.load.mockResolvedValue({
+      outcome: "ok",
+      items,
+      pageInfo: { hasNextPage: false, endCursor: null },
+    });
+
+  it("shows 'Shipped — order #N' as a link to the order, with the actor System and no reason", async () => {
+    page([shipment(2), entry(1)]);
+    mount();
+    const dialog = await openDrawer();
+    await waitFor(() => expect(within(dialog).getAllByRole("listitem")).toHaveLength(2));
+
+    const [row] = within(dialog).getAllByRole("listitem");
+    const link = within(row as HTMLElement).getByRole("link", { name: /Shipped — order #\s*1042/ });
+    expect(link).toHaveAttribute("href", `/orders/${ORDER}`);
+    expect(within(row as HTMLElement).getByText("System")).toBeInTheDocument();
+    expect(row).not.toHaveTextContent("Staff");
+    // The stored `correction` reason is a compatibility value: never printed for this kind.
+    expect(row).not.toHaveTextContent(en.stockAdjust.reasons.correction);
+    expect(row).toHaveTextContent("-3");
+    expect(row).toHaveTextContent("On hand after: 8");
+    // The staff row beside it is unchanged.
+    expect(within(dialog).getByText("Amira")).toBeInTheDocument();
+    expect(dialog).toHaveTextContent(`Adjusted · ${en.stockAdjust.reasons.damaged}`);
+  });
+
+  it("is plain 'Shipped' (no link, no number) when the order number is missing", async () => {
+    page([shipment(1, { orderNumber: undefined })]);
+    mount();
+    const dialog = await openDrawer();
+    await waitFor(() => expect(within(dialog).getAllByRole("listitem")).toHaveLength(1));
+
+    expect(within(dialog).queryByRole("link")).not.toBeInTheDocument();
+    expect(within(dialog).getByText("Shipped")).toBeInTheDocument();
+    expect(dialog).not.toHaveTextContent("#");
+  });
+
+  it("never links an order reference that is not a UUID, and never prints ids", async () => {
+    page([shipment(1, { orderRef: "../../admin", orderNumber: "7" })]);
+    mount();
+    const dialog = await openDrawer();
+    await waitFor(() => expect(within(dialog).getAllByRole("listitem")).toHaveLength(1));
+
+    expect(within(dialog).queryByRole("link")).not.toBeInTheDocument();
+    expect(dialog).toHaveTextContent("Shipped — order #7");
+    const text = document.body.textContent ?? "";
+    for (const forbidden of ["../../admin", "ful-1", ORDER]) expect(text).not.toContain(forbidden);
+  });
+
+  it("an old API (no system rows, none of the new fields) renders exactly as before", async () => {
+    page([entry(2), entry(1, { actorLabel: null })]);
+    mount();
+    const dialog = await openDrawer();
+    await waitFor(() => expect(within(dialog).getAllByRole("listitem")).toHaveLength(2));
+
+    expect(within(dialog).queryByRole("link")).not.toBeInTheDocument();
+    expect(within(dialog).queryByText("System")).not.toBeInTheDocument();
+    expect(within(dialog).getByText("Staff")).toBeInTheDocument();
+  });
+
+  it("renders in Arabic with the number isolated for right-to-left text", async () => {
+    page([shipment(1)]);
+    mount(ar, "ar");
+    const dialog = await openDrawer();
+    await waitFor(() => expect(within(dialog).getAllByRole("listitem")).toHaveLength(1));
+
+    const link = within(dialog).getByRole("link");
+    expect(link).toHaveAttribute("href", `/orders/${ORDER}`);
+    expect(link.querySelector("bdi")).toHaveTextContent("1042");
+    expect(link).toHaveTextContent(ar.adjustmentHistory.orderShipment.replace("{number}", "1042"));
+    expect(within(dialog).getByText(ar.adjustmentHistory.system)).toBeInTheDocument();
+    expect(dialog).not.toHaveTextContent(ar.stockAdjust.reasons.correction);
+  });
+
+  it("has the new copy in both languages, and 'shipped' is not a reason a person can pick", () => {
+    for (const dictionary of [en, ar]) {
+      expect(dictionary.adjustmentHistory.kinds.order_shipment.length).toBeGreaterThan(0);
+      expect(dictionary.adjustmentHistory.system.length).toBeGreaterThan(0);
+      expect(dictionary.adjustmentHistory.orderShipment).toContain("{number}");
+    }
+    expect(STOCK_ADJUSTMENT_REASONS as readonly string[]).not.toContain("order_shipment");
   });
 });

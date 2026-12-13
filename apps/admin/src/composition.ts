@@ -39,7 +39,7 @@ import type {
 } from "@platform/contracts";
 import { wireCoupons } from "@platform/coupons";
 import { wireCustomer360 } from "@platform/customer-360";
-import type { Database } from "@platform/db";
+import { lockOrderForStock, type Database, type TransactionClient } from "@platform/db";
 import type { EventSerializer } from "@platform/domain-events";
 import { wireExperience } from "@platform/experience";
 import { wireExperimentation } from "@platform/experimentation";
@@ -50,6 +50,7 @@ import type { PostingAccounts } from "@platform/finance";
 import {
   type FulfillmentController,
   type FulfillmentNotificationPort,
+  type OrderLinesPort,
   wireFulfillment,
 } from "@platform/fulfillment";
 import { wireIdentity, type CustomerController } from "@platform/identity";
@@ -88,6 +89,7 @@ import {
   type StoreEmailProvider,
 } from "@platform/notifications";
 import {
+  isOpenOrder,
   wireOrders,
   type InventoryPort as OrdersInventoryPort,
   type NotificationPort as OrdersNotificationPort,
@@ -189,6 +191,7 @@ import { StoreProfileAdapter } from "./infrastructure/cross-context/store-profil
 import { CustomerRecipientResolver } from "./infrastructure/cross-context/customer-recipient.adapter";
 import { DraftInvoiceNotificationAdapter } from "./infrastructure/cross-context/draft-invoice-notification.adapter";
 import { FulfillmentNotificationAdapter } from "./infrastructure/cross-context/fulfillment-notification.adapter";
+import { OrdersLinesAdapter } from "./infrastructure/cross-context/fulfillment-order-lines.adapter";
 import { UnannouncedOrders } from "./infrastructure/cross-context/notification-trigger";
 import { OrderPlacedNotificationAdapter } from "./infrastructure/cross-context/order-placed-notification.adapter";
 import { OrdersNotificationAdapter } from "./infrastructure/cross-context/orders-notification.adapter";
@@ -200,11 +203,22 @@ import {
   PrismaActorLabelReader,
 } from "./infrastructure/cross-context/actor-label-reader.adapter";
 import { CatalogStockProductVariantsReader } from "./infrastructure/cross-context/stock-product-variants-reader.adapter";
+import {
+  NoOrderNumbers,
+  PrismaOrderNumberReader,
+} from "./infrastructure/cross-context/order-number-reader.adapter";
 import type { ActorLabelReader } from "./interfaces/actor-label-reader";
+import type { OrderNumberReader } from "./interfaces/order-number-reader";
 import type { StockProductVariantsReader } from "./interfaces/stock-product-variants-reader";
 import { OrdersPaymentAdapter } from "./infrastructure/cross-context/orders-payment.adapter";
 import { OrdersFulfillmentCancelAdapter } from "./infrastructure/cross-context/orders-fulfillment-cancel.adapter";
 import { OrdersPaymentVoidAdapter } from "./infrastructure/cross-context/orders-payment-void.adapter";
+import {
+  createStockCleanupRunner,
+  OrderStockCleanup,
+  type LockedOrderState,
+  type StockCleanupRunner,
+} from "./infrastructure/cross-context/order-stock-cleanup";
 import { OrdersStockReleaseAdapter } from "./infrastructure/cross-context/orders-stock-release.adapter";
 import {
   CheckoutOrderCancellationAdapter,
@@ -423,6 +437,12 @@ export interface AdminWiringDeps {
    */
   readonly actorLabelReader?: ActorLabelReader;
   /**
+   * TEST SEAM (wave 3b-1b T1-C): the order numbers of the orders named by system `order_shipment` rows on a stock
+   * history page, resolved in ONE batched, tenant-scoped lookup. Absent ⇒ `orders.orders` when `prisma` is present,
+   * else nothing resolves (the history shows "Shipped" without a number).
+   */
+  readonly orderNumberReader?: OrderNumberReader;
+  /**
    * TEST SEAM (wave 3a-2, plan-review-3 R6): a product's FULL current variant set, read once per history request
    * that names a product and a variant. Absent ⇒ the catalog-backed adapter.
    */
@@ -588,6 +608,13 @@ export interface AdminWiringDeps {
   /** G-130: releases the stock held for a cancelled order. Defaults to the real adapter over Inventory. */
   readonly stockRelease?: OrdersStockReleasePort;
   /**
+   * Wave 3b-1b (R7), a TEST SEAM the runtime never passes: wraps the real single-transaction cleanup runner
+   * that BOTH cancellation constructions (Orders' cancel and Checkout's lost-race release) are built over.
+   * The default is the real runner untouched; a test wraps it to observe the call or to make it fail and
+   * prove cancellation still succeeds with the reservations kept.
+   */
+  readonly wrapStockCleanupRunner?: (real: StockCleanupRunner) => StockCleanupRunner;
+  /**
    * Stage 5 (audit remediation, C-03 partial): the 5 orchestration ports Checkout's
    * `ValidateCheckout`/`RequestTaxCalculation`/`RequestShippingQuote`/`ValidatePromotion`/
    * `SelectShipping` use-cases call. Passed straight through to `wireCheckout(deps)` below; absent
@@ -654,6 +681,8 @@ export interface AdminWiringDeps {
   readonly paymentsNotifications?: PaymentsNotificationPort;
   /** Wave 2b: the shipping-confirmation mail (named apart from `notifications`/`paymentsNotifications`: one deps object feeds every context). */
   readonly fulfillmentNotifications?: FulfillmentNotificationPort;
+  /** Wave 3b-1b: overrides the order-line reader that validates refs on new fulfilments (tests). */
+  readonly fulfillmentOrderLines?: OrderLinesPort;
   /** Wave 2b: announces a placed order (confirmation + staff new-order). Absent ⇒ the real adapter. */
   readonly orderPlaced?: OrderPlacedPort;
   /**
@@ -702,6 +731,8 @@ export interface WiredAdmin {
   readonly stockTargets: StockTargetValidator;
   /** The staff-name lookup of the stock history (one batched call per page). */
   readonly actorLabels: ActorLabelReader;
+  /** The order-number lookup of the stock history's system shipment rows (one batched call per page). */
+  readonly orderNumbers: OrderNumberReader;
   /** Orders screen → Orders. */
   readonly orders: OrdersAdminController;
   /** Order operations Part 4: Orders → Drafts. */
@@ -1254,6 +1285,20 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
   const fulfillmentControllerCell: {
     controller?: Pick<FulfillmentController, "getByOrder" | "advance">;
   } = {};
+  // Wave 3b-1b (R7): the stock cleanup needs Fulfillment's repository AND Orders' — both wired later — so the
+  // runner behind the cancellation adapters is a lazy cell, filled right after `wireFulfillment`. Calling it
+  // earlier throws, and `OrdersStockReleaseAdapter` swallows that (the cancel-cleanup consumer retries).
+  const stockCleanupCell: { runner?: StockCleanupRunner } = {};
+  const lazyStockCleanupRunner: StockCleanupRunner = {
+    run: (tenantId, orderId) => {
+      if (stockCleanupCell.runner === undefined) {
+        throw new Error(
+          "OrdersStockReleaseAdapter: cleanup requested before wireFulfillment() completed",
+        );
+      }
+      return stockCleanupCell.runner.run(tenantId, orderId);
+    },
+  };
   const lazyFulfillmentController: Pick<FulfillmentController, "getByOrder" | "advance"> = {
     getByOrder: (input) => {
       if (fulfillmentControllerCell.controller === undefined) {
@@ -1292,13 +1337,7 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
     // G-130: cancelling an order cancels its open fulfillment order and releases its held stock.
     fulfillmentCancel:
       deps.fulfillmentCancel ?? new OrdersFulfillmentCancelAdapter(lazyFulfillmentController),
-    stockRelease:
-      deps.stockRelease ??
-      new OrdersStockReleaseAdapter(
-        lazyOrdersController,
-        inventory.inventoryItemRepository,
-        inventory.inventory,
-      ),
+    stockRelease: deps.stockRelease ?? new OrdersStockReleaseAdapter(lazyStockCleanupRunner),
     paymentPort:
       deps.paymentPort ??
       new OrdersPaymentAdapter(lazyPaymentsController, async (orderId, tenantId) => {
@@ -1428,11 +1467,7 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
                 inventory.inventoryItemRepository,
                 orders.orders,
               ),
-              new OrdersStockReleaseAdapter(
-                orders.orders,
-                inventory.inventoryItemRepository,
-                inventory.inventory,
-              ),
+              new OrdersStockReleaseAdapter(lazyStockCleanupRunner),
             ),
           orderCancellation:
             deps.orderCancellation ??
@@ -1493,8 +1528,36 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
     fulfillmentNotifications:
       deps.fulfillmentNotifications ??
       new FulfillmentNotificationAdapter(notifications.notifier, orders.orders),
+    orderLines: deps.fulfillmentOrderLines ?? new OrdersLinesAdapter(orders.orders),
   });
   fulfillmentControllerCell.controller = fulfillment.fulfillment;
+  // R7 (synchronous half) + the worker's future consumers: ONE coordinator over the repositories of both
+  // contexts and Inventory's tx-aware use cases. Production locks the Orders row in the caller's transaction;
+  // the in-memory graph has no locks (its stores share no journal across contexts — test/dev only).
+  const lockOrder = (tx: unknown, tenantId: string, orderId: string): Promise<LockedOrderState> => {
+    if (deps.prisma !== undefined)
+      return lockOrderForStock(tx as TransactionClient, tenantId, orderId);
+    return orders.orderRepository.findById(orderId, tenantId).then((order) => ({
+      exists: order !== null,
+      open: order !== null && isOpenOrder(order.history),
+    }));
+  };
+  const stockCleanup = new OrderStockCleanup({
+    fulfilments: fulfillment.fulfillmentOrders,
+    orders: orders.orderRepository,
+    ledger: inventory.adjustmentLog,
+    commit: inventory.commitFulfillmentStock,
+    release: inventory.releaseOrderReservations,
+    lockOrder,
+  });
+  const realStockCleanupRunner = createStockCleanupRunner({
+    tenantUnitOfWork: inventory.tenantUnitOfWork,
+    cleanup: stockCleanup,
+  });
+  stockCleanupCell.runner =
+    deps.wrapStockCleanupRunner === undefined
+      ? realStockCleanupRunner
+      : deps.wrapStockCleanupRunner(realStockCleanupRunner);
   const recommendations = wireRecommendations(deps);
   const reporting = wireReporting(deps);
   const returns = wireReturns(deps);
@@ -1779,6 +1842,11 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
       (deps.prisma === undefined
         ? new NoActorLabels()
         : new PrismaActorLabelReader({ prisma: deps.prisma })),
+    orderNumbers:
+      deps.orderNumberReader ??
+      (deps.prisma === undefined
+        ? new NoOrderNumbers()
+        : new PrismaOrderNumberReader({ prisma: deps.prisma })),
     stockTargets:
       deps.stockTargetValidator ??
       new CatalogStockTargetValidator(catalog.products, inventory.warehouseRepository),

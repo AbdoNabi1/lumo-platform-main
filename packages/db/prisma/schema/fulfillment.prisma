@@ -7,13 +7,18 @@ model FulfillmentOrder {
   id        String   @id @db.Uuid
   tenantId  String   @map("tenant_id")
   orderRef  String   @map("order_ref") // bare id into Orders — never an FK
-  items     Json // FulfillmentItem[] snapshot: [{ productRef, quantity }]
+  items     Json // FulfillmentItem[] snapshot: [{ productRef, quantity, orderItemRef?, variantRef? }]
   status    String // 18-value lifecycle union (domain-enforced, see FulfillmentStatusValue)
   /// `{}`-means-unset (Sprint 4.6/4.8 convention) — never actually NULL.
   carrierReference  Json      @default("{}") @map("carrier_reference")
   trackingNumber    String?   @map("tracking_number")
   packages          Json      @default("[]")
   deliveredAt       DateTime? @map("delivered_at")
+  manualCarrierName String?   @map("manual_carrier_name") // merchant-typed hand-off carrier; NOT a CarrierReference
+  trackingUrl       String?   @map("tracking_url")
+  /// First transition to shipment_dispatched by new code (cutover marker). The partial index
+  /// `(tenant_id, dispatched_at, id) WHERE dispatched_at IS NOT NULL` exists only in the migration.
+  dispatchedAt      DateTime? @map("dispatched_at")
   version           Int       @default(0)
   createdAt         DateTime  @default(now()) @map("created_at")
   updatedAt         DateTime  @updatedAt @map("updated_at")

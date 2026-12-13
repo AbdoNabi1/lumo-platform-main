@@ -15,7 +15,7 @@ const {
   createFulfillment,
   advanceFulfillment,
   reserveFulfillment,
-  shipFulfillment,
+  markFulfillmentShipped,
   recordFulfillmentWebhook,
 } = await import("./fulfillment");
 
@@ -105,6 +105,22 @@ describe("T5.4 fulfillment write functions", () => {
     expect((init.headers as Record<string, string>)["idempotency-key"]).toBe("key-1");
   });
 
+  it("createFulfillment sends the order-line refs it is given, and only those (wave 3b-1b, R4)", async () => {
+    const fetchMock = stubOk();
+    const input = {
+      orderRef: "order-1",
+      items: [
+        { productRef: "product-1", quantity: 1, orderItemRef: "line-1", variantRef: "variant-1" },
+        { productRef: "product-2", quantity: 3, orderItemRef: "line-2" },
+      ],
+    };
+    await createFulfillment(input, "key-1");
+
+    const body = JSON.parse(requestOf(fetchMock)[1].body as string) as typeof input;
+    expect(body).toEqual(input);
+    expect(Object.keys(body.items[1] as object)).not.toContain("variantRef");
+  });
+
   it("advanceFulfillment posts toStatus to /fulfillments/:id/transitions", async () => {
     const fetchMock = stubOk();
     await advanceFulfillment("fulfillment-1", "cancelled", "key-2");
@@ -123,12 +139,88 @@ describe("T5.4 fulfillment write functions", () => {
     expect((init.headers as Record<string, string>)["idempotency-key"]).toBe("key-3");
   });
 
-  it("shipFulfillment posts to /fulfillments/:id/shipments with no body", async () => {
-    const fetchMock = stubOk();
-    await shipFulfillment("fulfillment-1", "key-4");
+  it('the generic fake "request shipment" client is gone (its route answers 409 SHIPMENT_PROVIDER_UNAVAILABLE)', async () => {
+    const exported: Record<string, unknown> = await import("./fulfillment");
+    expect(exported["shipFulfillment"]).toBeUndefined();
+  });
+
+  it("markFulfillmentShipped posts the optional hand-off facts to /fulfillments/:id/mark-shipped", async () => {
+    const fetchMock = stubOk({
+      fulfillmentOrderId: "fulfillment-1",
+      status: "shipment_dispatched",
+    });
+    const result = await markFulfillmentShipped(
+      "fulfillment-1",
+      { carrierName: "Local Courier", trackingNumber: "TRK 1", trackingUrl: "https://c.example/1" },
+      "key-4",
+    );
+
+    expect(result.outcome).toBe("ok");
     const [url, init] = requestOf(fetchMock);
-    expect(url).toBe("http://runtime.test/api/v1/fulfillments/fulfillment-1/shipments");
-    expect(init.body).toBeUndefined();
+    expect(url).toBe("http://runtime.test/api/v1/fulfillments/fulfillment-1/mark-shipped");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(init.body as string)).toEqual({
+      carrierName: "Local Courier",
+      trackingNumber: "TRK 1",
+      trackingUrl: "https://c.example/1",
+    });
+    expect((init.headers as Record<string, string>)["idempotency-key"]).toBe("key-4");
+  });
+
+  it("markFulfillmentShipped with nothing to add still sends a JSON object (never a bodiless request)", async () => {
+    const fetchMock = stubOk();
+    await markFulfillmentShipped("fulfillment-1", {}, "key-4b");
+    const [, init] = requestOf(fetchMock);
+    expect(JSON.parse(init.body as string)).toEqual({});
+    expect((init.headers as Record<string, string>)["content-type"]).toBe("application/json");
+  });
+
+  it("markFulfillmentShipped encodes the fulfilment id in the path", async () => {
+    const fetchMock = stubOk();
+    await markFulfillmentShipped("a/b c", {}, "key-4c");
+    expect(requestOf(fetchMock)[0]).toBe(
+      "http://runtime.test/api/v1/fulfillments/a%2Fb%20c/mark-shipped",
+    );
+  });
+
+  it.each([
+    "SHIPMENT_PROVIDER_UNAVAILABLE",
+    "CARRIER_MANAGED",
+    "ALREADY_SHIPPED",
+    "FULFILLMENT_NOT_SHIPPABLE",
+    "PAYMENT_REFUNDED",
+    "ORDER_NOT_OPEN",
+  ])(
+    "markFulfillmentShipped surfaces a 409 %s code (flat envelope) as a conflict carrying the code",
+    async (code) => {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse(409, { code, message: "x" })));
+      vi.stubEnv("RUNTIME_API_URL", "http://runtime.test");
+      expect(await markFulfillmentShipped("fulfillment-1", {}, "key-4d")).toEqual({
+        outcome: "conflict",
+        message: "x",
+        code,
+      });
+    },
+  );
+
+  it("markFulfillmentShipped reads the code from the nested error envelope too", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockResolvedValue(jsonResponse(409, { error: { code: "ORDER_NOT_OPEN", message: "m" } })),
+    );
+    vi.stubEnv("RUNTIME_API_URL", "http://runtime.test");
+    const result = await markFulfillmentShipped("fulfillment-1", {}, "key-4e");
+    expect(result).toMatchObject({ outcome: "conflict", code: "ORDER_NOT_OPEN" });
+  });
+
+  it("markFulfillmentShipped maps an old API's 404 (route missing) to not_found, never ok", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse(404, { code: "NOT_FOUND" })));
+    vi.stubEnv("RUNTIME_API_URL", "http://runtime.test");
+    expect(await markFulfillmentShipped("fulfillment-1", {}, "key-4f")).toEqual({
+      outcome: "not_found",
+    });
   });
 
   it("recordFulfillmentWebhook posts carrier/eventId/kind to /fulfillments/:id/webhook", async () => {

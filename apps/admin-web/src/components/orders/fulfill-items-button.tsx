@@ -41,6 +41,10 @@ export function FulfillItemsButton({
         <span key={item.id}>
           <input type="hidden" name="includeItem" value={item.id} />
           <input type="hidden" name={`productRef_${item.id}`} value={item.productId} />
+          <input type="hidden" name={`orderItemRef_${item.id}`} value={item.id} />
+          {item.variantRef !== null && (
+            <input type="hidden" name={`variantRef_${item.id}`} value={item.variantRef} />
+          )}
           <input type="hidden" name={`quantity_${item.id}`} value={item.quantity} />
         </span>
       ))}

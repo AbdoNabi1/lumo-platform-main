@@ -6,11 +6,9 @@ import { newIdempotencyKey, toFormState, type FormState } from "@/lib/api/mutati
 import {
   advanceShipment,
   createShipment,
-  createShipmentLabel,
   recordShipmentWebhook,
   retryShipment,
   updateShipmentTracking,
-  voidShipmentLabel,
   type CreateShipmentPackageInput,
 } from "@/lib/api/shipping";
 import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE } from "@/lib/i18n";
@@ -152,47 +150,6 @@ export async function createShipmentAction(
     return { status: "success" };
   }
   return toFormState(result, t);
-}
-
-/** Requests a label from the carrier (`LabelForm`, offered at `created`). */
-export async function createShipmentLabelAction(
-  _previous: FormState,
-  formData: FormData,
-): Promise<FormState> {
-  const t = await formErrorDictionary();
-  const orderId = stringField(formData, "orderId");
-  const shipmentId = stringField(formData, "shipmentId");
-  if (orderId.length === 0 || shipmentId.length === 0) {
-    return { status: "error", message: t.invalid, fieldErrors: {} };
-  }
-
-  const result = await createShipmentLabel(shipmentId, newIdempotencyKey());
-  if (result.outcome === "ok") {
-    revalidateShipmentScreens(orderId);
-    return { status: "success" };
-  }
-  return toFormState(result, t);
-}
-
-/** Voids the shipment's label (`LabelVoidForm`, offered at `label_created`). */
-export async function voidShipmentLabelAction(
-  _previous: FormState,
-  formData: FormData,
-): Promise<FormState> {
-  const dictionary = await fullDictionary();
-  const t = dictionary.formErrors;
-  const orderId = stringField(formData, "orderId");
-  const shipmentId = stringField(formData, "shipmentId");
-  if (orderId.length === 0 || shipmentId.length === 0) {
-    return { status: "error", message: t.invalid, fieldErrors: {} };
-  }
-
-  const result = await voidShipmentLabel(shipmentId, newIdempotencyKey());
-  if (result.outcome === "ok") {
-    revalidateShipmentScreens(orderId);
-    return { status: "success" };
-  }
-  return toShipmentFormState(result, dictionary);
 }
 
 /** Appends a carrier tracking scan (`TrackingForm`, offered at the "in motion" statuses). */

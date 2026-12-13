@@ -249,7 +249,9 @@ describe("startWorker — finance settlement registration (WP-11, F-11)", () => 
   it("registers both finance-settlement consumer groups alongside every pre-existing one", async () => {
     const config = loadRuntimeConfig(WORKER_ENV);
 
-    const supervisor = await startWorker(config, fakeKafkaCore());
+    const supervisor = await startWorker(config, fakeKafkaCore(), {
+      schemaProbe: async () => ({ ready: true, missing: [] }),
+    });
 
     const groups = supervisor.status().map((status) => status.consumerGroup);
     expect(groups).toContain("finance.payments-captured");

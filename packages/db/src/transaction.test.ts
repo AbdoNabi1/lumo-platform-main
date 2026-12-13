@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { runInTenantTransaction, runReadScoped, runReadScopedBatched } from "./transaction";
+import {
+  runInTenantTransaction,
+  runReadScoped,
+  runReadScopedBatched,
+  setTenantScope,
+} from "./transaction";
 
 /** Minimal fake standing in for `PrismaClient`/`Prisma.TransactionClient` — no live database. */
 function fakePrisma() {
@@ -160,5 +165,37 @@ describe("runReadScopedBatched (ADR-0014 2026-09-09 amendment)", () => {
     await runReadScopedBatched(prisma as never, "tenant-a", Promise.resolve("x") as never);
 
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("setTenantScope", () => {
+  it("issues one parameterised set_config('app.tenant_id', $1, true) on the supplied tx", async () => {
+    expect.hasAssertions();
+    const { tx } = fakePrisma();
+    await setTenantScope(tx as never, "tenant-c");
+    expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
+    const [strings, ...values] = (tx.$executeRaw as ReturnType<typeof vi.fn>).mock.calls[0] as [
+      TemplateStringsArray,
+      ...unknown[],
+    ];
+    expect(strings.join("?")).toBe("SELECT set_config('app.tenant_id', ?, true)");
+    expect(strings.join("")).not.toContain("tenant-c");
+    expect(values).toEqual(["tenant-c"]);
+  });
+
+  it("propagates a database failure", async () => {
+    expect.hasAssertions();
+    const tx = { $executeRaw: vi.fn(() => Promise.reject(new Error("boom"))) };
+    await expect(setTenantScope(tx as never, "tenant-c")).rejects.toThrow("boom");
+  });
+
+  it("runInTenantTransaction sets the scope through the same helper before fn", async () => {
+    expect.hasAssertions();
+    const { prisma, calls } = fakePrisma();
+    const seen: string[] = [];
+    await runInTenantTransaction(prisma as never, "tenant-d", async () => {
+      seen.push(...calls);
+    });
+    expect(seen).toEqual(["SET:tenant-d"]);
   });
 });

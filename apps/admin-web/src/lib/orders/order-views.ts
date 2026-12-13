@@ -88,6 +88,8 @@ export interface OrderActionPermissions {
   readonly canArchive: boolean;
   /** `fulfillment:create` (operator, admin): bulk "Fulfill items". */
   readonly canFulfill: boolean;
+  /** `fulfillment:ship` (operator, admin): the "Mark as shipped" hand-off on the order and fulfillment pages. */
+  readonly canShip: boolean;
   /** `orders:request_payment_capture` (operator, admin): bulk "Capture payments". */
   readonly canCapture: boolean;
   /** `payments:confirm_cod_collection` (admin only — money): bulk "Mark cash as received". */
@@ -104,6 +106,7 @@ export interface OrderActionPermissions {
 export const NO_ORDER_ACTIONS: OrderActionPermissions = {
   canArchive: false,
   canFulfill: false,
+  canShip: false,
   canCapture: false,
   canMarkCashReceived: false,
   canEditNote: false,
@@ -117,6 +120,7 @@ export function orderActionPermissionsFor(role: string | undefined): OrderAction
   return {
     canArchive: true,
     canFulfill: true,
+    canShip: true,
     canCapture: true,
     canMarkCashReceived: role === "admin",
     canEditNote: true,

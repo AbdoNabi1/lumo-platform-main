@@ -429,7 +429,12 @@ export async function fetchStockLevels(query: StockLevelsQuery): Promise<FetchSt
   };
 }
 
-export type StockAdjustmentKind = "receive" | "adjust" | "transfer_out" | "transfer_in";
+/**
+ * `order_shipment` (wave 3b-1b) is a SYSTEM row: stock left On hand because an order was marked as shipped.
+ * The API only returns it when asked (`includeOrderShipments`), so an older API never sends it.
+ */
+export type StockAdjustmentKind =
+  "receive" | "adjust" | "transfer_out" | "transfer_in" | "order_shipment";
 
 /** One row of a stock history. `actorLabel` is a display name or null — never an id or an email. */
 export interface InventoryAdjustmentDto {
@@ -445,6 +450,11 @@ export interface InventoryAdjustmentDto {
   readonly variantId: string | null;
   readonly note: string | null;
   readonly actorLabel: string | null;
+  /** `order_shipment` rows only, and absent from an older API: the order whose dispatch took the stock. */
+  readonly orderRef?: string;
+  readonly fulfillmentOrderId?: string;
+  /** The order's number as the shop shows it; absent when it could not be resolved (never invented). */
+  readonly orderNumber?: string;
 }
 
 interface InventoryAdjustmentsPageDto {
@@ -452,7 +462,18 @@ interface InventoryAdjustmentsPageDto {
   readonly pageInfo: StockPageInfoDto;
 }
 
-const ADJUSTMENT_KINDS: readonly string[] = ["receive", "adjust", "transfer_out", "transfer_in"];
+const ADJUSTMENT_KINDS: readonly string[] = [
+  "receive",
+  "adjust",
+  "transfer_out",
+  "transfer_in",
+  "order_shipment",
+];
+
+/** Absent (an older API, or any staff row) or a string — anything else is a malformed row. */
+function isOptionalString(value: unknown): boolean {
+  return value === undefined || typeof value === "string";
+}
 
 function isInventoryAdjustmentDto(value: unknown): value is InventoryAdjustmentDto {
   return (
@@ -469,7 +490,10 @@ function isInventoryAdjustmentDto(value: unknown): value is InventoryAdjustmentD
     typeof value["productId"] === "string" &&
     (value["variantId"] === null || typeof value["variantId"] === "string") &&
     (value["note"] === null || typeof value["note"] === "string") &&
-    (value["actorLabel"] === null || typeof value["actorLabel"] === "string")
+    (value["actorLabel"] === null || typeof value["actorLabel"] === "string") &&
+    isOptionalString(value["orderRef"]) &&
+    isOptionalString(value["fulfillmentOrderId"]) &&
+    isOptionalString(value["orderNumber"])
   );
 }
 
@@ -488,6 +512,8 @@ export interface AdjustmentsQuery {
   readonly warehouseId?: string;
   readonly first?: number;
   readonly after?: string;
+  /** Opt in to the system shipped-order rows (wave 3b-1b). Sent only when `true`; an older API ignores it. */
+  readonly includeOrderShipments?: boolean;
 }
 
 export type FetchAdjustmentsResult =
@@ -507,6 +533,7 @@ export async function fetchAdjustments(query: AdjustmentsQuery): Promise<FetchAd
   if (query.warehouseId !== undefined) params.set("warehouseId", query.warehouseId);
   if (query.first !== undefined) params.set("first", String(query.first));
   if (query.after !== undefined) params.set("after", query.after);
+  if (query.includeOrderShipments === true) params.set("includeOrderShipments", "true");
 
   const suffix = params.toString().length === 0 ? "" : `?${params.toString()}`;
   const result = await getAdminApi(

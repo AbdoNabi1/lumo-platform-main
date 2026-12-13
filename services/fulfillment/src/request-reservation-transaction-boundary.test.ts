@@ -6,6 +6,7 @@ import { ConcurrencyError } from "@platform/utils";
 import { FulfillmentOrder } from "./domain/fulfillment-order";
 import type { FulfillmentOrderRepository } from "./domain/fulfillment-order-repository";
 import { FulfillmentItem } from "./domain/value-objects/fulfillment-item";
+import { InMemoryOrderStockGate } from "./infrastructure/in-memory-port-adapters";
 import {
   RequestReservation,
   type RequestReservationDeps,
@@ -60,6 +61,14 @@ class PostgresLikeFulfillmentOrderRepository implements FulfillmentOrderReposito
       if (order.orderRef === orderRef) return order;
     }
     return null;
+  }
+
+  findAllByOrderRef(orderRef: string): Promise<readonly FulfillmentOrder[]> {
+    return Promise.resolve(
+      [...this.rows.values()]
+        .map((row) => FulfillmentOrderMapper.toDomain(row))
+        .filter((order) => order.orderRef === orderRef),
+    );
   }
 
   async findByOrderRefs(
@@ -159,6 +168,7 @@ function buildDeps(
     idGenerator: sequentialIds("evt"),
     clock,
     inventoryPort,
+    orderStockGate: new InMemoryOrderStockGate(),
   };
 }
 

@@ -41,6 +41,15 @@ export class InMemoryFulfillmentOrderRepository implements FulfillmentOrderRepos
     return null;
   }
 
+  findAllByOrderRef(orderRef: string, tenantId: string): Promise<readonly FulfillmentOrder[]> {
+    // Insertion order is opening order (oldest first), like the Prisma `createdAt asc` read.
+    return Promise.resolve(
+      [...(this.store.get(tenantId)?.values() ?? [])].filter(
+        (fulfillmentOrder) => fulfillmentOrder.orderRef === orderRef,
+      ),
+    );
+  }
+
   /** Insertion order is opening order, so a later fulfillment order for the same order ref wins. */
   findByOrderRefs(
     orderRefs: readonly string[],

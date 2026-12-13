@@ -518,3 +518,73 @@ describe("R12-A: the real success bodies of the stock writes", () => {
     expect((await adjustStock(adjustInput, "k5")).outcome).toBe("invalid");
   });
 });
+
+describe("fetchAdjustments — shipped-order rows (wave 3b-1b)", () => {
+  function stubBody(status: number, body: unknown): ReturnType<typeof vi.fn> {
+    const fetchMock = vi.fn().mockImplementation(async () => jsonResponse(status, body));
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubEnv("RUNTIME_API_URL", "http://runtime.test");
+    return fetchMock;
+  }
+  const base = {
+    id: "h1",
+    createdAt: "2026-12-02T10:00:00.000Z",
+    kind: "order_shipment",
+    reason: "correction",
+    delta: -3,
+    onHandAfter: 7,
+    reservedAfter: 0,
+    warehouseId: "w1",
+    productId: "p1",
+    variantId: "v1",
+    note: null,
+    actorLabel: null,
+    orderRef: "7b0c1f2e-5a3d-4c8e-9f10-2a6b8d4e1c33",
+    fulfillmentOrderId: "ful-1",
+    orderNumber: "1042",
+  };
+  const pageInfo = { hasNextPage: false, endCursor: null };
+
+  it("sends includeOrderShipments=true only when asked, and never otherwise", async () => {
+    expect.hasAssertions();
+    const asked = stubBody(200, { items: [], pageInfo });
+    await fetchAdjustments({ productId: "p1", includeOrderShipments: true });
+    expect(
+      new URL((asked.mock.calls[0] as [string])[0]).searchParams.get("includeOrderShipments"),
+    ).toBe("true");
+    const notAsked = stubBody(200, { items: [], pageInfo });
+    await fetchAdjustments({ productId: "p1", includeOrderShipments: false });
+    await fetchAdjustments({ productId: "p1" });
+    for (const call of notAsked.mock.calls) {
+      expect(new URL((call as [string])[0]).searchParams.has("includeOrderShipments")).toBe(false);
+    }
+  });
+
+  it("accepts the new kind with its optional fields, and a plain staff row without them", async () => {
+    expect.hasAssertions();
+    const staff = { ...base, kind: "adjust", reason: "damaged" } as Record<string, unknown>;
+    delete staff["orderRef"];
+    delete staff["fulfillmentOrderId"];
+    delete staff["orderNumber"];
+    stubBody(200, { items: [base, staff], pageInfo });
+    const result = await fetchAdjustments({ includeOrderShipments: true });
+    expect(result).toEqual({ outcome: "ok", items: [base, staff], pageInfo });
+  });
+
+  it("accepts a shipped row whose order number could not be resolved", async () => {
+    expect.hasAssertions();
+    const { orderNumber: _omitted, ...withoutNumber } = base;
+    stubBody(200, { items: [withoutNumber], pageInfo });
+    expect((await fetchAdjustments({ includeOrderShipments: true })).outcome).toBe("ok");
+  });
+
+  it("still rejects an unknown kind and a malformed new field", async () => {
+    expect.hasAssertions();
+    stubBody(200, { items: [{ ...base, kind: "teleport" }], pageInfo });
+    expect((await fetchAdjustments({})).outcome).toBe("error");
+    stubBody(200, { items: [{ ...base, orderNumber: 1042 }], pageInfo });
+    expect((await fetchAdjustments({})).outcome).toBe("error");
+    stubBody(200, { items: [{ ...base, orderRef: null }], pageInfo });
+    expect((await fetchAdjustments({})).outcome).toBe("error");
+  });
+});

@@ -3,6 +3,10 @@ import { getAdminApi, mutateAdminApi, type MutationResult } from "./client";
 export interface FulfillmentItemDto {
   readonly productRef: string;
   readonly quantity: number;
+  /** Wave 3b-1b, optional on the wire: the order line this item fulfils; absent on older fulfillments and from an older API. */
+  readonly orderItemRef?: string;
+  /** Wave 3b-1b, optional on the wire: the variant that line sold; absent when none was recorded. */
+  readonly variantRef?: string;
 }
 
 export interface FulfillmentDetailDto {
@@ -10,9 +14,14 @@ export interface FulfillmentDetailDto {
   readonly orderRef: string;
   readonly status: string;
   readonly items: readonly FulfillmentItemDto[];
+  /** The carrier's key, or — for a hand-off the merchant recorded themself — the carrier name they typed. */
   readonly carrier: string | null;
   readonly carrierShipmentId: string | null;
   readonly trackingNumber: string | null;
+  /** Wave 3b-1b, optional on the wire (absent from an older API): the manual hand-off's tracking link. */
+  readonly trackingUrl?: string | null;
+  /** Wave 3b-1b, optional on the wire (absent from an older API, null on older fulfillments): when it was marked shipped. */
+  readonly dispatchedAt?: string | null;
   readonly deliveredAt: string | null;
   readonly packages: readonly {
     readonly reference: string;
@@ -70,6 +79,14 @@ function fulfillmentPath(fulfillmentOrderId: string, suffix: string): string {
 export interface CreateFulfillmentItemInput {
   readonly productRef: string;
   readonly quantity: number;
+  /**
+   * Wave 3b-1b (R4): the order line (`OrderDetailItemDto.id`) this item fulfils. The API validates it against
+   * the tenant's order and, once the stock commit looks the line up, it is what binds the shipment to the right
+   * stock row. Optional on the wire — an API that predates the refs ignores it.
+   */
+  readonly orderItemRef?: string;
+  /** Wave 3b-1b (R4): the variant that line sold (`OrderDetailItemDto.variantRef`), only when the order recorded one. */
+  readonly variantRef?: string;
 }
 
 export interface CreateFulfillmentInput {
@@ -130,20 +147,32 @@ export function reserveFulfillment(
   );
 }
 
+export interface MarkFulfillmentShippedInput {
+  readonly carrierName?: string;
+  readonly trackingNumber?: string;
+  readonly trackingUrl?: string;
+}
+
 /**
- * Requests a shipment from the carrier via the ShippingProviderPort (`POST
- * /fulfillments/:fulfillmentOrderId/shipments`, `idempotent: true`, `fulfillment:ship`). Distinct
- * from Shipping's own `createShipment` (`lib/api/shipping.ts`, `POST /shipments`) — this route asks
- * Fulfillment to request one from the carrier with no body; Shipping's `createShipment` is the
- * separate write that opens the `Shipment` aggregate itself with an explicit package list.
+ * Records that the merchant handed the parcel over themself (`POST
+ * /fulfillments/:fulfillmentOrderId/mark-shipped`, `fulfillment:ship`, wave 3b-1b). No carrier is
+ * contacted and nothing is generated: the three optional facts are stored exactly as sent. The API
+ * refuses with a 409 whose `code` is one of `SHIPMENT_PROVIDER_UNAVAILABLE`, `CARRIER_MANAGED`,
+ * `ALREADY_SHIPPED`, `FULFILLMENT_NOT_SHIPPABLE`, `PAYMENT_REFUNDED`, `ORDER_NOT_OPEN` (it arrives as a
+ * `conflict` outcome carrying `code`). An API that predates the route answers 404, which is `not_found`
+ * — never `ok`. Success is a 2xx only; the caller revalidates the screens that show the status.
+ *
+ * This replaces the old generic "Request shipment" (`POST /fulfillments/:id/shipments`), which now only
+ * answers 409 `SHIPMENT_PROVIDER_UNAVAILABLE` and has no client here any more.
  */
-export function shipFulfillment(
+export function markFulfillmentShipped(
   fulfillmentOrderId: string,
+  input: MarkFulfillmentShippedInput,
   idempotencyKey: string,
 ): Promise<MutationResult<unknown>> {
   return mutateAdminApi(
-    fulfillmentPath(fulfillmentOrderId, "/shipments"),
-    { method: "POST", idempotencyKey },
+    fulfillmentPath(fulfillmentOrderId, "/mark-shipped"),
+    { method: "POST", body: input, idempotencyKey },
     isUnknown,
   );
 }

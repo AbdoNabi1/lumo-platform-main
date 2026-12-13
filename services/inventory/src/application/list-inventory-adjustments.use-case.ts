@@ -19,6 +19,11 @@ export interface ListInventoryAdjustmentsInput {
    * product's legacy items. Never accepted from a client.
    */
   readonly soleVariantId?: string | null;
+  /**
+   * Opt-in (`includeOrderShipments=true` on the route): also list the system `order_shipment` rows. Absent/false →
+   * the kind is excluded in the query, before pagination, so older clients never see it.
+   */
+  readonly includeOrderShipments?: boolean;
   /** Default 50, clamped 1..100. */
   readonly first?: number;
   /** History cursor (`history-cursor.ts`); anything else → `ValidationError` field `after` (422). */
@@ -80,6 +85,7 @@ export class ListInventoryAdjustments implements UseCase<
         ...(input.productId !== undefined ? { productId: input.productId } : {}),
         ...(input.variantId !== undefined ? { variantId: input.variantId } : {}),
         ...(input.warehouseId !== undefined ? { warehouseId: input.warehouseId } : {}),
+        ...(input.includeOrderShipments === true ? { includeOrderShipments: true } : {}),
         ...(legacyItemIds.length > 0 ? { legacyItemIds } : {}),
         ...(after !== undefined ? { after } : {}),
       },

@@ -69,3 +69,25 @@ describe("FulfillItemsButton (Plan 3B)", () => {
     expect(screen.getByRole("button", { name: "Fulfill items" })).toBeDisabled();
   });
 });
+
+describe("FulfillItemsButton — order-line refs (wave 3b-1b, R4)", () => {
+  const withVariant: OrderDetailItemDto[] = [
+    { ...items[0]!, id: "line-1", variantRef: "variant-1" },
+    { ...items[0]!, id: "line-2", productId: "product-2", variantRef: null },
+  ];
+
+  it("submits each line's own orderItemRef and, only when the order recorded one, its variantRef", async () => {
+    createFulfillmentAction.mockResolvedValue({ status: "success" });
+    render(<FulfillItemsButton orderId="order-1" items={withVariant} t={en} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Fulfill items" }));
+
+    await waitFor(() => expect(createFulfillmentAction).toHaveBeenCalledTimes(1));
+    const form = createFulfillmentAction.mock.calls[0]?.[1] as FormData;
+    expect(form.getAll("includeItem")).toEqual(["line-1", "line-2"]);
+    expect(form.get("orderItemRef_line-1")).toBe("line-1");
+    expect(form.get("variantRef_line-1")).toBe("variant-1");
+    expect(form.get("orderItemRef_line-2")).toBe("line-2");
+    expect(form.has("variantRef_line-2")).toBe(false);
+  });
+});

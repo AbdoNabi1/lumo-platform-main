@@ -1,23 +1,26 @@
 "use client";
 
-import { useActionState, useId, type ReactNode } from "react";
+import { useActionState, useCallback, useId, useState, type ReactNode } from "react";
 import { Button, Card, CardContent, CardHeader, CardTitle, Input, Label } from "@platform/ui";
 import {
   advanceFulfillmentAction,
   recordFulfillmentWebhookAction,
   reserveFulfillmentAction,
-  shipFulfillmentAction,
 } from "@/app/orders/[orderId]/fulfillment/actions";
 import type { FormState } from "@/lib/api/mutation";
 import {
   advanceableFulfillmentStatusesFrom,
+  canMarkShippedFrom,
   canRecordFulfillmentWebhookFrom,
   canReserveFrom,
-  canShipFrom,
 } from "@/lib/fulfillment-lifecycle";
 import type { Dictionary } from "@/messages/en";
+import { MarkShippedDialog } from "./mark-shipped-dialog";
 
 const INITIAL_STATE: FormState = { status: "idle" };
+
+/** The Actions card's heading: it stays mounted after a hand-off, so focus can rest there. */
+const FULFILLMENT_ACTIONS_HEADING_ID = "fulfillment-actions-heading";
 
 function FormError({ state }: { readonly state: FormState }) {
   if (state.status !== "error") return null;
@@ -46,30 +49,6 @@ function ReserveForm({
       <input type="hidden" name="fulfillmentOrderId" value={fulfillmentOrderId} />
       <Button type="submit" size="sm" loading={isPending} disabled={isPending}>
         {isPending ? t.fulfillmentLifecycle.reserving : t.fulfillmentLifecycle.reserve}
-      </Button>
-      <FormError state={state} />
-    </form>
-  );
-}
-
-/** `packing_completed` → `shipment_created` (`POST /fulfillments/:id/shipments`, no body). */
-function ShipForm({
-  orderId,
-  fulfillmentOrderId,
-  t,
-}: {
-  readonly orderId: string;
-  readonly fulfillmentOrderId: string;
-  readonly t: Dictionary;
-}) {
-  const [state, formAction, isPending] = useActionState(shipFulfillmentAction, INITIAL_STATE);
-
-  return (
-    <form action={formAction} className="flex flex-col items-start gap-1">
-      <input type="hidden" name="orderId" value={orderId} />
-      <input type="hidden" name="fulfillmentOrderId" value={fulfillmentOrderId} />
-      <Button type="submit" size="sm" loading={isPending} disabled={isPending}>
-        {isPending ? t.fulfillmentLifecycle.shipping : t.fulfillmentLifecycle.ship}
       </Button>
       <FormError state={state} />
     </form>
@@ -132,7 +111,9 @@ function WebhookForm({
           />
         </div>
         <Button type="submit" size="sm" variant="outline" loading={isPending} disabled={isPending}>
-          {isPending ? t.fulfillmentLifecycle.recordingWebhook : t.fulfillmentLifecycle.recordWebhook}
+          {isPending
+            ? t.fulfillmentLifecycle.recordingWebhook
+            : t.fulfillmentLifecycle.recordWebhook}
         </Button>
       </div>
       <FormError state={state} />
@@ -188,36 +169,61 @@ function AdvanceForm({
 /**
  * The fulfillment detail screen's gated write actions (T5.4). Unlike Returns' exact one-status-
  * one-action split, several of these can co-render at the same status (`lib/fulfillment-
- * lifecycle.ts`'s doc comment explains why): `Reserve` at `created`/`failed`, `Ship` at
- * `packing_completed`, the generic advance dropdown whenever a residual (dedicated-uncovered)
- * target exists, and the webhook recorder at any non-terminal status. Renders nothing at all when
- * none of the four apply (only the terminal `closed` status).
+ * lifecycle.ts`'s doc comment explains why): `Reserve` at `created`/`failed`, the "Mark as shipped"
+ * dialog at the seven statuses before a carrier label exists (only for staff who may ship — a
+ * viewer sees no such control), the generic advance dropdown whenever a residual
+ * (dedicated-uncovered) target exists, and the webhook recorder at any non-terminal status. Renders
+ * nothing at all when none of them apply (only the terminal `closed` status).
+ *
+ * The page re-reads after EVERY mark-shipped outcome, refusals included, so the `status` / order flags
+ * seen here change under a hand-off in progress. They therefore gate only whether a NEW hand-off may
+ * start (`markShippedEligible`); the dialog — which owns the request, the draft, the refusal and the
+ * success focus — stays mounted for as long as it has anything open, in flight, refused or recorded, and
+ * so does this card (its heading is the stable focus target after a hand-off).
  */
 export function FulfillmentLifecycleActions({
   orderId,
   fulfillmentOrderId,
   status,
+  canMarkShipped,
+  orderAllowsShipping = true,
   t,
 }: {
   readonly orderId: string;
   readonly fulfillmentOrderId: string;
   readonly status: string;
+  /** `fulfillment:ship` (operator, admin): decided on the server from the session's role. */
+  readonly canMarkShipped: boolean;
+  /** The order is not over or fully refunded (decided on the server); gates only a NEW hand-off. */
+  readonly orderAllowsShipping?: boolean;
   readonly t: Dictionary;
 }) {
+  // Once a hand-off has been opened here the card stays, so its heading can take focus afterwards.
+  const [engaged, setEngaged] = useState(false);
+  const onLiveChange = useCallback((live: boolean) => {
+    if (live) setEngaged(true);
+  }, []);
+
+  const markShippedEligible = orderAllowsShipping && canMarkShippedFrom(status);
   const sections: ReactNode[] = [];
   if (canReserveFrom(status)) {
     sections.push(
-      <ReserveForm
-        key="reserve"
-        orderId={orderId}
-        fulfillmentOrderId={fulfillmentOrderId}
-        t={t}
-      />,
+      <ReserveForm key="reserve" orderId={orderId} fulfillmentOrderId={fulfillmentOrderId} t={t} />,
     );
   }
-  if (canShipFrom(status)) {
+  // Mounted while a new hand-off is allowed OR one has been opened here (it may still be open, in
+  // flight, refused or recorded): the latest read never takes that owner away.
+  if (canMarkShipped && (markShippedEligible || engaged)) {
     sections.push(
-      <ShipForm key="ship" orderId={orderId} fulfillmentOrderId={fulfillmentOrderId} t={t} />,
+      <MarkShippedDialog
+        key={`mark-shipped-${fulfillmentOrderId}`}
+        orderId={orderId}
+        fulfillmentOrderId={fulfillmentOrderId}
+        focusAfterSuccessId={FULFILLMENT_ACTIONS_HEADING_ID}
+        eligible={markShippedEligible}
+        onLiveChange={onLiveChange}
+        t={t}
+      />,
     );
   }
   const advanceTargets = advanceableFulfillmentStatusesFrom(status);
@@ -243,7 +249,9 @@ export function FulfillmentLifecycleActions({
   return (
     <Card>
       <CardHeader>
-        <CardTitle>{t.fulfillmentLifecycle.title}</CardTitle>
+        <CardTitle id={FULFILLMENT_ACTIONS_HEADING_ID} tabIndex={-1} className="outline-none">
+          {t.fulfillmentLifecycle.title}
+        </CardTitle>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">{sections}</CardContent>
     </Card>

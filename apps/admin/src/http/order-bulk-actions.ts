@@ -217,6 +217,8 @@ const fulfillRunner: BulkRunner = async (context) => {
       items: order.items.map((item) => ({
         productRef: item.snapshot.productId,
         quantity: item.quantity,
+        orderItemRef: item.id.toString(),
+        ...(item.snapshot.variantRef ? { variantRef: item.snapshot.variantRef } : {}),
       })),
     });
     return succeeded(response) ? done(orderId) : failed(orderId, reasonOf(response));

@@ -13,7 +13,17 @@ const order: ShippableOrder = {
   paymentStatus: "paid",
   totalMinor: 100,
   currency: "EGP",
-  items: [{ productId: "p-1", name: "Item", variantTitle: null, quantity: 1, imageUrl: null }],
+  items: [
+    {
+      productId: "p-1",
+      orderItemRef: "oi-1",
+      variantId: null,
+      name: "Item",
+      variantTitle: null,
+      quantity: 1,
+      imageUrl: null,
+    },
+  ],
   shippingAddress: { line1: "Street", city: "Cairo", country: "EG" },
 };
 const success = {
@@ -90,7 +100,40 @@ describe("CarrierFulfillmentAdapter", () => {
     expect(api.create).toHaveBeenCalledWith({
       tenantId: "t-1",
       orderRef: "o-1",
-      items: [{ productRef: "p-1", quantity: 1 }],
+      items: [{ productRef: "p-1", quantity: 1, orderItemRef: "oi-1" }],
+    });
+  });
+  it("sends each item's order line and, when it has one, its variant", async () => {
+    const { adapter, api } = setup();
+    api.getByOrder.mockResolvedValue({ status: 404 });
+    api.create.mockResolvedValue({
+      status: 201,
+      body: { fulfillmentOrderId: "f-1", status: "created" },
+    });
+    const line = {
+      productId: "p-1",
+      name: "Item",
+      variantTitle: null,
+      quantity: 1,
+      imageUrl: null,
+    };
+    const two: ShippableOrder = {
+      ...order,
+      items: [
+        { ...line, orderItemRef: "oi-1", variantId: "v-1" },
+        { ...line, productId: "p-2", orderItemRef: "oi-2", variantId: null },
+      ],
+    };
+
+    await adapter.ensureReady("t-1", two);
+
+    expect(api.create).toHaveBeenCalledWith({
+      tenantId: "t-1",
+      orderRef: "o-1",
+      items: [
+        { productRef: "p-1", quantity: 1, orderItemRef: "oi-1", variantRef: "v-1" },
+        { productRef: "p-2", quantity: 1, orderItemRef: "oi-2" },
+      ],
     });
   });
 });

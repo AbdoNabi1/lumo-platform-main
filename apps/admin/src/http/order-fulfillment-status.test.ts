@@ -7,11 +7,12 @@ import {
 
 function facts(
   status: string,
-  extra: { deliveredAt?: Date; trackingNumber?: string } = {},
+  extra: { deliveredAt?: Date; dispatchedAt?: Date; trackingNumber?: string } = {},
 ): FulfillmentFacts {
   return {
     status: { value: status },
     deliveredAt: extra.deliveredAt,
+    dispatchedAt: extra.dispatchedAt,
     trackingNumber:
       extra.trackingNumber === undefined ? undefined : { value: extra.trackingNumber },
   };
@@ -63,6 +64,38 @@ describe("deriveFulfillmentStatus (Plan 3B)", () => {
     });
 
     it("is unfulfilled when it was closed before anything shipped (cancelled, then closed)", () => {
+      expect(deriveFulfillmentStatus(facts("closed"))).toBe("unfulfilled");
+    });
+
+    it("is fulfilled when it was dispatched, even without a tracking number (manual hand-off)", () => {
+      const dispatchedAt = new Date("2026-12-13T10:00:00Z");
+
+      expect(deriveFulfillmentStatus(facts("closed", { dispatchedAt }))).toBe("fulfilled");
+    });
+
+    it("prefers delivered over the dispatch marker, and keeps the legacy tracking fallback", () => {
+      const dispatchedAt = new Date("2026-12-13T10:00:00Z");
+
+      expect(
+        deriveFulfillmentStatus(
+          facts("closed", { dispatchedAt, deliveredAt: new Date("2026-12-14") }),
+        ),
+      ).toBe("delivered");
+      expect(deriveFulfillmentStatus(facts("closed", { trackingNumber: "T-1" }))).toBe("fulfilled");
+    });
+
+    it.each(["delivery_failed", "returned"] as const)(
+      "a no-tracking manual dispatch that went %s then closed stays fulfilled",
+      (before) => {
+        const dispatchedAt = new Date("2026-12-13T10:00:00Z");
+
+        expect(deriveFulfillmentStatus(facts(before, { dispatchedAt }))).toBe("fulfilled");
+        expect(deriveFulfillmentStatus(facts("closed", { dispatchedAt }))).toBe("fulfilled");
+      },
+    );
+
+    it("a cancelled fulfilment that was closed without ever dispatching stays unfulfilled", () => {
+      expect(deriveFulfillmentStatus(facts("cancelled"))).toBe("unfulfilled");
       expect(deriveFulfillmentStatus(facts("closed"))).toBe("unfulfilled");
     });
   });

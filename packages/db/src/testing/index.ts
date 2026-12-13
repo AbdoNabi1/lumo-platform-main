@@ -33,4 +33,9 @@ export function createTestPrismaClient(
 }
 
 export { createFakePrisma, type FakePrisma } from "./fake-prisma";
-export { runWithRlsEnforced } from "./rls";
+export {
+  ensureRlsProbeRole,
+  runWithRlsEnforced,
+  runWithRlsRoleUnscoped,
+  setRlsProbeRole,
+} from "./rls";

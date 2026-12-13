@@ -5,6 +5,7 @@ import type * as MediaModule from "@platform/media";
 import type { ObjectStoragePort } from "@platform/media";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ActorLabelReader } from "../interfaces/actor-label-reader";
+import type { OrderNumberReader } from "../interfaces/order-number-reader";
 import {
   createInventoryHttpHarness,
   NOW,
@@ -59,6 +60,21 @@ const actorLabelReader: ActorLabelReader = {
   },
 };
 
+/** Scripted `orders.orders`: tenant → order id → number. The real reader is tenant-scoped, so is this one. */
+const ORDERS: Record<string, Record<string, string>> = {};
+const orderCalls: { tenantId: string; ids: readonly string[] }[] = [];
+let orderReaderFails = false;
+const orderNumberReader: OrderNumberReader = {
+  numbers: (tenantId, ids) => {
+    orderCalls.push({ tenantId, ids });
+    if (orderReaderFails) return Promise.reject(new Error("orders unavailable"));
+    const own = ORDERS[tenantId] ?? {};
+    return Promise.resolve(
+      new Map(ids.flatMap((id) => (own[id] === undefined ? [] : [[id, own[id]] as const]))),
+    );
+  },
+};
+
 const storage: ObjectStoragePort = {
   persistent: true,
   exists: async () => true,
@@ -79,6 +95,7 @@ beforeAll(async () => {
   h = createInventoryHttpHarness({
     serializer: new InMemoryEventSerializer(),
     actorLabelReader,
+    orderNumberReader,
     objectStorage: storage,
     publicMediaBaseUrl: "https://cdn.example.test/media",
     clock: () => new Date(clockNow),
@@ -91,6 +108,8 @@ afterAll(async () => {
 beforeEach(() => {
   expect.hasAssertions();
   labelCalls.length = 0;
+  orderCalls.length = 0;
+  orderReaderFails = false;
 });
 
 interface LevelsBody {
@@ -616,5 +635,345 @@ describe("GET /inventory/adjustments", () => {
     expect((await history(t1)).body.items).toHaveLength(1);
     expect((await history(t2)).body.items).toEqual([]);
     expect((await history(t2, `?productId=${productId}`)).body.items).toEqual([]);
+  });
+});
+
+/**
+ * Wave 3b-1b T1-C — system `order_shipment` rows in the history: opt-in filter, optional DTO fields, tenant-scoped
+ * batched order-number enrichment, and both compatibility directions (an old client never receives the kind; a new
+ * client must tolerate an API that omits the optional fields — see `fieldsOf`).
+ */
+describe("GET /inventory/adjustments — order_shipment rows (wave 3b-1b)", () => {
+  let seq = 0;
+  const newId = (): string =>
+    `00000000-0000-4000-8000-${(0xb00000 + (seq += 1)).toString(16).padStart(12, "0")}`;
+
+  async function stocked(tenant: string) {
+    const fixture = await h.createProduct(tenant);
+    const warehouseId = await h.registerLocation(tenant);
+    return { productId: fixture.productId, variantId: fixture.variantIds[0]!, warehouseId };
+  }
+  type Stocked = Awaited<ReturnType<typeof stocked>>;
+
+  /** A staff receive through the real API. */
+  async function staffRow(tenant: string, s: Stocked): Promise<void> {
+    advance();
+    const res = await h.post(
+      "/inventory/receive",
+      { productId: s.productId, variantId: s.variantId, warehouseId: s.warehouseId, quantity: 5 },
+      tenant,
+    );
+    expect(res.statusCode).toBe(200);
+  }
+
+  /** What the dispatch commit writes: a system row, no actor, reason stored `correction`. */
+  async function shipmentRow(
+    tenant: string,
+    s: Stocked,
+    orderRef: string,
+    itemId: string = newId(),
+  ): Promise<{ id: string; fulfillmentOrderId: string }> {
+    advance();
+    const id = newId();
+    const fulfillmentOrderId = newId();
+    const claimed = await wiring.inventory.adjustmentLog.claimOrderShipment(
+      {
+        id,
+        tenantId: tenant,
+        itemId,
+        productRef: s.productId,
+        variantRef: s.variantId,
+        warehouseId: s.warehouseId,
+        kind: "order_shipment",
+        reason: "correction",
+        delta: -2,
+        onHandAfter: 3,
+        reservedAfter: 0,
+        actorId: null,
+        note: null,
+        orderRef,
+        fulfillmentOrderId,
+      },
+      tenant,
+      {},
+    );
+    expect(claimed).toBe(true);
+    return { id, fulfillmentOrderId };
+  }
+
+  /** The fields a client reads, `undefined` when the API did not send them (the old-API shape). */
+  const fieldsOf = (item: Record<string, unknown>) => ({
+    orderRef: item["orderRef"] as string | undefined,
+    fulfillmentOrderId: item["fulfillmentOrderId"] as string | undefined,
+    orderNumber: item["orderNumber"] as string | undefined,
+  });
+
+  it("an old client (no parameter) never receives order_shipment and the optional keys never appear; the reader is not even called", async () => {
+    const tenant = nextTenant();
+    const s = await stocked(tenant);
+    const orderRef = newId();
+    ORDERS[tenant] = { [orderRef]: "#1001" };
+    await staffRow(tenant, s);
+    await shipmentRow(tenant, s, orderRef);
+    await staffRow(tenant, s);
+    const { res, body } = await history(tenant, `?productId=${s.productId}`);
+    expect(res.statusCode).toBe(200);
+    expect(body.items.map((item) => item["kind"])).toEqual(["receive", "receive"]);
+    expect(res.body).not.toMatch(/order_shipment|orderRef|fulfillmentOrderId|orderNumber/);
+    expect(orderCalls).toEqual([]);
+  });
+
+  it("includeOrderShipments=false behaves exactly like the parameter being absent; a non-boolean value is a 422", async () => {
+    const tenant = nextTenant();
+    const s = await stocked(tenant);
+    await staffRow(tenant, s);
+    await shipmentRow(tenant, s, newId());
+    const absent = await history(tenant);
+    const off = await history(tenant, "?includeOrderShipments=false");
+    expect(off.body).toEqual(absent.body);
+    expect(off.body.items).toHaveLength(1);
+    for (const bad of ["maybe", "1", "TRUE", ""]) {
+      expect(
+        (await h.get(`/inventory/adjustments?includeOrderShipments=${bad}`, tenant)).statusCode,
+        bad,
+      ).toBe(422);
+    }
+  });
+
+  it("opt-in: a mixed staff + system page is complete, the system row carries orderRef, fulfillmentOrderId, orderNumber and no actor", async () => {
+    const tenant = nextTenant();
+    const s = await stocked(tenant);
+    const orderRef = newId();
+    ORDERS[tenant] = { [orderRef]: "#1042" };
+    await staffRow(tenant, s);
+    const shipped = await shipmentRow(tenant, s, orderRef);
+    await staffRow(tenant, s);
+    labelCalls.length = 0;
+    const { res, body } = await history(
+      tenant,
+      `?productId=${s.productId}&includeOrderShipments=true`,
+      "viewer-token",
+    );
+    expect(res.statusCode).toBe(200);
+    expect(body.items.map((item) => item["kind"])).toEqual([
+      "receive",
+      "order_shipment",
+      "receive",
+    ]);
+    const system = body.items[1]!;
+    expect(system).toMatchObject({
+      id: shipped.id,
+      kind: "order_shipment",
+      reason: "correction",
+      delta: -2,
+      onHandAfter: 3,
+      reservedAfter: 0,
+      actorLabel: null,
+      note: null,
+      orderRef,
+      fulfillmentOrderId: shipped.fulfillmentOrderId,
+      orderNumber: "#1042",
+    });
+    // staff rows carry none of the optional keys
+    for (const staff of [body.items[0]!, body.items[2]!]) {
+      expect(Object.keys(staff)).not.toContain("orderRef");
+      expect(Object.keys(staff)).not.toContain("orderNumber");
+      expect(staff["actorLabel"]).toBe("Amira");
+    }
+    // the system row names no principal: only the two staff rows' actor is looked up, once
+    expect(labelCalls).toHaveLength(1);
+    expect([...labelCalls[0]!.ids]).toEqual([STAFF_IDS.admin]);
+    // and the page leaks no actor id/email/tenant/item
+    expect(res.body).not.toMatch(/actorId|actorEmail|"tenantId"|"itemId"|productRef|variantRef/);
+  });
+
+  it("ONE tenant-scoped order-number read per page, only for the system rows' distinct order refs", async () => {
+    const tenant = nextTenant();
+    const s = await stocked(tenant);
+    const [o1, o2] = [newId(), newId()];
+    ORDERS[tenant] = { [o1]: "#1", [o2]: "#2" };
+    await staffRow(tenant, s);
+    await shipmentRow(tenant, s, o1);
+    await shipmentRow(tenant, s, o1);
+    await shipmentRow(tenant, s, o2);
+    const { body } = await history(tenant, "?includeOrderShipments=true");
+    expect(orderCalls).toHaveLength(1);
+    expect(orderCalls[0]!.tenantId).toBe(tenant);
+    expect([...orderCalls[0]!.ids].sort()).toEqual([o1, o2].sort());
+    expect(body.items.map((item) => fieldsOf(item).orderNumber)).toEqual([
+      "#2",
+      "#1",
+      "#1",
+      undefined,
+    ]);
+  });
+
+  it("a page of staff rows only never calls the order reader even with the opt-in", async () => {
+    const tenant = nextTenant();
+    const s = await stocked(tenant);
+    await staffRow(tenant, s);
+    const { body } = await history(tenant, "?includeOrderShipments=true");
+    expect(body.items).toHaveLength(1);
+    expect(orderCalls).toEqual([]);
+  });
+
+  it("pagination is unaffected: the newest rows are system rows, the default page is still a FULL page of staff rows and walks them all", async () => {
+    const tenant = nextTenant();
+    const s = await stocked(tenant);
+    const staffIds: string[] = [];
+    for (let i = 0; i < 3; i += 1) await staffRow(tenant, s);
+    for (let i = 0; i < 3; i += 1) await shipmentRow(tenant, s, newId());
+
+    const first = await history(tenant, "?first=2");
+    expect(first.body.items).toHaveLength(2);
+    expect(first.body.items.every((item) => item["kind"] === "receive")).toBe(true);
+    expect(first.body.pageInfo.hasNextPage).toBe(true);
+    staffIds.push(...first.body.items.map((item) => item["id"] as string));
+    const second = await history(tenant, `?first=2&after=${first.body.pageInfo.endCursor}`);
+    expect(second.body.items).toHaveLength(1);
+    expect(second.body.pageInfo.hasNextPage).toBe(false);
+    staffIds.push(...second.body.items.map((item) => item["id"] as string));
+    expect(new Set(staffIds).size).toBe(3);
+
+    // the opt-in walks the same history with the system rows interleaved at their time
+    const all: string[] = [];
+    let cursor: string | null = null;
+    for (let guard = 0; guard < 10; guard += 1) {
+      const page = await history(
+        tenant,
+        `?first=2&includeOrderShipments=true${cursor === null ? "" : `&after=${cursor}`}`,
+      );
+      all.push(...page.body.items.map((item) => item["kind"] as string));
+      if (!page.body.pageInfo.hasNextPage) break;
+      cursor = page.body.pageInfo.endCursor;
+    }
+    expect(all).toEqual([
+      "order_shipment",
+      "order_shipment",
+      "order_shipment",
+      "receive",
+      "receive",
+      "receive",
+    ]);
+  });
+
+  it("a missing or deleted order → the entry stays, with orderRef but NO orderNumber (omitted, never null or invented)", async () => {
+    const tenant = nextTenant();
+    const s = await stocked(tenant);
+    const gone = newId();
+    ORDERS[tenant] = {};
+    await shipmentRow(tenant, s, gone);
+    const { res, body } = await history(tenant, "?includeOrderShipments=true");
+    expect(res.statusCode).toBe(200);
+    expect(body.items).toHaveLength(1);
+    expect(body.items[0]).toMatchObject({ kind: "order_shipment", orderRef: gone });
+    expect(Object.keys(body.items[0]!)).not.toContain("orderNumber");
+    expect(res.body).not.toContain('null,"orderNumber"');
+  });
+
+  it("an order id that is not a UUID is passed through to the (UUID-filtering) reader and resolves to nothing", async () => {
+    const tenant = nextTenant();
+    const s = await stocked(tenant);
+    await shipmentRow(tenant, s, "legacy-order-7");
+    const { body } = await history(tenant, "?includeOrderShipments=true");
+    expect(body.items[0]).toMatchObject({ orderRef: "legacy-order-7" });
+    expect(fieldsOf(body.items[0]!).orderNumber).toBeUndefined();
+  });
+
+  it("cross-tenant enrichment is refused: an order id of ANOTHER tenant yields no number and the other tenant's number never leaks", async () => {
+    const [mine, theirs] = [nextTenant(), nextTenant()];
+    const s = await stocked(mine);
+    const foreignOrder = newId();
+    ORDERS[theirs] = { [foreignOrder]: "#SECRET-77" };
+    ORDERS[mine] = {};
+    await shipmentRow(mine, s, foreignOrder);
+    const { res, body } = await history(mine, "?includeOrderShipments=true");
+    expect(res.statusCode).toBe(200);
+    expect(orderCalls.map((call) => call.tenantId)).toEqual([mine]);
+    expect(fieldsOf(body.items[0]!)).toEqual({
+      orderRef: foreignOrder,
+      fulfillmentOrderId: expect.any(String),
+      orderNumber: undefined,
+    });
+    expect(res.body).not.toContain("SECRET");
+    // and another tenant sees none of this tenant's system rows
+    expect((await history(theirs, "?includeOrderShipments=true")).body.items).toEqual([]);
+  });
+
+  it('the order reader throws → still 200 with every entry, no numbers ("Shipped" without a link), no fabricated value', async () => {
+    const tenant = nextTenant();
+    const s = await stocked(tenant);
+    const orderRef = newId();
+    ORDERS[tenant] = { [orderRef]: "#1001" };
+    await staffRow(tenant, s);
+    await shipmentRow(tenant, s, orderRef);
+    orderReaderFails = true;
+    const { res, body } = await history(tenant, "?includeOrderShipments=true");
+    expect(res.statusCode).toBe(200);
+    expect(body.items.map((item) => item["kind"])).toEqual(["order_shipment", "receive"]);
+    expect(body.items[0]).toMatchObject({ orderRef });
+    expect(fieldsOf(body.items[0]!).orderNumber).toBeUndefined();
+    expect(orderCalls).toHaveLength(1);
+  });
+
+  it("exact key set of a system row; every new key is optional so a client of an API that omits them (old shape) is unaffected", async () => {
+    const tenant = nextTenant();
+    const s = await stocked(tenant);
+    const orderRef = newId();
+    ORDERS[tenant] = { [orderRef]: "#9" };
+    await shipmentRow(tenant, s, orderRef);
+    const withNumber = await history(tenant, "?includeOrderShipments=true");
+    expect(Object.keys(withNumber.body.items[0]!).sort()).toEqual(
+      [
+        "actorLabel",
+        "createdAt",
+        "delta",
+        "fulfillmentOrderId",
+        "id",
+        "kind",
+        "note",
+        "onHandAfter",
+        "orderNumber",
+        "orderRef",
+        "productId",
+        "reason",
+        "reservedAfter",
+        "variantId",
+        "warehouseId",
+      ].sort(),
+    );
+    // the shape an OLD API returns for the same request: the unknown parameter is ignored and the keys are absent
+    const oldShape = { ...withNumber.body.items[0]! };
+    delete oldShape["orderRef"];
+    delete oldShape["fulfillmentOrderId"];
+    delete oldShape["orderNumber"];
+    expect(fieldsOf(oldShape)).toEqual({
+      orderRef: undefined,
+      fulfillmentOrderId: undefined,
+      orderNumber: undefined,
+    });
+  });
+
+  it("inventory:read is still the only permission and the opt-in is allowed for viewer; 401 without a token", async () => {
+    const tenant = nextTenant();
+    for (const token of ["viewer-token", "operator-token", "admin-token"]) {
+      expect(
+        (await h.get("/inventory/adjustments?includeOrderShipments=true", tenant, token))
+          .statusCode,
+      ).toBe(200);
+    }
+    expect(
+      (
+        await h.get(
+          "/inventory/adjustments?includeOrderShipments=true",
+          tenant,
+          "unknown-role-token",
+        )
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (await h.get("/inventory/adjustments?includeOrderShipments=true", tenant, "expired-token"))
+        .statusCode,
+    ).toBe(401);
   });
 });

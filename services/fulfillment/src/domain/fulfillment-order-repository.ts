@@ -11,6 +11,15 @@ export interface FulfillmentOrderRepository {
     tx?: unknown,
   ): Promise<FulfillmentOrder | null>;
   /**
+   * Wave 3b-1b: EVERY fulfilment of an order (not just the newest), oldest first — the cancellation
+   * cleanup must see all dispatched fulfilments of the order, and nothing else may be guessed.
+   */
+  findAllByOrderRef(
+    orderRef: string,
+    tenantId: string,
+    tx?: unknown,
+  ): Promise<readonly FulfillmentOrder[]>;
+  /**
    * Plan 3B — the admin orders list: the CURRENT fulfillment order (the most recently opened) of each
    * given order, keyed by order ref, in ONE read. Orders with none are absent. Never one query per order.
    */

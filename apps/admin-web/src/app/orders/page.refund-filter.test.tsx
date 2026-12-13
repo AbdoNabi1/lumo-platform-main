@@ -106,6 +106,7 @@ const baseProps = {
   permissions: {
     canArchive: true,
     canFulfill: true,
+    canShip: true,
     canCapture: true,
     canMarkCashReceived: false,
     canEditNote: true,

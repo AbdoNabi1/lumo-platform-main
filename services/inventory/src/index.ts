@@ -1,4 +1,8 @@
-export { wireInventory } from "./composition";
+export {
+  wireCommitFulfillmentStock,
+  wireInventory,
+  wireReleaseOrderReservations,
+} from "./composition";
 export type { InventoryWiringDeps, WiredInventory } from "./composition";
 export { InventoryController } from "./interfaces/inventory.controller";
 export { WarehouseController } from "./interfaces/warehouse.controller";
@@ -70,3 +74,25 @@ export {
   type PrismaWarehouseRepositoryDeps,
 } from "./infrastructure/prisma-warehouse-repository";
 export { INVENTORY_PUBLISHED_EVENTS } from "./infrastructure/inventory-event-translator";
+export {
+  CommitFulfillmentStock,
+  type CommitFulfillmentStockDeps,
+  type CommitFulfillmentStockInput,
+  type CommitFulfillmentStockLine,
+  type CommitFulfillmentStockResult,
+  type CommitLineOutcome,
+  type CommitLineReason,
+  type CommitStockRowEffect,
+} from "./application/commit-fulfillment-stock.use-case";
+export {
+  ReleaseOrderReservations,
+  type ReleaseOrderReservationsDeps,
+  type ReleaseOrderReservationsInput,
+  type ReleaseOrderReservationsResult,
+} from "./application/release-order-reservations.use-case";
+export { isRetryableTransactionError } from "./application/transaction-retry";
+export type { OrderLineIdentity } from "./domain/resolve-commit-target";
+export {
+  PrismaInventoryAdjustmentLog,
+  type PrismaInventoryAdjustmentLogDeps,
+} from "./infrastructure/prisma-inventory-adjustment-log";
