@@ -465,7 +465,10 @@ function coreWithProbeAnswer(
   const built = coreWithoutBroker(env);
   return {
     ...built,
-    core: { ...built.core, prisma: { $queryRaw: answer } } as unknown as RuntimeCore,
+    core: {
+      ...built.core,
+      prisma: { $queryRaw: answer, $disconnect: async () => undefined },
+    } as unknown as RuntimeCore,
   };
 }
 
