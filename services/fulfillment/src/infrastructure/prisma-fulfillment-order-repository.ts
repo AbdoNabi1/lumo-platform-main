@@ -120,13 +120,45 @@ export class PrismaFulfillmentOrderRepository implements FulfillmentOrderReposit
       client.fulfillmentOrder.findMany({
         where: { tenantId, orderRef },
         include: { attempts: { orderBy: { occurredAt: "asc" } } },
-        orderBy: { createdAt: "asc" },
+        // `id` breaks `createdAt` ties (one transaction stamps equal timestamps): oldest first, always.
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       });
     const rows =
       tx !== undefined && tx !== null
         ? await run(tx as TransactionClient)
         : await runReadScoped(this.deps.prisma, tenantId, run);
     return rows.map(hydrate);
+  }
+
+  /**
+   * Wave 3b-1b-2: ONE tenant-scoped query for every fulfilment of every given order, grouped oldest first by
+   * `(createdAt, id)` (served by `fulfillment_orders_tenant_id_order_ref_idx`). Attempts are NOT loaded: the
+   * quantity accounting never reads them, so the aggregates carry `attempts = []`.
+   */
+  async findAllByOrderRefs(
+    orderRefs: readonly string[],
+    tenantId: string,
+    tx?: unknown,
+  ): Promise<ReadonlyMap<string, readonly FulfillmentOrder[]>> {
+    const wanted = [...new Set(orderRefs)];
+    const grouped = new Map<string, FulfillmentOrder[]>();
+    if (wanted.length === 0) return grouped;
+    const run = (client: TransactionClient) =>
+      client.fulfillmentOrder.findMany({
+        where: { tenantId, orderRef: { in: wanted } },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      });
+    const rows =
+      tx !== undefined && tx !== null
+        ? await run(tx as TransactionClient)
+        : await runReadScoped(this.deps.prisma, tenantId, run);
+    for (const row of rows) {
+      const bucket = grouped.get(row.orderRef);
+      const aggregate = hydrate({ ...row, attempts: [] });
+      if (bucket === undefined) grouped.set(row.orderRef, [aggregate]);
+      else bucket.push(aggregate);
+    }
+    return grouped;
   }
 
   async findByOrderRef(
@@ -136,7 +168,10 @@ export class PrismaFulfillmentOrderRepository implements FulfillmentOrderReposit
   ): Promise<FulfillmentOrder | null> {
     // The most recently opened one, so this agrees with `findByOrderRefs` (an order can have a
     // cancelled fulfillment order and a newer one).
-    return this.findOne({ orderRef, tenantId }, tenantId, tx, { createdAt: "desc" });
+    return this.findOne({ orderRef, tenantId }, tenantId, tx, [
+      { createdAt: "desc" },
+      { id: "desc" },
+    ]);
   }
 
   /** One tenant-scoped query for the whole page; newest first, so the first row seen per order ref is its current fulfillment order. */
@@ -151,7 +186,7 @@ export class PrismaFulfillmentOrderRepository implements FulfillmentOrderReposit
       client.fulfillmentOrder.findMany({
         where: { tenantId, orderRef: { in: [...orderRefs] } },
         include: { attempts: { orderBy: { occurredAt: "asc" } } },
-        orderBy: { createdAt: "desc" },
+        orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       });
     const rows =
       tx !== undefined && tx !== null
@@ -168,13 +203,13 @@ export class PrismaFulfillmentOrderRepository implements FulfillmentOrderReposit
     where: { readonly tenantId: string } & Record<string, string>,
     tenantId: string,
     tx: unknown,
-    orderBy?: { readonly createdAt: "desc" },
+    orderBy?: readonly { readonly createdAt?: "desc"; readonly id?: "desc" }[],
   ): Promise<FulfillmentOrder | null> {
     const run = (client: TransactionClient) =>
       client.fulfillmentOrder.findFirst({
         where,
         include: { attempts: { orderBy: { occurredAt: "asc" } } },
-        ...(orderBy === undefined ? {} : { orderBy }),
+        ...(orderBy === undefined ? {} : { orderBy: [...orderBy] }),
       });
     const row =
       tx !== undefined && tx !== null

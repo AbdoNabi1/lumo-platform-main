@@ -100,6 +100,8 @@ function harness(
     },
     findByOrderRefs: (refs, tenantId, tx) =>
       wired.fulfillmentOrders.findByOrderRefs(refs, tenantId, tx),
+    findAllByOrderRefs: (refs, tenantId, tx) =>
+      wired.fulfillmentOrders.findAllByOrderRefs(refs, tenantId, tx),
   };
   const useCase = new CreateFulfillment({
     fulfillmentOrders: repo,

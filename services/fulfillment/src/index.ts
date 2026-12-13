@@ -28,6 +28,7 @@ export {
   type FulfillmentRefusalCode,
 } from "./domain/errors";
 export type { MarkFulfillmentShippedInput } from "./application/mark-fulfillment-shipped.use-case";
+export type { GetAllFulfillmentsByOrdersInput } from "./application/get-all-fulfillments-by-orders.use-case";
 export type { CreateFulfillmentItemInput } from "./application/create-fulfillment.use-case";
 export type {
   AttachCarrierShipmentInput,

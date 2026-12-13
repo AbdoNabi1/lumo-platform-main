@@ -28,4 +28,17 @@ export interface FulfillmentOrderRepository {
     tenantId: string,
     tx?: unknown,
   ): Promise<ReadonlyMap<string, FulfillmentOrder>>;
+  /**
+   * Wave 3b-1b-2 — EVERY fulfilment of each given order in ONE read (the quantity accounting needs all of
+   * them, never just the newest). Each list is oldest first by `(createdAt, id)`; orders without any
+   * fulfilment are ABSENT (absence after a SUCCESSFUL read means "no fulfilments"; a failed read throws —
+   * callers must never default to "unfulfilled"). `orderRefs` are de-duplicated; `[]` answers an empty map
+   * without a query. The aggregates carry `attempts = []` on purpose: the accounting needs no attempt log
+   * and a Home-sized batch must not hydrate it (detail reads keep their attempts).
+   */
+  findAllByOrderRefs(
+    orderRefs: readonly string[],
+    tenantId: string,
+    tx?: unknown,
+  ): Promise<ReadonlyMap<string, readonly FulfillmentOrder[]>>;
 }

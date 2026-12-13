@@ -29,6 +29,7 @@ import { AdvanceFulfillment } from "./application/fulfillment-lifecycle.use-case
 import { MarkFulfillmentShipped } from "./application/mark-fulfillment-shipped.use-case";
 import { GetFulfillmentById } from "./application/get-fulfillment-by-id.use-case";
 import { GetFulfillmentByOrder } from "./application/get-fulfillment-by-order.use-case";
+import { GetAllFulfillmentsByOrders } from "./application/get-all-fulfillments-by-orders.use-case";
 import { GetFulfillmentsByOrders } from "./application/get-fulfillments-by-orders.use-case";
 import { ListFulfillmentsByOrder } from "./application/list-fulfillments-by-order.use-case";
 import { RecordCarrierWebhook } from "./application/record-carrier-webhook.use-case";
@@ -151,6 +152,7 @@ function buildController(
     }),
     getFulfillmentByOrder: new GetFulfillmentByOrder({ fulfillmentOrders }),
     getFulfillmentsByOrders: new GetFulfillmentsByOrders({ fulfillmentOrders }),
+    getAllFulfillmentsByOrders: new GetAllFulfillmentsByOrders({ fulfillmentOrders }),
     getFulfillmentById: new GetFulfillmentById({ fulfillmentOrders }),
     listFulfillmentsByOrder: new ListFulfillmentsByOrder({ fulfillmentOrders }),
     markFulfillmentShipped: new MarkFulfillmentShipped(lifecycleDeps),

@@ -26,6 +26,10 @@ import type {
   GetFulfillmentByOrderInput,
 } from "../application/get-fulfillment-by-order.use-case";
 import type {
+  GetAllFulfillmentsByOrders,
+  GetAllFulfillmentsByOrdersInput,
+} from "../application/get-all-fulfillments-by-orders.use-case";
+import type {
   GetFulfillmentsByOrders,
   GetFulfillmentsByOrdersInput,
 } from "../application/get-fulfillments-by-orders.use-case";
@@ -52,6 +56,7 @@ export interface FulfillmentControllerDeps {
   readonly recordCarrierWebhook: RecordCarrierWebhook;
   readonly getFulfillmentByOrder: GetFulfillmentByOrder;
   readonly getFulfillmentsByOrders: GetFulfillmentsByOrders;
+  readonly getAllFulfillmentsByOrders: GetAllFulfillmentsByOrders;
   readonly getFulfillmentById: GetFulfillmentById;
   readonly listFulfillmentsByOrder: ListFulfillmentsByOrder;
   readonly markFulfillmentShipped: MarkFulfillmentShipped;
@@ -96,6 +101,14 @@ export class FulfillmentController {
   /** Plan 3B: the fulfillment orders of a whole page of orders, in one read. */
   async getByOrders(input: GetFulfillmentsByOrdersInput): Promise<ControllerResponse> {
     return present(await this.deps.getFulfillmentsByOrders.execute(input), 200);
+  }
+
+  /**
+   * Wave 3b-1b-2: EVERY fulfilment of each order of a page/chunk, grouped per order (oldest first), in one
+   * read. The body is a `ReadonlyMap<orderRef, FulfillmentOrder[]>` (in-process seam, like `orderAnnotations`).
+   */
+  async getAllByOrders(input: GetAllFulfillmentsByOrdersInput): Promise<ControllerResponse> {
+    return present(await this.deps.getAllFulfillmentsByOrders.execute(input), 200);
   }
 
   /** "Mark as shipped": a manual hand-off by the merchant — no carrier, no invented label or tracking. */

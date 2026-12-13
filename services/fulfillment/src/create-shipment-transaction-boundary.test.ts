@@ -82,6 +82,19 @@ class PostgresLikeFulfillmentOrderRepository implements FulfillmentOrderReposito
     return found;
   }
 
+  findAllByOrderRefs(
+    orderRefs: readonly string[],
+  ): Promise<ReadonlyMap<string, readonly FulfillmentOrder[]>> {
+    const grouped = new Map<string, readonly FulfillmentOrder[]>();
+    for (const orderRef of new Set(orderRefs)) {
+      const all = [...this.rows.values()]
+        .map((row) => FulfillmentOrderMapper.toDomain(row))
+        .filter((order) => order.orderRef === orderRef);
+      if (all.length > 0) grouped.set(orderRef, all);
+    }
+    return Promise.resolve(grouped);
+  }
+
   size(): number {
     return this.rows.size;
   }

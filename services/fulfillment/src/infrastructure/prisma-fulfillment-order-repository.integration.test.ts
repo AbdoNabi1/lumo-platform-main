@@ -242,6 +242,88 @@ describe.runIf(Boolean(databaseUrl))("PrismaFulfillmentOrderRepository (integrat
     await ctx.prisma.$disconnect();
   });
 
+  it("findAllByOrderRefs groups every fulfilment per order oldest first, per tenant, without attempts", async () => {
+    const ctx = wire();
+    const tenantA = crypto.randomUUID();
+    const tenantB = crypto.randomUUID();
+    const order1 = crypto.randomUUID();
+    const order2 = crypto.randomUUID();
+    const order3 = crypto.randomUUID();
+    const withAttempts = newOrder(order1);
+    withAttempts.requestReservation(ids.generate(), T1);
+    withAttempts.failReservation("no stock", ids.generate(), T1);
+    const a1 = await persisted(ctx, tenantA, withAttempts);
+    await persisted(ctx, tenantA, newOrder(order2));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const a2 = await persisted(ctx, tenantA, newOrder(order1));
+    const b1 = await persisted(ctx, tenantB, newOrder(order1));
+
+    const ofA = await ctx.repository.findAllByOrderRefs([order1, order2, order3, order1], tenantA);
+    const ofB = await ctx.repository.findAllByOrderRefs([order1, order3], tenantB);
+
+    expect([...ofA.keys()].sort()).toEqual([order1, order2].sort());
+    expect(ofA.get(order1)?.map((order) => order.id.toString())).toEqual([
+      a1.id.toString(),
+      a2.id.toString(),
+    ]);
+    expect(ofA.has(order3)).toBe(false);
+    expect([...ofB.keys()]).toEqual([order1]);
+    expect(ofB.get(order1)?.map((order) => order.id.toString())).toEqual([b1.id.toString()]);
+    // The batch accounting read carries no attempt log; the detail read still does.
+    expect(a1.attempts.length).toBeGreaterThan(0);
+    expect(ofA.get(order1)?.[0]?.attempts).toEqual([]);
+    expect((await ctx.repository.findAllByOrderRefs([], tenantA)).size).toBe(0);
+    await ctx.prisma.$disconnect();
+  });
+
+  it("breaks created_at ties by id in every ordered read (oldest first, newest = highest id)", async () => {
+    const ctx = wire();
+    const tenantId = crypto.randomUUID();
+    const orderRef = crypto.randomUUID();
+    const stored: FulfillmentOrder[] = [];
+    for (let index = 0; index < 4; index += 1) {
+      stored.push(await persisted(ctx, tenantId, newOrder(orderRef)));
+    }
+    // Identical timestamps (what one transaction stamps): only the id may decide the order.
+    await ctx.prisma.$executeRawUnsafe(
+      "UPDATE fulfillment.fulfillment_orders SET created_at = '2026-12-13T10:00:00Z' WHERE order_ref = $1",
+      orderRef,
+    );
+    const ascending = stored.map((order) => order.id.toString()).sort();
+
+    const all = await ctx.repository.findAllByOrderRef(orderRef, tenantId);
+    const batch = await ctx.repository.findAllByOrderRefs([orderRef], tenantId);
+    const newest = await ctx.repository.findByOrderRef(orderRef, tenantId);
+    const newestOfBatch = await ctx.repository.findByOrderRefs([orderRef], tenantId);
+
+    expect(all.map((order) => order.id.toString())).toEqual(ascending);
+    expect(batch.get(orderRef)?.map((order) => order.id.toString())).toEqual(ascending);
+    expect(newest?.id.toString()).toBe(ascending.at(-1));
+    expect(newestOfBatch.get(orderRef)?.id.toString()).toBe(ascending.at(-1));
+    await ctx.prisma.$disconnect();
+  });
+
+  it("findAllByOrderRefs under a role that really enforces RLS sees only its own tenant", async () => {
+    const ctx = wire();
+    const tenantA = crypto.randomUUID();
+    const tenantB = crypto.randomUUID();
+    const orderRef = crypto.randomUUID();
+    const mine = await persisted(ctx, tenantA, newOrder(orderRef));
+    await persisted(ctx, tenantB, newOrder(orderRef));
+
+    const asA = await runWithRlsEnforced(ctx.prisma, tenantA, TABLES, (tx) =>
+      ctx.repository.findAllByOrderRefs([orderRef], tenantA, tx),
+    );
+    // Scoped as B but asking for A's rows by A's tenant id: the policy hides them.
+    const bAskingForA = await runWithRlsEnforced(ctx.prisma, tenantB, TABLES, (tx) =>
+      ctx.repository.findAllByOrderRefs([orderRef], tenantA, tx),
+    );
+
+    expect(asA.get(orderRef)?.map((order) => order.id.toString())).toEqual([mine.id.toString()]);
+    expect(bAskingForA.size).toBe(0);
+    await ctx.prisma.$disconnect();
+  });
+
   it("under a role that really enforces RLS, a scoped read sees only its own tenant's fulfilments", async () => {
     const ctx = wire();
     const tenantA = crypto.randomUUID();
