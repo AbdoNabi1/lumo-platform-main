@@ -397,7 +397,12 @@ describe.runIf(Boolean(databaseUrl))(
       expect(stored?.manualCarrierName).toBe("Local Courier");
       expect(stored?.trackingNumber).toBe("T-77");
       expect(stored?.trackingUrl).toBe("https://track.example/77");
-      expect(stored?.carrierReference).toBeNull();
+      // No carrier is invented: the established persistence encodes an absent carrier reference as the JSON
+      // object `{}` (fulfillment-order.mapper.ts), never SQL/JSON null — and it maps back to "absent".
+      expect(stored?.carrierReference).toEqual({});
+      const reread = await prisma.$transaction((tx) => repository().findById(id, tenantId, tx));
+      expect(reread?.carrierReference).toBeUndefined();
+      expect(reread?.manualCarrierName).toBe("Local Courier");
       expect(await prisma.outboxEntry.count({ where: { key: id } })).toBeGreaterThan(outboxBefore);
       expect(mails.calls).toHaveLength(1);
       expect(mails.calls[0]?.[1]).toBe("shipment_dispatched");

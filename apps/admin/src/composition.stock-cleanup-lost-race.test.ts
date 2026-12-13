@@ -91,6 +91,13 @@ describe("the Checkout lost race with a failing cleanup runner", () => {
   let app: FastifyInstance;
   let keys = 0;
   let calls: { tenantId: string; orderId: string }[] = [];
+  /**
+   * The orchestration trace: every runner entry AND the moment Orders' cancellation reaches its cleanup step
+   * (`fulfillmentCancel`, which `AdvanceOrder` calls on a committed cancellation right before it releases stock).
+   * Only the order of these entries tells Checkout's own release apart from Orders' cancel cleanup, because both
+   * reach the runner with identical arguments.
+   */
+  let trace: string[] = [];
 
   afterEach(async () => {
     await app.close();
@@ -99,6 +106,7 @@ describe("the Checkout lost race with a failing cleanup runner", () => {
   /** Wraps the REAL runner: the listed call indexes fail as `how`, every other call is the real coordinator. */
   async function start(how: Failure, failing: FailingCalls) {
     calls = [];
+    trace = [];
     const fx = infra();
     const alwaysValid: InventoryValidationPort = {
       validate: () => Promise.resolve({ valid: true }),
@@ -113,10 +121,19 @@ describe("the Checkout lost race with a failing cleanup runner", () => {
       idempotencyKeys: fx.idempotencyKeys,
       responseCache: fx.cache,
       inventoryValidation: alwaysValid,
+      // A recorder, not a behaviour change: the lost-race order has no fulfilment yet, so the real adapter would
+      // find nothing to cancel either. It marks where Orders' cancellation begins its cleanup.
+      fulfillmentCancel: {
+        cancelOpenFulfillment: () => {
+          trace.push("orders cancellation cleanup begins");
+          return Promise.resolve();
+        },
+      },
       wrapStockCleanupRunner: (real): StockCleanupRunner => ({
         run: (tenantId, orderId) => {
           const index = calls.length;
           calls.push({ tenantId, orderId });
+          trace.push(`runner call ${index}`);
           if (!failing.includes(index)) return real.run(tenantId, orderId);
           if (how === "sync throw") throw new Error("cleanup exploded synchronously");
           return Promise.reject(
@@ -251,10 +268,17 @@ describe("the Checkout lost race with a failing cleanup runner", () => {
       const body = done.json() as { code: string; message: string };
       expect(body.code).toBe("BUSINESS_RULE");
       expect(body.message.startsWith("OUT_OF_STOCK:")).toBe(true);
-      // The runner was reached by BOTH constructions, with this tenant and ONE order, release before cancel.
+      // The runner was reached by BOTH constructions, with this tenant and ONE order...
       expect(calls).toHaveLength(2);
       expect(calls[0]?.tenantId).toBe(TENANT);
       expect(calls[1]).toEqual(calls[0]);
+      // ...in this order: Checkout's own release (call 0) strictly BEFORE Orders' cancellation, whose cleanup
+      // (call 1) follows it. The index-based failure injection above depends on exactly this order.
+      expect(trace).toEqual([
+        "runner call 0",
+        "orders cancellation cleanup begins",
+        "runner call 1",
+      ]);
       expect(await stock(mug)).toMatchObject({ onHand: 2, reserved: 0, available: 2 });
       const orders = ok<{ items: { id: string; status: string }[] }>(
         await send("GET", "/orders?first=50", staffHeaders),
