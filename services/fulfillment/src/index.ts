@@ -31,6 +31,10 @@ export type { MarkFulfillmentShippedInput } from "./application/mark-fulfillment
 export type { GetAllFulfillmentsByOrdersInput } from "./application/get-all-fulfillments-by-orders.use-case";
 export type { CreateFulfillmentItemInput } from "./application/create-fulfillment.use-case";
 export type {
+  EnsureCarrierTargetInput,
+  EnsureCarrierTargetOutput,
+} from "./application/ensure-carrier-target.use-case";
+export type {
   AttachCarrierShipmentInput,
   MirrorShipmentStatusInput,
 } from "./application/carrier-fulfillment.use-cases";

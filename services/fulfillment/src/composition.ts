@@ -18,6 +18,7 @@ import {
   PrepareForCarrierShipment,
 } from "./application/carrier-fulfillment.use-cases";
 import { CreateFulfillment } from "./application/create-fulfillment.use-case";
+import { EnsureCarrierTarget } from "./application/ensure-carrier-target.use-case";
 import type {
   NotificationPort,
   OrderLinesPort,
@@ -138,6 +139,14 @@ function buildController(
       orderLines: deps.orderLines ?? new NoOrderLines(),
       orderStockGate,
       partialFulfillmentEnabled: deps.partialFulfillmentEnabled === true,
+    }),
+    ensureCarrierTarget: new EnsureCarrierTarget({
+      fulfillmentOrders,
+      unitOfWork,
+      idGenerator: deps.idGenerator,
+      clock: deps.clock,
+      orderLines: deps.orderLines ?? new NoOrderLines(),
+      orderStockGate,
     }),
     advanceFulfillment: new AdvanceFulfillment(lifecycleDeps),
     requestReservation,

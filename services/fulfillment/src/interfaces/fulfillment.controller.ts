@@ -11,6 +11,10 @@ import type {
   CreateFulfillment,
   CreateFulfillmentInput,
 } from "../application/create-fulfillment.use-case";
+import type {
+  EnsureCarrierTarget,
+  EnsureCarrierTargetInput,
+} from "../application/ensure-carrier-target.use-case";
 import type { CreateShipment } from "../application/create-shipment.use-case";
 import type {
   AdvanceFulfillment,
@@ -50,6 +54,7 @@ import { type ControllerResponse, present } from "./presenter";
 
 export interface FulfillmentControllerDeps {
   readonly createFulfillment: CreateFulfillment;
+  readonly ensureCarrierTarget: EnsureCarrierTarget;
   readonly advanceFulfillment: AdvanceFulfillment;
   readonly requestReservation: RequestReservation;
   readonly createShipment: CreateShipment;
@@ -76,6 +81,15 @@ export class FulfillmentController {
 
   async create(input: CreateFulfillmentInput): Promise<ControllerResponse> {
     return present(await this.deps.createFulfillment.execute(input), 201);
+  }
+
+  /**
+   * Wave 3b-1b-2: the ONE whole-order fulfilment a carrier label may attach to — selected or created
+   * atomically under the order lock. Refusals (409): `CARRIER_PARTIAL_UNSUPPORTED`,
+   * `LEGACY_FULFILMENT_AMBIGUOUS`, `ORDER_NOT_OPEN`, `FULFILLMENT_NOT_SHIPPABLE`.
+   */
+  async ensureCarrierTarget(input: EnsureCarrierTargetInput): Promise<ControllerResponse> {
+    return present(await this.deps.ensureCarrierTarget.execute(input), 200);
   }
 
   async advance(input: AdvanceFulfillmentInput): Promise<ControllerResponse> {
