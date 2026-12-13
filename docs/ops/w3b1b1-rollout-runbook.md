@@ -26,7 +26,8 @@ deploys neither. The migration is manual: the worker's `preDeployCommand` only p
 5. **P3 counts BEFORE** — owner.
 6. Variables + announce the API downtime — owner / Opus.
 7. **HOLD runtime-api** on the old SHA — Opus.
-8. **Fast-forward `morbeh/w0-w17-w12`** — Opus; the worker deploys.
+8. **Fast-forward `morbeh/w0-w17-w12`** — Opus: merge the PR, verify the migration blob matches the release-head SHA, then
+   fast-forward; the worker deploys.
 9. **Verify the worker** — Opus.
 10. **Remove the active runtime-api deployment**, wait for REMOVED — Opus.
 11. **Deploy the merge SHA on runtime-api**, re-enable the trigger — Opus.
@@ -39,8 +40,12 @@ deploys neither. The migration is manual: the worker's `preDeployCommand` only p
   worker's probe SQL against real Postgres. Record the CI run URL and case counts.
 - The PR text states plainly: an API on an unmigrated database breaks fulfilment and history **reads**, not only writes —
   which is why migration-first is a hard gate (P2 below).
-- Opus has the merge SHA; the owner has the migration file from that SHA:
+- Opus pins the **release-head SHA**: the reviewed, CI-green head commit of the PR (not yet merged — the merge SHA does not
+  exist before step 8 and is **not** needed for P1, the migration or P2). The owner takes the migration file from that
+  SHA:
   `packages/db/prisma/schema/migrations/20261213000000_inventory_order_shipment/migration.sql`.
+  Record the release-head SHA and the file's blob id (`git rev-parse <release-head-SHA>:<that path>`). Nothing is
+  pushed to the PR branch after the pin; if it moves, re-review, re-run CI and pin again before step 1.
 
 ## 1. P1 (pre-migration) — owner
 
@@ -57,8 +62,9 @@ non-idempotent ALTER statements. Report to Opus.
 
 - Production migration = the owner's reviewed release-specific hand-written migration SQL, applied **only** for
   `20261213000000_inventory_order_shipment`, **after P1 succeeded**, followed by P2.
-- Open the file above at the merge SHA, paste it into the **Supabase SQL Editor**, run it once, in a quiet window (the
-  plain `CREATE INDEX` on `fulfillment.fulfillment_orders` takes a short write lock).
+- Open the file above **at the release-head SHA** (the pre-merge source — the PR is not merged yet), paste it into the
+  **Supabase SQL Editor**, run it once, in a quiet window (the plain `CREATE INDEX` on `fulfillment.fulfillment_orders`
+  takes a short write lock).
 - Production is never migrated with `prisma migrate deploy` — manual ledger DDL on this database is absent from
   `_prisma_migrations`, so an unqualified replay is wrong. **CI alone** uses `prisma migrate deploy`, against its fresh
   throwaway database.
@@ -69,7 +75,8 @@ non-idempotent ALTER statements. Report to Opus.
   the service should run, nothing more" (`infrastructure/railway/README.md`), but the dashboard setting is what counts. Opus
   reads `runtime-api` → Settings → Deploy → **Pre-deploy** command and records it. If a `prisma migrate deploy` pre-deploy
   is active, **clear it before step 8** (or stop and ask the owner) — never let a deploy replay history.
-- Record migration output, P2 and service SHAs. (Output of the run, the time, the merge SHA.)
+- Record migration output, P2 and service SHAs. (Output of the run, the time, the release-head SHA now and the merge SHA
+  later, in step 8.)
 
 ## 3. P2 (post-migration) — a HARD GATE
 
@@ -78,7 +85,8 @@ Run blocks **2.1–2.6**. Expect: 2.1 **5 rows** · 2.2 two CHECKs, `convalidate
 item_id)` and `WHERE kind = 'order_shipment'` · 2.4 RLS `t,t` on both tables · 2.5 exactly `tenant_isolation` ×2 and **no**
 `shipment_commit_sweep_read` · 2.6 `shipment_rows = 0`, `marked = 0`.
 
-Any red result → **STOP.** Nothing is deployed; do not rerun the migration. No merge, no deploy until P2 is green.
+Any red result → **STOP.** Nothing is deployed; do not rerun the migration. No merge, no deploy until P2 is green. (The
+migration was applied from the pre-merge release-head SHA, so nothing here needs a merge.)
 
 ## 4. O-6 tenant coverage — owner, before the release proceeds
 
@@ -129,8 +137,18 @@ source-branch fast-forward from activating it automatically.
 
 ## 8. Fast-forward `morbeh/w0-w17-w12` — Opus
 
-Fast-forward the branch to the merge commit — no force, no rewrite — and record the SHA. Railway deploys the **worker** from
-the push. Confirm in the Deployments tab that `runtime-api` did **not** start a deployment (it must still show the old SHA
+**Only now** — P2 and O-6 are green and recorded, the hold of step 7 is effective — is the PR merged.
+
+1. Merge the PR and record the actual **merge SHA**. (This is the deployment SHA from here on; the migration was applied
+   from the earlier release-head SHA.)
+2. **Verify the migration is the one that was applied:** the blob at the merge SHA must equal the blob recorded at the
+   release-head SHA, i.e. `git rev-parse <merge-SHA>:packages/db/prisma/schema/migrations/20261213000000_inventory_order_shipment/migration.sql`
+   equals `git rev-parse <release-head-SHA>:<same path>` (and `git diff --exit-code <release-head-SHA> <merge-SHA> -- <same
+path>` is silent). Record both blob ids. If they differ → **STOP**: the deployment would not match the applied
+   migration; do not fast-forward, and escalate.
+3. Only after step 2 passes: fast-forward the branch to the merge commit — no force, no rewrite — and record the SHA.
+
+Railway deploys the **worker** from the push. Confirm in the Deployments tab that `runtime-api` did **not** start a deployment (it must still show the old SHA
 as the only ACTIVE one).
 
 ## 9. Verify the worker — Opus
@@ -140,7 +158,12 @@ worker/relay REMOVED. All of these:
 
 - Deployments tab: exactly one ACTIVE deployment on `worker`, the merge SHA; the previous one **REMOVED** (every old
   worker/relay REMOVED — an old relay would mark the new dispatch rows unrouted).
-- Worker log: the consumer list includes `inventory.shipment-commit` and `inventory.cancel-cleanup`.
+- Worker log: the startup line **`worker.consumers_registered`** (logged once at boot, under both transports) with
+  `transport: postgres` and `delivery: direct` lists in its `consumers` array — the very list handed to the delivery
+  loop — both `{ consumerGroup: "inventory.shipment-commit", topic: "fulfillment.order.shipment_dispatched.v1" }` and
+  `{ consumerGroup: "inventory.cancel-cleanup", topic: "orders.order.cancelled.v1" }`. A line with
+  `delivery: withheld`, or without both pairs, means not ready. The `consumers: N` count in `worker started` is **not**
+  evidence of either group (it also counts unrelated consumers), and `consumer started` lines exist only under Kafka.
 - Worker log: a first `inventory.shipment_commit.reconcile` line (counts only — a tick with nothing to do logs zeros).
 - Worker log: **no** `inventory.shipment_commit.schema_missing` and **no** `inventory.shipment_commit.delivery_withheld`.
 - Worker `/readyz` answers **200** (it answers **503** while the schema probe has not passed).
@@ -172,14 +195,16 @@ merge SHA. Expected API downtime: 1-3 minutes in total.
 ## 12. P3 counts AFTER and the record — owner / Opus
 
 Re-run **4.1–4.6** and compare with step 5. Pre-cutover drift is reported, never auto-corrected; no Returns/Finance backfill
-or "email was delivered" inference follows from these counts. Record: merge SHA, worker deployment id + SHA, API deployment
+or "email was delivered" inference follows from these counts. Record: release-head SHA, merge SHA, worker deployment id + SHA, API deployment
 id + SHA, migration time + output, P2 results, O-6 results, both P3 sets, the CI run URL.
 
 Evidence table to fill:
 
 | Item                                             | Value |
 | ------------------------------------------------ | ----- |
-| Merge SHA                                        |       |
+| Release-head SHA (P1 / migration / P2 source)    |       |
+| Migration blob id at release-head / at merge     |       |
+| Merge SHA (deployment SHA)                       |       |
 | Migration applied at / output                    |       |
 | P2 (2.1–2.6)                                     |       |
 | O-6 (`TENANT_MODE`, uncovered)                   |       |

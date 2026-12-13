@@ -221,6 +221,46 @@ describe("docs/ops/w3b1b1-rollout-runbook.md", () => {
     expect([...order].sort((a, b) => a - b)).toEqual(order);
   });
 
+  /** The text from `from` up to (not including) `to`: one numbered section of the runbook. */
+  const between = (from: string, to: string): string => squash(RUNBOOK.slice(at(from), at(to)));
+
+  it("takes P1 / the migration / P2 from a pinned, reviewed, CI-green PR head, and only afterwards the merge SHA (no circular prerequisite)", () => {
+    const beforeMerge = between("## Gates before step 1", "## 8. Fast-forward");
+    // the pre-merge migration source is the release-head SHA …
+    expect(beforeMerge).toContain("release-head SHA");
+    expect(beforeMerge).toContain("reviewed, CI-green head commit of the PR");
+    expect(beforeMerge).toContain("at the release-head SHA");
+    expect(beforeMerge).toContain("git rev-parse <release-head-SHA>");
+    // … and nothing up to step 8 asks for a merge SHA to obtain or apply the file
+    expect(beforeMerge).not.toMatch(/at the merge SHA/i);
+    expect(beforeMerge).not.toMatch(/migration file from (that|the) merge SHA/i);
+    expect(beforeMerge).toContain("the merge SHA does not exist before step 8");
+    // the no-merge-before-P2 rule stays
+    expect(flat).toContain("No merge, no deploy until P2 is green");
+  });
+
+  it("merges only after P2/O-6, records the actual merge SHA, and verifies the migration blob is identical BEFORE the source-branch fast-forward", () => {
+    const step8 = between("## 8. Fast-forward", "## 9. Verify the worker");
+    expect(step8).toContain("Only now");
+    expect(step8).toContain("P2 and O-6 are green and recorded");
+    const merge = step8.indexOf("Merge the PR and record the actual **merge SHA**");
+    const verify = step8.indexOf("Verify the migration is the one that was applied");
+    const forward = step8.indexOf("fast-forward the branch to the merge commit");
+    expect(merge).toBeGreaterThanOrEqual(0);
+    expect(verify).toBeGreaterThan(merge);
+    expect(forward).toBeGreaterThan(verify);
+    expect(step8).toContain(
+      "git rev-parse <merge-SHA>:packages/db/prisma/schema/migrations/20261213000000_inventory_order_shipment/migration.sql",
+    );
+    expect(step8).toContain("git rev-parse <release-head-SHA>:<same path>");
+    expect(step8).toContain("If they differ → **STOP**");
+    expect(step8).toContain("Only after step 2 passes");
+    // the evidence table records both SHAs and both blob ids
+    expect(flat).toContain("Release-head SHA (P1 / migration / P2 source)");
+    expect(flat).toContain("Migration blob id at release-head / at merge");
+    expect(flat).toContain("Merge SHA (deployment SHA)");
+  });
+
   it("holds runtime-api with the Railway control, verifies the hold, and stops if the UI offers neither control", () => {
     expect(flat).toContain("Automatic deployments");
     expect(flat).toContain("disconnect the branch trigger");
@@ -254,6 +294,20 @@ describe("docs/ops/w3b1b1-rollout-runbook.md", () => {
     ]) {
       expect(flat).toContain(needle);
     }
+  });
+
+  it("names the REAL startup log as the worker-group evidence, with both group/topic pairs, not a consumer count", () => {
+    const step9 = between("## 9. Verify the worker", "## 10. Remove the active");
+    expect(step9).toContain("`worker.consumers_registered`");
+    expect(step9).toContain("`delivery: direct`");
+    expect(step9).toContain('consumerGroup: "inventory.shipment-commit"');
+    expect(step9).toContain('topic: "fulfillment.order.shipment_dispatched.v1"');
+    expect(step9).toContain('consumerGroup: "inventory.cancel-cleanup"');
+    expect(step9).toContain('topic: "orders.order.cancelled.v1"');
+    expect(step9).toContain("is **not** evidence of either group");
+    // the topics the runbook promises are topics the worker really consumes
+    expect(WORKER_CONSUMED_TOPICS).toContain("fulfillment.order.shipment_dispatched.v1");
+    expect(WORKER_CONSUMED_TOPICS).toContain("orders.order.cancelled.v1");
   });
 
   it("records the Railway mechanism variables and the evidence to keep", () => {
