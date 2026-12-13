@@ -7,6 +7,8 @@ import { Prisma } from "@prisma/client";
 import type { Order } from "../domain/order";
 import type {
   CheckoutOrderLookup,
+  OrderLinesQuery,
+  OrderLineSummary,
   OrderListQuery,
   OrderRepository,
 } from "../domain/order-repository";
@@ -15,6 +17,7 @@ import {
   orderPageSize,
   RECIPIENT_SEARCH_CAP,
   recipientSearchWhere,
+  uuidsOf,
   type OrderRefundFacts,
 } from "./order-list-where";
 import {
@@ -55,7 +58,9 @@ function jsonOrDbNull(value: unknown): Prisma.InputJsonValue | typeof Prisma.DbN
  * no silent overwrite. Order status is never stored — the append-only `order_events` rows are
  * the record and rehydration derives it (G-12).
  */
-export class PrismaOrderRepository implements OrderRepository, CheckoutOrderLookup {
+export class PrismaOrderRepository
+  implements OrderRepository, CheckoutOrderLookup, OrderLinesQuery
+{
   private readonly deps: PrismaOrderRepositoryDeps;
 
   constructor(deps: PrismaOrderRepositoryDeps) {
@@ -147,6 +152,41 @@ export class PrismaOrderRepository implements OrderRepository, CheckoutOrderLook
       row.events,
       address,
     );
+  }
+
+  /**
+   * Wave 3b-1b-2: the lines of every given order in ONE tenant-scoped `order_items` read (no events, no
+   * addresses — Home only needs quantities). Another tenant's order id answers nothing: both the explicit
+   * `tenantId` filter and RLS apply. `orderId` is a UUID column: a value that is not one cannot match
+   * any order, so it is dropped before the query instead of failing the whole batch.
+   */
+  async linesOfOrders(
+    orderIds: readonly string[],
+    tenantId: string,
+    tx?: unknown,
+  ): Promise<ReadonlyMap<string, readonly OrderLineSummary[]>> {
+    const wanted = uuidsOf(orderIds);
+    const grouped = new Map<string, OrderLineSummary[]>();
+    if (wanted.length === 0) return grouped;
+    const rows = await this.scoped(tenantId, tx, (client) =>
+      client.orderItem.findMany({
+        where: { tenantId, orderId: { in: wanted } },
+        select: { id: true, orderId: true, productRef: true, variantRef: true, quantity: true },
+        orderBy: [{ orderId: "asc" }, { id: "asc" }],
+      }),
+    );
+    for (const row of rows) {
+      const line: OrderLineSummary = {
+        orderItemRef: row.id,
+        productRef: row.productRef,
+        variantRef: row.variantRef,
+        quantity: row.quantity,
+      };
+      const bucket = grouped.get(row.orderId);
+      if (bucket === undefined) grouped.set(row.orderId, [line]);
+      else bucket.push(line);
+    }
+    return grouped;
   }
 
   /**

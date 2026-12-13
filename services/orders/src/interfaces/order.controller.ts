@@ -23,6 +23,10 @@ import type {
   FindOrderByCheckoutRefInput,
 } from "../application/find-order-by-checkout-ref.use-case";
 import type { GetOrder, GetOrderInput } from "../application/get-order.use-case";
+import type {
+  GetOrderLinesByIds,
+  GetOrderLinesByIdsInput,
+} from "../application/get-order-lines-by-ids.use-case";
 import type { GetSalesSummary } from "../application/get-sales-summary.use-case";
 import type { SalesSummaryInput } from "../application/sales-summary";
 import type { ListOrders, ListOrdersInput } from "../application/list-orders.use-case";
@@ -91,6 +95,7 @@ export interface OrderControllerDeps {
   readonly requestFulfillment: RequestFulfillment;
   readonly recordCheckoutPayment: RecordCheckoutPayment;
   readonly getOrder: GetOrder;
+  readonly getOrderLinesByIds: GetOrderLinesByIds;
   readonly findOrderByCheckoutRef: FindOrderByCheckoutRef;
   readonly listOrders: ListOrders;
   readonly getSalesSummary: GetSalesSummary;
@@ -170,6 +175,14 @@ export class OrderController {
 
   async getOrder(input: GetOrderInput): Promise<ControllerResponse> {
     return present(await this.deps.getOrder.execute(input), 200);
+  }
+
+  /**
+   * Wave 3b-1b-2: the lines of many orders in one read (a `ReadonlyMap<orderId, OrderLineSummary[]>`
+   * body, in-process like `orderAnnotations`). Home's fulfilment count has ids only.
+   */
+  async orderLinesOfOrders(input: GetOrderLinesByIdsInput): Promise<ControllerResponse> {
+    return present(await this.deps.getOrderLinesByIds.execute(input), 200);
   }
 
   /**

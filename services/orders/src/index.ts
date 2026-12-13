@@ -27,7 +27,12 @@ export { OrderController } from "./interfaces/order.controller";
 export type { ControllerResponse } from "./interfaces/presenter";
 export { Order } from "./domain/order";
 export type { OrderStatus } from "./domain/order";
-export type { OrderListQuery, OrderRepository } from "./domain/order-repository";
+export type {
+  OrderLinesQuery,
+  OrderLineSummary,
+  OrderListQuery,
+  OrderRepository,
+} from "./domain/order-repository";
 export type { OrderAnnotationRepository, OrderAnnotations } from "./domain/order-annotations";
 export {
   MAX_ARCHIVE_BATCH,

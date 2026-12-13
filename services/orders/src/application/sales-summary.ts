@@ -54,8 +54,9 @@ export interface SalesSummary {
   readonly otherCurrencyOrders: number;
   /**
    * Ids of the orders that are not cancelled and not closed, ALL-TIME (not range-bound). Whether each
-   * still has to be fulfilled is Fulfillment's fact, derived by the caller with the Plan 3B function
-   * (`deriveFulfillmentStatus`), so Orders does not define it a second time. Empty unless asked for.
+   * still has units to fulfil is Fulfillment's fact folded with the order's own lines by the caller
+   * (`fulfillmentFactsOf` in `apps/admin`, over `OrderLinesQuery.linesOfOrders`), so Orders does not
+   * define it a second time. Empty unless asked for.
    */
   readonly openOrderIds: readonly string[];
 }

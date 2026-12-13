@@ -21,11 +21,17 @@ export interface OrderRefundTotals {
 }
 
 /**
- * Shopify's fulfillment status, derived from the Fulfillment context's fulfillment order for the
- * order (see `deriveFulfillmentStatus` in `apps/admin`). Independent of payment, as in Shopify: a
- * cash-on-delivery order can be fulfilled while its payment is still pending.
+ * Shopify's fulfillment status, derived from ALL of the order's fulfilments against its lines by the
+ * one pure accounting module in `@platform/fulfillment` (`deriveAggregateStatus`; wave 3b-1b-2).
+ * Independent of payment, as in Shopify: a cash-on-delivery order can be fulfilled while its payment
+ * is still pending.
+ *
+ * `partially_fulfilled` = some, not all, ordered units have SHIPPED. NAME COLLISION, on purpose a
+ * different axis: the Orders LIFECYCLE has its own `partially_fulfilled` event/status
+ * (`OrderEventType`, `orderStatus` dictionary); this fulfilment aggregate never reads or emits it.
  */
-export type OrderFulfillmentStatus = "unfulfilled" | "in_progress" | "fulfilled" | "delivered";
+export type OrderFulfillmentStatus =
+  "unfulfilled" | "in_progress" | "partially_fulfilled" | "fulfilled" | "delivered";
 
 /** The events that make an order "paid" — exported so SQL predicates use exactly what {@link derivePaymentStatus} reads. */
 export const PAID_EVENT_TYPES: readonly OrderEventType[] = ["paid", "payment_received"];
