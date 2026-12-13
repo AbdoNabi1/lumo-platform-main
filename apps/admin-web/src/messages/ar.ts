@@ -841,6 +841,8 @@ export const ar: Dictionary = {
     fulfillmentCarrierShipmentId: "معرّف الشحنة لدى الناقل",
     fulfillmentTracking: "رقم التتبع",
     fulfillmentDelivered: "تم التسليم في {date}",
+    fulfillmentDispatched: "تم الشحن في {date}",
+    fulfillmentTrackingLink: "رابط التتبع",
     fulfillmentNotRequested: "لم يُفتح أي تجهيز لهذا الطلب بعد.",
     fulfillmentUnavailable: "تعذّر تحميل تفاصيل التجهيز.",
     manageFulfillment: "إدارة التجهيز",

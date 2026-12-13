@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { FulfillmentDetailDto } from "@/lib/api/fulfillment";
+import { isHttpUrl } from "@/lib/fulfillment/mark-shipped-input";
 import { formatDateTime } from "@/lib/format";
 import type { Locale } from "@/lib/i18n";
 import type { Dictionary } from "@/messages/en";
@@ -20,6 +21,11 @@ export function FulfillmentSummary({
   readonly t: Dictionary;
   readonly locale: Locale;
 }) {
+  // The link is merchant-typed text: only an absolute http(s) link with a host is ever rendered as one.
+  const trackingLink =
+    typeof fulfillment.trackingUrl === "string" && isHttpUrl(fulfillment.trackingUrl)
+      ? fulfillment.trackingUrl
+      : null;
   return (
     <dl className="flex flex-col gap-2 text-sm">
       <Row label={t.orderDetail.fulfillmentStatus}>
@@ -30,7 +36,7 @@ export function FulfillmentSummary({
       </Row>
       {fulfillment.carrier !== null && (
         <Row label={t.orderDetail.fulfillmentCarrier}>
-          <span>{fulfillment.carrier}</span>
+          <bdi>{fulfillment.carrier}</bdi>
         </Row>
       )}
       {fulfillment.carrierShipmentId !== null && (
@@ -40,8 +46,29 @@ export function FulfillmentSummary({
       )}
       {fulfillment.trackingNumber !== null && (
         <Row label={t.orderDetail.fulfillmentTracking}>
-          <span className="font-mono text-xs">{fulfillment.trackingNumber}</span>
+          <bdi className="font-mono text-xs">{fulfillment.trackingNumber}</bdi>
         </Row>
+      )}
+      {trackingLink !== null && (
+        <Row label={t.orderDetail.fulfillmentTrackingLink}>
+          <a
+            href={trackingLink}
+            target="_blank"
+            rel="noopener noreferrer"
+            dir="ltr"
+            className="text-primary text-xs underline underline-offset-2"
+          >
+            <bdi>{linkLabel(trackingLink)}</bdi>
+          </a>
+        </Row>
+      )}
+      {fulfillment.dispatchedAt != null && (
+        <p className="text-muted-foreground text-xs">
+          {t.orderDetail.fulfillmentDispatched.replace(
+            "{date}",
+            formatDateTime(locale, fulfillment.dispatchedAt),
+          )}
+        </p>
       )}
       {fulfillment.deliveredAt !== null && (
         <p className="text-muted-foreground text-xs">
@@ -70,6 +97,15 @@ export function FulfillmentSummary({
       )}
     </dl>
   );
+}
+
+/** The host of a tracking link, as the visible link text (the whole address can be very long). */
+function linkLabel(href: string): string {
+  try {
+    return new URL(href).host;
+  } catch {
+    return href;
+  }
 }
 
 function Row({ label, children }: { readonly label: string; readonly children: ReactNode }) {

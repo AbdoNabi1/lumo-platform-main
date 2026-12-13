@@ -105,6 +105,22 @@ describe("T5.4 fulfillment write functions", () => {
     expect((init.headers as Record<string, string>)["idempotency-key"]).toBe("key-1");
   });
 
+  it("createFulfillment sends the order-line refs it is given, and only those (wave 3b-1b, R4)", async () => {
+    const fetchMock = stubOk();
+    const input = {
+      orderRef: "order-1",
+      items: [
+        { productRef: "product-1", quantity: 1, orderItemRef: "line-1", variantRef: "variant-1" },
+        { productRef: "product-2", quantity: 3, orderItemRef: "line-2" },
+      ],
+    };
+    await createFulfillment(input, "key-1");
+
+    const body = JSON.parse(requestOf(fetchMock)[1].body as string) as typeof input;
+    expect(body).toEqual(input);
+    expect(Object.keys(body.items[1] as object)).not.toContain("variantRef");
+  });
+
   it("advanceFulfillment posts toStatus to /fulfillments/:id/transitions", async () => {
     const fetchMock = stubOk();
     await advanceFulfillment("fulfillment-1", "cancelled", "key-2");

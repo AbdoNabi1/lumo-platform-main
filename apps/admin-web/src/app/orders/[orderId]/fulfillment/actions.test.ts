@@ -188,3 +188,123 @@ describe("markFulfillmentShippedAction", () => {
     expect(revalidated()).toEqual(ALL_SCREENS);
   });
 });
+
+describe("createFulfillmentAction — order-line refs (wave 3b-1b, R4)", () => {
+  const { createFulfillmentAction } = actions;
+  const created = { outcome: "ok", data: {} };
+
+  it("sends orderItemRef and the variantRef the order recorded, bound to the right line", async () => {
+    api.createFulfillment.mockResolvedValue(created);
+    const data = new FormData();
+    data.append("orderRef", "order-1");
+    data.append("includeItem", "line-1");
+    data.append("productRef_line-1", "product-1");
+    data.append("quantity_line-1", "2");
+    data.append("orderItemRef_line-1", "line-1");
+    data.append("variantRef_line-1", "variant-1");
+
+    const result = await createFulfillmentAction(IDLE, data);
+
+    expect(result).toEqual({ status: "success" });
+    expect(api.createFulfillment).toHaveBeenCalledWith(
+      {
+        orderRef: "order-1",
+        items: [
+          {
+            productRef: "product-1",
+            quantity: 2,
+            orderItemRef: "line-1",
+            variantRef: "variant-1",
+          },
+        ],
+      },
+      expect.any(String),
+    );
+  });
+
+  it("omits variantRef when the line has none, and an empty ref is never sent", async () => {
+    api.createFulfillment.mockResolvedValue(created);
+    const data = new FormData();
+    data.append("orderRef", "order-1");
+    data.append("includeItem", "line-1");
+    data.append("includeItem", "line-2");
+    for (const id of ["line-1", "line-2"]) {
+      data.append(`productRef_${id}`, `product-${id}`);
+      data.append(`quantity_${id}`, "1");
+      data.append(`orderItemRef_${id}`, id);
+    }
+    data.append("variantRef_line-2", "");
+
+    await createFulfillmentAction(IDLE, data);
+
+    const body = api.createFulfillment.mock.calls[0]?.[0] as {
+      items: Record<string, unknown>[];
+    };
+    expect(body.items).toEqual([
+      { productRef: "product-line-1", quantity: 1, orderItemRef: "line-1" },
+      { productRef: "product-line-2", quantity: 1, orderItemRef: "line-2" },
+    ]);
+    expect(Object.keys(body.items[0] as object)).not.toContain("variantRef");
+    expect(Object.keys(body.items[1] as object)).not.toContain("variantRef");
+  });
+
+  it("keeps each ref with its own line when the rows are submitted in another order", async () => {
+    api.createFulfillment.mockResolvedValue(created);
+    const data = new FormData();
+    data.append("orderRef", "order-1");
+    // Hidden fields arrive first-to-last in the DOM order, the included ids in the opposite order.
+    for (const id of ["a", "b"]) {
+      data.append(`productRef_${id}`, `product-${id}`);
+      data.append(`quantity_${id}`, id === "a" ? "3" : "4");
+      data.append(`orderItemRef_${id}`, `ref-${id}`);
+      data.append(`variantRef_${id}`, `variant-${id}`);
+    }
+    data.append("includeItem", "b");
+    data.append("includeItem", "a");
+
+    await createFulfillmentAction(IDLE, data);
+
+    const body = api.createFulfillment.mock.calls[0]?.[0] as { items: unknown[] };
+    expect(body.items).toEqual([
+      { productRef: "product-b", quantity: 4, orderItemRef: "ref-b", variantRef: "variant-b" },
+      { productRef: "product-a", quantity: 3, orderItemRef: "ref-a", variantRef: "variant-a" },
+    ]);
+  });
+
+  it("still opens a fulfilment from a form that carries no refs at all (an older page)", async () => {
+    api.createFulfillment.mockResolvedValue(created);
+    const data = new FormData();
+    data.append("orderRef", "order-1");
+    data.append("includeItem", "line-1");
+    data.append("productRef_line-1", "product-1");
+    data.append("quantity_line-1", "1");
+
+    await createFulfillmentAction(IDLE, data);
+
+    expect(api.createFulfillment).toHaveBeenCalledWith(
+      { orderRef: "order-1", items: [{ productRef: "product-1", quantity: 1 }] },
+      expect.any(String),
+    );
+  });
+
+  it("trims a ref and refuses nothing for a whitespace-only one (it is simply not sent)", async () => {
+    api.createFulfillment.mockResolvedValue(created);
+    const data = new FormData();
+    data.append("orderRef", "order-1");
+    data.append("includeItem", "line-1");
+    data.append("productRef_line-1", "product-1");
+    data.append("quantity_line-1", "1");
+    data.append("orderItemRef_line-1", "  line-1 ");
+    data.append("variantRef_line-1", "   ");
+
+    await createFulfillmentAction(IDLE, data);
+
+    expect(api.createFulfillment).toHaveBeenCalledWith(
+      {
+        orderRef: "order-1",
+        items: [{ productRef: "product-1", quantity: 1, orderItemRef: "line-1" }],
+      },
+      expect.any(String),
+    );
+  });
+});

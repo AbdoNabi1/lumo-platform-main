@@ -871,6 +871,9 @@ export const en = {
     fulfillmentCarrierShipmentId: "Carrier shipment ID",
     fulfillmentTracking: "Tracking number",
     fulfillmentDelivered: "Delivered {date}",
+    /** Wave 3b-1b — a hand-off the merchant recorded with "Mark as shipped". */
+    fulfillmentDispatched: "Shipped {date}",
+    fulfillmentTrackingLink: "Tracking link",
     fulfillmentNotRequested: "No fulfillment has been opened for this order yet.",
     fulfillmentUnavailable: "Couldn't load fulfillment details.",
     /** T5.4 — the Fulfillment card's link to the full write screen, both when a fulfillment already exists and when none has been opened yet. */

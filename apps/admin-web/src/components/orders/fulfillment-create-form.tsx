@@ -79,6 +79,10 @@ export function FulfillmentCreateForm({
                       className="mt-0.5"
                     />
                     <input type="hidden" name={`productRef_${item.id}`} value={item.productId} />
+                    <input type="hidden" name={`orderItemRef_${item.id}`} value={item.id} />
+                    {item.variantRef !== null && (
+                      <input type="hidden" name={`variantRef_${item.id}`} value={item.variantRef} />
+                    )}
                     <Label htmlFor={`${formId}-include-${item.id}`} className="font-medium">
                       {t.fulfillmentCreateForm.includeItem} — {item.name} × {item.quantity}
                     </Label>

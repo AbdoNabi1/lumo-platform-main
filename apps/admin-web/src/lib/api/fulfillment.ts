@@ -3,6 +3,10 @@ import { getAdminApi, mutateAdminApi, type MutationResult } from "./client";
 export interface FulfillmentItemDto {
   readonly productRef: string;
   readonly quantity: number;
+  /** Wave 3b-1b, optional on the wire: the order line this item fulfils; absent on older fulfillments and from an older API. */
+  readonly orderItemRef?: string;
+  /** Wave 3b-1b, optional on the wire: the variant that line sold; absent when none was recorded. */
+  readonly variantRef?: string;
 }
 
 export interface FulfillmentDetailDto {
@@ -10,9 +14,14 @@ export interface FulfillmentDetailDto {
   readonly orderRef: string;
   readonly status: string;
   readonly items: readonly FulfillmentItemDto[];
+  /** The carrier's key, or — for a hand-off the merchant recorded themself — the carrier name they typed. */
   readonly carrier: string | null;
   readonly carrierShipmentId: string | null;
   readonly trackingNumber: string | null;
+  /** Wave 3b-1b, optional on the wire (absent from an older API): the manual hand-off's tracking link. */
+  readonly trackingUrl?: string | null;
+  /** Wave 3b-1b, optional on the wire (absent from an older API, null on older fulfillments): when it was marked shipped. */
+  readonly dispatchedAt?: string | null;
   readonly deliveredAt: string | null;
   readonly packages: readonly {
     readonly reference: string;
@@ -70,6 +79,14 @@ function fulfillmentPath(fulfillmentOrderId: string, suffix: string): string {
 export interface CreateFulfillmentItemInput {
   readonly productRef: string;
   readonly quantity: number;
+  /**
+   * Wave 3b-1b (R4): the order line (`OrderDetailItemDto.id`) this item fulfils. The API validates it against
+   * the tenant's order and, once the stock commit looks the line up, it is what binds the shipment to the right
+   * stock row. Optional on the wire — an API that predates the refs ignores it.
+   */
+  readonly orderItemRef?: string;
+  /** Wave 3b-1b (R4): the variant that line sold (`OrderDetailItemDto.variantRef`), only when the order recorded one. */
+  readonly variantRef?: string;
 }
 
 export interface CreateFulfillmentInput {

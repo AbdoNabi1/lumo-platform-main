@@ -63,7 +63,10 @@ function revalidateFulfillmentScreens(orderId: string): void {
  * Reads the checked order items off `FulfillmentCreateForm`'s `includeItem` checkboxes (their
  * values are the included item ids directly) and, for each one, its companion
  * `productRef_<id>`/`quantity_<id>` fields, keyed explicitly by that same id rather than by array
- * position — same discipline as `returns/actions.ts`'s `parseReturnCreateItems`.
+ * position — same discipline as `returns/actions.ts`'s `parseReturnCreateItems`. Wave 3b-1b (R4): the
+ * optional `orderItemRef_<id>` (the order line itself) and `variantRef_<id>` (when the line sold a
+ * variant) ride along the same way; an absent or blank one is simply not sent, so a form from an
+ * older page still opens a fulfilment.
  */
 function parseFulfillmentCreateItems(
   formData: FormData,
@@ -81,7 +84,14 @@ function parseFulfillmentCreateItems(
     if (productRef.length === 0 || Number.isNaN(quantity) || quantity <= 0) {
       return null;
     }
-    items.push({ productRef, quantity });
+    const orderItemRef = stringField(formData, `orderItemRef_${id}`).trim();
+    const variantRef = stringField(formData, `variantRef_${id}`).trim();
+    items.push({
+      productRef,
+      quantity,
+      ...(orderItemRef.length > 0 ? { orderItemRef } : {}),
+      ...(variantRef.length > 0 ? { variantRef } : {}),
+    });
   }
   return items;
 }
