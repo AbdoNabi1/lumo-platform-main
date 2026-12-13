@@ -552,9 +552,18 @@ describe("shipment-commit schema gate (S2): probe → consumers, delivery, readi
   });
 
   it("the DEFAULT probe lets a migrated database through", async () => {
-    const { SHIPMENT_COMMIT_SCHEMA_ITEMS } = await import("./inventory/shipment-commit-schema");
+    const {
+      SHIPMENT_COMMIT_SCHEMA_ITEMS,
+      SUPPORTED_KIND_CHECK_DEFINITIONS,
+      SUPPORTED_ORDER_SHIPMENT_CHECK_DEFINITIONS,
+    } = await import("./inventory/shipment-commit-schema");
+    // the catalog answer of a migrated database: the CHECK items carry their complete deparsed definitions
+    const definitions: Record<string, string | undefined> = {
+      "check:kind": SUPPORTED_KIND_CHECK_DEFINITIONS[0],
+      "check:order_shipment": SUPPORTED_ORDER_SHIPMENT_CHECK_DEFINITIONS[0],
+    };
     const { core, workerHealthChecks } = coreWithProbeAnswer(POSTGRES_ENV, async () =>
-      SHIPMENT_COMMIT_SCHEMA_ITEMS.map((item) => ({ item })),
+      SHIPMENT_COMMIT_SCHEMA_ITEMS.map((item) => ({ item, definition: definitions[item] ?? null })),
     );
 
     const supervisor = await startWorker(loadRuntimeConfig(POSTGRES_ENV), core);
