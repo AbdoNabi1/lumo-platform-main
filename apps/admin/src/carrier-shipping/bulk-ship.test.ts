@@ -63,6 +63,27 @@ describe("bulk shipping", () => {
       },
     ]);
   });
+  it("hands on the exact CARRIER_PARTIAL_UNSUPPORTED code per order and ships the rest", async () => {
+    const result = await shipInBulk(
+      (id) =>
+        Promise.resolve(
+          id === "b"
+            ? {
+                ok: false as const,
+                code: "CARRIER_PARTIAL_UNSUPPORTED",
+                httpStatus: 409,
+                orderNumber: "1002",
+              }
+            : okOutcome(id),
+        ),
+      { orderIds: ["a", "b", "c"], idempotencyKey: "k" },
+      () => 0,
+    );
+    expect(result.shipped.map((s) => s.orderId)).toEqual(["a", "c"]);
+    expect(result.failed).toEqual([
+      { orderId: "b", code: "CARRIER_PARTIAL_UNSUPPORTED", orderNumber: "1002", attempted: true },
+    ]);
+  });
   it("reports thrown errors and continues", async () => {
     const result = await shipInBulk(
       (id) => (id === "a" ? Promise.reject(new Error("oops")) : Promise.resolve(okOutcome(id))),

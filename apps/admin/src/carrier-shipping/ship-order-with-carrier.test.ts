@@ -321,4 +321,47 @@ describe("ShipOrderWithCarrier", () => {
     expect(s.shipping.createLabel).not.toHaveBeenCalled();
     expect(s.release).toHaveBeenCalledTimes(1);
   });
+  it.each(["CARRIER_PARTIAL_UNSUPPORTED", "LEGACY_FULFILMENT_AMBIGUOUS"])(
+    "a %s refusal of the target selection is returned verbatim with ZERO shipment, label, attach or detach side effects",
+    async (code) => {
+      const s = setup();
+      s.fulfillment.ensureReady.mockResolvedValue({ ok: false, code, httpStatus: 409 });
+      const detach = vi.fn();
+      Object.assign(s.fulfillment, { detach });
+
+      expect(await s.ship.execute(input)).toEqual({
+        ok: false,
+        code,
+        httpStatus: 409,
+        orderNumber: "1001",
+      });
+
+      expect(s.shipping.getByFulfillment).not.toHaveBeenCalled();
+      expect(s.shipping.create).not.toHaveBeenCalled();
+      expect(s.shipping.advance).not.toHaveBeenCalled();
+      expect(s.shipping.createLabel).not.toHaveBeenCalled();
+      expect(s.fulfillment.attach).not.toHaveBeenCalled();
+      expect(detach).not.toHaveBeenCalled();
+      expect(s.release).toHaveBeenCalledTimes(1);
+    },
+  );
+  it("uses EXACTLY the fulfilment id the locked selection returned for every later step", async () => {
+    const s = setup();
+    s.fulfillment.ensureReady.mockResolvedValue({
+      ok: true,
+      fulfillmentOrderId: "f-exact",
+      status: "packing_completed",
+    });
+
+    expect((await s.ship.execute(input)).ok).toBe(true);
+
+    expect(s.shipping.getByFulfillment).toHaveBeenCalledWith({
+      tenantId: "t-1",
+      fulfillmentRef: "f-exact",
+    });
+    expect(s.shipping.create).toHaveBeenCalledWith(
+      expect.objectContaining({ fulfillmentRef: "f-exact" }),
+    );
+    expect(s.fulfillment.attach).toHaveBeenCalledWith("t-1", "f-exact", "bosta", "d-1", "5108002");
+  });
 });
