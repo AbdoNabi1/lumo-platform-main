@@ -167,16 +167,30 @@ export class OrderStockCleanup {
       productId: line.snapshot.productId,
       variantId: line.snapshot.variantRef ?? null,
     }));
+    // The line's own immutable snapshot is the fallback when the persisted item carries no variant: an item that
+    // names its order line (`orderItemRef`) is resolved EXACTLY, even where the product has several variants and
+    // the product-only resolver would refuse. A ref-less / variant-less line stays on that conservative path.
+    const lineById = new Map(order.items.map((line) => [line.id.toString(), line.snapshot]));
+    const variantOf = (item: FulfillmentOrder["items"][number]): string | undefined => {
+      if (item.variantRef !== undefined) return item.variantRef;
+      if (item.orderItemRef === undefined) return undefined;
+      const snapshot = lineById.get(item.orderItemRef);
+      if (snapshot === undefined || snapshot.productId !== item.productRef.value) return undefined;
+      return snapshot.variantRef ?? undefined;
+    };
     const input: CommitFulfillmentStockInput = {
       tenantId,
       fulfillmentOrderId: fulfilment.id.toString(),
       orderRef: fulfilment.orderRef,
-      lines: fulfilment.items.map((item, index) => ({
-        lineRef: lineRefOf(index, item.orderItemRef),
-        productId: item.productRef.value,
-        ...(item.variantRef === undefined ? {} : { variantId: item.variantRef }),
-        quantity: item.quantity,
-      })),
+      lines: fulfilment.items.map((item, index) => {
+        const variantId = variantOf(item);
+        return {
+          lineRef: lineRefOf(index, item.orderItemRef),
+          productId: item.productRef.value,
+          ...(variantId === undefined ? {} : { variantId }),
+          quantity: item.quantity,
+        };
+      }),
       orderLineIdentities: identities,
     };
     const committed = await this.deps.commit.executeIn(input, tx);

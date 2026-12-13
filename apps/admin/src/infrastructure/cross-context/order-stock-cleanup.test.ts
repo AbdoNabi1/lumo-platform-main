@@ -21,6 +21,9 @@ const F1 = "00000000-0000-4000-8000-000000000f01";
 const F2 = "00000000-0000-4000-8000-000000000f02";
 const P1 = "00000000-0000-4000-8000-000000000c01";
 const V1 = "00000000-0000-4000-8000-000000000d01";
+const V2 = "00000000-0000-4000-8000-000000000d02";
+const LINE_A = "00000000-0000-4000-8000-000000000a0a";
+const LINE_B = "00000000-0000-4000-8000-000000000a0b";
 const WH = "00000000-0000-4000-8000-0000000000e1";
 const clock: Clock = { now: () => new Date("2026-12-13T10:00:00.000Z") };
 
@@ -52,9 +55,10 @@ function fulfilment(
 
 const at = (hour: number) => new Date(`2026-12-13T0${hour}:00:00.000Z`);
 
-function orderOf(lines: readonly { productId: string; variantRef?: string }[]): Order {
+function orderOf(lines: readonly { productId: string; variantRef?: string; id?: string }[]): Order {
   return {
-    items: lines.map((line) => ({
+    items: lines.map((line, index) => ({
+      id: { toString: () => line.id ?? `00000000-0000-4000-8000-0000000001${index}0` },
       snapshot: { productId: line.productId, variantRef: line.variantRef ?? null },
     })),
     history: [],
@@ -162,12 +166,37 @@ function world(options: Options = {}) {
     }));
   }
 
+  async function levelsByVariant(productId = P1) {
+    const rows = await inventory.inventoryItemRepository.findByProduct(productId, TENANT);
+    return Object.fromEntries(
+      rows.map((row) => [
+        row.variantRef ?? "none",
+        {
+          onHand: row.stockLevel.onHand,
+          reserved: row.stockLevel.reserved,
+          held: row.reservations.length,
+        },
+      ]),
+    );
+  }
+
   const shipments = async () =>
     (
       await inventory.adjustmentLog.list({ first: 100, includeOrderShipments: true }, TENANT)
     ).filter((entry) => entry.kind === "order_shipment");
 
-  return { inventory, cleanup, deps, calls, logger, run, stock, levels, shipments };
+  return {
+    inventory,
+    cleanup,
+    deps,
+    calls,
+    logger,
+    run,
+    stock,
+    levels,
+    levelsByVariant,
+    shipments,
+  };
 }
 
 describe("OrderStockCleanup.cleanupOrder", () => {
@@ -395,6 +424,120 @@ describe("OrderStockCleanup.cleanupOrder", () => {
     );
     const logged = JSON.stringify(w.logger.warn.mock.calls);
     expect(logged).not.toMatch(/@|customer/i);
+  });
+});
+
+describe("the order line's variant fallback (item has orderItemRef but no variantRef)", () => {
+  /** One product P1 with two variants; line A is V1, line B is V2; both hold reservations under the order. */
+  const twoVariantOrder = () =>
+    orderOf([
+      { productId: P1, variantRef: V1, id: LINE_A },
+      { productId: P1, variantRef: V2, id: LINE_B },
+    ]);
+
+  async function stocked(w: ReturnType<typeof world>) {
+    await w.stock(10, [3], V1);
+    await w.stock(10, [4], V2);
+  }
+
+  it("cleanupOrder: a ref-only item resolves ITS line's variant, commits exactly it and releases the rest", async () => {
+    const w = world({
+      order: twoVariantOrder(),
+      fulfilments: [fulfilment(F1, [{ quantity: 2, orderItemRef: LINE_A }], at(1))],
+    });
+    await stocked(w);
+
+    await w.run((tx) => w.cleanup.cleanupOrder(TENANT, ORDER, tx));
+
+    expect(await w.levelsByVariant()).toEqual({
+      [V1]: { onHand: 8, reserved: 0, held: 0 },
+      [V2]: { onHand: 10, reserved: 0, held: 0 },
+    });
+    expect(await w.shipments()).toHaveLength(1);
+    expect(w.logger.warn).not.toHaveBeenCalledWith(
+      "inventory.shipment_commit.ambiguous_variant",
+      expect.anything(),
+    );
+  });
+
+  it("commitDispatchedById: the same ref-only item commits its line's variant (and only it)", async () => {
+    const w = world({
+      order: twoVariantOrder(),
+      fulfilments: [fulfilment(F1, [{ quantity: 2, orderItemRef: LINE_B }], at(1))],
+    });
+    await stocked(w);
+
+    const outcome = await w.run((tx) => w.cleanup.commitDispatchedById(TENANT, F1, tx));
+
+    expect("result" in outcome && outcome.result.outcomes[0]).toMatchObject({
+      variantId: V2,
+      reason: "committed",
+      committed: 2,
+    });
+    expect(await w.levelsByVariant()).toEqual({
+      [V1]: { onHand: 10, reserved: 3, held: 1 },
+      [V2]: { onHand: 8, reserved: 2, held: 1 },
+    });
+  });
+
+  it("an item with a persisted variantRef keeps it, whatever its line says", async () => {
+    const w = world({
+      order: twoVariantOrder(),
+      fulfilments: [fulfilment(F1, [{ quantity: 2, orderItemRef: LINE_A, variantRef: V2 }], at(1))],
+    });
+    await stocked(w);
+
+    await w.run((tx) => w.cleanup.commitDispatchedById(TENANT, F1, tx));
+
+    expect((await w.levelsByVariant())[V2]).toMatchObject({ onHand: 8 });
+    expect((await w.levelsByVariant())[V1]).toMatchObject({ onHand: 10 });
+  });
+
+  it("an item whose orderItemRef names a line of ANOTHER product gets no borrowed variant", async () => {
+    const w = world({
+      order: orderOf([
+        { productId: P1, variantRef: V1, id: LINE_A },
+        { productId: "00000000-0000-4000-8000-000000000c02", variantRef: V2, id: LINE_B },
+      ]),
+      fulfilments: [fulfilment(F1, [{ quantity: 2, orderItemRef: LINE_B }], at(1))],
+    });
+    await w.stock(10, [3], V1);
+    const seen: { variantId?: string | undefined }[] = [];
+    const real = w.deps.commit.executeIn;
+    const spy = new OrderStockCleanup({
+      ...w.deps,
+      commit: {
+        executeIn: (input, tx) => {
+          seen.push(...input.lines);
+          return real(input, tx);
+        },
+      },
+    });
+
+    await w.run((tx) => spy.commitDispatchedById(TENANT, F1, tx));
+
+    expect(seen[0]?.variantId).toBeUndefined();
+  });
+
+  it("a genuinely ref-less item on a two-variant product stays refused (ambiguous), and the reservations are still released", async () => {
+    const w = world({
+      order: twoVariantOrder(),
+      fulfilments: [fulfilment(F1, [{ quantity: 2 }], at(1))],
+    });
+    await stocked(w);
+
+    await w.run((tx) => w.cleanup.cleanupOrder(TENANT, ORDER, tx));
+
+    expect(w.logger.warn).toHaveBeenCalledWith(
+      "inventory.shipment_commit.ambiguous_variant",
+      expect.objectContaining({ fulfillmentOrderId: F1, productId: P1 }),
+    );
+    // nothing was debited; the release gave every held unit back
+    expect(await w.levelsByVariant()).toEqual({
+      [V1]: { onHand: 10, reserved: 0, held: 0 },
+      [V2]: { onHand: 10, reserved: 0, held: 0 },
+    });
+    expect(await w.shipments()).toHaveLength(0);
   });
 });
 

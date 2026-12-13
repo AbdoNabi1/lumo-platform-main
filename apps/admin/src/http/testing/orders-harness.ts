@@ -11,7 +11,7 @@ import {
   type OrderRefundSource,
   type ShippingPort,
 } from "@platform/orders";
-import { wireAdmin, type WiredAdmin } from "../../composition";
+import { wireAdmin, type AdminWiringDeps, type WiredAdmin } from "../../composition";
 
 /** Order operations Part 1 — the real in-memory composition with the real role table. */
 export const HARNESS_NOW = new Date("2026-07-05T00:00:00.000Z");
@@ -48,6 +48,8 @@ export function buildOrdersAdmin(
     readonly shippingPort?: ShippingPort;
     /** Wave 3b-1b: a recording fake for the "your order shipped" mail Fulfillment sends. */
     readonly fulfillmentNotifications?: FulfillmentNotificationPort;
+    /** Wave 3b-1b: wraps the real stock cleanup runner (observe it, or make it fail). */
+    readonly wrapStockCleanupRunner?: AdminWiringDeps["wrapStockCleanupRunner"];
   } = {},
 ): WiredAdmin {
   let n = 0;
@@ -70,6 +72,9 @@ export function buildOrdersAdmin(
     ...(options.fulfillmentNotifications === undefined
       ? {}
       : { fulfillmentNotifications: options.fulfillmentNotifications }),
+    ...(options.wrapStockCleanupRunner === undefined
+      ? {}
+      : { wrapStockCleanupRunner: options.wrapStockCleanupRunner }),
   });
 }
 

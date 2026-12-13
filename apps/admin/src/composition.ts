@@ -608,6 +608,13 @@ export interface AdminWiringDeps {
   /** G-130: releases the stock held for a cancelled order. Defaults to the real adapter over Inventory. */
   readonly stockRelease?: OrdersStockReleasePort;
   /**
+   * Wave 3b-1b (R7), a TEST SEAM the runtime never passes: wraps the real single-transaction cleanup runner
+   * that BOTH cancellation constructions (Orders' cancel and Checkout's lost-race release) are built over.
+   * The default is the real runner untouched; a test wraps it to observe the call or to make it fail and
+   * prove cancellation still succeeds with the reservations kept.
+   */
+  readonly wrapStockCleanupRunner?: (real: StockCleanupRunner) => StockCleanupRunner;
+  /**
    * Stage 5 (audit remediation, C-03 partial): the 5 orchestration ports Checkout's
    * `ValidateCheckout`/`RequestTaxCalculation`/`RequestShippingQuote`/`ValidatePromotion`/
    * `SelectShipping` use-cases call. Passed straight through to `wireCheckout(deps)` below; absent
@@ -1543,10 +1550,14 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
     release: inventory.releaseOrderReservations,
     lockOrder,
   });
-  stockCleanupCell.runner = createStockCleanupRunner({
+  const realStockCleanupRunner = createStockCleanupRunner({
     tenantUnitOfWork: inventory.tenantUnitOfWork,
     cleanup: stockCleanup,
   });
+  stockCleanupCell.runner =
+    deps.wrapStockCleanupRunner === undefined
+      ? realStockCleanupRunner
+      : deps.wrapStockCleanupRunner(realStockCleanupRunner);
   const recommendations = wireRecommendations(deps);
   const reporting = wireReporting(deps);
   const returns = wireReturns(deps);

@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { InventoryController } from "@platform/inventory";
+import type { Order } from "@platform/orders";
 import type { WiredAdmin } from "./composition";
+import type { StockCleanupRunner } from "./infrastructure/cross-context/order-stock-cleanup";
 import { fulfillmentRoutes } from "./http/fulfillment-routes";
 import {
   adminStaff,
@@ -110,6 +112,54 @@ describe("wireAdmin — cancellation settles stock through the single-transactio
 
     await cancel(admin, orderId);
     await cancel(admin, orderId);
+
+    expect(await levels(admin)).toEqual([{ onHand: 4, reserved: 0, held: 0 }]);
+  });
+});
+
+type Failure = "sync throw" | "rejected promise" | "release refused";
+
+/** A runner that records every call and fails in the given way — nothing reaches Inventory. */
+function failingRunner(how: Failure) {
+  const calls: { tenantId: string; orderId: string }[] = [];
+  const runner: StockCleanupRunner = {
+    run: (tenantId, orderId) => {
+      calls.push({ tenantId, orderId });
+      if (how === "sync throw") throw new Error("cleanup exploded synchronously");
+      return Promise.reject(
+        new Error(how === "release refused" ? "release refused: store unavailable" : "boom"),
+      );
+    },
+  };
+  return { calls, wrap: () => runner };
+}
+
+describe("wireAdmin — a failing cleanup never fails the Orders cancellation, and keeps the reservations", () => {
+  it.each(["sync throw", "rejected promise", "release refused"] as const)(
+    "Orders cancel with a runner that fails as a %s: cancelled, reached with the tenant and order, stock still held",
+    async (how) => {
+      const failing = failingRunner(how);
+      const admin = buildOrdersAdmin({ wrapStockCleanupRunner: failing.wrap });
+      const orderId = await reservedOrder(admin, 5, 1);
+      await shipByHand(admin, orderId);
+
+      const cancelled = await cancel(admin, orderId);
+
+      expect(cancelled.status).toBe(200);
+      const read = await admin.orders.getOrder(adminStaff, { tenantId: HARNESS_TENANT, orderId });
+      expect((read.body as Order).history.map((event) => event.type)).toContain("cancelled");
+      expect(failing.calls).toEqual([{ tenantId: HARNESS_TENANT, orderId }]);
+      // Nothing was committed or released: the reservation is kept for the durable consumer to settle.
+      expect(await levels(admin)).toEqual([{ onHand: 5, reserved: 1, held: 1 }]);
+    },
+  );
+
+  it("the default (no wrapper) is the real coordinator: the same cancel settles the stock", async () => {
+    const admin = buildOrdersAdmin();
+    const orderId = await reservedOrder(admin, 5, 1);
+    await shipByHand(admin, orderId);
+
+    expect((await cancel(admin, orderId)).status).toBe(200);
 
     expect(await levels(admin)).toEqual([{ onHand: 4, reserved: 0, held: 0 }]);
   });
