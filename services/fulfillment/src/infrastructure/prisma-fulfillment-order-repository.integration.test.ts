@@ -209,7 +209,13 @@ describe.runIf(Boolean(databaseUrl))("PrismaFulfillmentOrderRepository (integrat
     const raw = await ctx.prisma.fulfillmentOrder.findUnique({
       where: { id: legacy.id.toString() },
     });
-    expect(JSON.stringify((raw?.items as { quantity: number }[])[0] ?? {})).not.toContain("Ref");
+    const rawItem = (raw?.items as Record<string, unknown>[])[0];
+    expect(rawItem).toBeDefined();
+    // The legacy item keeps its existing productRef/quantity and carries neither new optional key.
+    expect(rawItem?.productRef).toEqual(expect.any(String));
+    expect(rawItem?.quantity).toEqual(expect.any(Number));
+    expect(Object.prototype.hasOwnProperty.call(rawItem, "orderItemRef")).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(rawItem, "variantRef")).toBe(false);
     await ctx.prisma.$disconnect();
   });
 
