@@ -104,7 +104,7 @@ describe("outbox delivery runtime (EVENT_TRANSPORT=postgres)", () => {
       expect(release).toHaveBeenCalledTimes(1);
       expect(recordOutboxPublished).toHaveBeenCalledWith(2);
     } finally {
-      handle.stop();
+      await handle.stop();
     }
   });
 
@@ -124,7 +124,7 @@ describe("outbox delivery runtime (EVENT_TRANSPORT=postgres)", () => {
       expect(recordOutboxRelayFailure).not.toHaveBeenCalled();
       await expect(handle.healthCheck().probe()).resolves.toBeUndefined();
     } finally {
-      handle.stop();
+      await handle.stop();
     }
   });
 
@@ -155,7 +155,7 @@ describe("outbox delivery runtime (EVENT_TRANSPORT=postgres)", () => {
       expect(maxRunning).toBe(1);
       expect(deliveries).toBe(1); // the still-pending row was not handed out a second time mid-pass
     } finally {
-      handle.stop();
+      await handle.stop();
     }
   });
 
@@ -182,7 +182,7 @@ describe("outbox delivery runtime (EVENT_TRANSPORT=postgres)", () => {
       expect(fetchDue).toHaveBeenCalledTimes(2);
       await expect(handle.healthCheck().probe()).resolves.toBeUndefined();
     } finally {
-      handle.stop();
+      await handle.stop();
     }
   });
 
@@ -191,10 +191,126 @@ describe("outbox delivery runtime (EVENT_TRANSPORT=postgres)", () => {
     const handle = startOutboxDelivery(core, [], new InMemoryOutboxDeliveryQueue());
 
     await vi.advanceTimersByTimeAsync(1_000);
-    handle.stop();
+    await handle.stop();
     await vi.advanceTimersByTimeAsync(5_000);
 
     expect(lockAcquire).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("stop() is a drain, not just a timer stop (Sol 3 #1)", () => {
+  /** A consumer that is still inside its handler for `workMs` once a pass has handed it the row. */
+  function slowConsumer(workMs: number) {
+    const events: string[] = [];
+    const consumer: DirectConsumer = {
+      topic: "orders.order.paid.v1",
+      consumerGroup: "slow.group",
+      deliver: async (message) => {
+        events.push(`start:${message.headers["messageId"] ?? ""}`);
+        await new Promise((resolve) => setTimeout(resolve, workMs));
+        events.push(`end:${message.headers["messageId"] ?? ""}`);
+      },
+      deadLetter: async () => undefined,
+    };
+    return { consumer, events };
+  }
+
+  it("returns a Promise that resolves only AFTER the in-flight pass has settled and released the lock", async () => {
+    const { core, release } = fakeCore();
+    const queue = new InMemoryOutboxDeliveryQueue();
+    queue.enqueue([entry("m1")]);
+    const { consumer, events } = slowConsumer(5_000);
+    const handle = startOutboxDelivery(core, [consumer], queue);
+    await vi.advanceTimersByTimeAsync(1_000); // the pass is now inside the handler
+    expect(events).toEqual(["start:m1"]);
+
+    let drained = false;
+    const stopping = handle.stop();
+    void stopping.then(() => {
+      drained = true;
+    });
+    await vi.advanceTimersByTimeAsync(4_000); // 1 s short of the handler finishing
+    expect(drained).toBe(false);
+    expect(release).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1_000);
+    await stopping;
+
+    expect(drained).toBe(true);
+    expect(events).toEqual(["start:m1", "end:m1"]); // the handler ran to completion
+    expect(release).toHaveBeenCalledTimes(1); // and the lock was handed back before stop() resolved
+    expect(queue.snapshot()[0]?.entry.status).toBe("published");
+  });
+
+  it("starts no further pass once stop() was called, even while draining", async () => {
+    const { core, lockAcquire } = fakeCore();
+    const queue = new InMemoryOutboxDeliveryQueue();
+    queue.enqueue([entry("m1")]);
+    const { consumer } = slowConsumer(5_500);
+    const handle = startOutboxDelivery(core, [consumer], queue);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(lockAcquire).toHaveBeenCalledTimes(1);
+
+    const stopping = handle.stop();
+    await vi.advanceTimersByTimeAsync(10_000);
+    await stopping;
+
+    expect(lockAcquire).toHaveBeenCalledTimes(1);
+  });
+
+  it("resolves at once when no pass is in flight", async () => {
+    const { core } = fakeCore();
+    const handle = startOutboxDelivery(core, [], new InMemoryOutboxDeliveryQueue());
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    await expect(handle.stop()).resolves.toBeUndefined();
+  });
+
+  it("a second stop() is harmless", async () => {
+    const { core } = fakeCore();
+    const handle = startOutboxDelivery(core, [], new InMemoryOutboxDeliveryQueue());
+
+    await handle.stop();
+    await expect(handle.stop()).resolves.toBeUndefined();
+  });
+
+  it("is bounded: a pass that never ends is abandoned after the timeout and the overrun is logged", async () => {
+    const { core } = fakeCore();
+    const error = vi.spyOn(core.logger, "error");
+    const queue = new InMemoryOutboxDeliveryQueue();
+    queue.enqueue([entry("m1")]);
+    const { consumer } = slowConsumer(2_000_000_000);
+    const handle = startOutboxDelivery(core, [consumer], queue, { stopTimeoutMs: 8_000 });
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    let drained = false;
+    const stopping = handle.stop();
+    void stopping.then(() => {
+      drained = true;
+    });
+    await vi.advanceTimersByTimeAsync(7_999);
+    expect(drained).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await stopping;
+
+    expect(drained).toBe(true);
+    expect(error).toHaveBeenCalledWith("outbox delivery stop timed out", { timeoutMs: 8_000 });
+  });
+
+  it("a pass that fails while stopping still resolves stop() (its error is the pass's own, not the drain's)", async () => {
+    const { core } = fakeCore();
+    const queue = new InMemoryOutboxDeliveryQueue();
+    vi.spyOn(queue, "fetchDue").mockImplementation(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+      throw new Error("database unreachable");
+    });
+    const handle = startOutboxDelivery(core, [], queue);
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    const stopping = handle.stop();
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    await expect(stopping).resolves.toBeUndefined();
   });
 });
 
@@ -307,7 +423,7 @@ describe("outbox row → real consumer runtime, with no broker", () => {
     try {
       await vi.advanceTimersByTimeAsync(1_000);
     } finally {
-      handle.stop();
+      await handle.stop();
     }
 
     expect(await counter("t-1")).toEqual({ amount: 2, unit: "count" });
@@ -341,7 +457,7 @@ describe("outbox row → real consumer runtime, with no broker", () => {
       expect(await counter("t-1")).toEqual({ amount: 0, unit: "" });
       await vi.advanceTimersByTimeAsync(31_000); // round 3 succeeds
     } finally {
-      handle.stop();
+      await handle.stop();
     }
 
     expect(await counter("t-1")).toEqual({ amount: 1, unit: "count" });
@@ -367,7 +483,7 @@ describe("outbox row → real consumer runtime, with no broker", () => {
       // 5s + 30s + 2m + 10m + 1h, plus a tick of slack per round.
       await vi.advanceTimersByTimeAsync(5_000 + 30_000 + 120_000 + 600_000 + 3_600_000 + 10_000);
     } finally {
-      handle.stop();
+      await handle.stop();
     }
 
     expect(deadLetters.snapshot()).toHaveLength(1);

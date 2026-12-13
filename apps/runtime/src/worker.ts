@@ -12,7 +12,11 @@ import {
 } from "./composition";
 import { buildDunningNotificationsConsumerRuntimes } from "./consumers/dunning-notifications.consumers";
 import { buildFinanceSettlementConsumerRuntimes } from "./consumers/finance-settlement.consumers";
-import { buildInventoryShipmentCommitConsumerRuntimes } from "./consumers/inventory-shipment-commit.consumers";
+import {
+  buildInventoryShipmentCommitConsumerRuntimes,
+  buildOrderStockCleanup,
+} from "./consumers/inventory-shipment-commit.consumers";
+import { buildShipmentCommitReconciler } from "./inventory/shipment-commit-reconciler";
 import {
   probeShipmentCommitSchema,
   shipmentCommitSchemaHealthCheck,
@@ -30,6 +34,7 @@ import { startHealthServer } from "./health-server";
 import { buildLeadTrackingSweep } from "./tracking/lead-tracking-wiring";
 import { startOutboxDelivery } from "./outbox-delivery-runtime";
 import { startOutboxRelay } from "./outbox-relay-runtime";
+import { startShipmentCommitReconciler } from "./shipment-commit-reconciler-runtime";
 import { wireSecurityProvisioning } from "./security/wire-security-provisioning";
 import { startRuntimeTelemetry } from "./telemetry";
 
@@ -237,9 +242,9 @@ export async function startWorker(
     }
   }
 
-  // Work that must be stopped, and AWAITED, before the delivery loop is: it may still be inside a handler's
+  // Work that must be stopped, and AWAITED, before the delivery loop is: it may still be inside an attempt's
   // transaction, and `stopDelivery` is what lets the process disconnect from the database. Populated only behind the
-  // schema gate (the reconciler of the next checkpoint registers its single-flight stop here).
+  // schema gate (the shipment-commit reconciler's single-flight stop is registered here, below).
   const stopBeforeDelivery: (() => Promise<void>)[] = [];
 
   let stopDelivery: () => Promise<void>;
@@ -255,10 +260,9 @@ export async function startWorker(
     // loop starts, so a consumer that cannot be delivered to fails the boot, not the first event.
     const delivery = startOutboxDelivery(runtime, asDirectConsumers(registered));
     runtime.health.register(delivery.healthCheck());
-    stopDelivery = () => {
-      delivery.stop();
-      return Promise.resolve();
-    };
+    // `stop()` DRAINS: it resolves after the pass in flight settled (bounded, logged if exceeded), so the shutdown below
+    // never closes the database under a handler's transaction.
+    stopDelivery = () => delivery.stop();
   } else {
     runtime.health.register(supervisor.healthCheck());
 
@@ -292,6 +296,18 @@ export async function startWorker(
   // the sweeps above, so it starts under both transports; `null` when tracking ingest is off (no lead is emitted then).
   const leadSweep = buildLeadTrackingSweep(runtime);
   const leadSweepHandle = leadSweep === null ? null : startLeadTrackingSweep(runtime, leadSweep);
+
+  // Wave 3b-1b-1: the reconciler of dispatched fulfilments whose stock was never settled (a lost or discarded dispatch
+  // event). Database-only, so it starts under both transports — but ONLY behind the schema gate: it reads and writes the
+  // very columns/index the probe vouched for. Ticks once now and every SHIPMENT_COMMIT_RECONCILE_INTERVAL_MS; its stop is
+  // AWAITED before the delivery loop stops (it may be inside an attempt's transaction).
+  if (schema.ready) {
+    const reconcilerHandle = startShipmentCommitReconciler(
+      runtime,
+      buildShipmentCommitReconciler(runtime, { cleanup: buildOrderStockCleanup(runtime) }),
+    );
+    stopBeforeDelivery.push(() => reconcilerHandle.stop());
+  }
 
   // F5/F3: the worker serves no business traffic, so it has no Fastify server — but its k8s manifest
   // probes /healthz + /readyz and Prometheus scrapes /metrics on the same port (21-deployment-worker

@@ -344,6 +344,12 @@ const schema = z
      * Optional; an unusable value falls back to the default with a warning (see `sanitizeTrackingEnv`).
      */
     TRACKING_COLLECT_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().min(1).default(3_000),
+    /**
+     * Wave 3b-1b-1: milliseconds between the worker's shipment-commit reconciler ticks (it also runs once at start). The
+     * reconciler re-attempts marked dispatches whose stock was never settled (a lost/discarded event). Floor one minute,
+     * default ten; an unusable value falls back to the default with a warning (see `sanitizeTrackingEnv`).
+     */
+    SHIPMENT_COMMIT_RECONCILE_INTERVAL_MS: z.coerce.number().int().min(60_000).default(600_000),
 
     // ── H-3 (G-SEC-2) cloud KMS / HSM / Vault + threat-intel provider selection ──
     /** Which KMS/crypto provider backs Security's key operations (default `local` = node:crypto). */
@@ -645,6 +651,8 @@ const OPTIONAL_TRACKING_INTEGERS = [
   { name: "TRACKING_RETRY_SWEEP_INTERVAL_MS", min: 1_000, fallback: 60_000 },
   { name: "TRACKING_RETENTION_INTERVAL_MS", min: 60_000, fallback: 21_600_000 },
   { name: "TRACKING_COLLECT_RATE_LIMIT_PER_MINUTE", min: 1, fallback: 3_000 },
+  // Not a tracking variable, but the same rule: a mis-set optional interval must not take the worker down at boot.
+  { name: "SHIPMENT_COMMIT_RECONCILE_INTERVAL_MS", min: 60_000, fallback: 600_000 },
 ] as const;
 
 function sanitizeTrackingEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {

@@ -21,13 +21,37 @@ vi.mock("./health-server", () => ({
 }));
 
 const deliveryStarts: { consumers: readonly DirectConsumer[] }[] = [];
+/** Resolves `stop()` of the mocked delivery loop; a test that wants a SLOW drain sets it, the default is instant. */
+const deliveryDrain: { gate: Promise<void> | null } = { gate: null };
 vi.mock("./outbox-delivery-runtime", () => ({
   startOutboxDelivery: (_core: RuntimeCore, consumers: readonly DirectConsumer[]) => {
     deliveryStarts.push({ consumers });
     return {
-      stop: vi.fn(() => void shutdownTrace.push("outbox-delivery")),
+      stop: vi.fn(async () => {
+        shutdownTrace.push("outbox-delivery:stopping");
+        await deliveryDrain.gate;
+        shutdownTrace.push("outbox-delivery");
+      }),
       healthCheck: () => ({ name: "outbox-delivery", probe: async () => undefined }),
     };
+  },
+}));
+
+const reconcilerStarts: { reconciler: { tick: unknown }; stop: ReturnType<typeof vi.fn> }[] = [];
+/** Same idea for the reconciler's `stop()`. */
+const reconcilerDrain: { gate: Promise<void> | null } = { gate: null };
+vi.mock("./shipment-commit-reconciler-runtime", () => ({
+  startShipmentCommitReconciler: (_core: RuntimeCore, reconciler: { tick: unknown }) => {
+    const start = {
+      reconciler,
+      stop: vi.fn(async () => {
+        shutdownTrace.push("reconciler:stopping");
+        await reconcilerDrain.gate;
+        shutdownTrace.push("reconciler");
+      }),
+    };
+    reconcilerStarts.push(start);
+    return { stop: start.stop };
   },
 }));
 
@@ -137,6 +161,9 @@ function coreWithoutBroker(env: NodeJS.ProcessEnv): {
 afterEach(() => {
   shutdownTrace.length = 0;
   deliveryStarts.length = 0;
+  reconcilerStarts.length = 0;
+  deliveryDrain.gate = null;
+  reconcilerDrain.gate = null;
   retrySweepStarts.length = 0;
   retentionStarts.length = 0;
   leadSweepStarts.length = 0;
@@ -234,6 +261,8 @@ describe("startWorker under EVENT_TRANSPORT=postgres", () => {
     const supervisor = await startWorker(loadRuntimeConfig(BASE_ENV), core, READY_SCHEMA);
 
     expect(deliveryStarts).toEqual([]);
+    // the reconciler runs under Kafka too (it reads the database, not the broker)
+    expect(reconcilerStarts).toHaveLength(1);
     expect(started).toContain("orders.order.paid.v1");
     expect(started).toContain("payments.refund.completed.v1");
     expect(started).toContain("fulfillment.order.shipment_dispatched.v1");
@@ -465,6 +494,8 @@ describe("shipment-commit schema gate (S2): probe → consumers, delivery, readi
 
       // nothing may be delivered, unrouted or dead-lettered while the consumers are absent
       expect(deliveryStarts).toEqual([]);
+      // and no reconciler timer: it needs the very schema the probe says is missing
+      expect(reconcilerStarts).toEqual([]);
       expect(workerHealthChecks).toEqual(["inventory-shipment-commit-schema"]);
       await expect(healthChecks[0]?.probe()).rejects.toThrow(/shipment-commit schema/);
       expect(error).toHaveBeenCalledWith("inventory.shipment_commit.schema_missing", logged);
@@ -495,6 +526,9 @@ describe("shipment-commit schema gate (S2): probe → consumers, delivery, readi
     expect(supervisor.status().map((s) => s.consumerGroup)).toEqual(
       expect.arrayContaining(NEW_GROUPS),
     );
+    // the reconciler is started exactly once, over a coordinator-backed tick
+    expect(reconcilerStarts).toHaveLength(1);
+    expect(typeof reconcilerStarts[0]?.reconciler.tick).toBe("function");
     error.mockRestore();
     await supervisor.stopAll();
   });
@@ -598,11 +632,12 @@ describe("shipment-commit schema gate (S2): probe → consumers, delivery, readi
       expect.anything(),
     );
     expect(deliveryStarts).toEqual([]);
+    expect(reconcilerStarts).toEqual([]); // not started under Kafka either
     error.mockRestore();
     await supervisor.stopAll();
   });
 
-  it("shutdown stops the health server, then every sweep, THEN the delivery loop", async () => {
+  it("shutdown stops the health server, then every sweep and the reconciler, THEN the delivery loop", async () => {
     const { core } = coreWithoutBroker({ ...POSTGRES_ENV, TRACKING_INGEST_ENABLED: "true" });
     const handlers = new Map<string, () => void>();
     const once = vi.spyOn(process, "once").mockImplementation(((event: string, fn: () => void) => {
@@ -622,8 +657,65 @@ describe("shipment-commit schema gate (S2): probe → consumers, delivery, readi
         "retry-sweep",
         "retention",
         "lead-sweep",
+        "reconciler:stopping",
+        "reconciler",
+        "outbox-delivery:stopping",
         "outbox-delivery",
       ]);
+      await supervisor.stopAll();
+    } finally {
+      once.mockRestore();
+    }
+  });
+
+  it("shutdown AWAITS the reconciler before the delivery loop is stopped, and the delivery drain before prisma is closed", async () => {
+    const { core } = coreWithoutBroker(POSTGRES_ENV);
+    const prismaDisconnect = vi.fn(async () => void shutdownTrace.push("prisma-disconnect"));
+    const guarded = {
+      ...core,
+      prisma: { $disconnect: prismaDisconnect },
+    } as unknown as RuntimeCore;
+    let releaseReconciler: () => void = () => undefined;
+    let releaseDelivery: () => void = () => undefined;
+    reconcilerDrain.gate = new Promise<void>((resolve) => (releaseReconciler = resolve));
+    deliveryDrain.gate = new Promise<void>((resolve) => (releaseDelivery = resolve));
+    const handlers = new Map<string, () => void>();
+    const once = vi.spyOn(process, "once").mockImplementation(((event: string, fn: () => void) => {
+      handlers.set(event, fn);
+      return process;
+    }) as never);
+    try {
+      const supervisor = await startWorker(loadRuntimeConfig(POSTGRES_ENV), guarded, READY_SCHEMA);
+      handlers.get("SIGTERM")?.();
+
+      // the reconciler's in-flight attempt is still running: the delivery loop must NOT have been told to stop yet
+      await vi.waitFor(() => expect(shutdownTrace).toContain("reconciler:stopping"));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(shutdownTrace).not.toContain("outbox-delivery:stopping");
+      expect(prismaDisconnect).not.toHaveBeenCalled();
+
+      releaseReconciler();
+      await vi.waitFor(() => expect(shutdownTrace).toContain("outbox-delivery:stopping"));
+      // the delivery pass is still in flight (ruling e): the database must stay open
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(shutdownTrace).not.toContain("outbox-delivery");
+      expect(prismaDisconnect).not.toHaveBeenCalled();
+
+      releaseDelivery();
+      await vi.waitFor(() => expect(prismaDisconnect).toHaveBeenCalledTimes(1));
+      expect(shutdownTrace.slice(-5)).toEqual([
+        "reconciler:stopping",
+        "reconciler",
+        "outbox-delivery:stopping",
+        "outbox-delivery",
+        "prisma-disconnect",
+      ]);
+      expect(shutdownTrace.indexOf("reconciler")).toBeLessThan(
+        shutdownTrace.indexOf("outbox-delivery:stopping"),
+      );
+      expect(shutdownTrace.indexOf("outbox-delivery")).toBeLessThan(
+        shutdownTrace.indexOf("prisma-disconnect"),
+      );
       await supervisor.stopAll();
     } finally {
       once.mockRestore();

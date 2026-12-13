@@ -45,7 +45,7 @@ const CONSUMER_TRANSACTION_OPTIONS = { timeoutMs: 30_000, maxWaitMs: 10_000 } as
  * The ONE stock coordinator both handlers share — the same class the synchronous cancellation adapter and the
  * reconciler use, over the production Prisma stores (the worker has no `wireAdmin`).
  */
-function buildOrderStockCleanup(core: RuntimeCore): OrderStockCleanup {
+export function buildOrderStockCleanup(core: RuntimeCore): OrderStockCleanup {
   const stock = {
     prisma: core.prisma,
     serializer: core.serializer,
