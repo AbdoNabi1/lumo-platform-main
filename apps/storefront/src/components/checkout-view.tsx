@@ -306,6 +306,7 @@ function errorBody(reason: ErrorReason, t: Dictionary, invoice: boolean): string
 async function openPaymentFor(
   checkoutSessionId: string,
   handlers: {
+    readonly isCurrent?: () => boolean;
     readonly onError: (reason: ErrorReason) => void;
     readonly onRedirect: (url: string) => void;
     readonly onConfirmation: () => void;
@@ -314,7 +315,9 @@ async function openPaymentFor(
   // One key for this checkout's payment, kept across retries (and a reload): when the first call's
   // answer was lost the transport replays it - hosted URL included - and when it is still opening the
   // intent the retry is refused as "processing" instead of creating a second payment.
+  if (handlers.isCurrent?.() === false) return;
   const opened = await initiatePayment(checkoutSessionId, attemptKey("payment", checkoutSessionId));
+  if (handlers.isCurrent?.() === false) return;
   if (!opened.ok) {
     // A definitive refusal is replayed under the same key forever, so it ends the attempt; an unknown
     // outcome (no answer, still processing) and a missing handle keep it.
@@ -474,7 +477,7 @@ export function CheckoutView({
 }) {
   const body =
     session.orderRef !== null ? (
-      <PlacedOrderPanel key={session.id} session={session} t={t} />
+      <PlacedOrderPanel key={session.id} session={session} t={t} renderedStamp={renderedStamp} />
     ) : (
       <CheckoutForm
         key={session.id}
@@ -498,19 +501,33 @@ export function CheckoutView({
 function PlacedOrderPanel({
   session,
   t,
+  renderedStamp,
 }: {
   readonly session: CheckoutSessionSummary;
   readonly t: Dictionary;
+  readonly renderedStamp: number | undefined;
 }) {
   const router = useRouter();
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const isCurrent = () =>
+    mounted.current &&
+    (renderedStamp === undefined || renderedStamp >= readCartWriteStamp(document.cookie));
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState<ErrorReason | null>(null);
   const [redirecting, setRedirecting] = useState(false);
   const bannerRef = useScrollToError(error);
 
   function onPayNow(): void {
+    if (!isCurrent()) return;
     startTransition(async () => {
       await openPaymentFor(session.id, {
+        isCurrent,
         onError: setError,
         onRedirect: (url) => {
           setError(null);

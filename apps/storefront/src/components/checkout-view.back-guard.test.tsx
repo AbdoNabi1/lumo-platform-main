@@ -245,6 +245,15 @@ describe("CheckoutView: the stale-render guard (renderedStamp)", () => {
     expect(submit().closest("[inert]")).toBeNull();
   });
 
+  it("does not initiate payment when the stamp changes before a placed-panel click", async () => {
+    setCookies(0, 1);
+    render(view({ renderedStamp: 1, session: session({ orderRef: "order-1" }) }));
+    setCookies(null, 2);
+    fireEvent.click(screen.getByRole("button", { name: en.checkout.paymentPayNow }));
+    await Promise.resolve();
+    expect(initiatePayment).not.toHaveBeenCalled();
+  });
+
   it("a placed order shows only the payment panel, never the form, and is inert while stale", () => {
     expect.hasAssertions();
     setCookies(0, 2);
