@@ -59,6 +59,16 @@ export interface FulfillmentNotificationDetail {
   readonly carrier?: string;
   /** The merchant's own tracking link of a manual hand-off; never synthesized. */
   readonly trackingUrl?: string;
+  /**
+   * Wave 3b-1b-2: the canonical IMMUTABLE items of THIS fulfilment (never the order's), so a partial
+   * dispatch's mail lists what this shipment carries and nothing else. Absent from older callers.
+   */
+  readonly items?: readonly {
+    readonly productRef: string;
+    readonly quantity: number;
+    readonly orderItemRef?: string;
+    readonly variantRef?: string;
+  }[];
 }
 
 /** What the Orders row says once it is locked: does it exist for this tenant, and is it still open? */
