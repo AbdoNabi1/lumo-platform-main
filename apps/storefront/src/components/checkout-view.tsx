@@ -48,8 +48,8 @@ import type {
 import type { Dictionary } from "@/messages/en";
 import { IsolatedText } from "./isolated-text";
 import { CheckoutDiscountCode } from "./checkout-discount-code";
-import { LineThumb } from "./line-thumb";
 import { LoginRequiredNotice } from "./login-required-notice";
+import { CurrencyAmount, OrderSummaryLines, OrderSummaryTotal, SummaryRow } from "./order-summary";
 
 /** `"paymentOpen"` / `"handoff"` only ever follow a PLACED order — see `openPaymentFor`. */
 type ErrorReason =
@@ -1712,10 +1712,11 @@ function TotalValue({
   readonly locale: Locale;
 }) {
   return (
-    <>
-      <span className="text-muted-foreground me-1.5 text-xs font-normal">{session.currency}</span>
-      {formatCurrency(locale, totalAmount(session, quotes, selected), session.currency)}
-    </>
+    <CurrencyAmount
+      currency={session.currency}
+      locale={locale}
+      amountMinor={totalAmount(session, quotes, selected)}
+    />
   );
 }
 
@@ -1744,34 +1745,7 @@ function SummaryBody({
   const shippingDiscountMinor = session.totals?.shippingDiscountMinor ?? 0;
   return (
     <div className="flex flex-col gap-4">
-      <ul className="flex flex-col gap-3">
-        {session.items.map((item, index) => (
-          <li key={`${item.productId}-${item.variantId ?? index}`} className="flex gap-3 text-sm">
-            <LineThumb
-              url={item.imageUrl}
-              alt={item.title ?? item.productId}
-              size={64}
-              noImageLabel={t.product.gallery.noImage}
-            >
-              <span
-                aria-label={`${t.checkout.summary.quantity} ${item.quantity}`}
-                className="bg-muted-foreground text-background absolute -end-2 -top-2 flex min-w-5 items-center justify-center rounded-full px-1.5 text-xs"
-              >
-                {item.quantity}
-              </span>
-            </LineThumb>
-            <span className="flex min-w-0 flex-1 flex-col">
-              <span className="truncate font-medium">{item.title ?? item.productId}</span>
-              {item.variantTitle != null && (
-                <span className="text-muted-foreground text-xs">{item.variantTitle}</span>
-              )}
-            </span>
-            <span className="tabular-nums">
-              {formatCurrency(locale, item.unitPriceAmountMinor * item.quantity, session.currency)}
-            </span>
-          </li>
-        ))}
-      </ul>
+      <OrderSummaryLines items={session.items} currency={session.currency} locale={locale} t={t} />
       {session.draftInvoice == null && (
         <CheckoutDiscountCode
           checkoutSessionId={session.id}
@@ -1837,12 +1811,12 @@ function SummaryBody({
               value={formatCurrency(locale, session.totals.taxMinor, session.currency)}
             />
           )}
-        <div className="border-border mt-1 flex items-baseline justify-between border-t pt-3">
-          <dt className="text-base font-semibold">{t.checkout.summary.total}</dt>
-          <dd className="text-xl font-semibold">
-            <TotalValue session={session} quotes={quotes} selected={selected} locale={locale} />
-          </dd>
-        </div>
+        <OrderSummaryTotal
+          label={t.checkout.summary.total}
+          currency={session.currency}
+          locale={locale}
+          amountMinor={totalAmount(session, quotes, selected)}
+        />
         {session.totals !== null &&
           session.totals.taxMinor > 0 &&
           session.totals.taxIncluded === true && (
@@ -1883,21 +1857,4 @@ function draftShippingLabel(session: CheckoutSessionSummary, t: Dictionary): str
   return name === undefined || name === null || name === "" || freeByDefault
     ? t.checkout.summary.shipping
     : name;
-}
-
-function SummaryRow({
-  label,
-  value,
-  muted = false,
-}: {
-  readonly label: ReactNode;
-  readonly value: ReactNode;
-  readonly muted?: boolean;
-}) {
-  return (
-    <div className="flex items-center justify-between gap-3">
-      <dt className="text-muted-foreground">{label}</dt>
-      <dd className={muted ? "text-muted-foreground text-xs" : "tabular-nums"}>{value}</dd>
-    </div>
-  );
 }
