@@ -43,6 +43,21 @@ vi.mock("@/components/orders/order-mark-shipped-card", () => ({
     </div>
   ),
 }));
+vi.mock("@/components/orders/order-fulfilment-section", () => ({
+  OrderFulfilmentSection: (props: {
+    orderId: string;
+    canShip: boolean;
+    orderAllowsShipping: boolean;
+  }) => (
+    <div
+      data-testid="fulfilment-section"
+      data-can-ship={String(props.canShip)}
+      data-allows={String(props.orderAllowsShipping)}
+    >
+      {props.orderId}
+    </div>
+  ),
+}));
 vi.mock("@/components/orders/order-advanced-section", () => ({ OrderAdvancedSection: () => null }));
 vi.mock("@/components/orders/order-addresses-card", () => ({
   OrderBillingAddressCard: () => null,
@@ -138,5 +153,51 @@ describe("OrderDetailPage — the Mark as shipped card gate", () => {
     });
     await show();
     expect(screen.queryByTestId("mark-shipped-card")).toBeNull();
+  });
+});
+
+describe("OrderDetailPage — which fulfilment host the server's capability picks (wave 3b-1b-2)", () => {
+  const facts = {
+    status: "unfulfilled",
+    exact: true,
+    totals: { orderedUnits: 1 },
+    lines: [],
+    warnings: [],
+    canCreate: { allowed: true, reason: null },
+    canUseWholeOrderCarrier: { allowed: true, reason: null, targetFulfillmentId: null },
+  };
+
+  it.each([true, false])(
+    "with the capability present (flag %s) the per-fulfilment cards replace the single newest-only card",
+    async (flag) => {
+      mocks.readSession.mockResolvedValue({ roles: ["operator"] });
+      mocks.fetchOrder.mockResolvedValue({
+        outcome: "ok",
+        order: order({ supportsPartialFulfillment: flag, fulfillment: facts }),
+      });
+      await show();
+      expect(screen.getByTestId("fulfilment-section")).toHaveAttribute("data-can-ship", "true");
+      expect(screen.queryByTestId("mark-shipped-card")).toBeNull();
+    },
+  );
+
+  it("an older API (no capability) keeps today's single card and renders no per-fulfilment cards", async () => {
+    mocks.readSession.mockResolvedValue({ roles: ["operator"] });
+    mocks.fetchOrder.mockResolvedValue({ outcome: "ok", order: order() });
+    await show();
+    expect(screen.getByTestId("mark-shipped-card")).toBeInTheDocument();
+    expect(screen.queryByTestId("fulfilment-section")).toBeNull();
+  });
+
+  it("a viewer still sees the cards (reading is not shipping) but with no ship permission; a cancelled order allows no NEW hand-off", async () => {
+    mocks.readSession.mockResolvedValue({ roles: ["viewer"] });
+    mocks.fetchOrder.mockResolvedValue({
+      outcome: "ok",
+      order: order({ supportsPartialFulfillment: true, fulfillment: facts, status: "cancelled" }),
+    });
+    await show();
+    const section = screen.getByTestId("fulfilment-section");
+    expect(section).toHaveAttribute("data-can-ship", "false");
+    expect(section).toHaveAttribute("data-allows", "false");
   });
 });

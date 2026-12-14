@@ -17,6 +17,7 @@ import {
 import { OrderCarrierCard } from "@/components/orders/order-carrier-card";
 import { OrderHeader } from "@/components/orders/order-header";
 import { OrderItemsCard } from "@/components/orders/order-items-card";
+import { OrderFulfilmentSection } from "@/components/orders/order-fulfilment-section";
 import { OrderMarkShippedCard } from "@/components/orders/order-mark-shipped-card";
 import { OrderNotesCard } from "@/components/orders/order-notes-card";
 import { OrderPaymentCard, OrderPaymentCardSkeleton } from "@/components/orders/order-payment-card";
@@ -29,6 +30,7 @@ import { getCurrentUser } from "@/lib/auth/current-user";
 import { highestRole, readSession } from "@/lib/auth/session";
 import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE, type Locale } from "@/lib/i18n";
 import { orderAllowsManualShipping } from "@/lib/orders/order-shippable";
+import { partialMode } from "@/lib/orders/partial-mode";
 import { orderActionPermissionsFor } from "@/lib/orders/order-views";
 import type { Dictionary } from "@/messages/en";
 
@@ -107,14 +109,30 @@ export default async function OrderDetailPage({ params }: OrderDetailPageProps) 
           <div className="flex flex-col gap-6 xl:col-span-2">
             <OrderItemsCard order={order} t={t} locale={locale} />
 
-            {/* Mounted for everyone who may ship, whatever the order looks like NOW: an order the
-                re-read shows cancelled/refunded only gates a NEW hand-off, not the dialog owner. */}
-            {permissions.canShip && (
+            {partialMode(order) === "unsupported" ? (
+              /* An older API: today's "Ship it yourself" card for its one (newest) fulfilment, exactly as
+                 before. Mounted for everyone who may ship, whatever the order looks like NOW: an order the
+                 re-read shows cancelled/refunded only gates a NEW hand-off, not the dialog owner. */
+              permissions.canShip && (
+                <Suspense fallback={null}>
+                  <OrderMarkShippedCard
+                    orderId={order.id}
+                    orderAllowsShipping={orderAllowsManualShipping(order)}
+                    t={t}
+                  />
+                </Suspense>
+              )
+            ) : (
+              /* Wave 3b-1b-2: one card per fulfilment (failed and cancelled history included), each with
+                 its own "Mark as shipped" owner keyed by the fulfilment's id. */
               <Suspense fallback={null}>
-                <OrderMarkShippedCard
+                <OrderFulfilmentSection
                   orderId={order.id}
+                  lines={order.items}
+                  canShip={permissions.canShip}
                   orderAllowsShipping={orderAllowsManualShipping(order)}
                   t={t}
+                  locale={locale}
                 />
               </Suspense>
             )}

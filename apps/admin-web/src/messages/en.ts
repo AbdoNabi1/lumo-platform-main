@@ -354,6 +354,25 @@ export const en = {
     fulfillItems: "Fulfill items",
     fulfillingItems: "Fulfilling…",
     viewFulfillment: "View fulfillment",
+    /** Wave 3b-1b-2 — the items card, from the server's own fulfilment facts. */
+    unfulfilledTitle: "Unfulfilled ({count})",
+    remainingUnits: "Quantity: {count}",
+    existingWorkNote: "{count} units are in fulfillments that haven't shipped yet.",
+    allFulfilledNote: "Everything on this order is already in a fulfillment.",
+    orderedItems: "Ordered items",
+    partialUnavailable: "Partial fulfillment isn't available on this server yet.",
+    fulfilmentsTitle: "Fulfillments",
+    fulfilmentsUnavailable:
+      "We couldn't load this order's fulfillments. Reload the page to try again.",
+    fulfilmentsForbidden: "You don't have permission to view this order's fulfillments.",
+    needsReview: "Needs review",
+    needsReviewNote:
+      "Some items can't be matched to earlier fulfillments, so how many are left isn't known. Review the order before fulfilling more.",
+    warningsTitle: "Data to review",
+    partialDisabledNote:
+      "This order already has a fulfillment, and fulfilling it in parts isn't turned on yet.",
+    legacyBlockedNote:
+      "An earlier fulfillment can't be matched to its items, so more can't be fulfilled until it is reviewed.",
     productImagePlaceholder: "No image",
     paymentSubtotal: "Subtotal",
     paymentShipping: "Shipping",
@@ -1078,12 +1097,59 @@ export const en = {
         "Every unit of this order is already in a fulfillment. Nothing was created.",
     },
   },
+  /** Wave 3b-1b-2 — the quantity form on the order page ("Fulfill items" with per-line quantities). */
+  fulfilItemsForm: {
+    title: "Choose what to fulfill",
+    open: "Fulfill items",
+    quantityLabel: "Quantity to fulfill for {name}",
+    ofRemaining: "of {remaining} remaining",
+    decrease: "One fewer",
+    increase: "One more",
+    selectedUnits: "{count} units selected",
+    nothingSelected: "Choose at least one unit to fulfill.",
+    quantityInvalid: "Enter a whole number from 0 to {max}.",
+    submit: "Create fulfillment",
+    submitting: "Creating…",
+    cancel: "Cancel",
+    partialDisabled:
+      "Fulfilling this order in parts isn't turned on yet, so everything that is left is fulfilled at once.",
+  },
   /** Wave 3b-1b-2 — one fulfilment of an order: its items and (on the order page) its own card. */
   fulfillmentCard: {
     itemsTitle: "Items in this fulfillment",
     itemsLine: "{qty} × {name}",
     unknownItem: "Item that can't be matched",
     legacyItem: "Recorded before items were tracked per line",
+    title: "Fulfillment {number}",
+    failedNote: "Reserving stock failed. Retry it, or cancel it to free these items.",
+    manage: "Manage",
+    retryOrCancel: "Retry or cancel",
+    carrier: "Carrier",
+    tracking: "Tracking",
+    shippedOn: "Shipped {date}",
+    deliveredOn: "Delivered {date}",
+    deliveredOnHistorical: "Delivered {date} (from an earlier record)",
+    classes: {
+      delivered: "Delivered",
+      shipped: "Shipped",
+      allocated: "Not shipped yet",
+      released: "Released",
+      unknown: "Needs review",
+    },
+    warnings: {
+      LEGACY_ITEM_AMBIGUOUS:
+        "An earlier fulfillment's item can't be matched to a single order line.",
+      LEGACY_ITEM_ORPHAN: "An earlier fulfillment lists a product this order doesn't have.",
+      ITEM_REF_MISMATCH: "A fulfillment item points at an order line of a different product.",
+      DUPLICATE_LINE_ENTRIES: "A fulfillment lists the same order line more than once.",
+      OVER_ALLOCATED: "More units are in fulfillments than were ordered.",
+      OVER_SHIPPED: "More units shipped than were ordered.",
+      UNKNOWN_FULFILMENT_STATUS: "A fulfillment is in a state this page doesn't recognise.",
+      DISPATCH_MARKER_ON_NONSHIPPED_STATUS:
+        "A fulfillment has a shipping record that doesn't match its status.",
+      INVALID_ITEM_QUANTITY: "A fulfillment item has a quantity that can't be used.",
+      generic: "Some fulfillment data needs review.",
+    },
   },
   /**
    * Wave 3b-1b-2 — why a fulfilment write was refused BEFORE it reached the API (stale page, old API, a

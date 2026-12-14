@@ -1,0 +1,290 @@
+"use client";
+
+import {
+  startTransition,
+  useActionState,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
+import { useRouter } from "next/navigation";
+import { AlertTriangleIcon, MinusIcon, PlusIcon } from "lucide-react";
+import { Button, Input } from "@platform/ui";
+import {
+  createFulfillmentAction,
+  type CreateFulfillmentFormState,
+} from "@/app/orders/[orderId]/fulfillment/actions";
+import { FULFILLMENT_UI_VERSION, FULFILLMENT_UI_VERSION_FIELD } from "@/lib/fulfillment/ui-version";
+import { fulfillmentHref } from "@/lib/orders/fulfillment-href";
+import type { Dictionary } from "@/messages/en";
+
+const INITIAL_STATE: CreateFulfillmentFormState = { status: "idle" };
+
+/** One line the merchant may fulfil now. `remaining` is the SERVER'S `remainingToAllocate` — never computed here. */
+export interface FulfillFormLine {
+  readonly orderItemRef: string;
+  readonly productRef: string;
+  readonly variantRef: string | null;
+  readonly name: string;
+  readonly variantTitle: string | null;
+  readonly remaining: number;
+}
+
+/** A whole number from 0 to `max`, or null when the text is anything else. */
+function parseQuantity(text: string, max: number): number | null {
+  if (!/^\d+$/.test(text.trim())) return null;
+  const value = Number(text.trim());
+  return Number.isSafeInteger(value) && value <= max ? value : null;
+}
+
+/**
+ * "Fulfill items" with a quantity per line — the ONLY partial-creation path (shown when the server says
+ * `supportsPartialFulfillment`). Every line starts at the server's remaining number and can go no higher
+ * (`max`); a line at 0 is simply not submitted, and a selection with nothing in it is a visible validation
+ * error, never a silent no-op. The server stays the judge: the action re-reads the capability and the API
+ * refuses anything over capacity.
+ *
+ * The draft lives HERE and is submitted with `onSubmit` + an explicit `FormData` + `startTransition`, not the
+ * native form action: React 19 resets native controls after an action resolves — even a refused one — and a
+ * refused create must keep every quantity the merchant chose. One request at a time (a synchronous guard),
+ * and a created fulfilment is opened by the id the action returned, never "the newest".
+ */
+export function FulfillItemsForm({
+  orderId,
+  lines,
+  t,
+}: {
+  readonly orderId: string;
+  readonly lines: readonly FulfillFormLine[];
+  readonly t: Dictionary;
+}) {
+  const copy = t.fulfilItemsForm;
+  const router = useRouter();
+  const [state, formAction, isPending] = useActionState(createFulfillmentAction, INITIAL_STATE);
+  const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState<Readonly<Record<string, string>>>({});
+  const [lineErrors, setLineErrors] = useState<Readonly<Record<string, string>>>({});
+  const [banner, setBanner] = useState<string | null>(null);
+  const dispatched = useRef(false);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const formId = useId();
+  const bannerId = `${formId}-banner`;
+
+  const quantityOf = (line: FulfillFormLine): string =>
+    draft[line.orderItemRef] ?? String(line.remaining);
+  const total = lines.reduce(
+    (sum, line) => sum + (parseQuantity(quantityOf(line), line.remaining) ?? 0),
+    0,
+  );
+
+  // The action answered: a created fulfilment is opened by ITS id; a refusal stays with the draft intact.
+  useEffect(() => {
+    if (state.status === "success") {
+      router.push(fulfillmentHref(orderId, state.fulfillmentOrderId, "partial"));
+    }
+  }, [state, router, orderId]);
+
+  // The one-request guard is released only when the request has settled.
+  useEffect(() => {
+    if (!isPending) dispatched.current = false;
+  }, [isPending]);
+
+  const fieldId = (line: FulfillFormLine) => `${formId}-${line.orderItemRef}`;
+
+  const setQuantity = (line: FulfillFormLine, text: string) => {
+    setDraft((previous) => ({ ...previous, [line.orderItemRef]: text }));
+    setLineErrors((previous) => {
+      if (previous[line.orderItemRef] === undefined) return previous;
+      const { [line.orderItemRef]: _removed, ...rest } = previous;
+      return rest;
+    });
+    setBanner(null);
+  };
+
+  const step = (line: FulfillFormLine, delta: number) => {
+    const current = parseQuantity(quantityOf(line), line.remaining) ?? 0;
+    setQuantity(line, String(Math.min(line.remaining, Math.max(0, current + delta))));
+  };
+
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (dispatched.current || isPending) return;
+
+    const errors: Record<string, string> = {};
+    const chosen: { readonly line: FulfillFormLine; readonly quantity: number }[] = [];
+    for (const line of lines) {
+      const quantity = parseQuantity(quantityOf(line), line.remaining);
+      if (quantity === null) {
+        errors[line.orderItemRef] = copy.quantityInvalid.replace("{max}", String(line.remaining));
+      } else if (quantity > 0) {
+        chosen.push({ line, quantity });
+      }
+    }
+    setLineErrors(errors);
+    const firstBad = lines.find((line) => errors[line.orderItemRef] !== undefined);
+    if (firstBad !== undefined) {
+      setBanner(null);
+      document.getElementById(fieldId(firstBad))?.focus();
+      return;
+    }
+    if (chosen.length === 0) {
+      // An empty selection is a validation error with a visible message — never a button that does nothing.
+      setBanner(copy.nothingSelected);
+      const first = lines[0];
+      if (first !== undefined) document.getElementById(fieldId(first))?.focus();
+      return;
+    }
+
+    setBanner(null);
+    dispatched.current = true;
+    const data = new FormData();
+    data.set("orderRef", orderId);
+    data.set(FULFILLMENT_UI_VERSION_FIELD, FULFILLMENT_UI_VERSION);
+    data.set("partial", "1");
+    for (const { line, quantity } of chosen) {
+      const ref = line.orderItemRef;
+      data.append("includeItem", ref);
+      data.set(`productRef_${ref}`, line.productRef);
+      data.set(`orderItemRef_${ref}`, ref);
+      if (line.variantRef !== null) data.set(`variantRef_${ref}`, line.variantRef);
+      data.set(`quantity_${ref}`, String(quantity));
+    }
+    startTransition(() => formAction(data));
+  };
+
+  const close = () => {
+    setOpen(false);
+    setBanner(null);
+    setLineErrors({});
+    // The panel is about to unmount with the focus inside it: hand it back to the control that opened it.
+    requestAnimationFrame(() => toggle.current?.focus());
+  };
+
+  if (!open) {
+    return (
+      <Button
+        ref={toggle}
+        type="button"
+        className="self-start"
+        aria-expanded={false}
+        aria-controls={formId}
+        onClick={() => setOpen(true)}
+      >
+        {copy.open}
+      </Button>
+    );
+  }
+
+  const refusal = state.status === "error" ? state.message : null;
+
+  return (
+    <form
+      id={formId}
+      noValidate
+      onSubmit={submit}
+      aria-labelledby={`${formId}-title`}
+      className="border-border flex flex-col gap-4 rounded-xl border p-4"
+    >
+      <p id={`${formId}-title`} className="text-sm font-medium">
+        {copy.title}
+      </p>
+      <ul className="flex flex-col gap-3">
+        {lines.map((line) => {
+          const error = lineErrors[line.orderItemRef];
+          const value = quantityOf(line);
+          const parsed = parseQuantity(value, line.remaining);
+          return (
+            <li key={line.orderItemRef} className="flex flex-wrap items-center gap-3">
+              <div className="min-w-0 flex-1">
+                <p className="font-medium">
+                  <bdi dir="auto">{line.name}</bdi>
+                </p>
+                {line.variantTitle !== null && (
+                  <p className="text-muted-foreground text-sm">
+                    <bdi dir="auto">{line.variantTitle}</bdi>
+                  </p>
+                )}
+              </div>
+              <div className="flex flex-col items-end gap-1">
+                <div className="flex items-center gap-1">
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="outline"
+                    aria-label={copy.decrease}
+                    disabled={isPending || (parsed ?? 0) <= 0}
+                    onClick={() => step(line, -1)}
+                  >
+                    <MinusIcon aria-hidden="true" />
+                  </Button>
+                  <Input
+                    id={fieldId(line)}
+                    type="text"
+                    inputMode="numeric"
+                    dir="ltr"
+                    autoComplete="off"
+                    className="w-16 text-center tabular-nums"
+                    value={value}
+                    disabled={isPending}
+                    aria-label={copy.quantityLabel.replace("{name}", line.name)}
+                    aria-invalid={error !== undefined || undefined}
+                    aria-describedby={error !== undefined ? `${fieldId(line)}-error` : undefined}
+                    onChange={(event) => setQuantity(line, event.target.value)}
+                  />
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="outline"
+                    aria-label={copy.increase}
+                    disabled={isPending || (parsed ?? 0) >= line.remaining}
+                    onClick={() => step(line, 1)}
+                  >
+                    <PlusIcon aria-hidden="true" />
+                  </Button>
+                </div>
+                <span className="text-muted-foreground text-xs">
+                  {copy.ofRemaining.replace("{remaining}", String(line.remaining))}
+                </span>
+                {error !== undefined && (
+                  <p id={`${fieldId(line)}-error`} className="text-destructive text-xs">
+                    {error}
+                  </p>
+                )}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+
+      <p className="text-muted-foreground text-sm" aria-live="polite">
+        {copy.selectedUnits.replace("{count}", String(total))}
+      </p>
+      {banner !== null && (
+        <p
+          id={bannerId}
+          role="alert"
+          className="text-destructive flex items-center gap-1.5 text-sm"
+        >
+          <AlertTriangleIcon aria-hidden="true" className="size-4 shrink-0" />
+          {banner}
+        </p>
+      )}
+      {refusal !== null && (
+        <p role="alert" className="text-destructive flex items-center gap-1.5 text-sm">
+          <AlertTriangleIcon aria-hidden="true" className="size-4 shrink-0" />
+          {refusal}
+        </p>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button type="submit" loading={isPending} disabled={isPending}>
+          {isPending ? copy.submitting : copy.submit}
+        </Button>
+        <Button type="button" variant="outline" disabled={isPending} onClick={close}>
+          {copy.cancel}
+        </Button>
+      </div>
+    </form>
+  );
+}
