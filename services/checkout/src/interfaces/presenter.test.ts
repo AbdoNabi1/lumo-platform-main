@@ -11,6 +11,8 @@ describe("checkout presenter stock refusals", () => {
       status: 409,
       body: { code: "BUSINESS_RULE", message: "OUT_OF_STOCK: short", lines },
     });
+  });
+  it("does not expose lines or private context for an unrelated business rule", () => {
     const other = present(
       err(new BusinessRuleError("other", { context: { secret: "private" } })),
       200,

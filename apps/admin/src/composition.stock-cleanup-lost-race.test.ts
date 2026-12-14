@@ -265,9 +265,10 @@ describe("the Checkout lost race with a failing cleanup runner", () => {
       const done = await completeCheckout("s-race", mug, 3);
 
       expect(done.statusCode).toBe(409);
-      const body = done.json() as { code: string; message: string };
+      const body = done.json() as { code: string; message: string; lines: unknown[] };
       expect(body.code).toBe("OUT_OF_STOCK");
       expect(body.message.startsWith("OUT_OF_STOCK:")).toBe(true);
+      expect(body.lines).toEqual([]);
       // The runner was reached by BOTH constructions, with this tenant and ONE order...
       expect(calls).toHaveLength(2);
       expect(calls[0]?.tenantId).toBe(TENANT);

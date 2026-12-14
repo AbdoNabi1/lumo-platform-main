@@ -354,9 +354,17 @@ describe("guest checkout through the real HTTP pipeline (WP-1, G-52)", () => {
     const done = await checkout.complete();
 
     expect(done.statusCode).toBe(409);
-    const body = done.json() as { code: string; message: string };
+    const body = done.json() as { code: string; message: string; lines: unknown[] };
     expect(body.code).toBe("OUT_OF_STOCK");
     expect(body.message.startsWith("OUT_OF_STOCK:")).toBe(true);
+    expect(body.lines).toEqual([
+      expect.objectContaining({
+        productId: scarce.productId,
+        variantId: scarce.variantId,
+        requested: 3,
+        available: 2,
+      }),
+    ]);
     const after = ok<{ status: string; orderRef: string | null }>(
       await get(
         `/public/checkouts/${checkout.checkoutId}`,

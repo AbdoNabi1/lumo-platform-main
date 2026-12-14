@@ -3,6 +3,7 @@ import type { Clock, IdGenerator } from "@platform/contracts";
 import { UniqueEntityId } from "@platform/domain";
 import { BusinessRuleError } from "@platform/utils";
 import { CheckoutSession } from "../domain/checkout-session";
+import { OutOfStockError } from "../domain/out-of-stock-error";
 import type { CheckoutSessionRepository } from "../domain/checkout-session-repository";
 import { CheckoutAddress } from "../domain/value-objects/checkout-address";
 import { CheckoutItem } from "../domain/value-objects/checkout-item";
@@ -417,6 +418,7 @@ describe("CompleteCheckout — stock gate (Plan 2B-3)", () => {
     const result = await useCase.execute(input);
     expect(result.ok).toBe(false);
     if (result.ok) throw new Error("expected refusal");
+    expect(result.error).toBeInstanceOf(OutOfStockError);
     expect(result.error.message).toBe("OUT_OF_STOCK: first shortage");
     expect(result.error).toMatchObject({ lines });
     expect(orderCreation.callCount).toBe(0);

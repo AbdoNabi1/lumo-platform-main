@@ -225,9 +225,10 @@ describe("the stock is reserved when the order is placed (Plan 3C, G-114)", () =
     const done = await c.complete();
 
     expect(done.statusCode).toBe(409);
-    const body = done.json() as { code: string; message: string };
+    const body = done.json() as { code: string; message: string; lines: unknown[] };
     expect(body.code).toBe("OUT_OF_STOCK");
     expect(body.message.startsWith("OUT_OF_STOCK:")).toBe(true);
+    expect(body.lines).toEqual([]);
     expect(await stock(mug)).toMatchObject({ onHand: 2, reserved: 0, available: 2 });
     const orders = ok<{ items: { status: string }[] }>(
       await send("GET", "/orders?first=50", staffHeaders),

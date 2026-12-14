@@ -358,6 +358,34 @@ function callAuth(
 }
 
 describe("public checkout routes — route inventory", () => {
+  it("preserves an unrelated business rule conflict", async () => {
+    const rawAdmin = buildAdmin();
+    const { admin, checkoutId, sessionRef } = await readyGuestCheckout(rawAdmin, "session-a");
+    vi.spyOn(rawAdmin.publicReads.checkout, "complete").mockResolvedValue({
+      status: 409,
+      body: { code: "BUSINESS_RULE", message: "Checkout session is failed" },
+    });
+    expect(await admin.complete(checkoutId, { sessionRef, idempotencyKey: "key-1" })).toMatchObject(
+      {
+        status: 409,
+        body: { code: "BUSINESS_RULE", message: "Checkout session is failed" },
+      },
+    );
+  });
+  it("preserves an empty shortage list", async () => {
+    const rawAdmin = buildAdmin();
+    const { admin, checkoutId, sessionRef } = await readyGuestCheckout(rawAdmin, "session-a");
+    vi.spyOn(rawAdmin.publicReads.stockValidation, "validate").mockResolvedValue({
+      valid: false,
+      reason: "short",
+    });
+    expect(await admin.complete(checkoutId, { sessionRef, idempotencyKey: "key-1" })).toMatchObject(
+      {
+        status: 409,
+        body: { code: "OUT_OF_STOCK", lines: [] },
+      },
+    );
+  });
   it("keeps the discounts-changed prefix while coding the conflict", async () => {
     const rawAdmin = buildAdmin();
     const { admin, checkoutId, sessionRef } = await readyGuestCheckout(rawAdmin, "session-a");
