@@ -1,6 +1,12 @@
 import { z } from "zod";
 import { defineRoute, type RouteDefinition } from "@platform/http";
-import type { FulfillmentOrder } from "@platform/fulfillment";
+import {
+  classifyFulfilment,
+  quantityFulfilmentOf,
+  type ConsumptionClass,
+  type FulfillmentOrder,
+} from "@platform/fulfillment";
+import { NotFoundError, toErrorEnvelope, UnexpectedError } from "@platform/utils";
 import type { WiredAdmin } from "../composition";
 import type { AdminResponse } from "../interfaces/admin-response";
 import { MANUAL_DISPATCH_START_STATUSES } from "@platform/fulfillment";
@@ -33,6 +39,16 @@ const recordWebhookBody = z.object({
 });
 const fulfillmentByOrderParams = z.object({ orderId: z.string().min(1) });
 
+/**
+ * The `id` column is `@db.Uuid`: a malformed id must answer the same 404 as an unknown one BEFORE the
+ * repository (how Prisma answers a malformed uuid is not relied on).
+ */
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function fulfillmentNotFound(): AdminResponse {
+  return { status: 404, body: toErrorEnvelope(new NotFoundError("Fulfillment order not found")) };
+}
+
 /** `FulfillmentOrder` (`@platform/fulfillment`) is an `Entity` — same DTO discipline as {@link toOrderListItemDto}. */
 export interface FulfillmentDetailDto {
   readonly id: string;
@@ -58,6 +74,12 @@ export interface FulfillmentDetailDto {
     readonly itemRefs: readonly string[];
     readonly weightGrams: number;
   }[];
+  /**
+   * Wave 3b-1b-2, optional on the wire (absent from an older API): how this fulfilment consumes order
+   * quantity — the accounting's own class, so a card can print an honest label without a browser copy
+   * of the status table (`closed` after a dispatch is `shipped`, never "currently delivered").
+   */
+  readonly quantityClass?: ConsumptionClass;
 }
 
 export function toFulfillmentDetailDto(fulfillmentOrder: FulfillmentOrder): FulfillmentDetailDto {
@@ -84,6 +106,7 @@ export function toFulfillmentDetailDto(fulfillmentOrder: FulfillmentOrder): Fulf
       itemRefs: pkg.itemRefs,
       weightGrams: pkg.weightGrams,
     })),
+    quantityClass: classifyFulfilment(quantityFulfilmentOf(fulfillmentOrder)).class,
   };
 }
 
@@ -227,6 +250,52 @@ export function fulfillmentRoutes(admin: WiredAdmin): readonly RouteDefinition[]
         if (response.status !== 200) {
           return response;
         }
+        return { status: 200, body: toFulfillmentDetailDto(response.body as FulfillmentOrder) };
+      },
+    }),
+    // Wave 3b-1b-2: every fulfilment of an order, and one by id. The literal `/orders/:orderId/fulfillments`
+    // is distinct from the singular route above (which stays unchanged for old clients: newest, one DTO).
+    defineRoute({
+      method: "GET",
+      path: "/orders/:orderId/fulfillments",
+      version: 1,
+      permission: "fulfillment:read",
+      summary: "List every fulfillment order of an order, oldest first",
+      schema: { params: fulfillmentByOrderParams },
+      handle: async ({ params, context }): Promise<AdminResponse> => {
+        const response = await admin.fulfillment.listByOrder(context.principal, {
+          tenantId: context.tenantId,
+          orderRef: params.orderId,
+        });
+        // 401/403/5xx pass through: `{items: []}` means ONLY a successful empty collection.
+        if (response.status !== 200) return response;
+        const list = response.body;
+        if (!Array.isArray(list)) {
+          return {
+            status: 503,
+            body: toErrorEnvelope(new UnexpectedError("The order's fulfilments are unavailable")),
+          };
+        }
+        return {
+          status: 200,
+          body: { items: (list as readonly FulfillmentOrder[]).map(toFulfillmentDetailDto) },
+        };
+      },
+    }),
+    defineRoute({
+      method: "GET",
+      path: "/fulfillments/:fulfillmentOrderId",
+      version: 1,
+      permission: "fulfillment:read",
+      summary: "Get one fulfillment order by id (tenant-scoped)",
+      schema: { params: fulfillmentOrderIdParams },
+      handle: async ({ params, context }): Promise<AdminResponse> => {
+        if (!UUID_PATTERN.test(params.fulfillmentOrderId)) return fulfillmentNotFound();
+        const response = await admin.fulfillment.getById(context.principal, {
+          tenantId: context.tenantId,
+          fulfillmentOrderId: params.fulfillmentOrderId,
+        });
+        if (response.status !== 200) return response;
         return { status: 200, body: toFulfillmentDetailDto(response.body as FulfillmentOrder) };
       },
     }),

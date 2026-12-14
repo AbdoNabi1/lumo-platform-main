@@ -64,3 +64,25 @@ describe("toFulfillmentDetailDto — manual hand-off fields (wave 3b-1b)", () =>
     expect(dto.dispatchedAt).toBeNull();
   });
 });
+
+describe("toFulfillmentDetailDto — quantityClass (wave 3b-1b-2)", () => {
+  const withStatus = (status: string, extra: Record<string, unknown> = {}): FulfillmentOrder =>
+    ({ ...order({}), status: { value: status }, ...extra }) as unknown as FulfillmentOrder;
+
+  it("is the accounting's own class, so a card never copies the status table", () => {
+    expect(toFulfillmentDetailDto(withStatus("confirmed")).quantityClass).toBe("allocated");
+    expect(toFulfillmentDetailDto(withStatus("failed")).quantityClass).toBe("allocated");
+    expect(toFulfillmentDetailDto(withStatus("shipment_dispatched")).quantityClass).toBe("shipped");
+    expect(toFulfillmentDetailDto(withStatus("delivered")).quantityClass).toBe("delivered");
+    expect(toFulfillmentDetailDto(withStatus("cancelled")).quantityClass).toBe("released");
+  });
+
+  it("a closed fulfilment that was dispatched is shipped, never 'currently delivered'; without evidence it is released", () => {
+    expect(
+      toFulfillmentDetailDto(
+        withStatus("closed", { dispatchedAt: new Date("2026-12-01T10:00:00Z") }),
+      ).quantityClass,
+    ).toBe("shipped");
+    expect(toFulfillmentDetailDto(withStatus("closed")).quantityClass).toBe("released");
+  });
+});
