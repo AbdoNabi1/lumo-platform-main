@@ -255,6 +255,8 @@ describe("GET /orders (list)", () => {
       items: [],
       pageInfo: { hasNextPage: false, endCursor: null },
       supportsPaymentStatusFilter: true,
+      // Wave 3b-1b-2: the boot-time PARTIAL_FULFILLMENT_ENABLED (off by default), always an explicit boolean.
+      supportsPartialFulfillment: false,
     });
   });
 

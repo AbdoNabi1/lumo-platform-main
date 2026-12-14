@@ -7,6 +7,7 @@ import type { Customer } from "@platform/identity";
 import type { InventoryItem, ProductStockSummary, WarehouseOutput } from "@platform/inventory";
 import {
   derivePaymentStatus,
+  isOpenOrder,
   refundTotalsOf,
   type Order,
   type OrderAnnotations,
@@ -31,6 +32,7 @@ import {
   type OrderFulfilmentFacts,
 } from "./fulfillment-statuses-of";
 import { customerNameOf, customerNamesFor } from "./order-customer-names";
+import { toOrderFulfilmentFactsDto, type OrderFulfilmentFactsDto } from "./order-fulfilment-facts";
 import {
   ORDER_STATUS_VALUES,
   ORDER_VIEWS,
@@ -401,6 +403,13 @@ export interface OrderDetailDto {
   readonly totalUnits: number;
   /** Data-quality warning CODES of the quantity accounting (no ids); empty when the facts are exact. */
   readonly fulfillmentWarnings: readonly string[];
+  /**
+   * Wave 3b-1b-2: whether this API creates partial fulfilments (`PARTIAL_FULFILLMENT_ENABLED`). A new API
+   * always sends the boolean; ABSENCE (an older API) means unsupported — never "zero remaining".
+   */
+  readonly supportsPartialFulfillment: boolean;
+  /** Wave 3b-1b-2: per-line ordered/allocated/shipped/delivered/remaining units, totals, warnings and what is allowed now. */
+  readonly fulfillment: OrderFulfilmentFactsDto;
   /** Plan 3B: how the customer pays ("cod", "stripe", …), from the linked payment; null until one is linked. */
   readonly paymentProvider: string | null;
   /** Plan 3B: the shipping method the shopper selected; null on orders placed before it was captured. */
@@ -465,6 +474,7 @@ function toOrderDetailDto(
   lineImages: ReadonlyMap<string, ImageDto | null>,
   annotations: OrderAnnotations | undefined,
   timelineEntries: readonly TimelineEntryDto[],
+  partialEnabled: boolean,
 ): OrderDetailDto {
   const firstEvent = order.history[0];
   if (firstEvent === undefined) {
@@ -527,6 +537,11 @@ function toOrderDetailDto(
     paymentStatus: refundFacts.paymentStatus,
     fulfillmentStatus: fulfilment.status,
     ...fulfilmentSummaryOf(fulfilment),
+    supportsPartialFulfillment: partialEnabled,
+    fulfillment: toOrderFulfilmentFactsDto(fulfilment, {
+      orderOpen: isOpenOrder(order.history),
+      partialEnabled,
+    }),
     paymentProvider,
     shippingMethod: order.totals?.shippingMethod ?? null,
     refundable: refundFacts.canRefund,
@@ -1817,6 +1832,8 @@ export function adminRoutes(
             // R7: an API that predates the payment filter silently drops it; this marker lets the web
             // tell "filter applied" from "filter ignored".
             supportsPaymentStatusFilter: true,
+            // Wave 3b-1b-2: absence (an older API) means partial fulfilment is unsupported.
+            supportsPartialFulfillment: admin.partialFulfillmentEnabled === true,
           },
         };
       },
@@ -1912,6 +1929,7 @@ export function adminRoutes(
                 canModerate: view.canModerate,
               }),
             ),
+            admin.partialFulfillmentEnabled === true,
           ),
         };
       },

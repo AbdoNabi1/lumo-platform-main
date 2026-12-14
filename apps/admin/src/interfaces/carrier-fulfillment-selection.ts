@@ -93,11 +93,23 @@ function everyUnitShipped(q: OrderQuantities): boolean {
   );
 }
 
+/**
+ * The carrier refusal AS THE API SHOWS IT: `carrierAvailability`'s reason, except that "refused because the
+ * order is not fully ours to ship" becomes `ALREADY_SHIPPED` when every ordered unit has shipped. The one
+ * place both the carrier view and the order detail's `canUseWholeOrderCarrier` take their reason from.
+ */
+export function carrierRefusalShown(
+  reason: CarrierRefusalReason | null,
+  q: OrderQuantities,
+): CarrierRefusalReason | "ALREADY_SHIPPED" | null {
+  if (reason === "CARRIER_PARTIAL_UNSUPPORTED" && everyUnitShipped(q)) return "ALREADY_SHIPPED";
+  return reason;
+}
+
 function shipRefusalOf(
   reason: CarrierRefusalReason | null,
   q: OrderQuantities,
 ): CarrierShipRefusal | null {
   if (reason === null || !VIEW_REFUSALS.has(reason)) return null;
-  if (reason === "CARRIER_PARTIAL_UNSUPPORTED" && everyUnitShipped(q)) return "ALREADY_SHIPPED";
-  return reason as CarrierShipRefusal;
+  return carrierRefusalShown(reason, q) as CarrierShipRefusal;
 }
