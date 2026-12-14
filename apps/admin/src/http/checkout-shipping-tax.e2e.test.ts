@@ -181,11 +181,20 @@ describe("checkout with the shop's real shipping zones and taxes (Plan 3C)", () 
         ? send("GET", url, staffHeaders())
         : send("POST", url, staffHeaders(), payload ?? {}),
     );
-    return seedCatalogProduct(driver, {
+    const seeded = await seedCatalogProduct(driver, {
       sku,
       currency: "EGP",
       variants: [{ sku: `${sku}-V1`, priceAmountMinor: priceMinor }],
     });
+    await seedStock(
+      httpStockDriver(async (method, url, payload) =>
+        method === "GET"
+          ? send("GET", url, staffHeaders())
+          : send("POST", url, staffHeaders(), payload ?? {}),
+      ),
+      { productId: seeded.productId, variantId: seeded.variantId, quantity: 100 },
+    );
+    return seeded;
   }
 
   /** cart → checkout → items → shipping address, as the anonymous storefront. */

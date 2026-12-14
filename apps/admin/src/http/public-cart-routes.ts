@@ -7,6 +7,7 @@ import type { PageResponse } from "./public-catalog-routes";
 import { merchandiseUnresolvedResponse, resolveMerchandise } from "./merchandise-resolution";
 import { readCheckoutSettings } from "./checkout-settings-guard";
 import { withLineImagesOnReads } from "./product-images";
+import { checkLineStock, stockLimitResponse, unverifiableLineResponse } from "./public-cart-stock";
 
 const cartIdParams = z.object({ cartId: z.string().min(1) });
 /**
@@ -289,20 +290,43 @@ export function publicCartRoutes(admin: WiredAdmin): readonly RouteDefinition[] 
           context.tenantId,
         );
         if (!owned.ok) return owned.response;
+        const heldByKey = new Map(
+          owned.cart.items.map((line) => [line.lineKey, line.quantity.value]),
+        );
         const merchandise = await resolveMerchandise(
           admin,
           { productId: body.productId, variantId: body.variantId },
           context.tenantId,
         );
         if (merchandise.status !== "ok") return merchandiseUnresolvedResponse(merchandise);
+        const held = heldByKey.get(merchandise.variantId) ?? 0;
         // Wave 2a: the shop's add-to-cart limit is enforced here, on the server, not in the page.
         const settings = await readCheckoutSettings(admin, context.tenantId);
+        const stock = await checkLineStock(admin.publicReads.stockValidation, context.tenantId, {
+          productId: body.productId,
+          quantity: held + body.quantity,
+          unitPriceAmountMinor: merchandise.amountMinor,
+          currency: merchandise.currency,
+          merchandise: {
+            variantId: merchandise.variantId,
+            sku: merchandise.sku,
+            title: merchandise.title,
+            variantTitle: merchandise.variantTitle,
+          },
+        });
+        if (stock.kind === "invalid") return unverifiableLineResponse();
+        if (
+          stock.kind === "short" &&
+          (settings.cartLineLimit === null || stock.available <= settings.cartLineLimit)
+        )
+          return stockLimitResponse(stock.available, held);
         const result = await admin.publicReads.cart.add({
           tenantId: context.tenantId,
           cartId: params.cartId,
           productId: body.productId,
           quantity: body.quantity,
           unitPriceAmountMinor: merchandise.amountMinor,
+          expectedHeld: held,
           currency: merchandise.currency,
           inventoryAvailable: body.inventoryAvailable,
           metadata: body.metadata,
@@ -338,13 +362,48 @@ export function publicCartRoutes(admin: WiredAdmin): readonly RouteDefinition[] 
           context.tenantId,
         );
         if (!owned.ok) return owned.response;
+        const line = owned.cart.items.find(
+          (item) => item.lineKey === (body.variantId ?? body.productId),
+        );
+        const held = line?.quantity.value ?? 0;
         const settings = await readCheckoutSettings(admin, context.tenantId);
+        if (line !== undefined && body.quantity > held) {
+          if (
+            line.variantRef !== undefined &&
+            (line.sku === undefined || line.title === undefined || line.variantTitle === undefined)
+          ) {
+            return unverifiableLineResponse();
+          }
+          const stock = await checkLineStock(admin.publicReads.stockValidation, context.tenantId, {
+            productId: line.productRef.value,
+            quantity: body.quantity,
+            unitPriceAmountMinor: line.unitPrice.amountMinor,
+            currency: line.unitPrice.currency,
+            ...(line.variantRef === undefined
+              ? {}
+              : {
+                  merchandise: {
+                    variantId: line.variantRef,
+                    sku: line.sku ?? "",
+                    title: line.title ?? "",
+                    variantTitle: line.variantTitle ?? null,
+                  },
+                }),
+          });
+          if (stock.kind === "invalid") return unverifiableLineResponse();
+          if (
+            stock.kind === "short" &&
+            (settings.cartLineLimit === null || stock.available <= settings.cartLineLimit)
+          )
+            return stockLimitResponse(stock.available, held);
+        }
         const result = await admin.publicReads.cart.changeQuantity({
           tenantId: context.tenantId,
           cartId: params.cartId,
           productId: body.productId,
           variantId: body.variantId,
           quantity: body.quantity,
+          expectedHeld: held,
           ...(settings.cartLineLimit === null ? {} : { maxLineQuantity: settings.cartLineLimit }),
         });
         if (result.status < 200 || result.status >= 300) return result;

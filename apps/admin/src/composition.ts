@@ -957,6 +957,7 @@ export interface WiredAdmin {
    * un-defer Sprint 7.0 §13 — Collection still has no guarded write route anywhere.
    */
   readonly publicReads: {
+    readonly stockValidation: InventoryValidationPort;
     readonly products: ProductController;
     readonly categories: CategoryController;
     readonly collections: CollectionController;
@@ -2094,6 +2095,7 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
       return contexts.flatMap((context) => [...context.deliveredEventTypes]);
     },
     publicReads: {
+      stockValidation: checkoutDeps.inventoryValidation,
       products: catalog.products,
       categories: catalog.categories,
       collections: catalog.collections,

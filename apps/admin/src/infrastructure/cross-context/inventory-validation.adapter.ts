@@ -67,13 +67,26 @@ export class InventoryValidationAdapter implements InventoryValidationPort {
     );
 
     for (const item of items) {
+      const short = (available: number) => [
+        {
+          productId: item.productRef,
+          variantId: item.variantRef ?? null,
+          title: item.title ?? null,
+          requested: item.quantity,
+          available,
+        },
+      ];
       const productResponse = await this.products.get({ productId: item.productRef, tenantId });
       if (productResponse.status !== 200) {
-        return { valid: false, reason: `product "${item.productRef}" not found` };
+        return { valid: false, reason: `product "${item.productRef}" not found`, lines: short(0) };
       }
       const variant = variantOf(productResponse.body as Product, item.variantRef);
       if (variant === undefined) {
-        return { valid: false, reason: `no matching variant for product "${item.productRef}"` };
+        return {
+          valid: false,
+          reason: `no matching variant for product "${item.productRef}"`,
+          lines: short(0),
+        };
       }
       if (!variant.isStockLimited()) continue;
 
@@ -98,6 +111,7 @@ export class InventoryValidationAdapter implements InventoryValidationPort {
         return {
           valid: false,
           reason: `no active location can supply product "${item.productRef}"`,
+          lines: short(0),
         };
       }
       if (!chosen.covers) {
@@ -106,6 +120,7 @@ export class InventoryValidationAdapter implements InventoryValidationPort {
           reason:
             `insufficient stock for product "${item.productRef}": requested ${item.quantity}, ` +
             `${chosen.available} available`,
+          lines: short(chosen.available),
         };
       }
     }

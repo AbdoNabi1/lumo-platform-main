@@ -330,10 +330,10 @@ describe("guest checkout through the real HTTP pipeline (WP-1, G-52)", () => {
       method === "GET" ? get(url, admin("tok-a")) : post(url, admin("tok-a"), payload ?? {}),
     );
     const scarce = await seedSingleVariantProduct(driver, "SCARCE", 1500);
-    await seedStock(stockDriverFor("tok-a"), {
+    const warehouseId = await seedStock(stockDriverFor("tok-a"), {
       productId: scarce.productId,
       variantId: scarce.variantId,
-      quantity: 2,
+      quantity: 5,
     });
 
     const checkout = await readyCheckout("tenant-a", "sess-gate", "guest@example.com", {
@@ -341,6 +341,16 @@ describe("guest checkout through the real HTTP pipeline (WP-1, G-52)", () => {
       variantId: scarce.variantId,
       quantity: 3,
     });
+    expect(
+      (
+        await post("/inventory/adjust", admin("tok-a"), {
+          productId: scarce.productId,
+          variantId: scarce.variantId,
+          warehouseId,
+          onHand: 2,
+        })
+      ).statusCode,
+    ).toBe(200);
     const done = await checkout.complete();
 
     expect(done.statusCode).toBe(409);

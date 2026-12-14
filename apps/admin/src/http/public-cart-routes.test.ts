@@ -60,7 +60,13 @@ function seed(
 }
 
 function stubAdmin(cart: WiredCart, catalog: WiredCatalog): WiredAdmin {
-  return { publicReads: { cart: cart.cart, products: catalog.products } } as unknown as WiredAdmin;
+  return {
+    publicReads: {
+      cart: cart.cart,
+      products: catalog.products,
+      stockValidation: { validate: () => Promise.resolve({ valid: true }) },
+    },
+  } as unknown as WiredAdmin;
 }
 
 interface Response {

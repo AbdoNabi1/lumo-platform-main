@@ -23,6 +23,13 @@ export interface PricingValidationPort {
 export interface InventoryValidationResult {
   readonly valid: boolean;
   readonly reason?: string;
+  readonly lines?: readonly {
+    readonly productId: string;
+    readonly variantId: string | null;
+    readonly title: string | null;
+    readonly requested: number;
+    readonly available: number;
+  }[];
 }
 
 /** Requests stock-availability validation — Checkout never reserves/modifies stock itself. ADR-0014 (WP-10, T10.3): `tenantId` is an explicit per-call parameter. */
