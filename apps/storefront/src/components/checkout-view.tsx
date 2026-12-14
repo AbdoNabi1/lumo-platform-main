@@ -37,7 +37,7 @@ import {
   type Line2Mode,
   type PublicCheckoutSettings,
 } from "@/lib/checkout-settings-model";
-import { setCartCountClient } from "@/lib/cart-count";
+import { markCartWritten, setCartCountClient } from "@/lib/cart-count";
 import { formatCurrency } from "@/lib/format";
 import type { Locale } from "@/lib/i18n";
 import type {
@@ -47,6 +47,7 @@ import type {
 } from "@/lib/runtime-api";
 import type { Dictionary } from "@/messages/en";
 import { IsolatedText } from "./isolated-text";
+import { CartFreshness } from "./cart-freshness";
 import { CheckoutDiscountCode } from "./checkout-discount-code";
 import { LoginRequiredNotice } from "./login-required-notice";
 import { CurrencyAmount, OrderSummaryLines, OrderSummaryTotal, SummaryRow } from "./order-summary";
@@ -429,10 +430,18 @@ export function CheckoutView({
   paymentMethods,
   shippableCountries,
   settings = DEFAULT_PUBLIC_CHECKOUT_SETTINGS,
+  renderedStamp,
 }: {
   readonly session: CheckoutSessionSummary;
   readonly t: Dictionary;
   readonly locale: Locale;
+  /**
+   * The cart write stamp this page was rendered under (the page echoes the cookie, like `/cart`).
+   * When it is lower than the browser's stamp this render is older than a cart write (an order
+   * placed here, then Back): the form is inert and the page refreshes into the real, placed-order
+   * state (`CartFreshness`). Left out, nothing is guarded (every existing caller).
+   */
+  readonly renderedStamp?: number;
   /**
    * Wave 2a: the shop's checkout settings (`GET /public/checkout-settings`, read fresh by the page).
    * Left out, it is the defaults, which are today's form exactly (D33).
@@ -455,19 +464,24 @@ export function CheckoutView({
    */
   readonly paymentMethods: readonly string[] | null;
 }) {
-  if (session.orderRef !== null) {
-    return <PlacedOrderPanel session={session} t={t} />;
-  }
-  return (
-    <CheckoutForm
-      session={session}
-      t={t}
-      locale={locale}
-      accountEmail={accountEmail}
-      paymentMethods={paymentMethods}
-      shippableCountries={shippableCountries}
-      settings={settings}
-    />
+  const body =
+    session.orderRef !== null ? (
+      <PlacedOrderPanel session={session} t={t} />
+    ) : (
+      <CheckoutForm
+        session={session}
+        t={t}
+        locale={locale}
+        accountEmail={accountEmail}
+        paymentMethods={paymentMethods}
+        shippableCountries={shippableCountries}
+        settings={settings}
+      />
+    );
+  return renderedStamp === undefined ? (
+    body
+  ) : (
+    <CartFreshness renderedStamp={renderedStamp}>{body}</CartFreshness>
   );
 }
 
@@ -873,7 +887,11 @@ function CheckoutForm({
     // The header bubble shows what the shopper's current cart holds now (0 after a cart checkout,
     // their own quantity after an invoice one). Written here, not by the Server Action, so
     // completing never re-renders `/checkout` (no "Pay now" flash); unreadable (`null`) changes nothing.
+    // An unreadable count (`null`/absent) still raises the cart write stamp (never guessing a zero):
+    // a `/checkout` page Next hands back on Back was rendered under an older stamp, so it refreshes
+    // into the placed-order state instead of showing an editable form.
     if (typeof cartCount === "number") setCartCountClient(cartCount);
+    else markCartWritten();
     // Strictly after completion: the API only opens a payment for a completed checkout.
     setError(null);
     await openPayment();
