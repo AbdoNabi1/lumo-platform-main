@@ -267,7 +267,7 @@ describe("orderCarrierShipment (view)", () => {
 
     expect(response).toMatchObject({
       status: 200,
-      body: { fulfillmentOrderId: "f-label", canShip: false },
+      body: { fulfillmentOrderId: "f-label", canShip: false, shipRefusal: "ALREADY_SHIPPED" },
     });
     expect((response.body as { shipment: unknown }).shipment).not.toBeNull();
   });

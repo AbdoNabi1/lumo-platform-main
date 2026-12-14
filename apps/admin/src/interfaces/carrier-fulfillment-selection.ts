@@ -9,9 +9,17 @@ import {
 } from "@platform/fulfillment";
 import type { ShippableOrder } from "../carrier-shipping/ports";
 
-/** The refusal reasons the carrier VIEW exposes (anything else, e.g. an empty order, is just `canShip=false`). */
+/**
+ * The refusal reasons the carrier VIEW exposes (anything else, e.g. an empty order, is just `canShip=false`).
+ * `ALREADY_SHIPPED` is a view-only reason: every ordered unit has shipped, so "ship the rest yourself"
+ * (the `CARRIER_PARTIAL_UNSUPPORTED` copy) would be wrong. The write paths still refuse such an order with
+ * `CARRIER_PARTIAL_UNSUPPORTED` (T1's pinned `carrierAvailability`).
+ */
 export type CarrierShipRefusal =
-  "CARRIER_PARTIAL_UNSUPPORTED" | "LEGACY_FULFILMENT_AMBIGUOUS" | "ORDER_NOT_OPEN";
+  | "CARRIER_PARTIAL_UNSUPPORTED"
+  | "LEGACY_FULFILMENT_AMBIGUOUS"
+  | "ORDER_NOT_OPEN"
+  | "ALREADY_SHIPPED";
 
 const VIEW_REFUSALS: ReadonlySet<CarrierRefusalReason> = new Set<CarrierRefusalReason>([
   "CARRIER_PARTIAL_UNSUPPORTED",
@@ -69,11 +77,27 @@ export function carrierViewOf(
   const facts = list.map(quantityFulfilmentOf);
   const q = computeOrderQuantities(lines, facts);
   const verdict = carrierAvailability(q, lines, facts, { orderOpen: order.open });
-  const reason = verdict.reason;
   return {
     selected: selectCarrierFulfilment(list, q),
     canShip: verdict.allowed,
-    shipRefusal:
-      reason !== null && VIEW_REFUSALS.has(reason) ? (reason as CarrierShipRefusal) : null,
+    shipRefusal: shipRefusalOf(verdict.reason, q),
   };
+}
+
+/** Exact data only (an over-shipped or unattributable order is `LEGACY_FULFILMENT_AMBIGUOUS` before this). */
+function everyUnitShipped(q: OrderQuantities): boolean {
+  return (
+    q.exact &&
+    q.totals.orderedUnits > 0 &&
+    q.lines.every((line) => line.shippedUnits !== null && line.shippedUnits >= line.orderedUnits)
+  );
+}
+
+function shipRefusalOf(
+  reason: CarrierRefusalReason | null,
+  q: OrderQuantities,
+): CarrierShipRefusal | null {
+  if (reason === null || !VIEW_REFUSALS.has(reason)) return null;
+  if (reason === "CARRIER_PARTIAL_UNSUPPORTED" && everyUnitShipped(q)) return "ALREADY_SHIPPED";
+  return reason as CarrierShipRefusal;
 }

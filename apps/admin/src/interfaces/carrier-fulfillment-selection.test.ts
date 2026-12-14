@@ -147,7 +147,6 @@ describe("carrierViewOf — canShip and the refusal reason from the SAME rule as
         fulfilment({ id: "a", status: "created", items: [2] }),
         fulfilment({ id: "b", status: "created", items: [3] }),
       ],
-      [fulfilment({ id: "a", status: "shipment_dispatched", items: [5], dispatched: true })],
       [
         fulfilment({ id: "a", status: "shipment_dispatched", items: [2], dispatched: true }),
         fulfilment({ id: "b", status: "created", items: [3] }),
@@ -159,6 +158,49 @@ describe("carrierViewOf — canShip and the refusal reason from the SAME rule as
         shipRefusal: "CARRIER_PARTIAL_UNSUPPORTED",
       });
     }
+  });
+
+  it("every ordered unit shipped is ALREADY_SHIPPED, not 'ship the rest yourself' (Opus ruling)", () => {
+    const cases: readonly (readonly FulfillmentOrder[])[] = [
+      [fulfilment({ id: "a", status: "shipment_dispatched", items: [5], dispatched: true })],
+      [fulfilment({ id: "a", status: "delivered", items: [5], dispatched: true })],
+      [
+        fulfilment({ id: "a", status: "shipment_dispatched", items: [2], dispatched: true }),
+        fulfilment({ id: "b", status: "shipment_dispatched", items: [3], dispatched: true }),
+      ],
+      [
+        fulfilment({ id: "a", status: "cancelled", items: [1] }),
+        fulfilment({ id: "b", status: "shipment_dispatched", items: [5], dispatched: true }),
+      ],
+    ];
+    for (const list of cases) {
+      expect(carrierViewOf(order(), list)).toMatchObject({
+        canShip: false,
+        shipRefusal: "ALREADY_SHIPPED",
+      });
+    }
+  });
+
+  it("anything short of every unit keeps CARRIER_PARTIAL_UNSUPPORTED; over-shipped data is LEGACY, not ALREADY_SHIPPED", () => {
+    // 4 of 5 shipped, 1 still allocated.
+    expect(
+      carrierViewOf(order(), [
+        fulfilment({ id: "a", status: "shipment_dispatched", items: [4], dispatched: true }),
+        fulfilment({ id: "b", status: "created", items: [1] }),
+      ]),
+    ).toMatchObject({ canShip: false, shipRefusal: "CARRIER_PARTIAL_UNSUPPORTED" });
+    // 6 shipped of 5: the accounting is anomalous, so the view asks for a review.
+    expect(
+      carrierViewOf(order(), [
+        fulfilment({ id: "a", status: "shipment_dispatched", items: [6], dispatched: true }),
+      ]),
+    ).toMatchObject({ canShip: false, shipRefusal: "LEGACY_FULFILMENT_AMBIGUOUS" });
+    // A closed order stays ORDER_NOT_OPEN even when everything shipped (the order check comes first).
+    expect(
+      carrierViewOf(order(5, false), [
+        fulfilment({ id: "a", status: "shipment_dispatched", items: [5], dispatched: true }),
+      ]),
+    ).toMatchObject({ canShip: false, shipRefusal: "ORDER_NOT_OPEN" });
   });
 
   it("cancelled history + one whole target stays shippable", () => {
