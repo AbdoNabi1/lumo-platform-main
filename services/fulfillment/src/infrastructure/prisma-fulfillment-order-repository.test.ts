@@ -64,7 +64,10 @@ describe("PrismaFulfillmentOrderRepository.findByOrderRefs", () => {
 
     const found = await repo().findByOrderRefs(["order-1", "order-2"], "tenant-a", tx);
 
-    expect((findMany.mock.calls[0]?.[0] as FindManyArgs).orderBy).toEqual({ createdAt: "desc" });
+    expect((findMany.mock.calls[0]?.[0] as FindManyArgs).orderBy).toEqual([
+      { createdAt: "desc" },
+      { id: "desc" },
+    ]);
     expect(found.get("order-1")?.id.toString()).toBe("fo-new");
     expect(found.get("order-2")?.status.value).toBe("delivered");
     expect(found.size).toBe(2);
@@ -90,7 +93,7 @@ describe("PrismaFulfillmentOrderRepository.findByOrderRef", () => {
     expect(found?.id.toString()).toBe("fo-new");
     const args = findFirst.mock.calls[0]?.[0] as FindManyArgs;
     expect(args.where).toMatchObject({ tenantId: "tenant-a", orderRef: "order-1" });
-    expect(args.orderBy).toEqual({ createdAt: "desc" });
+    expect(args.orderBy).toEqual([{ createdAt: "desc" }, { id: "desc" }]);
   });
 
   it("looking a fulfillment order up by its id is unaffected", async () => {
@@ -206,7 +209,7 @@ describe("PrismaFulfillmentOrderRepository.findAllByOrderRef", () => {
     expect(findMany).toHaveBeenCalledTimes(1);
     const args = findMany.mock.calls[0]?.[0] as FindManyArgs;
     expect(args.where).toEqual({ tenantId: "tenant-a", orderRef: "order-1" });
-    expect(args.orderBy).toEqual({ createdAt: "asc" });
+    expect(args.orderBy).toEqual([{ createdAt: "asc" }, { id: "asc" }]);
     expect(found.map((order) => order.id.toString())).toEqual(["fo-old", "fo-new"]);
   });
 
@@ -214,5 +217,75 @@ describe("PrismaFulfillmentOrderRepository.findAllByOrderRef", () => {
     const { tx } = txReturning([]);
 
     expect(await repo().findAllByOrderRef("order-9", "tenant-a", tx)).toEqual([]);
+  });
+});
+
+describe("PrismaFulfillmentOrderRepository.findAllByOrderRefs (wave 3b-1b-2)", () => {
+  it("reads every fulfilment of every requested order in ONE tenant-scoped query, de-duplicating the refs", async () => {
+    const { tx, findMany } = txReturning([row("fo-1", "order-1", "created")]);
+
+    await repo().findAllByOrderRefs(["order-1", "order-2", "order-1"], "tenant-a", tx);
+
+    expect(findMany).toHaveBeenCalledTimes(1);
+    const args = findMany.mock.calls[0]?.[0] as FindManyArgs & { readonly include?: unknown };
+    expect(args.where).toEqual({ tenantId: "tenant-a", orderRef: { in: ["order-1", "order-2"] } });
+    // Oldest first with an `id` tie-break, and no attempt log is hydrated.
+    expect(args.orderBy).toEqual([{ createdAt: "asc" }, { id: "asc" }]);
+    expect(args.include).toBeUndefined();
+  });
+
+  it("groups the rows per order ref in the order the query returned them, and omits orders without rows", async () => {
+    const { tx } = txReturning([
+      row("fo-1a", "order-1", "shipment_dispatched"),
+      row("fo-2a", "order-2", "created"),
+      row("fo-1b", "order-1", "picking_started"),
+    ]);
+
+    const found = await repo().findAllByOrderRefs(
+      ["order-1", "order-2", "order-3"],
+      "tenant-a",
+      tx,
+    );
+
+    expect([...found.keys()].sort()).toEqual(["order-1", "order-2"]);
+    expect(found.get("order-1")?.map((order) => order.id.toString())).toEqual(["fo-1a", "fo-1b"]);
+    expect(found.get("order-2")?.map((order) => order.status.value)).toEqual(["created"]);
+    expect(found.has("order-3")).toBe(false);
+  });
+
+  it("hydrates every aggregate with an empty attempt log", async () => {
+    const withAttempt = {
+      ...row("fo-1", "order-1", "failed"),
+      attempts: [
+        {
+          id: "a-1",
+          kind: "reservation",
+          outcome: "failure",
+          reference: null,
+          occurredAt: new Date(0),
+        },
+      ],
+    };
+    const { tx } = txReturning([withAttempt as unknown as ReturnType<typeof row>]);
+
+    const found = await repo().findAllByOrderRefs(["order-1"], "tenant-a", tx);
+
+    expect(found.get("order-1")?.[0]?.attempts).toEqual([]);
+  });
+
+  it("does not touch the database for an empty list", async () => {
+    const { tx, findMany } = txReturning([]);
+
+    const found = await repo().findAllByOrderRefs([], "tenant-a", tx);
+
+    expect(found.size).toBe(0);
+    expect(findMany).not.toHaveBeenCalled();
+  });
+
+  it("a failed read rejects (it never answers an empty map)", async () => {
+    const findMany = vi.fn().mockRejectedValue(new Error("db down"));
+    const tx = { fulfillmentOrder: { findMany } } as unknown as TransactionClient;
+
+    await expect(repo().findAllByOrderRefs(["order-1"], "tenant-a", tx)).rejects.toThrow("db down");
   });
 });

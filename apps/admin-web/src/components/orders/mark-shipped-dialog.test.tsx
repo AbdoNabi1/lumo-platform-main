@@ -144,7 +144,7 @@ describe("MarkShippedDialog — a real, described Dialog", () => {
 });
 
 describe("MarkShippedDialog — submitting", () => {
-  it("with nothing typed dispatches once with only the two ids (all three facts are optional)", async () => {
+  it("with nothing typed dispatches once with the two ids and the UI version only (all three facts are optional)", async () => {
     mocks.action.mockResolvedValue({ status: "success" });
     mount();
     await open();
@@ -153,7 +153,13 @@ describe("MarkShippedDialog — submitting", () => {
 
     await waitFor(() => expect(mocks.action).toHaveBeenCalledTimes(1));
     const data = sentForm();
-    expect([...data.keys()].sort()).toEqual(["fulfillmentOrderId", "orderId"]);
+    // Both ids and the UI version (stale-tab protection); none of the three optional facts.
+    expect([...data.keys()].sort()).toEqual([
+      "fulfillmentOrderId",
+      "fulfillmentUiVersion",
+      "orderId",
+    ]);
+    expect(data.get("fulfillmentUiVersion")).toBe("w3b1b2");
     expect(data.get("orderId")).toBe("order-1");
     expect(data.get("fulfillmentOrderId")).toBe("ful-1");
   });

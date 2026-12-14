@@ -255,6 +255,8 @@ describe("GET /orders (list)", () => {
       items: [],
       pageInfo: { hasNextPage: false, endCursor: null },
       supportsPaymentStatusFilter: true,
+      // Wave 3b-1b-2: the boot-time PARTIAL_FULFILLMENT_ENABLED (off by default), always an explicit boolean.
+      supportsPartialFulfillment: false,
     });
   });
 
@@ -294,6 +296,9 @@ describe("GET /orders (list)", () => {
         shippingName: null,
         paymentStatus: "pending",
         fulfillmentStatus: "unfulfilled",
+        fulfilledUnits: 0,
+        totalUnits: 1,
+        fulfillmentWarnings: [],
         archivedAt: null,
         tags: [],
       });
@@ -804,8 +809,10 @@ describe("GET /orders/:orderId/fulfillment", () => {
       deliveredAt: null,
       packages: [],
     });
-    // A ref-less (old client) create leaves the optional ref keys OUT of the DTO — never null.
+    // A ref-less (old client) create is now resolved against the order: the canonical orderItemRef is
+    // persisted, the variant key stays OUT of the DTO when the order line has none — never null.
     expect(Object.keys((body as { items: object[] }).items[0] ?? {}).sort()).toEqual([
+      "orderItemRef",
       "productRef",
       "quantity",
     ]);

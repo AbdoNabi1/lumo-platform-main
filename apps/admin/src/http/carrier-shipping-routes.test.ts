@@ -225,6 +225,88 @@ it("ships, prints, isolates and cancels a real order end-to-end", async () => {
   expect(fake.record.cancelCalls).toHaveLength(1);
 });
 
+it("a partial manual fulfilment refuses Bosta with 409 CARRIER_PARTIAL_UNSUPPORTED on the single and bulk routes, with no carrier call", async () => {
+  expect(
+    (
+      await app.inject({
+        method: "PUT",
+        url: "/api/v1/shipping/carriers/bosta",
+        headers,
+        payload: { enabled: true, credentials: { apiKey: "key" } },
+      })
+    ).statusCode,
+  ).toBe(200);
+  const placed = await app.inject({
+    method: "POST",
+    url: "/api/v1/orders",
+    headers,
+    payload: {
+      customerRef: "c-1",
+      currency: "EGP",
+      items: [{ productId: "p-1", name: "Shirt", unitPriceAmountMinor: 25000, quantity: 5 }],
+      shippingAddress: {
+        recipientName: "Name",
+        phone: "01000000000",
+        line1: "1 Main Street",
+        city: "Cairo",
+        postalCode: "11511",
+        country: "EG",
+        province: "Cairo",
+      },
+    },
+  });
+  expect(placed.statusCode).toBe(201);
+  const orderId = placed.json().orderId as string;
+  expect(
+    (
+      await app.inject({
+        method: "POST",
+        url: `/api/v1/orders/${orderId}/mark-paid`,
+        headers,
+        payload: { paymentRef: "pay-partial" },
+      })
+    ).statusCode,
+  ).toBe(200);
+  const created = await app.inject({
+    method: "POST",
+    url: "/api/v1/fulfillments",
+    headers: { ...headers, "idempotency-key": "partial-create" },
+    payload: { orderRef: orderId, items: [{ productRef: "p-1", quantity: 2 }] },
+  });
+  expect(created.statusCode, created.body).toBe(201);
+  const callsBefore = fake.record.createCalls.length;
+
+  const single = await app.inject({
+    method: "POST",
+    url: `/api/v1/orders/${orderId}/carrier-shipments`,
+    headers: { ...headers, "idempotency-key": "partial-single" },
+    payload: { carrierKey: "bosta" },
+  });
+  expect(single.statusCode, single.body).toBe(409);
+  expect(single.json()).toMatchObject({ code: "CARRIER_PARTIAL_UNSUPPORTED" });
+
+  const bulk = await app.inject({
+    method: "POST",
+    url: "/api/v1/orders/carrier-shipments",
+    headers: { ...headers, "idempotency-key": "partial-bulk" },
+    payload: { carrierKey: "bosta", orderIds: [orderId] },
+  });
+  expect(bulk.statusCode, bulk.body).toBe(200);
+  expect(bulk.json()).toMatchObject({
+    shipped: [],
+    failed: [{ orderId, code: "CARRIER_PARTIAL_UNSUPPORTED", attempted: true }],
+  });
+
+  const view = await app.inject({
+    method: "GET",
+    url: `/api/v1/orders/${orderId}/carrier-shipment`,
+    headers,
+  });
+  expect(view.statusCode, view.body).toBe(200);
+  expect(view.json()).toMatchObject({ canShip: false, shipRefusal: "CARRIER_PARTIAL_UNSUPPORTED" });
+  expect(fake.record.createCalls).toHaveLength(callsBefore);
+});
+
 it("another tenant's shipment is not available for AWB or cancel", async () => {
   const awb = await app.inject({
     method: "GET",

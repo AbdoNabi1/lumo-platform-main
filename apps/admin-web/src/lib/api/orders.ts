@@ -19,7 +19,62 @@ export {
 export type OrderPaymentStatus = "pending" | "paid" | "partially_refunded" | "refunded" | "voided";
 
 /** Plan 3B: Shopify's fulfillment status, derived on the server from the Fulfillment context. */
-export type OrderFulfillmentStatus = "unfulfilled" | "in_progress" | "fulfilled" | "delivered";
+export type OrderFulfillmentStatus =
+  "unfulfilled" | "in_progress" | "partially_fulfilled" | "fulfilled" | "delivered";
+
+/**
+ * Wave 3b-1b-2 — the server's own fulfilment accounting of an order, exactly as the API sends it
+ * (`OrderDetailDto.fulfillment`). Every number is the server's: the browser never adds, subtracts or derives
+ * "remaining" from the status enum, the newest fulfilment or the ordered quantity. `null` means UNKNOWN (a
+ * blocked legacy product) and is shown as "needs review", never as 0.
+ */
+export interface OrderFulfilmentLineDto {
+  readonly orderItemRef: string;
+  readonly productRef: string;
+  readonly variantRef: string | null;
+  readonly orderedUnits: number;
+  /** Shipped + unshipped existing work; null = unknown. */
+  readonly allocatedUnits: number | null;
+  /** The "existing work" quantity (allocated, not shipped yet). */
+  readonly allocatedUnshippedUnits: number | null;
+  /** What the wire calls "fulfilled". */
+  readonly shippedUnits: number | null;
+  readonly deliveredUnits: number | null;
+  /** The ONLY "Unfulfilled" number the UI may print. */
+  readonly remainingToAllocate: number | null;
+  readonly state: "exact" | "unknown" | "anomalous";
+}
+
+export interface OrderFulfilmentWarningDto {
+  readonly code: string;
+  readonly fulfillmentId?: string;
+  readonly orderItemRef?: string;
+  readonly productRef?: string;
+}
+
+export interface OrderFulfilmentFactsDto {
+  readonly status: OrderFulfillmentStatus;
+  readonly exact: boolean;
+  readonly totals: {
+    readonly orderedUnits: number;
+    readonly allocatedUnits: number | null;
+    readonly allocatedUnshippedUnits: number | null;
+    readonly shippedUnits: number | null;
+    readonly deliveredUnits: number | null;
+    readonly remainingToAllocate: number | null;
+    readonly knownRemainingToAllocate: number;
+  };
+  readonly lines: readonly OrderFulfilmentLineDto[];
+  readonly warnings: readonly OrderFulfilmentWarningDto[];
+  /** Whether a new fulfilment may be created now; `reason` is a refusal code when not. Refund state is not folded in. */
+  readonly canCreate: { readonly allowed: boolean; readonly reason: string | null };
+  /** Whether the whole-order carrier may start; `reason` may be `ALREADY_SHIPPED`. */
+  readonly canUseWholeOrderCarrier: {
+    readonly allowed: boolean;
+    readonly reason: string | null;
+    readonly targetFulfillmentId: string | null;
+  };
+}
 
 /** Order operations Part 1: Shopify's default views of the list. */
 export type OrderView = "all" | "unfulfilled" | "unpaid" | "open" | "archived";
@@ -46,6 +101,13 @@ export interface OrderListItemDto {
   readonly archivedAt?: string | null;
   /** Order operations Part 2: the order's tags; absent from an older API. */
   readonly tags?: readonly string[];
+  /**
+   * Wave 3b-1b-2 (optional only for an older API): units shipped / ordered, and the data-quality warning
+   * codes. `fulfilledUnits` is null when the shipped quantity is unknown.
+   */
+  readonly fulfilledUnits?: number | null;
+  readonly totalUnits?: number;
+  readonly fulfillmentWarnings?: readonly string[];
 }
 
 export interface OrdersPageInfo {
@@ -61,6 +123,8 @@ interface OrdersPageDto {
    * non-strict query schema would silently drop the parameter and answer with unfiltered rows.
    */
   readonly supportsPaymentStatusFilter?: boolean;
+  /** Wave 3b-1b-2: the server's partial-fulfilment capability; absent (an older API) means unsupported. */
+  readonly supportsPartialFulfillment?: boolean;
 }
 
 export type FetchOrdersResult =
@@ -70,12 +134,19 @@ export type FetchOrdersResult =
 
 function isOrdersPageDto(value: unknown): value is OrdersPageDto {
   if (typeof value !== "object" || value === null) return false;
-  const body = value as { items?: unknown; supportsPaymentStatusFilter?: unknown };
+  const body = value as {
+    items?: unknown;
+    supportsPaymentStatusFilter?: unknown;
+    supportsPartialFulfillment?: unknown;
+  };
   if (!Array.isArray(body.items)) return false;
   // A marker that is present must be a boolean; a malformed one is an unexpected response, never "supported".
-  return body.supportsPaymentStatusFilter === undefined
-    ? true
-    : typeof body.supportsPaymentStatusFilter === "boolean";
+  return (
+    (body.supportsPaymentStatusFilter === undefined ||
+      typeof body.supportsPaymentStatusFilter === "boolean") &&
+    (body.supportsPartialFulfillment === undefined ||
+      typeof body.supportsPartialFulfillment === "boolean")
+  );
 }
 
 /** Fetches the `first` most-recently-placed orders (Dashboard's Recent Orders widget). Never throws — every failure mode is a typed outcome. */
@@ -113,6 +184,8 @@ export type FetchOrdersPageResult =
       readonly pageInfo: OrdersPageInfo;
       /** Forwarded from the response; absent when the API did not say (an older API). */
       readonly supportsPaymentStatusFilter?: boolean;
+      /** Forwarded from the response; absent (an older API) means partial fulfilment is unsupported. */
+      readonly supportsPartialFulfillment?: boolean;
     }
   | { readonly outcome: "unauthorized" }
   | { readonly outcome: "error"; readonly message: string };
@@ -137,6 +210,9 @@ export async function fetchOrdersPage(query: OrdersListQuery): Promise<FetchOrde
       ...(result.data.supportsPaymentStatusFilter === undefined
         ? {}
         : { supportsPaymentStatusFilter: result.data.supportsPaymentStatusFilter }),
+      ...(result.data.supportsPartialFulfillment === undefined
+        ? {}
+        : { supportsPartialFulfillment: result.data.supportsPartialFulfillment }),
     };
   }
   if (result.outcome === "unauthorized") {
@@ -394,14 +470,50 @@ export interface OrderDetailDto {
   readonly note?: string | null;
   readonly tags?: readonly string[];
   readonly timelineEntries?: readonly TimelineEntryDto[];
+  /**
+   * Wave 3b-1b-2 — both absent from an older API, which means partial fulfilment is UNSUPPORTED (never "zero
+   * remaining" and never "every line is free"). A new API always sends the boolean together with the facts.
+   */
+  readonly supportsPartialFulfillment?: boolean;
+  readonly fulfillment?: OrderFulfilmentFactsDto;
+}
+
+function isFulfilmentFacts(value: unknown): value is OrderFulfilmentFactsDto {
+  if (typeof value !== "object" || value === null) return false;
+  const facts = value as {
+    totals?: unknown;
+    lines?: unknown;
+    warnings?: unknown;
+    canCreate?: unknown;
+    canUseWholeOrderCarrier?: unknown;
+  };
+  return (
+    typeof facts.totals === "object" &&
+    facts.totals !== null &&
+    Array.isArray(facts.lines) &&
+    Array.isArray(facts.warnings) &&
+    typeof facts.canCreate === "object" &&
+    facts.canCreate !== null &&
+    typeof facts.canUseWholeOrderCarrier === "object" &&
+    facts.canUseWholeOrderCarrier !== null
+  );
 }
 
 function isOrderDetailDto(value: unknown): value is OrderDetailDto {
+  if (typeof value !== "object" || value === null) return false;
+  const body = value as {
+    id?: unknown;
+    items?: unknown;
+    supportsPartialFulfillment?: unknown;
+    fulfillment?: unknown;
+  };
+  // A capability or facts block that is present but malformed is an unexpected response, never "supported".
   return (
-    typeof value === "object" &&
-    value !== null &&
-    typeof (value as { id?: unknown }).id === "string" &&
-    Array.isArray((value as { items?: unknown }).items)
+    typeof body.id === "string" &&
+    Array.isArray(body.items) &&
+    (body.supportsPartialFulfillment === undefined ||
+      typeof body.supportsPartialFulfillment === "boolean") &&
+    (body.fulfillment === undefined || isFulfilmentFacts(body.fulfillment))
   );
 }
 

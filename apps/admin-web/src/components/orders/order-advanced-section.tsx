@@ -48,7 +48,7 @@ export function OrderAdvancedSection({
           </CardContent>
         </Card>
         <Suspense fallback={<OrderShippingCardSkeleton t={t} />}>
-          <OrderShippingCard orderId={order.id} t={t} locale={locale} />
+          <OrderShippingCard orderId={order.id} order={order} t={t} locale={locale} />
         </Suspense>
         <Suspense fallback={<OrderReturnsCardSkeleton t={t} />}>
           <OrderReturnsCard orderId={order.id} t={t} locale={locale} />

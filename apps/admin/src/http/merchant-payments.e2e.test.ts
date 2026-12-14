@@ -835,7 +835,9 @@ describe("merchant payments through the real HTTP pipeline (WP-13)", () => {
       const opened = await post(
         "/fulfillments",
         { ...admin("tok-a"), "idempotency-key": "fulfill-cleanup" },
-        { orderRef, items: [{ productRef: product.productId, quantity: 2 }] },
+        // The order holds ONE unit of the product: creation now resolves the item against the order and
+        // refuses more than it ordered (OVER_FULFILLMENT), whatever the extra stock hold above.
+        { orderRef, items: [{ productRef: product.productId, quantity: 1 }] },
       );
       expect(opened.statusCode).toBe(201);
       const readFulfillment = async () =>

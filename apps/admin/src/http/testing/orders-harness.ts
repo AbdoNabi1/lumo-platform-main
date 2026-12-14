@@ -50,6 +50,8 @@ export function buildOrdersAdmin(
     readonly fulfillmentNotifications?: FulfillmentNotificationPort;
     /** Wave 3b-1b: wraps the real stock cleanup runner (observe it, or make it fail). */
     readonly wrapStockCleanupRunner?: AdminWiringDeps["wrapStockCleanupRunner"];
+    /** Wave 3b-1b-2: `PARTIAL_FULFILLMENT_ENABLED` (default false, like production). */
+    readonly partialFulfillmentEnabled?: boolean;
   } = {},
 ): WiredAdmin {
   let n = 0;
@@ -75,6 +77,9 @@ export function buildOrdersAdmin(
     ...(options.wrapStockCleanupRunner === undefined
       ? {}
       : { wrapStockCleanupRunner: options.wrapStockCleanupRunner }),
+    ...(options.partialFulfillmentEnabled === undefined
+      ? {}
+      : { partialFulfillmentEnabled: options.partialFulfillmentEnabled }),
   });
 }
 
@@ -92,6 +97,44 @@ export async function placeTestOrder(
   });
   if (response.status !== 201) throw new Error(`placeOrder answered ${response.status}`);
   return (response.body as { orderId: string }).orderId;
+}
+
+export interface TestOrderLine {
+  readonly productId: string;
+  readonly quantity: number;
+  readonly variantRef?: string;
+}
+
+/**
+ * A legacy `placed` order with exactly these lines (wave 3b-1b-2: quantity fixtures). Returns its id and each
+ * line's canonical `orderItemRef` (the order item id), in the order given.
+ */
+export async function placeTestOrderWithLines(
+  admin: WiredAdmin,
+  lines: readonly TestOrderLine[],
+  tenantId = HARNESS_TENANT,
+): Promise<{ readonly orderId: string; readonly lineRefs: readonly string[] }> {
+  const response = await admin.orders.placeOrder(adminStaff, {
+    tenantId,
+    customerRef: "customer-1",
+    currency: "EGP",
+    items: lines.map((line) => ({
+      productId: line.productId,
+      name: `Item ${line.productId}`,
+      unitPriceAmountMinor: 1000,
+      quantity: line.quantity,
+      ...(line.variantRef === undefined
+        ? {}
+        : { variantRef: line.variantRef, sku: `SKU-${line.variantRef}`, variantTitle: null }),
+    })),
+    shippingAddress: { line1: "1 Main St", city: "Cairo", postalCode: "11511", country: "EG" },
+  });
+  if (response.status !== 201) throw new Error(`placeOrder answered ${response.status}`);
+  const orderId = (response.body as { orderId: string }).orderId;
+  const loaded = await admin.orders.getOrder(adminStaff, { tenantId, orderId });
+  if (loaded.status !== 200) throw new Error(`getOrder answered ${loaded.status}`);
+  const placed = loaded.body as { items: readonly { id: { toString(): string } }[] };
+  return { orderId, lineRefs: placed.items.map((item) => item.id.toString()) };
 }
 
 /**

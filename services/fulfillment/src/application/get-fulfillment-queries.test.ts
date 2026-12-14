@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { Clock, IdGenerator } from "@platform/contracts";
 import { InMemoryEventSerializer } from "@platform/domain-events/testing";
 import { wireFulfillment } from "../composition";
+import { lifecycleWiring } from "../testing/lifecycle-order-lines";
 import type { FulfillmentOrder } from "../domain/fulfillment-order";
 
 beforeEach(() => {
@@ -25,6 +26,7 @@ function wire() {
     serializer: new InMemoryEventSerializer(),
     idGenerator: sequentialIds(),
     clock,
+    ...lifecycleWiring(),
   });
 }
 

@@ -12,6 +12,7 @@ import type {
 import { toShipmentDetailDto } from "../http/shipping-routes";
 import type { AdminGuard } from "./admin-guard";
 import type { AdminResponse } from "./admin-response";
+import { carrierViewOf } from "./carrier-fulfillment-selection";
 
 type Selection = {
   tenantId: string;
@@ -25,7 +26,7 @@ export class CarrierShippingAdminController {
     private readonly deps: {
       guard: AdminGuard;
       orders: CarrierOrderReader;
-      rawFulfillment: Pick<FulfillmentController, "getByOrder">;
+      rawFulfillment: Pick<FulfillmentController, "listByOrder">;
       fulfillment: CarrierFulfillmentAdapter;
       shipping: Pick<
         ShippingController,
@@ -132,16 +133,19 @@ export class CarrierShippingAdminController {
       const order = await this.deps.orders.read(input.tenantId, orderId);
       if (order === null)
         return { status: 404, body: { code: "ORDER_NOT_FOUND", message: "Order not found" } };
-      const fulfillment = await this.deps.rawFulfillment.getByOrder({
+      // The AWB of THIS order's labelled fulfilment — never "the newest" (a newer manual or cancelled row
+      // must not print the wrong waybill or hide the right one). A failed read is not "no waybill".
+      const list = await this.deps.rawFulfillment.listByOrder({
         tenantId: input.tenantId,
         orderRef: orderId,
       });
-      if (fulfillment.status !== 200) {
-        if (fulfillment.status !== 404) return fulfillment;
+      if (list.status !== 200) return list;
+      const selected = carrierViewOf(order, list.body as readonly FulfillmentOrder[]).selected;
+      if (selected === null) {
         missing.push(order.orderNumber);
         continue;
       }
-      const fulfillmentRef = (fulfillment.body as FulfillmentOrder).id.toString();
+      const fulfillmentRef = selected.id.toString();
       const response = await this.deps.shipping.getByFulfillment({
         tenantId: input.tenantId,
         fulfillmentRef,
@@ -203,21 +207,30 @@ export class CarrierShippingAdminController {
       return { status: 404, body: { code: "ORDER_NOT_FOUND", message: "Order not found" } };
     const carriers = await this.deps.shipping.listEnabledCarriers({ tenantId: input.tenantId });
     if (carriers.status !== 200) return carriers;
-    const fulfillment = await this.deps.rawFulfillment.getByOrder({
+    // EVERY fulfilment, not the newest: a failed read is a passthrough, never `canShip: true` and never
+    // "no fulfilment".
+    const list = await this.deps.rawFulfillment.listByOrder({
       tenantId: input.tenantId,
       orderRef: input.orderId,
     });
-    if (fulfillment.status === 404)
+    if (list.status !== 200) return list;
+    const { selected, canShip, shipRefusal } = carrierViewOf(
+      order,
+      list.body as readonly FulfillmentOrder[],
+    );
+    const carriersBody = (carriers.body as { carriers: unknown }).carriers;
+    if (selected === null)
       return {
         status: 200,
         body: {
           fulfillmentOrderId: null,
           shipment: null,
-          carriers: (carriers.body as { carriers: unknown }).carriers,
+          carriers: carriersBody,
+          canShip,
+          shipRefusal,
         },
       };
-    if (fulfillment.status !== 200) return fulfillment;
-    const fulfillmentOrderId = (fulfillment.body as FulfillmentOrder).id.toString();
+    const fulfillmentOrderId = selected.id.toString();
     const shipment = await this.deps.shipping.getByFulfillment({
       tenantId: input.tenantId,
       fulfillmentRef: fulfillmentOrderId,
@@ -228,7 +241,11 @@ export class CarrierShippingAdminController {
       body: {
         fulfillmentOrderId,
         shipment: shipment.status === 200 ? toShipmentDetailDto(shipment.body as Shipment) : null,
-        carriers: (carriers.body as { carriers: unknown }).carriers,
+        carriers: carriersBody,
+        // ELIGIBILITY to START a shipment (same rule as EnsureCarrierTarget); `shipment` above is DISPLAY
+        // selection and stays visible when `canShip` is false.
+        canShip,
+        shipRefusal,
       },
     };
   }

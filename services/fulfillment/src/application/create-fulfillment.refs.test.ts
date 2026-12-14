@@ -28,10 +28,10 @@ const clock: Clock = { now: () => new Date("2026-07-12T00:00:00.000Z") };
 
 /** An order-lines reader that knows ONE order in ONE tenant — every other tenant/order answers null. */
 function linesFor(tenantId: string, orderRef: string, lines: readonly OrderLineFact[] = LINES) {
-  const linesOf = vi.fn((ref: string, tenant: string) =>
+  const linesOf = vi.fn((ref: string, tenant: string, _tx: unknown) =>
     Promise.resolve(tenant === tenantId && ref === orderRef ? lines : null),
   );
-  const port: OrderLinesPort = { linesOf };
+  const port: OrderLinesPort = { linesOfInTx: linesOf };
   return { port, linesOf };
 }
 
@@ -184,7 +184,7 @@ describe("CreateFulfillment — order-line / variant refs (R4)", () => {
     expect(fieldsOf(response)).toEqual(["items[0].orderItemRef"]);
   });
 
-  it("answers another tenant's order exactly like an unknown line (nothing leaks, nothing written)", async () => {
+  it("answers another tenant's order with a non-disclosing 404 (nothing written for either tenant)", async () => {
     const { port, linesOf } = linesFor(TENANT_A, ORDER);
     const app = wire(port);
 
@@ -194,10 +194,11 @@ describe("CreateFulfillment — order-line / variant refs (R4)", () => {
       TENANT_B,
     );
 
-    expect(response.status).toBe(422);
-    expect(fieldsOf(response)).toEqual(["items[0].orderItemRef"]);
-    expect(linesOf).toHaveBeenCalledWith(ORDER, TENANT_B);
+    expect(response.status).toBe(404);
+    expect(response.body).toMatchObject({ code: "NOT_FOUND", message: "Order not found" });
+    expect(linesOf).toHaveBeenCalledWith(ORDER, TENANT_B, undefined);
     expect(await stored(app, TENANT_B)).toBeNull();
+    expect(await stored(app, TENANT_A)).toBeNull();
   });
 
   it("collects the errors of every bad item in one validation error", async () => {
@@ -213,33 +214,43 @@ describe("CreateFulfillment — order-line / variant refs (R4)", () => {
     expect(fieldsOf(response)).toEqual(["items[1].orderItemRef", "items[2].productRef"]);
   });
 
-  it("never consults Orders for ref-less items (old clients) and stores no refs", async () => {
+  it("resolves a ref-less item (old client) to its unique line and persists the canonical refs", async () => {
     const { port, linesOf } = linesFor(TENANT_A, ORDER);
     const app = wire(port);
 
-    const created = await createOne(app, [{ productRef: "product-1", quantity: 2 }]);
+    const created = await createOne(app, [{ productRef: "product-2", quantity: 1 }]);
 
     expect(created.status).toBe(201);
-    expect(linesOf).not.toHaveBeenCalled();
+    expect(linesOf).toHaveBeenCalledTimes(1);
     const [item] = (await stored(app))?.items ?? [];
-    expect(item?.orderItemRef).toBeUndefined();
+    expect(item?.orderItemRef).toBe("line-3");
     expect(item?.variantRef).toBeUndefined();
   });
 
-  it("treats blank refs as absent (no port call)", async () => {
-    const { port, linesOf } = linesFor(TENANT_A, ORDER);
+  it("refuses a ref-less item whose product has several lines (422, nothing written)", async () => {
+    const app = wire(linesFor(TENANT_A, ORDER).port);
+
+    const response = await createOne(app, [{ productRef: "product-1", quantity: 1 }]);
+
+    expect(response.status).toBe(422);
+    expect(fieldsOf(response)).toEqual(["items[0].productRef"]);
+    expect(await stored(app)).toBeNull();
+  });
+
+  it("treats blank refs as absent and still resolves the line", async () => {
+    const { port } = linesFor(TENANT_A, ORDER);
     const app = wire(port);
 
     const created = await createOne(app, [
-      { productRef: "product-1", quantity: 1, orderItemRef: "  ", variantRef: "" },
+      { productRef: "product-2", quantity: 1, orderItemRef: "  ", variantRef: "" },
     ]);
 
     expect(created.status).toBe(201);
-    expect(linesOf).not.toHaveBeenCalled();
+    expect(((await stored(app))?.items ?? [])[0]?.orderItemRef).toBe("line-3");
   });
 
   it("writes nothing and rejects when the order facts are unavailable (outage ≠ no lines)", async () => {
-    const app = wire({ linesOf: () => Promise.reject(new Error("orders down")) });
+    const app = wire({ linesOfInTx: () => Promise.reject(new Error("orders down")) });
 
     await expect(
       createOne(app, [{ productRef: "product-1", quantity: 1, orderItemRef: "line-1" }]),
@@ -248,18 +259,17 @@ describe("CreateFulfillment — order-line / variant refs (R4)", () => {
     expect(await stored(app)).toBeNull();
   });
 
-  it("refuses a ref-bearing create when no order reader is wired (default NoOrderLines)", async () => {
+  it("refuses EVERY create (ref-bearing or not) with a 404 when no order reader is wired (default NoOrderLines)", async () => {
     const app = wire();
 
     const refBearing = await createOne(app, [
       { productRef: "product-1", quantity: 1, orderItemRef: "line-1" },
     ]);
+    const refLess = await createOne(app, [{ productRef: "product-1", quantity: 1 }]);
 
-    expect(refBearing.status).toBe(422);
+    expect(refBearing.status).toBe(404);
+    expect(refLess.status).toBe(404);
     expect(await stored(app)).toBeNull();
-    const legacy = await createOne(app, [{ productRef: "product-1", quantity: 1 }]);
-    expect(legacy.status).toBe(201);
-    expect(await stored(app)).not.toBeNull();
   });
 
   it("rejects refs longer than 200 characters on the item itself", async () => {

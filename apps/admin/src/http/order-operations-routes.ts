@@ -7,6 +7,7 @@ import { NotFoundError, toErrorEnvelope } from "@platform/utils";
 import type { WiredAdmin } from "../composition";
 import type { AdminResponse } from "../interfaces/admin-response";
 import type { BulkOrderAction } from "../interfaces/bulk-order-actions";
+import { factsOfOrder } from "./fulfillment-statuses-of";
 import { BULK_RUNNERS } from "./order-bulk-actions";
 import { customerContactsFor, customerLabelsOf, customerNamesFor } from "./order-customer-names";
 import { toOrderExportRowDto, toPackingSlipDto } from "./order-export-rows";
@@ -213,7 +214,7 @@ export function orderOperationsRoutes(admin: WiredAdmin): readonly RouteDefiniti
           body: {
             items: orders.map((order) =>
               toOrderExportRowDto(order, {
-                fulfillmentStatus: found.statuses.get(order.id.toString()) ?? "unfulfilled",
+                fulfillmentStatus: factsOfOrder(found.facts, order.id.toString()).status,
                 contact: contacts.get(order.customerRef),
                 customerLabels,
                 intent:

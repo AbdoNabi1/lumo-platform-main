@@ -15,6 +15,7 @@ import {
   renderTemplate,
   type OrderBlockData,
   type RenderedMail,
+  type ShipmentItemsData,
 } from "../domain/messaging/template-renderer";
 import type { StoreProfile, StoreProfilePort } from "./messaging-ports";
 
@@ -68,6 +69,15 @@ export const SAMPLE_ORDER: OrderBlockData = {
   totalMinor: 125000,
 };
 
+/** Sample shipment for the preview and the test mail: fixed, no real customer data. */
+export const SAMPLE_SHIPMENT_ITEMS: ShipmentItemsData = {
+  lines: [
+    { name: "Linen shirt", variantTitle: "M / Blue", quantity: 1 },
+    { name: "Cotton scarf", variantTitle: null, quantity: 1 },
+  ],
+  more: 0,
+};
+
 export function renderSample(
   key: TemplateKey,
   locale: TemplateLocale,
@@ -86,5 +96,6 @@ export function renderSample(
     variables,
     catalogueVariables: definition.variables,
     order: SAMPLE_ORDER,
+    shipmentItems: SAMPLE_SHIPMENT_ITEMS,
   });
 }

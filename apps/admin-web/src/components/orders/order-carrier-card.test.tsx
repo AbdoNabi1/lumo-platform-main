@@ -124,6 +124,133 @@ describe("OrderCarrierCard", () => {
     expect(shipButton()).not.toBeInTheDocument();
   });
 
+  describe("the server's eligibility (wave 3b-1b-2)", () => {
+    const withEligibility = (
+      next: Shipment | null,
+      canShip: boolean | undefined,
+      shipRefusal: string | null | undefined,
+    ): CarrierShipmentViewDto => ({
+      ...view(next),
+      ...(canShip === undefined ? {} : { canShip }),
+      ...(shipRefusal === undefined ? {} : { shipRefusal }),
+    });
+
+    it("an older API (no canShip) keeps the status rule: unfulfilled ships, partially_fulfilled does not", () => {
+      const first = card(withEligibility(null, undefined, undefined), "unfulfilled");
+      expect(shipButton()).toBeInTheDocument();
+      first.unmount();
+      card(withEligibility(null, undefined, undefined), "partially_fulfilled");
+      expect(shipButton()).not.toBeInTheDocument();
+    });
+
+    it("canShip=true ships even where the status rule would not (a new API decides, not the enum)", () => {
+      card(withEligibility(null, true, null), "partially_fulfilled");
+      expect(shipButton()).toBeInTheDocument();
+    });
+
+    it("canShip=false hides the button even on an 'unfulfilled' status and says why, localized", () => {
+      card(withEligibility(null, false, "CARRIER_PARTIAL_UNSUPPORTED"), "unfulfilled");
+      expect(shipButton()).not.toBeInTheDocument();
+      expect(screen.getByRole("note")).toHaveTextContent(
+        ar.carrierShipping.errors["CARRIER_PARTIAL_UNSUPPORTED"] as string,
+      );
+    });
+
+    it.each(["ALREADY_SHIPPED", "LEGACY_FULFILMENT_AMBIGUOUS", "ORDER_NOT_OPEN"])(
+      "%s has its own sentence",
+      (code) => {
+        card(withEligibility(null, false, code));
+        const text = ar.carrierShipping.errors[code as keyof typeof ar.carrierShipping.errors];
+        expect(text).toBeTruthy();
+        expect(screen.getByRole("note")).toHaveTextContent(text as string);
+      },
+    );
+
+    it("canShip=false without a reason shows no button and no invented note", () => {
+      card(withEligibility(null, false, null));
+      expect(shipButton()).not.toBeInTheDocument();
+    });
+
+    it("an existing label stays displayed when canShip=false (display is not permission to start)", () => {
+      card(withEligibility(shipment(), false, "CARRIER_PARTIAL_UNSUPPORTED"));
+      expect(screen.getByText("TN123")).toBeInTheDocument();
+      expect(shipButton()).not.toBeInTheDocument();
+    });
+
+    it("a cancelled shipment on an ineligible order explains instead of offering to ship again", () => {
+      card(
+        withEligibility(
+          shipment({ status: "cancelled", trackingNumber: null }),
+          false,
+          "ALREADY_SHIPPED",
+        ),
+      );
+      expect(shipButton()).not.toBeInTheDocument();
+      expect(screen.getByRole("note")).toHaveTextContent(
+        ar.carrierShipping.errors["ALREADY_SHIPPED"] as string,
+      );
+    });
+
+    it("no carrier configured shows nothing, whatever the refusal", () => {
+      const { container } = render(
+        <OrderCarrierCard
+          orderId="order-1"
+          fulfillmentStatus="unfulfilled"
+          view={{ ...withEligibility(null, false, "ALREADY_SHIPPED"), carriers: [] }}
+          t={ar}
+          locale="ar"
+        />,
+      );
+      expect(container).toBeEmptyDOMElement();
+    });
+  });
+
+  describe("Ship again is a START: the server's canShip decides it (T3-3)", () => {
+    const shipAgain = () => screen.queryByRole("button", { name: ar.carrierShipping.shipAgain });
+    const stuck = (status: "exception" | "created") =>
+      shipment({ status, needsReview: true, trackingNumber: null });
+    const withShip = (
+      next: Shipment,
+      canShip: boolean | undefined,
+      shipRefusal: string | null | undefined,
+    ): CarrierShipmentViewDto => ({
+      ...view(next),
+      ...(canShip === undefined ? {} : { canShip }),
+      ...(shipRefusal === undefined ? {} : { shipRefusal }),
+    });
+
+    it.each(["exception", "created"] as const)(
+      "a %s shipment that needs review but is not shippable offers NO retry and explains the refusal",
+      (status) => {
+        card(withShip(stuck(status), false, "CARRIER_PARTIAL_UNSUPPORTED"));
+        expect(shipAgain()).toBeNull();
+        expect(shipButton()).not.toBeInTheDocument();
+        // the review information stays; the refusal is explained instead of a start
+        expect(screen.getByText(ar.carrierShipping.needsReview)).toBeInTheDocument();
+        expect(screen.getAllByRole("note").map((note) => note.textContent)).toContain(
+          ar.carrierShipping.errors["CARRIER_PARTIAL_UNSUPPORTED"],
+        );
+      },
+    );
+
+    it.each(["exception", "created"] as const)(
+      "a %s shipment that needs review offers the retry when canShip is true or ABSENT (legacy)",
+      (status) => {
+        const first = card(withShip(stuck(status), true, null));
+        expect(shipAgain()).toBeInTheDocument();
+        first.unmount();
+        card(withShip(stuck(status), undefined, undefined));
+        expect(shipAgain()).toBeInTheDocument();
+      },
+    );
+
+    it("canShip=false without a reason hides the retry without inventing a note", () => {
+      card(withShip(stuck("exception"), false, null));
+      expect(shipAgain()).toBeNull();
+      expect(screen.getAllByRole("note")).toHaveLength(1);
+    });
+  });
+
   it("the timeline renders scans in bdi", () => {
     card(view(shipment()));
     const scan = screen.getByText("Received at warehouse");

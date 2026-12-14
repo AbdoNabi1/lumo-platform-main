@@ -68,6 +68,31 @@ describe("RecentOrders", () => {
     expect(screen.getByText("EGP 1,250.00")).toBeInTheDocument();
   });
 
+  it("a partially fulfilled order reads 'Partially fulfilled' in English and Arabic, never the raw token", () => {
+    expect.hasAssertions();
+    const view = render(
+      <RecentOrders
+        orders={[order({ fulfillmentStatus: "partially_fulfilled" })]}
+        t={en}
+        locale="en"
+        now={NOW}
+      />,
+    );
+    expect(screen.getByText("Partially fulfilled")).toBeInTheDocument();
+    expect(screen.queryByText("partially_fulfilled")).toBeNull();
+    view.unmount();
+    const arabic = dictionaryFor("ar");
+    render(
+      <RecentOrders
+        orders={[order({ fulfillmentStatus: "partially_fulfilled" })]}
+        t={arabic}
+        locale="ar"
+        now={NOW}
+      />,
+    );
+    expect(screen.getByText(arabic.orderFulfillmentStatus.partially_fulfilled)).toBeInTheDocument();
+  });
+
   it("shows the two Shopify statuses, from the same badges as the orders list", () => {
     render(
       <RecentOrders

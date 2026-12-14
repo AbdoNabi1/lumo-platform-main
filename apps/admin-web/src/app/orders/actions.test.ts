@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { FormState } from "@/lib/api/mutation";
+import { en } from "@/messages/en";
 
 const payments = vi.hoisted(() => ({
   fetchPaymentIntent: vi.fn(),
@@ -10,6 +11,7 @@ const orders = vi.hoisted(() => ({
   bulkOrders: vi.fn(),
   archiveOrder: vi.fn(),
   unarchiveOrder: vi.fn(),
+  fetchOrdersPage: vi.fn(),
 }));
 const revalidatePath = vi.hoisted(() => vi.fn());
 
@@ -27,6 +29,7 @@ vi.mock("@/lib/api/orders", () => ({
   bulkOrders: orders.bulkOrders,
   archiveOrder: orders.archiveOrder,
   unarchiveOrder: orders.unarchiveOrder,
+  fetchOrdersPage: orders.fetchOrdersPage,
   BULK_ORDER_ACTIONS: [
     "archive",
     "unarchive",
@@ -254,6 +257,109 @@ describe("runBulkOrderAction (order operations Part 1)", () => {
     const state = await runBulkOrderAction("mark_cod_collected", ["o-1"]);
     expect(state.status).toBe("error");
     expect(revalidatePath).not.toHaveBeenCalled();
+  });
+});
+
+describe("runBulkOrderAction — Fulfill is a fulfilment write (wave 3b-1b-2)", () => {
+  const page = (supportsPartialFulfillment: boolean | undefined) => ({
+    outcome: "ok",
+    items: [],
+    pageInfo: { hasNextPage: false, endCursor: null },
+    ...(supportsPartialFulfillment === undefined ? {} : { supportsPartialFulfillment }),
+  });
+  const FULFIL_SCREENS = [
+    "/",
+    "/analytics",
+    "/orders",
+    "/orders/o-1",
+    "/orders/o-1/fulfillment",
+    "/orders/o-1/shipment",
+    "/orders/o-2",
+    "/orders/o-2/fulfillment",
+    "/orders/o-2/shipment",
+  ];
+  const revalidated = () =>
+    [...new Set(revalidatePath.mock.calls.map((call) => String(call[0])))].sort();
+
+  beforeEach(() => {
+    revalidatePath.mockReset();
+    orders.fetchOrdersPage.mockReset().mockResolvedValue(page(true));
+    orders.bulkOrders.mockReset().mockResolvedValue({
+      outcome: "ok",
+      data: { results: [{ orderId: "o-1", outcome: "ok" }] },
+    });
+  });
+
+  it("with partial ON, the new UI version goes through, the bulk write happens and EVERY fulfilment screen is revalidated", async () => {
+    const state = await runBulkOrderAction("fulfill", ["o-1", "o-2"], undefined, "w3b1b2");
+
+    expect(state.status).toBe("done");
+    expect(orders.bulkOrders).toHaveBeenCalledWith("fulfill", ["o-1", "o-2"], expect.any(String));
+    expect(revalidated()).toEqual([...FULFIL_SCREENS].sort());
+  });
+
+  it("with partial ON, an OLD three-argument caller is a reload-required refusal: zero mutation, zero revalidation", async () => {
+    const state = await runBulkOrderAction("fulfill", ["o-1"], undefined);
+
+    expect(state).toEqual({
+      status: "error",
+      message: en.fulfillmentGuard.reloadRequired,
+    });
+    expect(await runBulkOrderAction("fulfill", ["o-1"], undefined, "w3b1b1")).toMatchObject({
+      status: "error",
+      message: en.fulfillmentGuard.reloadRequired,
+    });
+    expect(orders.bulkOrders).not.toHaveBeenCalled();
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("with partial OFF (or an old API), the old call still works", async () => {
+    for (const flag of [false, undefined]) {
+      orders.fetchOrdersPage.mockResolvedValue(page(flag));
+      orders.bulkOrders.mockClear();
+      expect((await runBulkOrderAction("fulfill", ["o-1"])).status).toBe("done");
+      expect(orders.bulkOrders).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it("re-reads the CURRENT list capability per request, and a failed read fails closed", async () => {
+    orders.fetchOrdersPage.mockResolvedValue({ outcome: "error", message: "down" });
+    expect(await runBulkOrderAction("fulfill", ["o-1"], undefined, "w3b1b2")).toEqual({
+      status: "error",
+      message: en.fulfillmentGuard.capabilityUnavailable,
+    });
+    orders.fetchOrdersPage.mockResolvedValue({ outcome: "unauthorized" });
+    expect((await runBulkOrderAction("fulfill", ["o-1"], undefined, "w3b1b2")).status).toBe(
+      "error",
+    );
+    expect(orders.fetchOrdersPage).toHaveBeenCalledTimes(2);
+    expect(orders.bulkOrders).not.toHaveBeenCalled();
+  });
+
+  it("a refused or failed bulk fulfil write still revalidates (a write may have happened)", async () => {
+    orders.bulkOrders.mockResolvedValue({ outcome: "error", message: "boom", status: 503 });
+    const state = await runBulkOrderAction("fulfill", ["o-1", "o-2"], undefined, "w3b1b2");
+    expect(state.status).toBe("error");
+    expect(revalidated()).toEqual([...FULFIL_SCREENS].sort());
+  });
+
+  it("a REJECTED bulk fulfil write (it may have created fulfilments first) revalidates and fails as an error state", async () => {
+    orders.bulkOrders.mockRejectedValue(new Error("socket hang up"));
+    const state = await runBulkOrderAction("fulfill", ["o-1", "o-2"], undefined, "w3b1b2");
+    expect(state).toEqual({ status: "error", message: en.formErrors.unexpected });
+    expect(revalidated()).toEqual([...FULFIL_SCREENS].sort());
+  });
+
+  it("an unrelated bulk action's rejection is left exactly as it was (it still throws, nothing revalidated)", async () => {
+    orders.bulkOrders.mockRejectedValue(new Error("socket hang up"));
+    await expect(runBulkOrderAction("archive", ["o-1"])).rejects.toThrow("socket hang up");
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("the other bulk actions never read the capability and ignore the UI version", async () => {
+    await runBulkOrderAction("archive", ["o-1"], undefined, "anything");
+    expect(orders.fetchOrdersPage).not.toHaveBeenCalled();
+    expect(orders.bulkOrders).toHaveBeenCalledWith("archive", ["o-1"], expect.any(String));
   });
 });
 

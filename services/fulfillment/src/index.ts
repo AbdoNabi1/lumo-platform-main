@@ -28,8 +28,48 @@ export {
   type FulfillmentRefusalCode,
 } from "./domain/errors";
 export type { MarkFulfillmentShippedInput } from "./application/mark-fulfillment-shipped.use-case";
+export type { GetAllFulfillmentsByOrdersInput } from "./application/get-all-fulfillments-by-orders.use-case";
 export type { CreateFulfillmentItemInput } from "./application/create-fulfillment.use-case";
+export type {
+  EnsureCarrierTargetInput,
+  EnsureCarrierTargetOutput,
+} from "./application/ensure-carrier-target.use-case";
 export type {
   AttachCarrierShipmentInput,
   MirrorShipmentStatusInput,
 } from "./application/carrier-fulfillment.use-cases";
+export {
+  canonicaliseRequest,
+  carrierAvailability,
+  checkAllocation,
+  classifyFulfilment,
+  computeOrderQuantities,
+  CONSUMPTION_CLASSES,
+  createAvailability,
+  deriveAggregateStatus,
+  EXACTNESS_INVALIDATING_WARNINGS,
+  MAX_ACCOUNTING_QUANTITY,
+  quantityFulfilmentOf,
+  remainingRequest,
+  wholeOrderRequest,
+  type AggregateFulfilmentStatus,
+  type AllocationRefusal,
+  type AllocationRefusalCode,
+  type CanonicalRequestLine,
+  type CarrierAvailability,
+  type CarrierRefusalReason,
+  type ConsumptionClass,
+  type CreateAvailability,
+  type CreateRefusalReason,
+  type LineQuantities,
+  type OrderQuantities,
+  type OrderQuantityTotals,
+  type QuantityFulfilment,
+  type QuantityItem,
+  type QuantityOrderLine,
+  type QuantityWarning,
+  type QuantityWarningCode,
+  type RequestFieldError,
+  type RequestItemInput,
+} from "./domain/fulfillment-quantities";
+export { InMemoryOrderLines } from "./infrastructure/in-memory-port-adapters";

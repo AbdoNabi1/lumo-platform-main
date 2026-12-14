@@ -28,6 +28,19 @@ it("reads the order's carrier shipment", async () => {
   );
 });
 
+it.each([
+  [{ carriers: [], shipment: null }, true],
+  [{ carriers: [], shipment: null, canShip: true, shipRefusal: null }, true],
+  [{ carriers: [], shipment: null, canShip: false, shipRefusal: "ALREADY_SHIPPED" }, true],
+  [{ carriers: [], shipment: null, canShip: "yes" }, false],
+  [{ carriers: [], shipment: null, canShip: false, shipRefusal: 7 }, false],
+])("validates the eligibility fields (absent = an older API): %j -> %s", async (body, valid) => {
+  client.getAdminApi.mockResolvedValue({ outcome: "error", message: "x" });
+  await fetchOrderCarrierShipment("o1");
+  const guard = client.getAdminApi.mock.calls[0]?.[1] as (value: unknown) => boolean;
+  expect(guard(body)).toBe(valid);
+});
+
 it("ships one order with 30 seconds and the idempotency key", async () => {
   client.mutateAdminApi.mockResolvedValue({ outcome: "error", message: "x" });
   await shipOrderWithCarrier("o1", "bosta", "k1");

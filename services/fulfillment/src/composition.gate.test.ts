@@ -3,6 +3,7 @@ import type { Clock, IdGenerator } from "@platform/contracts";
 import { createFakePrisma } from "@platform/db/testing";
 import { InMemoryEventSerializer } from "@platform/domain-events/testing";
 import { FULFILLMENT_TRANSACTION_OPTIONS, wireFulfillment } from "./composition";
+import { lifecycleWiring } from "./testing/lifecycle-order-lines";
 
 beforeEach(() => {
   expect.hasAssertions();
@@ -18,6 +19,7 @@ describe("wireFulfillment — the Orders lock seam and the transaction budget", 
       serializer: new InMemoryEventSerializer(),
       idGenerator: ids,
       clock,
+      ...lifecycleWiring(),
     });
     const created = await memory.fulfillment.create({
       tenantId: TENANT,

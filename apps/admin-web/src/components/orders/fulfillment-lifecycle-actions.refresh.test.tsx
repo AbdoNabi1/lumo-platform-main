@@ -34,6 +34,7 @@ function owner(
       fulfillmentOrderId="ful-1"
       status={status}
       canMarkShipped={options.canMarkShipped ?? true}
+      canManage
       orderAllowsShipping={options.orderAllowsShipping ?? true}
       t={en}
     />

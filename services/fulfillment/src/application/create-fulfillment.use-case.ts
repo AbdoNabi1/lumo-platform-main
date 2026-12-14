@@ -3,18 +3,29 @@ import type { Clock, IdGenerator } from "@platform/contracts";
 import { Guard, ProductRef, UniqueEntityId } from "@platform/domain";
 import type { TransactionalUnitOfWork } from "@platform/repository";
 import { err, ok, type Result } from "@platform/types";
-import { type DomainError, ValidationError } from "@platform/utils";
+import { type DomainError, NotFoundError, ValidationError } from "@platform/utils";
+import { FulfillmentRefusalError } from "../domain/errors";
 import { FulfillmentOrder } from "../domain/fulfillment-order";
 import type { FulfillmentOrderRepository } from "../domain/fulfillment-order-repository";
+import {
+  canonicaliseRequest,
+  checkAllocation,
+  computeOrderQuantities,
+  quantityFulfilmentOf,
+} from "../domain/fulfillment-quantities";
 import { FulfillmentItem } from "../domain/value-objects/fulfillment-item";
-import type { OrderLineFact, OrderLinesPort } from "./ports";
+import { withConcurrencyRetry } from "./concurrency-retry";
+import type { OrderLinesPort, OrderStockGatePort } from "./ports";
+
+/** Same bound as the other lock-taking use cases (`mark-fulfillment-shipped.use-case.ts`). */
+const MAX_CONCURRENCY_RETRIES = 5;
 
 export interface CreateFulfillmentItemInput {
   readonly productRef: string;
   readonly quantity: number;
-  /** The order line this item ships. Optional: old clients omit it (then nothing is validated or filled). */
+  /** The order line this item ships. Optional: an old client omits it and the line is resolved. */
   readonly orderItemRef?: string;
-  /** The stock variant of that line. Optional; filled from the order line when it is known there. */
+  /** The stock variant of that line. Optional; the order's own variant is what gets persisted. */
   readonly variantRef?: string;
 }
 
@@ -35,81 +46,26 @@ export interface CreateFulfillmentDeps {
   readonly unitOfWork: TransactionalUnitOfWork<unknown>;
   readonly idGenerator: IdGenerator;
   readonly clock: Clock;
-  /** Authority for the refs an item carries; consulted only when at least one item carries a ref. */
+  /** Transaction-aware authority for the order's lines (read inside the locked transaction). */
   readonly orderLines: OrderLinesPort;
-}
-
-type FieldError = { readonly field: string; readonly message: string };
-
-interface ResolvedRefs {
-  readonly orderItemRef?: string;
-  readonly variantRef?: string;
+  /** REQUIRED: no composition may run creation unlocked (same rule as the lifecycle deps). */
+  readonly orderStockGate: OrderStockGatePort;
+  /** `PARTIAL_FULFILLMENT_ENABLED`, read once at boot. False = a SECOND consuming fulfilment is refused. */
+  readonly partialFulfillmentEnabled: boolean;
 }
 
 /**
- * Checks one item's refs against the order's authoritative lines (R4). Unknown / other-tenant /
- * mismatching lines all answer the same field errors, so existence is never leaked.
+ * Opens a fulfilment for (part of) an order — the entry point into the Sprint 4.9 lifecycle.
+ *
+ * ONE unit of work under the Orders row lock: scope → lock → (exists, open) → the order's lines and
+ * EVERY fulfilment of it read in this same transaction → canonicalise the request (every item is
+ * resolved against the tenant order, even without refs; duplicate entries of a line are summed) →
+ * capacity / legacy / flag checks on the shared accounting → persist + outbox, all before the lock is
+ * released. Two creates of the last units therefore serialise: one succeeds, the other is refused
+ * `OVER_FULFILLMENT`. A lock timeout / deadlock / CAS conflict repeats the WHOLE attempt on a fresh
+ * transaction; no remaining value is ever cached across attempts. Result-channel refusals are returned,
+ * never thrown, so they are never retried.
  */
-function resolveRefs(
-  index: number,
-  item: CreateFulfillmentItemInput,
-  lines: readonly OrderLineFact[] | null,
-  errors: FieldError[],
-): ResolvedRefs {
-  const orderItemRef = item.orderItemRef?.trim() ? item.orderItemRef.trim() : undefined;
-  const variantRef = item.variantRef?.trim() ? item.variantRef.trim() : undefined;
-  if (orderItemRef === undefined && variantRef === undefined) return {};
-  const prefix = `items[${index}]`;
-
-  if (orderItemRef !== undefined) {
-    const line = lines?.find((candidate) => candidate.orderItemRef === orderItemRef);
-    if (line === undefined) {
-      errors.push({
-        field: `${prefix}.orderItemRef`,
-        message: "does not match a line of this order",
-      });
-      return {};
-    }
-    if (line.productRef !== item.productRef) {
-      errors.push({
-        field: `${prefix}.productRef`,
-        message: "does not match the product of this order line",
-      });
-      return {};
-    }
-    if (variantRef !== undefined && variantRef !== line.variantRef) {
-      errors.push({
-        field: `${prefix}.variantRef`,
-        message: "does not match the variant of this order line",
-      });
-      return {};
-    }
-    const resolvedVariant = variantRef ?? line.variantRef ?? undefined;
-    return {
-      orderItemRef,
-      ...(resolvedVariant === undefined ? {} : { variantRef: resolvedVariant }),
-    };
-  }
-
-  // Variant only: the order must hold exactly one line with that (product, variant).
-  const candidates = (lines ?? []).filter(
-    (candidate) => candidate.productRef === item.productRef && candidate.variantRef === variantRef,
-  );
-  const [only, ...others] = candidates;
-  if (only === undefined || others.length > 0) {
-    errors.push({
-      field: `${prefix}.variantRef`,
-      message:
-        only === undefined
-          ? "does not match a line of this order"
-          : "matches more than one line of this order; send orderItemRef",
-    });
-    return {};
-  }
-  return { orderItemRef: only.orderItemRef, ...(variantRef === undefined ? {} : { variantRef }) };
-}
-
-/** Opens a fulfillment order for an order's items — the entry point into the Sprint 4.9 lifecycle. */
 export class CreateFulfillment implements UseCase<
   CreateFulfillmentInput,
   FulfillmentOrderStatusOutput,
@@ -124,6 +80,7 @@ export class CreateFulfillment implements UseCase<
   async execute(
     input: CreateFulfillmentInput,
   ): Promise<Result<FulfillmentOrderStatusOutput, DomainError>> {
+    // Pure validation first: nothing below this block touches a store.
     const orderRef = Guard.againstEmpty(input.orderRef, "orderRef");
     if (!orderRef.ok) return err(orderRef.error);
     if (input.items.length === 0) {
@@ -133,39 +90,78 @@ export class CreateFulfillment implements UseCase<
         ]),
       );
     }
-
-    // Only an item that carries a ref consults Orders — old clients never touch the port. A port
-    // throw (facts unavailable) propagates: nothing is written and the route answers 500.
-    const carriesRef = input.items.some(
-      (item) => item.orderItemRef?.trim() || item.variantRef?.trim(),
-    );
-    const lines = carriesRef
-      ? await this.deps.orderLines.linesOf(input.orderRef, input.tenantId)
-      : null;
-    const refErrors: FieldError[] = [];
-    const resolved = input.items.map((item, index) =>
-      carriesRef ? resolveRefs(index, item, lines, refErrors) : {},
-    );
-    if (refErrors.length > 0) {
-      return err(new ValidationError("Invalid fulfillment order", refErrors));
-    }
-
-    const items: FulfillmentItem[] = [];
-    for (const [index, itemInput] of input.items.entries()) {
+    for (const itemInput of input.items) {
       const productRef = ProductRef.create(itemInput.productRef);
       if (!productRef.ok) return err(productRef.error);
-      const item = FulfillmentItem.create(productRef.value, itemInput.quantity, resolved[index]);
+      const item = FulfillmentItem.create(productRef.value, itemInput.quantity, {
+        orderItemRef: itemInput.orderItemRef,
+        variantRef: itemInput.variantRef,
+      });
+      if (!item.ok) return err(item.error);
+    }
+
+    return withConcurrencyRetry(MAX_CONCURRENCY_RETRIES, () =>
+      this.deps.unitOfWork.run<Result<FulfillmentOrderStatusOutput, DomainError>>((tx) =>
+        this.attempt(input, tx),
+      ),
+    );
+  }
+
+  private async attempt(
+    input: CreateFulfillmentInput,
+    tx: unknown,
+  ): Promise<Result<FulfillmentOrderStatusOutput, DomainError>> {
+    const { orderStockGate, orderLines, fulfillmentOrders } = this.deps;
+    const { tenantId, orderRef } = input;
+
+    // 1-2. Tenant scope BEFORE any read, then the Orders row `FOR UPDATE`.
+    await orderStockGate.scope(tenantId, tx);
+    const lock = await orderStockGate.lock(orderRef, tenantId, tx);
+    // 3. Missing and foreign orders answer the same non-disclosing 404.
+    if (!lock.exists) return err(new NotFoundError("Order not found"));
+    // 4. Openness is read under the lock, so a cancellation that won the race is seen here.
+    if (!lock.open) {
+      return err(
+        new FulfillmentRefusalError(
+          "ORDER_NOT_OPEN",
+          "A cancelled or closed order cannot be fulfilled",
+        ),
+      );
+    }
+
+    // 5-6. Authoritative facts, read in THIS transaction (a throw rolls back and fails visibly).
+    const lines = await orderLines.linesOfInTx(orderRef, tenantId, tx);
+    if (lines === null) return err(new NotFoundError("Order not found"));
+    const existing = await fulfillmentOrders.findAllByOrderRef(orderRef, tenantId, tx);
+
+    // 7. Every NEW item is resolved against the order; duplicates are summed.
+    const canonical = canonicaliseRequest(lines, input.items);
+    if (!canonical.ok) {
+      return err(new ValidationError("Invalid fulfillment order", [...canonical.errors]));
+    }
+
+    // 8. Capacity / legacy / flag, on the same accounting every reader uses.
+    const accounting = computeOrderQuantities(lines, existing.map(quantityFulfilmentOf));
+    const refusal = checkAllocation(accounting, canonical.lines, {
+      partialEnabled: this.deps.partialFulfillmentEnabled,
+    });
+    if (refusal !== null) return err(new FulfillmentRefusalError(refusal.code, refusal.text));
+
+    // 9. Persist the canonical items (the ORDER's variant, never the client's guess) + outbox.
+    const items: FulfillmentItem[] = [];
+    for (const line of canonical.lines) {
+      const productRef = ProductRef.create(line.productRef);
+      if (!productRef.ok) return err(productRef.error);
+      const item = FulfillmentItem.create(productRef.value, line.quantity, {
+        orderItemRef: line.orderItemRef,
+        variantRef: line.variantRef ?? undefined,
+      });
       if (!item.ok) return err(item.error);
       items.push(item.value);
     }
-
-    return this.deps.unitOfWork.run<Result<FulfillmentOrderStatusOutput, DomainError>>(
-      async (tx) => {
-        const id = UniqueEntityId.from(this.deps.idGenerator.generate());
-        const fulfillmentOrder = FulfillmentOrder.create(id, input.orderRef, items);
-        await this.deps.fulfillmentOrders.save(fulfillmentOrder, input.tenantId, tx);
-        return ok({ fulfillmentOrderId: id.toString(), status: fulfillmentOrder.status.value });
-      },
-    );
+    const id = UniqueEntityId.from(this.deps.idGenerator.generate());
+    const fulfillmentOrder = FulfillmentOrder.create(id, orderRef, items);
+    await fulfillmentOrders.save(fulfillmentOrder, tenantId, tx);
+    return ok({ fulfillmentOrderId: id.toString(), status: fulfillmentOrder.status.value });
   }
 }

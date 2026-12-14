@@ -15,7 +15,11 @@ import { findStaffRecipient, STAFF_REF_PREFIX } from "../application/staff-recip
 import type { TemplateOverrideRepository } from "../domain/messaging/messaging-repositories";
 import { effectiveNotificationSettings } from "../domain/messaging/notification-settings";
 import { escapeHtml, formatMoney, renderTemplate } from "../domain/messaging/template-renderer";
-import type { OrderBlockData, OrderLineData } from "../domain/messaging/template-renderer";
+import type {
+  OrderBlockData,
+  OrderLineData,
+  ShipmentItemsData,
+} from "../domain/messaging/template-renderer";
 import {
   chooseLocale,
   isTemplateKey,
@@ -87,6 +91,57 @@ function parseOrderBlock(
     if (tax !== undefined) block.taxMinor = tax;
     if (total !== undefined) block.totalMinor = total;
     return block;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The longest item list / name one mail carries; more is counted in `more`, never silently cut. */
+const SHIPMENT_ITEMS_MAX_LINES = 50;
+const SHIPMENT_ITEM_NAME_MAX = 200;
+
+/**
+ * Wave 3b-1b-2: the stored variable `shipment_items_json` is EXACTLY
+ * `JSON.stringify({ lines: [{ name, variantTitle, quantity }], more })` — the one shape the fulfilment
+ * adapter writes, this parser reads, the Settings preview samples and the renderer takes. Tolerant like
+ * {@link parseOrderBlock}: anything malformed is `undefined` (the block renders empty, the mail still
+ * goes), a line that is not a named positive integer quantity is dropped and counted in `more`.
+ */
+export function parseShipmentItems(raw: string | undefined): ShipmentItemsData | undefined {
+  if (raw === undefined) return undefined;
+  try {
+    const data = JSON.parse(raw) as { lines?: unknown; more?: unknown };
+    if (!Array.isArray(data.lines)) return undefined;
+    const lines: ShipmentItemsData["lines"][number][] = [];
+    let more =
+      typeof data.more === "number" && Number.isInteger(data.more) && data.more > 0 ? data.more : 0;
+    for (const entry of data.lines as unknown[]) {
+      const line = (typeof entry === "object" && entry !== null ? entry : {}) as Record<
+        string,
+        unknown
+      >;
+      const name = line["name"];
+      const quantity = line["quantity"];
+      const valid =
+        typeof name === "string" &&
+        name.trim() !== "" &&
+        typeof quantity === "number" &&
+        Number.isInteger(quantity) &&
+        quantity > 0;
+      if (!valid || lines.length >= SHIPMENT_ITEMS_MAX_LINES) {
+        more += 1;
+        continue;
+      }
+      lines.push({
+        name: name.slice(0, SHIPMENT_ITEM_NAME_MAX),
+        variantTitle:
+          typeof line["variantTitle"] === "string"
+            ? line["variantTitle"].slice(0, SHIPMENT_ITEM_NAME_MAX)
+            : null,
+        quantity,
+      });
+    }
+    return { lines, more };
   } catch {
     return undefined;
   }
@@ -192,6 +247,7 @@ export class TemplatedEmailProvider implements EmailProviderPort {
         throw new EmailFailure("MISSING_VARIABLE");
       }
       const order = parseOrderBlock(variables["order_json"], currency);
+      const shipmentItems = parseShipmentItems(variables["shipment_items_json"]);
       const rendered = renderTemplate({
         subject: copy.subject,
         body: copy.body,
@@ -200,6 +256,7 @@ export class TemplatedEmailProvider implements EmailProviderPort {
         variables: named,
         catalogueVariables: definition.variables,
         ...(order === undefined ? {} : { order }),
+        ...(shipmentItems === undefined ? {} : { shipmentItems }),
       });
       subject = rendered.subject;
       text = rendered.text;

@@ -229,3 +229,85 @@ describe("fetchOrder money record (R4, old/new compatibility)", () => {
     expect(result).not.toHaveProperty("order");
   });
 });
+
+describe("partial-fulfilment capability (wave 3b-1b-2): absence means unsupported", () => {
+  it("an old list response carries NO supportsPartialFulfillment, never defaulted to false or true", async () => {
+    stubFetch(jsonResponse(200, { items: [item()], pageInfo: PAGE_INFO }));
+    const result = await fetchOrdersPage({});
+    expect(result).toMatchObject({ outcome: "ok" });
+    expect(result).not.toHaveProperty("supportsPartialFulfillment");
+  });
+
+  it.each([true, false])(
+    "forwards an explicit supportsPartialFulfillment: %s from the new API",
+    async (flag) => {
+      stubFetch(
+        jsonResponse(200, {
+          items: [item()],
+          pageInfo: PAGE_INFO,
+          supportsPartialFulfillment: flag,
+        }),
+      );
+      expect(await fetchOrdersPage({})).toMatchObject({
+        outcome: "ok",
+        supportsPartialFulfillment: flag,
+      });
+    },
+  );
+
+  it.each(["yes", 1, null])(
+    "a malformed capability marker (%j) is an unexpected response, never 'supported'",
+    async (marker) => {
+      stubFetch(
+        jsonResponse(200, { items: [], pageInfo: PAGE_INFO, supportsPartialFulfillment: marker }),
+      );
+      expect((await fetchOrdersPage({})).outcome).toBe("error");
+    },
+  );
+
+  it("an old order detail has neither field and passes through untouched", async () => {
+    stubFetch(jsonResponse(200, { id: "o-1", items: [] }));
+    const result = await fetchOrder("o-1");
+    expect(result).toMatchObject({ outcome: "ok" });
+    if (result.outcome !== "ok") throw new Error("expected ok");
+    expect(result.order.supportsPartialFulfillment).toBeUndefined();
+    expect(result.order.fulfillment).toBeUndefined();
+  });
+
+  it("a new order detail carries the capability and the server's facts through untouched", async () => {
+    const facts = {
+      status: "partially_fulfilled",
+      exact: true,
+      totals: { orderedUnits: 5 },
+      lines: [],
+      warnings: [],
+      canCreate: { allowed: true, reason: null },
+      canUseWholeOrderCarrier: {
+        allowed: false,
+        reason: "CARRIER_PARTIAL_UNSUPPORTED",
+        targetFulfillmentId: null,
+      },
+    };
+    stubFetch(
+      jsonResponse(200, {
+        id: "o-1",
+        items: [],
+        supportsPartialFulfillment: true,
+        fulfillment: facts,
+      }),
+    );
+    const result = await fetchOrder("o-1");
+    if (result.outcome !== "ok") throw new Error("expected ok");
+    expect(result.order.supportsPartialFulfillment).toBe(true);
+    expect(result.order.fulfillment).toEqual(facts);
+  });
+
+  it.each([
+    { supportsPartialFulfillment: "true" },
+    { fulfillment: "nope" },
+    { fulfillment: { totals: {} } },
+  ])("a malformed capability or facts block (%j) is an unexpected response", async (extra) => {
+    stubFetch(jsonResponse(200, { id: "o-1", items: [], ...extra }));
+    expect((await fetchOrder("o-1")).outcome).toBe("error");
+  });
+});

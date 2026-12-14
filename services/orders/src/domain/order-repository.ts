@@ -47,6 +47,28 @@ export interface CheckoutOrderLookup {
   findLiveByCheckoutRef(checkoutRef: string, tenantId: string, tx?: unknown): Promise<Order | null>;
 }
 
+/** One order line as the fulfilment quantity accounting needs it (never prices, never names). */
+export interface OrderLineSummary {
+  /** The order item's id — the canonical line ref a fulfilment item points at. */
+  readonly orderItemRef: string;
+  readonly productRef: string;
+  readonly variantRef: string | null;
+  readonly quantity: number;
+}
+
+/**
+ * Read port (wave 3b-1b-2): the lines of MANY orders in ONE tenant-scoped read — Home's "orders to
+ * fulfill" only has order ids, and no other Orders read returns lines by ids (the list hydrates
+ * events and caps its page at 250). Ids this tenant does not own are simply absent from the answer.
+ */
+export interface OrderLinesQuery {
+  linesOfOrders(
+    orderIds: readonly string[],
+    tenantId: string,
+    tx?: unknown,
+  ): Promise<ReadonlyMap<string, readonly OrderLineSummary[]>>;
+}
+
 /** Persistence port for {@link Order}. Implemented in infrastructure. The optional `tx` scopes the call to the caller's transaction (ADR-0003). ADR-0014 (WP-10, T10.3): `tenantId` is an explicit per-call parameter. */
 export interface OrderRepository {
   save(order: Order, tenantId: string, tx?: unknown): Promise<void>;

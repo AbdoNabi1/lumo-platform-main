@@ -57,6 +57,13 @@ export async function notifyBestEffort(
       tenantId,
       {
         fulfillmentOrderId: fulfillmentOrder.id.toString(),
+        // THIS fulfilment's own items (immutable once created), so the mail never describes the whole order.
+        items: fulfillmentOrder.items.map((item) => ({
+          productRef: item.productRef.value,
+          quantity: item.quantity,
+          ...(item.orderItemRef === undefined ? {} : { orderItemRef: item.orderItemRef }),
+          ...(item.variantRef === undefined ? {} : { variantRef: item.variantRef }),
+        })),
         ...(fulfillmentOrder.trackingNumber === undefined
           ? {}
           : { trackingNumber: fulfillmentOrder.trackingNumber.value }),

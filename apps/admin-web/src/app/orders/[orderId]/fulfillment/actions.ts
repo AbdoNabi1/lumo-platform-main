@@ -1,18 +1,33 @@
 "use server";
 
 import { cookies } from "next/headers";
-import { revalidatePath } from "next/cache";
 import { newIdempotencyKey, toFormState, type FormState } from "@/lib/api/mutation";
 import {
   advanceFulfillment,
   createFulfillment,
+  fetchFulfillmentByOrder,
   markFulfillmentShipped,
   recordFulfillmentWebhook,
   reserveFulfillment,
   type CreateFulfillmentItemInput,
+  type CreateFulfillmentResult,
 } from "@/lib/api/fulfillment";
 import type { MutationResult } from "@/lib/api/client";
+import { createRefusalMessage, UNEXPECTED_CREATE_RESPONSE } from "@/lib/fulfillment/create-errors";
 import { markShippedFormState } from "@/lib/fulfillment/mark-shipped-errors";
+import {
+  isWholeOrderRequest,
+  isWholeRemainingRequest,
+  type RequestedLine,
+} from "@/lib/fulfillment/remaining-request";
+import {
+  guardLifecycleWrite,
+  readFulfilmentCapability,
+  staleUiRefusal,
+  submittedUiVersion,
+  type GuardRefusal,
+} from "@/lib/fulfillment/write-guard";
+import { revalidateFulfilmentScreens } from "@/lib/orders/revalidate-fulfilment";
 import {
   MARK_SHIPPED_FIELD_ORDER,
   MARK_SHIPPED_LIMITS,
@@ -44,19 +59,34 @@ async function fullDictionary() {
   return dictionaryFor(locale);
 }
 
-async function formErrorDictionary() {
-  return (await fullDictionary()).formErrors;
+/** What `createFulfillmentAction` answers: success carries the CREATED fulfilment's id (never "the newest"). */
+export type CreateFulfillmentFormState =
+  | Exclude<FormState, { readonly status: "success" }>
+  | { readonly status: "success"; readonly fulfillmentOrderId: string };
+
+type Dictionary = Awaited<ReturnType<typeof fullDictionary>>;
+type ErrorState = Extract<FormState, { readonly status: "error" }>;
+
+/** A guard refusal as the form shows it: one localized sentence, no field errors, no API call made. */
+function refusalState(refusal: GuardRefusal, dictionary: Dictionary): ErrorState {
+  return { status: "error", message: dictionary.fulfillmentGuard[refusal], fieldErrors: {} };
 }
 
-/** Every screen that shows fulfillment data — the orders list, the Order Detail page, this route's own page and the shipment page. */
-function revalidateFulfillmentScreens(orderId: string): void {
-  // The list's fulfilment column, the "to fulfil" counts and the order's own card all read the status.
-  revalidatePath("/orders");
-  revalidatePath(`/orders/${orderId}`);
-  revalidatePath(`/orders/${orderId}/fulfillment`);
-  // The Shipping panel/screen resolve through the fulfillment order, so a fulfillment write can
-  // change what they show (e.g. once a fulfillment order first exists).
-  revalidatePath(`/orders/${orderId}/shipment`);
+/** Runs one lifecycle API call: a throw is an error outcome, and the screens are revalidated either way. */
+async function reachApi<T>(
+  orderId: string,
+  fulfillmentOrderId: string,
+  call: () => Promise<MutationResult<T>>,
+): Promise<MutationResult<T>> {
+  let result: MutationResult<T>;
+  try {
+    result = await call();
+  } catch {
+    // The request may have reached the API before it failed: re-read the pages either way.
+    result = { outcome: "error", message: "The request did not complete" };
+  }
+  revalidateFulfilmentScreens(orderId, fulfillmentOrderId);
+  return result;
 }
 
 /**
@@ -96,12 +126,49 @@ function parseFulfillmentCreateItems(
   return items;
 }
 
-/** Opens a fulfillment order (`FulfillmentCreateForm`, shown when `fetchFulfillmentByOrder` is `not_found`). */
+/** What a failed create shows: a known refusal code gets its own sentence, an id-less 2xx its explicit one. */
+function createFailureState(
+  result: Exclude<MutationResult<CreateFulfillmentResult>, { readonly outcome: "ok" }>,
+  dictionary: Dictionary,
+): ErrorState {
+  if (result.outcome === "conflict") {
+    const known = createRefusalMessage(result.code, dictionary.fulfillmentCreateForm.errors);
+    if (known !== null) return { status: "error", message: known, fieldErrors: {} };
+  }
+  if (result.outcome === "error" && result.message === UNEXPECTED_CREATE_RESPONSE) {
+    return {
+      status: "error",
+      message: dictionary.fulfillmentGuard.unexpectedResponse,
+      fieldErrors: {},
+    };
+  }
+  if (result.outcome === "conflict") {
+    return { status: "error", message: dictionary.formErrors.conflict, fieldErrors: {} };
+  }
+  const state = toFormState(result, dictionary.formErrors);
+  return state.status === "error"
+    ? state
+    : { status: "error", message: dictionary.formErrors.unexpected, fieldErrors: {} };
+}
+
+/**
+ * Opens a fulfillment order (the order page's "Fulfill items" button / quantity form). Wave 3b-1b-2:
+ * - EVERY request re-reads the order's capability and facts first (`readFulfilmentCapability`), whether or not
+ *   the form carries a partial marker, and fails closed: a stale or forged page cannot create partial work the
+ *   server no longer offers. Once partial support is on, a form without the current UI version is refused
+ *   (reload) before any write.
+ * - Old API (`unsupported`): ONLY the exact whole order, after a successful singular read proves nothing exists
+ *   yet; a subset, a failed read or existing work is refused here, before the POST. Whole-order-only: only the
+ *   exact whole remaining (the server still refuses a second consuming fulfilment). Partial: the server judges.
+ * - Success returns the CREATED id for the caller to navigate to; a 2xx without an id is an explicit error.
+ *   Every outcome that reached the API revalidates (a write may have happened).
+ */
 export async function createFulfillmentAction(
-  _previous: FormState,
+  _previous: CreateFulfillmentFormState,
   formData: FormData,
-): Promise<FormState> {
-  const t = await formErrorDictionary();
+): Promise<CreateFulfillmentFormState> {
+  const dictionary = await fullDictionary();
+  const t = dictionary.formErrors;
   const orderRef = stringField(formData, "orderRef");
   const items = parseFulfillmentCreateItems(formData);
   if (orderRef.length === 0 || items === null) {
@@ -112,12 +179,47 @@ export async function createFulfillmentAction(
     };
   }
 
-  const result = await createFulfillment({ orderRef, items }, newIdempotencyKey());
-  if (result.outcome === "ok") {
-    revalidateFulfillmentScreens(orderRef);
-    return { status: "success" };
+  const capability = await readFulfilmentCapability(orderRef);
+  if (!capability.ok) return refusalState(capability.refusal, dictionary);
+  const stale = staleUiRefusal(capability.mode, submittedUiVersion(formData));
+  if (stale !== null) return refusalState(stale, dictionary);
+
+  const requested: readonly RequestedLine[] = items;
+  if (capability.mode === "unsupported") {
+    // Old API: nothing may be inferred from the new routes. The singular read proves "nothing yet".
+    const existing = await fetchFulfillmentByOrder(orderRef);
+    if (existing.outcome === "ok") return refusalState("existingWork", dictionary);
+    if (existing.outcome !== "not_found") return refusalState("unavailable", dictionary);
+    if (!isWholeOrderRequest(requested, capability.order.items)) {
+      return refusalState("subsetUnsupported", dictionary);
+    }
+  } else if (capability.mode === "whole-order-only") {
+    const facts = capability.order.fulfillment;
+    // When the server says a create is allowed, only the whole remaining is; when it says not, it refuses.
+    if (
+      facts !== undefined &&
+      facts.canCreate.allowed &&
+      !isWholeRemainingRequest(requested, facts)
+    ) {
+      return refusalState("partialUnavailable", dictionary);
+    }
   }
-  return toFormState(result, t);
+
+  let result: MutationResult<CreateFulfillmentResult>;
+  try {
+    result = await createFulfillment({ orderRef, items }, newIdempotencyKey());
+  } catch {
+    result = { outcome: "error", message: "The request did not complete" };
+  }
+  // A write may have happened whatever the answer was.
+  revalidateFulfilmentScreens(
+    orderRef,
+    result.outcome === "ok" ? result.data.fulfillmentOrderId : undefined,
+  );
+  if (result.outcome === "ok") {
+    return { status: "success", fulfillmentOrderId: result.data.fulfillmentOrderId };
+  }
+  return createFailureState(result, dictionary);
 }
 
 /** Requests a stock reservation (`ReserveForm`, offered at `created`/`failed`). */
@@ -125,19 +227,20 @@ export async function reserveFulfillmentAction(
   _previous: FormState,
   formData: FormData,
 ): Promise<FormState> {
-  const t = await formErrorDictionary();
+  const dictionary = await fullDictionary();
+  const t = dictionary.formErrors;
   const orderId = stringField(formData, "orderId");
   const fulfillmentOrderId = stringField(formData, "fulfillmentOrderId");
   if (orderId.length === 0 || fulfillmentOrderId.length === 0) {
     return { status: "error", message: t.invalid, fieldErrors: {} };
   }
+  const refusal = await guardLifecycleWrite(formData, orderId, fulfillmentOrderId);
+  if (refusal !== null) return refusalState(refusal, dictionary);
 
-  const result = await reserveFulfillment(fulfillmentOrderId, newIdempotencyKey());
-  if (result.outcome === "ok") {
-    revalidateFulfillmentScreens(orderId);
-    return { status: "success" };
-  }
-  return toFormState(result, t);
+  const result = await reachApi(orderId, fulfillmentOrderId, () =>
+    reserveFulfillment(fulfillmentOrderId, newIdempotencyKey()),
+  );
+  return result.outcome === "ok" ? { status: "success" } : toFormState(result, t);
 }
 
 /**
@@ -181,14 +284,13 @@ export async function markFulfillmentShippedAction(
     return { status: "error", message: t.invalid, fieldErrors };
   }
 
-  let result: MutationResult<unknown>;
-  try {
-    result = await markFulfillmentShipped(fulfillmentOrderId, checked.value, newIdempotencyKey());
-  } catch {
-    // The request may have reached the API before it failed: re-read the pages either way.
-    result = { outcome: "error", message: "The request did not complete" };
-  }
-  revalidateFulfillmentScreens(orderId);
+  // Capability re-read (fail closed), stale-UI refusal and ownership all precede the write.
+  const refusal = await guardLifecycleWrite(formData, orderId, fulfillmentOrderId);
+  if (refusal !== null) return refusalState(refusal, dictionary);
+
+  const result = await reachApi(orderId, fulfillmentOrderId, () =>
+    markFulfillmentShipped(fulfillmentOrderId, checked.value, newIdempotencyKey()),
+  );
   return markShippedFormState(result, dictionary);
 }
 
@@ -197,7 +299,8 @@ export async function recordFulfillmentWebhookAction(
   _previous: FormState,
   formData: FormData,
 ): Promise<FormState> {
-  const t = await formErrorDictionary();
+  const dictionary = await fullDictionary();
+  const t = dictionary.formErrors;
   const orderId = stringField(formData, "orderId");
   const fulfillmentOrderId = stringField(formData, "fulfillmentOrderId");
   const carrier = stringField(formData, "carrier");
@@ -217,16 +320,13 @@ export async function recordFulfillmentWebhookAction(
     return { status: "error", message: t.invalid, fieldErrors };
   }
 
-  const result = await recordFulfillmentWebhook(
-    fulfillmentOrderId,
-    { carrier, eventId, kind },
-    newIdempotencyKey(),
+  const refusal = await guardLifecycleWrite(formData, orderId, fulfillmentOrderId);
+  if (refusal !== null) return refusalState(refusal, dictionary);
+
+  const result = await reachApi(orderId, fulfillmentOrderId, () =>
+    recordFulfillmentWebhook(fulfillmentOrderId, { carrier, eventId, kind }, newIdempotencyKey()),
   );
-  if (result.outcome === "ok") {
-    revalidateFulfillmentScreens(orderId);
-    return { status: "success" };
-  }
-  return toFormState(result, t);
+  return result.outcome === "ok" ? { status: "success" } : toFormState(result, t);
 }
 
 /**
@@ -238,7 +338,8 @@ export async function advanceFulfillmentAction(
   _previous: FormState,
   formData: FormData,
 ): Promise<FormState> {
-  const t = await formErrorDictionary();
+  const dictionary = await fullDictionary();
+  const t = dictionary.formErrors;
   const orderId = stringField(formData, "orderId");
   const fulfillmentOrderId = stringField(formData, "fulfillmentOrderId");
   const toStatus = stringField(formData, "toStatus");
@@ -250,10 +351,11 @@ export async function advanceFulfillmentAction(
     };
   }
 
-  const result = await advanceFulfillment(fulfillmentOrderId, toStatus, newIdempotencyKey());
-  if (result.outcome === "ok") {
-    revalidateFulfillmentScreens(orderId);
-    return { status: "success" };
-  }
-  return toFormState(result, t);
+  const refusal = await guardLifecycleWrite(formData, orderId, fulfillmentOrderId);
+  if (refusal !== null) return refusalState(refusal, dictionary);
+
+  const result = await reachApi(orderId, fulfillmentOrderId, () =>
+    advanceFulfillment(fulfillmentOrderId, toStatus, newIdempotencyKey()),
+  );
+  return result.outcome === "ok" ? { status: "success" } : toFormState(result, t);
 }

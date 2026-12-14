@@ -1,38 +1,37 @@
-import type { ReactNode } from "react";
 import Link from "next/link";
 import { cookies } from "next/headers";
+import { redirect } from "next/navigation";
 import { AlertTriangleIcon, ArrowLeftIcon, LockIcon, SearchXIcon } from "lucide-react";
 import { Button, Card, CardContent, CardHeader, CardTitle } from "@platform/ui";
 import { AppShell } from "@/components/app-shell";
+import { FulfillItemsButton } from "@/components/orders/fulfill-items-button";
 import { FulfillmentSummary } from "@/components/orders/order-fulfillment-card";
-import { FulfillmentCreateForm } from "@/components/orders/fulfillment-create-form";
 import { FulfillmentLifecycleActions } from "@/components/orders/fulfillment-lifecycle-actions";
+import { OrderStatePanel } from "@/components/orders/order-state-panel";
+import { fetchFulfillmentByOrder, fetchFulfillmentsByOrder } from "@/lib/api/fulfillment";
 import { fetchOrder } from "@/lib/api/orders";
-import { fetchFulfillmentByOrder } from "@/lib/api/fulfillment";
 import { getCurrentUser } from "@/lib/auth/current-user";
 import { highestRole, readSession } from "@/lib/auth/session";
 import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE } from "@/lib/i18n";
 import { orderAllowsManualShipping } from "@/lib/orders/order-shippable";
 import { orderActionPermissionsFor } from "@/lib/orders/order-views";
+import { partialMode } from "@/lib/orders/partial-mode";
 
 interface OrderFulfillmentPageProps {
   readonly params: Promise<{ readonly orderId: string }>;
 }
 
 /**
- * The Fulfillment detail screen (T5.4), keyed by `orderId` — the only key the backend supports
- * (`docs/plans/BLOCKERS.md`'s T5.4 ruling, same shape as T5.3's returns ruling: no `GET
- * /fulfillments` list route and no `GET /fulfillments/:fulfillmentOrderId` by-id route exist, so a
- * `/fulfillments` list screen or a by-id detail screen would both require fabricating data or
- * inventing a backend endpoint).
+ * The OLD fulfilment route, kept for bookmarks and old links (wave 3b-1b-2, R7). Redirect rules — none can loop:
  *
- * Fetches the order first (for its header, back link, and — when no fulfillment exists yet — its
- * real line items to populate the create-fulfillment item picker via `fetchOrder`, never letting
- * the operator free-type a `productRef`). Then fetches the fulfillment itself
- * (`fetchFulfillmentByOrder`) to decide which of
- * the three states to render: the read summary + gated write actions (`ok`), the
- * create-a-fulfillment form (`not_found`), or an explicit unavailable message
- * (`unauthorized`/`error` — never fabricated).
+ * 1. The order is read first; `unauthorized` / `not_found` / `error` are explicit panels, never a redirect.
+ * 2. An old API (`partialMode(order) === "unsupported"`) renders the LEGACY body: the singular read, the
+ *    summary and actions of THAT fulfilment, and — when none exists — a whole-order "Fulfill items" button
+ *    (no item picker: an old server cannot be asked for a partial create safely). No new route is touched.
+ * 3. Otherwise the collection is read: a non-empty list redirects to the NEWEST fulfilment (the last of the
+ *    oldest-first list); an empty one redirects to the order page, which IS the remaining-items creation
+ *    surface; `unauthorized` / `error` / `not_found` are an explicit panel (never a redirect, never the
+ *    create form).
  */
 export default async function OrderFulfillmentPage({ params }: OrderFulfillmentPageProps) {
   const stored = (await cookies()).get(LOCALE_COOKIE)?.value;
@@ -43,34 +42,26 @@ export default async function OrderFulfillmentPage({ params }: OrderFulfillmentP
 
   const orderResult = await fetchOrder(orderId);
 
-  if (orderResult.outcome === "unauthorized") {
+  if (orderResult.outcome !== "ok") {
     return (
       <AppShell t={t} locale={locale} activeNavId="orders" user={user}>
-        <StatePanel
-          icon={<LockIcon aria-hidden="true" className="size-5" />}
-          message={t.orderDetail.unauthorized}
-          backLabel={t.orderDetail.back}
-        />
-      </AppShell>
-    );
-  }
-  if (orderResult.outcome === "not_found") {
-    return (
-      <AppShell t={t} locale={locale} activeNavId="orders" user={user}>
-        <StatePanel
-          icon={<SearchXIcon aria-hidden="true" className="size-5" />}
-          message={t.orderDetail.notFound}
-          backLabel={t.orderDetail.back}
-        />
-      </AppShell>
-    );
-  }
-  if (orderResult.outcome === "error") {
-    return (
-      <AppShell t={t} locale={locale} activeNavId="orders" user={user}>
-        <StatePanel
-          icon={<AlertTriangleIcon aria-hidden="true" className="size-5" />}
-          message={t.orderDetail.error}
+        <OrderStatePanel
+          icon={
+            orderResult.outcome === "unauthorized" ? (
+              <LockIcon aria-hidden="true" className="size-5" />
+            ) : orderResult.outcome === "not_found" ? (
+              <SearchXIcon aria-hidden="true" className="size-5" />
+            ) : (
+              <AlertTriangleIcon aria-hidden="true" className="size-5" />
+            )
+          }
+          message={
+            orderResult.outcome === "unauthorized"
+              ? t.orderDetail.unauthorized
+              : orderResult.outcome === "not_found"
+                ? t.orderDetail.notFound
+                : t.orderDetail.error
+          }
           backLabel={t.orderDetail.back}
         />
       </AppShell>
@@ -78,12 +69,45 @@ export default async function OrderFulfillmentPage({ params }: OrderFulfillmentP
   }
 
   const order = orderResult.order;
+
+  if (partialMode(order) !== "unsupported") {
+    const list = await fetchFulfillmentsByOrder(orderId);
+    if (list.outcome === "ok") {
+      const newest = list.fulfillments.at(-1);
+      redirect(
+        newest === undefined
+          ? `/orders/${orderId}`
+          : `/orders/${orderId}/fulfillments/${newest.id}`,
+      );
+    }
+    return (
+      <AppShell t={t} locale={locale} activeNavId="orders" user={user}>
+        <OrderStatePanel
+          icon={
+            list.outcome === "unauthorized" ? (
+              <LockIcon aria-hidden="true" className="size-5" />
+            ) : (
+              <AlertTriangleIcon aria-hidden="true" className="size-5" />
+            )
+          }
+          message={
+            list.outcome === "unauthorized"
+              ? t.fulfillmentScreen.forbidden
+              : t.orderDetail.fulfillmentUnavailable
+          }
+          backLabel={t.orderDetail.back}
+          backHref={`/orders/${orderId}`}
+        />
+      </AppShell>
+    );
+  }
+
+  // The legacy body (an old API): singular read, exactly as before — minus the old item picker.
   const fulfillmentResult = await fetchFulfillmentByOrder(orderId);
-  // "Mark as shipped" is `fulfillment:ship` (operator, admin): a viewer sees no such control. An order
-  // that is over or fully refunded has nothing left to ship (the API would refuse it): that gates only
-  // a NEW hand-off, never the owner of one already open, refused or recorded (it survives the re-read).
+  // "Mark as shipped" is `fulfillment:ship` (operator, admin): a viewer sees no such control. An order that is
+  // over or fully refunded has nothing left to ship (the API would refuse it): that gates only a NEW hand-off,
+  // never the owner of one already open, refused or recorded (it survives the re-read).
   const permissions = orderActionPermissionsFor(highestRole((await readSession())?.roles ?? []));
-  const canMarkShipped = permissions.canShip;
   const orderAllowsShipping = orderAllowsManualShipping(order);
 
   return (
@@ -115,16 +139,42 @@ export default async function OrderFulfillmentPage({ params }: OrderFulfillmentP
               </CardContent>
             </Card>
             <FulfillmentLifecycleActions
+              key={fulfillmentResult.fulfillment.id}
               orderId={orderId}
               fulfillmentOrderId={fulfillmentResult.fulfillment.id}
               status={fulfillmentResult.fulfillment.status}
-              canMarkShipped={canMarkShipped}
+              canMarkShipped={permissions.canShip}
+              canManage={permissions.canFulfill}
               orderAllowsShipping={orderAllowsShipping}
               t={t}
             />
           </>
         ) : fulfillmentResult.outcome === "not_found" ? (
-          <FulfillmentCreateForm orderId={orderId} items={order.items} t={t} />
+          <Card>
+            <CardHeader>
+              <CardTitle>{t.fulfillmentCreateForm.title}</CardTitle>
+              <p className="text-muted-foreground text-sm">
+                {t.fulfillmentCreateForm.wholeOrderOnly}
+              </p>
+            </CardHeader>
+            <CardContent>
+              {order.items.length === 0 ? (
+                <p className="text-muted-foreground text-sm">{t.fulfillmentCreateForm.noItems}</p>
+              ) : (
+                <FulfillItemsButton
+                  orderId={orderId}
+                  mode="unsupported"
+                  lines={order.items.map((item) => ({
+                    orderItemRef: item.id,
+                    productRef: item.productId,
+                    variantRef: item.variantRef,
+                    quantity: item.quantity,
+                  }))}
+                  t={t}
+                />
+              )}
+            </CardContent>
+          </Card>
         ) : (
           <Card>
             <CardContent className="text-muted-foreground py-8 text-center text-sm">
@@ -134,33 +184,5 @@ export default async function OrderFulfillmentPage({ params }: OrderFulfillmentP
         )}
       </div>
     </AppShell>
-  );
-}
-
-/** Same shell as `app/orders/[orderId]/page.tsx`'s own `StatePanel` — used only for the order-level fetch failing, since without the order there is nothing on this screen to show. */
-function StatePanel({
-  icon,
-  message,
-  backLabel,
-}: {
-  readonly icon: ReactNode;
-  readonly message: string;
-  readonly backLabel: string;
-}) {
-  return (
-    <div className="mx-auto flex w-full max-w-2xl flex-col gap-6 py-12">
-      <Card>
-        <CardContent className="text-muted-foreground flex flex-col items-center gap-4 px-4 py-12 text-center sm:px-5">
-          {icon}
-          <p role="note">{message}</p>
-          <Button variant="outline" asChild>
-            <Link href="/orders">
-              <ArrowLeftIcon aria-hidden="true" className="rtl:-scale-x-100" />
-              {backLabel}
-            </Link>
-          </Button>
-        </CardContent>
-      </Card>
-    </div>
   );
 }

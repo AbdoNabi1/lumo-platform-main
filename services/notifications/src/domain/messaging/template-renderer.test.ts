@@ -285,3 +285,97 @@ describe("tracking_details block (shipping_confirmation)", () => {
     ).toBe("S");
   });
 });
+
+describe("shipment_items block (shipping_confirmation, wave 3b-1b-2)", () => {
+  const definition = TEMPLATE_CATALOGUE.shipping_confirmation;
+  const shipped = (
+    shipmentItems: Parameters<typeof renderTemplate>[0]["shipmentItems"],
+    locale: "en" | "ar" = "en",
+    body = "Shipped.{{shipment_items}}{{tracking_details}}",
+  ) =>
+    renderTemplate({
+      subject: "S {{shipment_items}}",
+      body,
+      locale,
+      storeName: "Nusuj",
+      variables: { order_number: "#1", tracking_number: "TRK-1" },
+      catalogueVariables: definition.variables,
+      ...(shipmentItems === undefined ? {} : { shipmentItems }),
+    });
+
+  it("lists one line per item under the heading, plus '+n more', before the tracking lines", () => {
+    expect.hasAssertions();
+    const rendered = shipped({
+      lines: [
+        { name: "Wagon", variantTitle: "Red", quantity: 2 },
+        { name: "Scarf", variantTitle: null, quantity: 1 },
+      ],
+      more: 2,
+    });
+    expect(rendered.text).toBe(
+      "Shipped.\n\nItems in this shipment:\n2 × Wagon (Red)\n1 × Scarf\n+2 more\n\nTracking number: TRK-1",
+    );
+    expect(rendered.html).toContain(
+      "Shipped.<br><br>Items in this shipment:<br>2 × Wagon (Red)<br>1 × Scarf<br>+2 more<br><br>Tracking number: TRK-1",
+    );
+    expect(rendered.unknownVariables).toEqual([]);
+  });
+
+  it("Arabic: its own heading and '+n more', right-to-left document", () => {
+    expect.hasAssertions();
+    const rendered = shipped({ lines: [{ name: "عربة", quantity: 2 }], more: 4 }, "ar");
+    expect(rendered.text).toContain("المنتجات في هذه الشحنة:\n2 × عربة\nو4 أخرى");
+    expect(rendered.html).toContain('dir="rtl"');
+  });
+
+  it("is EMPTY (no heading over nothing) when there is no data, no lines and no more", () => {
+    expect.hasAssertions();
+    expect(shipped(undefined).text).toBe("Shipped.\n\nTracking number: TRK-1");
+    expect(shipped({ lines: [], more: 0 }).text).toBe("Shipped.\n\nTracking number: TRK-1");
+  });
+
+  it("a count with no resolvable names still says how many more items are in the shipment", () => {
+    expect.hasAssertions();
+    expect(shipped({ lines: [], more: 3 }).text).toContain("Items in this shipment:\n+3 more");
+  });
+
+  it("escapes names in the HTML part and keeps each item on its own line", () => {
+    expect.hasAssertions();
+    const rendered = shipped({
+      lines: [
+        { name: "<img src=x onerror=1>\r\nBcc: x@y.z", variantTitle: '"Co" & Sons', quantity: 1 },
+      ],
+      more: 0,
+    });
+    expect(rendered.html).toContain(
+      "1 × &lt;img src=x onerror=1&gt; Bcc: x@y.z (&quot;Co&quot; &amp; Sons)",
+    );
+    expect(rendered.html).not.toContain("<img");
+    expect(rendered.text).toContain('1 × <img src=x onerror=1> Bcc: x@y.z ("Co" & Sons)');
+    expect(rendered.text.split("\n").filter((line) => line.startsWith("Bcc"))).toEqual([]);
+  });
+
+  it("skips an invalid quantity or an empty name instead of printing a broken line", () => {
+    expect.hasAssertions();
+    const rendered = shipped({
+      lines: [
+        { name: "Wagon", quantity: 0 },
+        { name: "  ", quantity: 2 },
+        { name: "Scarf", quantity: 1.5 },
+        { name: "Hat", quantity: 1 },
+      ],
+      more: 0,
+    });
+    expect(rendered.text).toContain("Items in this shipment:\n1 × Hat\n\nTracking number");
+    expect(rendered.text).not.toMatch(/Wagon|Scarf/);
+  });
+
+  it("a block in the subject renders nothing; a custom template that does not use it is unchanged", () => {
+    expect.hasAssertions();
+    expect(shipped({ lines: [{ name: "Wagon", quantity: 1 }], more: 0 }).subject).toBe("S");
+    expect(
+      shipped({ lines: [{ name: "Wagon", quantity: 1 }], more: 0 }, "en", "Your order has shipped.")
+        .text,
+    ).toBe("Your order has shipped.");
+  });
+});

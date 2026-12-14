@@ -265,8 +265,10 @@ function createKit(
   enforced: Database = prisma,
 ) {
   const orderLines: OrderLinesPort = {
-    async linesOf(orderRef, tenantId): Promise<readonly OrderLineFact[] | null> {
-      const items = await prisma.orderItem.findMany({ where: { tenantId, orderId: orderRef } });
+    // Read INSIDE the caller's (scoped, locked) transaction, like production's OrdersTxLinesAdapter.
+    async linesOfInTx(orderRef, tenantId, tx): Promise<readonly OrderLineFact[] | null> {
+      const client = tx as TransactionClient;
+      const items = await client.orderItem.findMany({ where: { tenantId, orderId: orderRef } });
       if (items.length === 0) return null;
       return items.map((item) => ({
         orderItemRef: item.id,
@@ -283,6 +285,8 @@ function createKit(
     clock,
     prisma,
     orderLines,
+    // Several fulfilments per order are the point of these fixtures (wave 3b-1b-2: flag on).
+    partialFulfillmentEnabled: true,
   }).fulfillment;
   // The SAME production use cases the API runs for a dispatch (`MarkFulfillmentShipped`, `AdvanceFulfillment` + the
   // Orders-lock gate, the Prisma repository, `PrismaUnitOfWork`), but on the enforcing probe role with the tenant
@@ -294,6 +298,7 @@ function createKit(
     clock,
     prisma: hookingTransactions(enforced, producerHooks),
     orderLines,
+    partialFulfillmentEnabled: true,
   }).fulfillment;
 
   const body = (response: { readonly status: number; readonly body: unknown }, status: number) => {
@@ -1015,7 +1020,10 @@ describe.runIf(Boolean(databaseUrl))(
     });
 
     it("(3) two fulfilments of one order sharing a stock row, concurrent: decrement bounded by the reservation, both claims accounted, no DLQ", async () => {
-      const order = await kit.seedOrder(newTenant(), [{ onHand: 10, reserved: 5 }]);
+      // The order holds 6 units (creation refuses more), only 5 of them reserved: the second claim falls short.
+      const order = await kit.seedOrder(newTenant(), [
+        { onHand: 10, reserved: 5, orderQuantity: 6 },
+      ]);
       const one = await kit.dispatchedFulfilment(order, [{ line: 0, quantity: 3 }]);
       const two = await kit.dispatchedFulfilment(order, [{ line: 0, quantity: 3 }]);
       const set = consumers({ maxAttempts: 3 });
@@ -1276,6 +1284,22 @@ describe.runIf(Boolean(databaseUrl))(
             { line: 0, quantity: 2 },
             { line: 0, quantity: 3 },
           ]);
+          // Creation now sums duplicate entries of a line into ONE canonical entry (wave 3b-1b-2)...
+          const summed = await prisma.fulfillmentOrder.findUnique({ where: { id } });
+          expect(summed?.items).toEqual([
+            expect.objectContaining({ orderItemRef: order.lines[0]?.lineId, quantity: 5 }),
+          ]);
+          // ...so the grouped-source case is seeded as what OLD code persisted: two entries of ONE line.
+          const [canonical] = summed?.items as { quantity: number }[];
+          await prisma.fulfillmentOrder.update({
+            where: { id },
+            data: {
+              items: [
+                { ...canonical, quantity: 2 },
+                { ...canonical, quantity: 3 },
+              ],
+            },
+          });
           await kit.dispatch(order, id);
           tracked.messageIds.add(id);
           const persisted = await prisma.fulfillmentOrder.findUnique({ where: { id } });
@@ -1460,6 +1484,128 @@ describe.runIf(Boolean(databaseUrl))(
       expect(stock).toMatchObject({ onHand: 7, reserved: 0 });
       expect(stock.ledger).toHaveLength(1);
       expect(logged("inventory.cancel_cleanup.settled")[0]?.fields).toMatchObject({ units: 2 });
+    });
+
+    // Wave 3b-1b-2 / T2-B (R11/R12): partial-quantity fulfilment end to end on the real stock rows. Inventory itself is
+    // unchanged (D6): one ledger row per (fulfilment, stock row) and a commit-before-release cancellation.
+    it("(28) 2-of-5 then 3-of-5 dispatched, in either order, and replayed: one ledger row per fulfilment, On hand falls by exactly 5, no double decrement", async () => {
+      for (const picks of [
+        [2, 3],
+        [3, 2],
+      ] as const) {
+        const order = await kit.seedOrder(newTenant(), [{ onHand: 10, reserved: 5 }]);
+        const first = await kit.dispatchedFulfilment(order, [{ line: 0, quantity: picks[0] }]);
+        const second = await kit.dispatchedFulfilment(order, [{ line: 0, quantity: picks[1] }]);
+        const set = consumers();
+        const [firstMessage, secondMessage] = [crypto.randomUUID(), crypto.randomUUID()];
+
+        await set.dispatch.consume(kit.dispatchMessage(order, first, { messageId: firstMessage }));
+        expect(await kit.stockOf(order)).toMatchObject({
+          onHand: 10 - picks[0],
+          reserved: 5 - picks[0],
+        });
+        await set.dispatch.consume(
+          kit.dispatchMessage(order, second, { messageId: secondMessage }),
+        );
+
+        const settled = await kit.stockOf(order);
+        expect(settled).toMatchObject({ onHand: 5, reserved: 0 });
+        expect(settled.ledger.map((row) => row.delta).sort((a, b) => a - b)).toEqual(
+          [-3, -2].sort((a, b) => a - b),
+        );
+        expect(await kit.ledgerOf(order.tenantId, first)).toHaveLength(1);
+        expect(await kit.ledgerOf(order.tenantId, second)).toHaveLength(1);
+
+        // Replay of each: the SAME message id (inbox skip) and a FRESH id for the same fulfilment (already committed).
+        await set.dispatch.consume(kit.dispatchMessage(order, first, { messageId: firstMessage }));
+        await set.dispatch.consume(
+          kit.dispatchMessage(order, first, { messageId: crypto.randomUUID() }),
+        );
+        await set.dispatch.consume(
+          kit.dispatchMessage(order, second, { messageId: secondMessage }),
+        );
+        await set.dispatch.consume(
+          kit.dispatchMessage(order, second, { messageId: crypto.randomUUID() }),
+        );
+
+        const replayed = await kit.stockOf(order);
+        expect(replayed).toMatchObject({ onHand: 5, reserved: 0, version: settled.version });
+        expect(replayed.ledger).toHaveLength(2);
+        expect(await kit.ledgerOf(order.tenantId, first)).toHaveLength(1);
+        expect(await kit.ledgerOf(order.tenantId, second)).toHaveLength(1);
+        expect(set.deadLetters.snapshot()).toEqual([]);
+      }
+      expect(warned("inventory.shipment_commit.shortfall")).toEqual([]);
+    });
+
+    it("(29) a cancellation after ONLY the first partial committed releases exactly the unshipped remainder (3) without a double decrement", async () => {
+      const order = await kit.seedOrder(newTenant(), [{ onHand: 10, reserved: 5 }]);
+      const first = await kit.dispatchedFulfilment(order, [{ line: 0, quantity: 2 }]);
+      await kit.createFulfilment(order, [{ line: 0, quantity: 3 }]); // allocated, never dispatched
+      const set = consumers();
+      await set.dispatch.consume(kit.dispatchMessage(order, first));
+      expect(await kit.stockOf(order)).toMatchObject({ onHand: 8, reserved: 3 });
+      await kit.cancelOrder(order);
+
+      await set.cancel.consume(kit.cancelMessage(order));
+
+      const stock = await kit.stockOf(order);
+      expect(stock).toMatchObject({ onHand: 8, reserved: 0 });
+      expect(stock.ledger).toHaveLength(1);
+      expect(stock.ledger[0]).toMatchObject({ delta: -2, fulfillmentOrderId: first });
+      expect(logged("inventory.cancel_cleanup.settled")[0]?.fields).toMatchObject({
+        released: 1,
+        units: 3,
+      });
+      // A duplicate cancellation (distinct id) and a replay of the first dispatch change nothing at all.
+      await set.cancel.consume(kit.cancelMessage(order, crypto.randomUUID()));
+      await set.dispatch.consume(
+        kit.dispatchMessage(order, first, { messageId: crypto.randomUUID() }),
+      );
+      const after = await kit.stockOf(order);
+      expect(after).toMatchObject({ onHand: 8, reserved: 0, version: stock.version });
+      expect(after.ledger).toHaveLength(1);
+      expect(set.deadLetters.snapshot()).toEqual([]);
+    });
+
+    it("(30) the cancel cleanup running BEFORE the first partial's delayed dispatch: it commits the proven 2 shipped units, releases the remaining 3, and the late dispatch changes nothing", async () => {
+      const order = await kit.seedOrder(newTenant(), [{ onHand: 10, reserved: 5 }]);
+      const first = await kit.dispatchedFulfilment(order, [{ line: 0, quantity: 2 }]);
+      await kit.createFulfilment(order, [{ line: 0, quantity: 3 }]);
+      const set = consumers();
+      await kit.cancelOrder(order);
+
+      await set.cancel.consume(kit.cancelMessage(order));
+      const afterCancel = await kit.stockOf(order);
+      await set.dispatch.consume(kit.dispatchMessage(order, first));
+
+      expect(afterCancel).toMatchObject({ onHand: 8, reserved: 0 });
+      const stock = await kit.stockOf(order);
+      expect(stock).toMatchObject({ onHand: 8, reserved: 0, version: afterCancel.version });
+      expect(stock.ledger).toHaveLength(1);
+      expect(stock.ledger[0]).toMatchObject({ delta: -2, fulfillmentOrderId: first });
+      expect(set.deadLetters.snapshot()).toEqual([]);
+    });
+
+    it("(31) both partials dispatched but the worker withheld: the cancel cleanup commits BOTH (2 and 3), releases nothing, and the late dispatches change nothing", async () => {
+      const order = await kit.seedOrder(newTenant(), [{ onHand: 10, reserved: 5 }]);
+      const first = await kit.dispatchedFulfilment(order, [{ line: 0, quantity: 2 }]);
+      const second = await kit.dispatchedFulfilment(order, [{ line: 0, quantity: 3 }]);
+      const set = consumers();
+      await kit.cancelOrder(order);
+
+      await set.cancel.consume(kit.cancelMessage(order));
+      const afterCancel = await kit.stockOf(order);
+      await set.dispatch.consume(kit.dispatchMessage(order, first));
+      await set.dispatch.consume(kit.dispatchMessage(order, second));
+
+      expect(afterCancel).toMatchObject({ onHand: 5, reserved: 0 });
+      const stock = await kit.stockOf(order);
+      expect(stock).toMatchObject({ onHand: 5, reserved: 0, version: afterCancel.version });
+      expect(stock.ledger.map((row) => row.delta).sort((a, b) => a - b)).toEqual([-3, -2]);
+      expect(await kit.ledgerOf(order.tenantId, first)).toHaveLength(1);
+      expect(await kit.ledgerOf(order.tenantId, second)).toHaveLength(1);
+      expect(set.deadLetters.snapshot()).toEqual([]);
     });
 
     describe("cancel / lock races (S4, real lockOrderForStock)", () => {
@@ -1861,7 +2007,7 @@ describe.runIf(Boolean(databaseUrl))(
 
       it("(20) a fulfilment with only untracked lines is attempted once, marked, never selected again, and writes no ledger row", async () => {
         const tenantId = newTenant();
-        const order = await kit.seedOrder(tenantId, [{ onHand: 5, reserved: 0 }]);
+        const order = await kit.seedOrder(tenantId, [{ onHand: 5, reserved: 0, orderQuantity: 2 }]);
         // the order line has no stock row at all: nothing to commit
         await prisma.inventoryItem.deleteMany({ where: { tenantId, id: order.lines[0]?.itemId } });
         const id = await kit.dispatchedFulfilment(order, [{ line: 0, quantity: 2 }]);

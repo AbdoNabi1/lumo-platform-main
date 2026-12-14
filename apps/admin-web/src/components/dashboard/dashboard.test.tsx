@@ -153,6 +153,42 @@ describe("HomeKpis", () => {
     ]);
   });
 
+  it("an order the server could not count is a hint beside the number — never added to it, never a zero", () => {
+    const base = salesReport();
+    renderKpis(salesReport({ current: { ...base.current, ordersToFulfillNeedReview: 3 } }));
+
+    const card = document.querySelector('[data-kpi="ordersToFulfill"]') as HTMLElement;
+    expect(within(card).getByText("4")).toBeInTheDocument();
+    expect(card.textContent).toContain(en.kpi.ordersToFulfillNeedReview.replace("{count}", "3"));
+  });
+
+  it.each([undefined, 0, -1, 1.5, Number.NaN])(
+    "no review hint for a count of %s (an older API, or nothing to review)",
+    (value) => {
+      const base = salesReport();
+      const current = { ...base.current } as Record<string, unknown>;
+      if (value !== undefined) current["ordersToFulfillNeedReview"] = value;
+      renderKpis({ ...base, current } as unknown as typeof base);
+
+      const card = document.querySelector('[data-kpi="ordersToFulfill"]') as HTMLElement;
+      expect(card.textContent).not.toContain(en.kpi.ordersToFulfillNeedReview.slice(3, 20));
+      expect(within(card).getByText("4")).toBeInTheDocument();
+    },
+  );
+
+  it("renders the review hint in Arabic", () => {
+    const base = salesReport();
+    renderKpis(
+      salesReport({ current: { ...base.current, ordersToFulfillNeedReview: 2 } }),
+      dictionaryFor("ar"),
+      "ar",
+    );
+    const card = document.querySelector('[data-kpi="ordersToFulfill"]') as HTMLElement;
+    expect(card.textContent).toContain(
+      dictionaryFor("ar").kpi.ordersToFulfillNeedReview.replace("{count}", "2"),
+    );
+  });
+
   it("links Orders to fulfill to the orders list filtered to them", () => {
     renderKpis();
 

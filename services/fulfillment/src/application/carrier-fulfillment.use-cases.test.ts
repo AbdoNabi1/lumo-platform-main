@@ -294,7 +294,13 @@ describe("shipping notification detail (Wave 2b)", () => {
         "order-9",
         "tracking_assigned",
         T,
-        { fulfillmentOrderId: id, trackingNumber: "5108002", carrier: "bosta" },
+        {
+          fulfillmentOrderId: id,
+          // THIS fulfilment's own immutable items travel with the detail (wave 3b-1b-2).
+          items: [{ productRef: "product-1", quantity: 1 }],
+          trackingNumber: "5108002",
+          carrier: "bosta",
+        },
       ],
     ]);
   });
@@ -309,13 +315,18 @@ describe("shipping notification detail (Wave 2b)", () => {
     }
   });
 
-  it("a status without tracking carries only the fulfillment id", async () => {
+  it("a status without tracking carries only the fulfillment id and its items", async () => {
     expect.hasAssertions();
     const h = harness({ confirmed: true });
     const id = await h.createOrder("order-10");
     await h.prepare.execute({ tenantId: T, fulfillmentOrderId: id });
     expect(h.notified.length).toBeGreaterThan(0);
-    for (const call of h.notified) expect(call[3]).toEqual({ fulfillmentOrderId: id });
+    for (const call of h.notified) {
+      expect(call[3]).toEqual({
+        fulfillmentOrderId: id,
+        items: [{ productRef: "product-1", quantity: 1 }],
+      });
+    }
   });
 });
 

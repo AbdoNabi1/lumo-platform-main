@@ -22,6 +22,7 @@ function mount(
       fulfillmentOrderId="ful-1"
       status={status}
       canMarkShipped={options.canMarkShipped ?? true}
+      canManage
       t={options.t ?? en}
     />,
   );
@@ -131,5 +132,23 @@ describe("FulfillmentLifecycleActions — Mark as shipped", () => {
     expect(
       screen.getByRole("button", { name: ar.fulfillmentLifecycle.markShipped }),
     ).toBeInTheDocument();
+  });
+
+  it("every lifecycle form carries the fulfilment UI version and both ids (stale-tab protection)", () => {
+    // created: reserve + advance + webhook forms; the Mark-as-shipped dialog builds its own FormData.
+    const { container } = mount("created");
+    const forms = [...container.querySelectorAll("form")];
+    expect(forms.length).toBeGreaterThanOrEqual(3);
+    for (const form of forms) {
+      expect(form.querySelector('input[name="fulfillmentUiVersion"]')).toHaveAttribute(
+        "value",
+        "w3b1b2",
+      );
+      expect(form.querySelector('input[name="orderId"]')).toHaveAttribute("value", "order-1");
+      expect(form.querySelector('input[name="fulfillmentOrderId"]')).toHaveAttribute(
+        "value",
+        "ful-1",
+      );
+    }
   });
 });

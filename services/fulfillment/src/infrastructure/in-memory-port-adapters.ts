@@ -34,11 +34,38 @@ export class InMemoryInventoryAdapter implements InventoryPort {
 
 /**
  * The default {@link OrderLinesPort} when no real reader is wired: it knows no order, so a
- * ref-bearing create is REFUSED (never accepted unvalidated). Ref-less creates never reach it.
+ * create is REFUSED with a 404 (never accepted unvalidated).
  */
 export class NoOrderLines implements OrderLinesPort {
-  linesOf(): Promise<readonly OrderLineFact[] | null> {
+  linesOfInTx(): Promise<readonly OrderLineFact[] | null> {
     return Promise.resolve(null);
+  }
+}
+
+/**
+ * Seedable in-memory {@link OrderLinesPort} for fixtures: knows exactly the orders seeded per
+ * (tenant, order ref), answers `null` for everything else, and records every read with its tx so a
+ * test can assert the read used the caller's transaction.
+ */
+export class InMemoryOrderLines implements OrderLinesPort {
+  readonly reads: { readonly orderRef: string; readonly tenantId: string; readonly tx: unknown }[] =
+    [];
+  private readonly orders = new Map<string, readonly OrderLineFact[]>();
+  failWith: Error | null = null;
+
+  seed(tenantId: string, orderRef: string, lines: readonly OrderLineFact[]): this {
+    this.orders.set(JSON.stringify([tenantId, orderRef]), lines);
+    return this;
+  }
+
+  linesOfInTx(
+    orderRef: string,
+    tenantId: string,
+    tx: unknown,
+  ): Promise<readonly OrderLineFact[] | null> {
+    this.reads.push({ orderRef, tenantId, tx });
+    if (this.failWith !== null) return Promise.reject(this.failWith);
+    return Promise.resolve(this.orders.get(JSON.stringify([tenantId, orderRef])) ?? null);
   }
 }
 

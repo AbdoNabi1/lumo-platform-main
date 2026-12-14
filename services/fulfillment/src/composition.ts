@@ -18,6 +18,7 @@ import {
   PrepareForCarrierShipment,
 } from "./application/carrier-fulfillment.use-cases";
 import { CreateFulfillment } from "./application/create-fulfillment.use-case";
+import { EnsureCarrierTarget } from "./application/ensure-carrier-target.use-case";
 import type {
   NotificationPort,
   OrderLinesPort,
@@ -29,6 +30,7 @@ import { AdvanceFulfillment } from "./application/fulfillment-lifecycle.use-case
 import { MarkFulfillmentShipped } from "./application/mark-fulfillment-shipped.use-case";
 import { GetFulfillmentById } from "./application/get-fulfillment-by-id.use-case";
 import { GetFulfillmentByOrder } from "./application/get-fulfillment-by-order.use-case";
+import { GetAllFulfillmentsByOrders } from "./application/get-all-fulfillments-by-orders.use-case";
 import { GetFulfillmentsByOrders } from "./application/get-fulfillments-by-orders.use-case";
 import { ListFulfillmentsByOrder } from "./application/list-fulfillments-by-order.use-case";
 import { RecordCarrierWebhook } from "./application/record-carrier-webhook.use-case";
@@ -72,10 +74,17 @@ export interface FulfillmentWiringDeps {
    */
   readonly fulfillmentNotifications?: NotificationPort;
   /**
-   * Wave 3b-1b: validates the order-line / variant refs a new fulfilment's items carry. Absent ⇒
-   * `NoOrderLines` (answers "no such order"), so a ref-bearing create is refused, never accepted unchecked.
+   * Wave 3b-1b-2: the transaction-aware reader of an order's lines, called inside the locked create
+   * transaction. Absent ⇒ `NoOrderLines` (answers "no such order"), so a create is refused with a
+   * 404, never accepted unchecked.
    */
   readonly orderLines?: OrderLinesPort;
+  /**
+   * Wave 3b-1b-2: `PARTIAL_FULFILLMENT_ENABLED` (read once at boot by the runtime). Absent or
+   * false ⇒ the API still enforces capacity but refuses a SECOND consuming fulfilment of an order
+   * (`PARTIAL_FULFILLMENT_DISABLED`), so no multi-fulfilment state is created.
+   */
+  readonly partialFulfillmentEnabled?: boolean;
 }
 
 /**
@@ -128,6 +137,16 @@ function buildController(
       idGenerator: deps.idGenerator,
       clock: deps.clock,
       orderLines: deps.orderLines ?? new NoOrderLines(),
+      orderStockGate,
+      partialFulfillmentEnabled: deps.partialFulfillmentEnabled === true,
+    }),
+    ensureCarrierTarget: new EnsureCarrierTarget({
+      fulfillmentOrders,
+      unitOfWork,
+      idGenerator: deps.idGenerator,
+      clock: deps.clock,
+      orderLines: deps.orderLines ?? new NoOrderLines(),
+      orderStockGate,
     }),
     advanceFulfillment: new AdvanceFulfillment(lifecycleDeps),
     requestReservation,
@@ -142,6 +161,7 @@ function buildController(
     }),
     getFulfillmentByOrder: new GetFulfillmentByOrder({ fulfillmentOrders }),
     getFulfillmentsByOrders: new GetFulfillmentsByOrders({ fulfillmentOrders }),
+    getAllFulfillmentsByOrders: new GetAllFulfillmentsByOrders({ fulfillmentOrders }),
     getFulfillmentById: new GetFulfillmentById({ fulfillmentOrders }),
     listFulfillmentsByOrder: new ListFulfillmentsByOrder({ fulfillmentOrders }),
     markFulfillmentShipped: new MarkFulfillmentShipped(lifecycleDeps),

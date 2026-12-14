@@ -4,6 +4,7 @@ import { createFakePrisma } from "@platform/db/testing";
 import { InMemoryEventSerializer } from "@platform/domain-events/testing";
 import { CreateShipment } from "./application/create-shipment.use-case";
 import { wireFulfillment } from "./composition";
+import { lifecycleWiring } from "./testing/lifecycle-order-lines";
 import { InMemoryOrderStockGate } from "./infrastructure/in-memory-port-adapters";
 
 beforeEach(() => {
@@ -122,6 +123,7 @@ describe("wireFulfillment (in-memory graph) — the offline stub is still there 
       serializer: new InMemoryEventSerializer(),
       idGenerator: ids,
       clock,
+      ...lifecycleWiring(),
     });
     const created = await wired.fulfillment.create({
       tenantId: TENANT,

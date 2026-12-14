@@ -174,6 +174,7 @@ describe("OrdersTable — like Shopify's orders list (Plan 3B)", () => {
     it.each([
       ["unfulfilled", "Unfulfilled"],
       ["in_progress", "In progress"],
+      ["partially_fulfilled", "Partially fulfilled"],
       ["fulfilled", "Fulfilled"],
       ["delivered", "Delivered"],
     ] as const)("%s reads %s", (status, label) => {
@@ -542,6 +543,22 @@ describe("OrdersTable selection and bulk bar (order operations Part 1)", () => {
     expect(actions.runBulkOrderAction).toHaveBeenCalledWith("archive", ["order-1", "order-2"]);
     expect(screen.getByText("#1002 — Already archived")).toBeInTheDocument();
     expect(screen.queryByRole("toolbar")).toBeNull();
+  });
+
+  it("Fulfill items names the fulfilment UI version (4th argument); the other bulk actions keep their shape", async () => {
+    actions.runBulkOrderAction.mockResolvedValue({ status: "done", results: [] });
+    renderTable(two());
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select all orders on this page" }));
+    fireEvent.click(screen.getByRole("button", { name: "Fulfill items" }));
+
+    await waitFor(() =>
+      expect(actions.runBulkOrderAction).toHaveBeenCalledWith(
+        "fulfill",
+        ["order-1", "order-2"],
+        undefined,
+        "w3b1b2",
+      ),
+    );
   });
 
   it("says a refunded order was skipped by Fulfill items, in English and Arabic", async () => {

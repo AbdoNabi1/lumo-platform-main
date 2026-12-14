@@ -1,9 +1,14 @@
 import type { Principal } from "@platform/contracts";
-import { isOpenOrder, type Order, type OrderFulfillmentStatus } from "@platform/orders";
+import { isOpenOrder, type Order } from "@platform/orders";
 import type { Paginated } from "@platform/types";
 import type { WiredAdmin } from "../composition";
 import type { AdminResponse } from "../interfaces/admin-response";
-import { fulfillmentStatusesOf } from "./fulfillment-statuses-of";
+import {
+  fulfillmentFactsOf,
+  inUnfulfilledView,
+  linesOfOrder,
+  type OrderFulfilmentFacts,
+} from "./fulfillment-statuses-of";
 
 /** How many orders are examined per request at most, however few of them match. */
 export const UNFULFILLED_SCAN_CAP = 500;
@@ -14,18 +19,22 @@ export type UnfulfilledOrdersResult =
   | {
       readonly ok: true;
       readonly page: Paginated<Order>;
-      /** The Plan 3B fulfillment status of each returned order (always "unfulfilled"). */
-      readonly statuses: ReadonlyMap<string, OrderFulfillmentStatus>;
+      /**
+       * The REAL fulfilment facts of each returned order (a partially fulfilled order keeps its
+       * `partially_fulfilled` badge and its warnings); never a hard-coded "unfulfilled".
+       */
+      readonly facts: ReadonlyMap<string, OrderFulfilmentFacts>;
     }
   | { readonly ok: false; readonly response: AdminResponse };
 
 /**
  * `GET /orders?fulfillment=unfulfilled`: the orders the dashboard "Orders to fulfill" card counts.
- * The fulfillment status of an order lives in the Fulfillment context, so it cannot be a WHERE on the
+ * The fulfilment state of an order lives in the Fulfillment context, so it cannot be a WHERE on the
  * orders table; like the existing status filter, this walks the list newest first in batches, keeps
- * the orders that are open ({@link isOpenOrder}: never cancelled, not closed) AND whose Plan 3B status
- * (ONE batched Fulfillment read per batch, the very function the list uses) is "unfulfilled", and
- * stops at a full page or after {@link UNFULFILLED_SCAN_CAP} orders.
+ * the orders that are open ({@link isOpenOrder}: never cancelled, not closed) AND still have units to
+ * allocate (`remainingToAllocate > 0`, or blocked legacy data that needs review — {@link inUnfulfilledView};
+ * NOT an enum comparison, NOT "shipped < ordered"), from ONE batched all-fulfilments read per batch (the
+ * very function the list uses), and stops at a full page or after {@link UNFULFILLED_SCAN_CAP} orders.
  *
  * The cursor is always an order id this call returned or examined, so the next page resumes exactly
  * where this one stopped: a page may come back short while `hasNextPage` is still true when the cap
@@ -43,6 +52,7 @@ export async function listUnfulfilledOrders(
   let cursor = after;
   let scanned = 0;
   let exhausted = false;
+  const factsOf = new Map<string, OrderFulfilmentFacts>();
 
   while (matches.length <= limit && scanned < UNFULFILLED_SCAN_CAP) {
     const response = await admin.orders.listOrders(principal, {
@@ -55,17 +65,16 @@ export async function listUnfulfilledOrders(
 
     const batch = response.body as Paginated<Order>;
     const open = batch.items.filter((order) => isOpenOrder(order.history));
-    const statuses = await fulfillmentStatusesOf(
-      admin,
-      principal,
-      tenantId,
-      open.map((order) => order.id.toString()),
-    );
-    if (!statuses.ok) return { ok: false, response: statuses.response };
+    const batchFacts = await fulfillmentFactsOf(admin, principal, tenantId, open.map(linesOfOrder));
+    if (!batchFacts.ok) return { ok: false, response: batchFacts.response };
 
     for (const order of open) {
-      const status = statuses.byOrder.get(order.id.toString()) ?? "unfulfilled";
-      if (status === "unfulfilled" && matches.length <= limit) matches.push(order);
+      const orderFacts = batchFacts.byOrder.get(order.id.toString());
+      if (orderFacts === undefined) continue;
+      if (inUnfulfilledView(orderFacts) && matches.length <= limit) {
+        matches.push(order);
+        factsOf.set(order.id.toString(), orderFacts);
+      }
     }
 
     scanned += batch.items.length;
@@ -76,28 +85,32 @@ export async function listUnfulfilledOrders(
     }
   }
 
-  const statuses = new Map<string, OrderFulfillmentStatus>();
-  const send = (items: readonly Order[]) => {
-    for (const order of items) statuses.set(order.id.toString(), "unfulfilled");
-    return items;
-  };
+  // The facts of exactly the rows that are sent (the look-ahead row that proves a next page is not one).
+  const factsOfRows = (items: readonly Order[]): ReadonlyMap<string, OrderFulfilmentFacts> =>
+    new Map(
+      items.flatMap((order): [string, OrderFulfilmentFacts][] => {
+        const id = order.id.toString();
+        const orderFacts = factsOf.get(id);
+        return orderFacts === undefined ? [] : [[id, orderFacts]];
+      }),
+    );
 
   if (matches.length > limit) {
-    const items = send(matches.slice(0, limit));
+    const items = matches.slice(0, limit);
     return {
       ok: true,
-      statuses,
+      facts: factsOfRows(items),
       page: {
-        items: [...items],
+        items,
         pageInfo: { hasNextPage: true, endCursor: items.at(-1)?.id.toString() ?? null },
       },
     };
   }
   return {
     ok: true,
-    statuses,
+    facts: factsOfRows(matches),
     page: {
-      items: [...send(matches)],
+      items: [...matches],
       pageInfo: {
         hasNextPage: !exhausted,
         endCursor: exhausted ? (matches.at(-1)?.id.toString() ?? null) : (cursor ?? null),

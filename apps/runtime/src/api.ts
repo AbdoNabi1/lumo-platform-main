@@ -656,6 +656,8 @@ export async function startApi(config: RuntimeConfig, core?: RuntimeCore): Promi
       ? {}
       : { staffTokenIssuer: runtime.staffTokenIssuer }),
     staffTokenTtlSeconds: runtime.config.STAFF_TOKEN_TTL_SECONDS,
+    // Wave 3b-1b-2: read once at boot (a change needs a redeploy of runtime-api).
+    partialFulfillmentEnabled: runtime.config.PARTIAL_FULFILLMENT_ENABLED,
     ...(runtime.config.BOOTSTRAP_OWNER_EMAIL === undefined ||
     runtime.config.BOOTSTRAP_OWNER_PASSWORD === undefined
       ? {}

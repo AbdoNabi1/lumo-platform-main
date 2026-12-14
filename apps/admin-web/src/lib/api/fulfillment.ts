@@ -1,3 +1,4 @@
+import { UNEXPECTED_CREATE_RESPONSE } from "@/lib/fulfillment/create-errors";
 import { getAdminApi, mutateAdminApi, type MutationResult } from "./client";
 
 export interface FulfillmentItemDto {
@@ -8,6 +9,9 @@ export interface FulfillmentItemDto {
   /** Wave 3b-1b, optional on the wire: the variant that line sold; absent when none was recorded. */
   readonly variantRef?: string;
 }
+
+export type FulfillmentQuantityClass =
+  "delivered" | "shipped" | "allocated" | "released" | "unknown";
 
 export interface FulfillmentDetailDto {
   readonly id: string;
@@ -23,6 +27,12 @@ export interface FulfillmentDetailDto {
   /** Wave 3b-1b, optional on the wire (absent from an older API, null on older fulfillments): when it was marked shipped. */
   readonly dispatchedAt?: string | null;
   readonly deliveredAt: string | null;
+  /**
+   * Wave 3b-1b-2, optional on the wire (absent from an older API): what this fulfilment's quantities honestly
+   * are — shipped (or closed with dispatch evidence), still allocated work, released, or unknown. The card prints
+   * the label for it; the browser never re-derives it from `status`.
+   */
+  readonly quantityClass?: FulfillmentQuantityClass;
   readonly packages: readonly {
     readonly reference: string;
     readonly itemRefs: readonly string[];
@@ -45,7 +55,11 @@ export type FetchFulfillmentResult =
   | { readonly outcome: "not_found" }
   | { readonly outcome: "error"; readonly message: string };
 
-/** Fetches the fulfillment order opened for an order, if any (Order Detail screen). */
+/**
+ * Fetches the NEWEST fulfillment order opened for an order, if any (the singular legacy read). Wave 3b-1b-2:
+ * it exists for an old API that has no list/by-id route and for the legacy-only code paths; every new screen
+ * reads the collection (`fetchFulfillmentsByOrder`) or one id (`fetchFulfillmentById`).
+ */
 export async function fetchFulfillmentByOrder(orderId: string): Promise<FetchFulfillmentResult> {
   const result = await getAdminApi(
     `/api/v1/orders/${encodeURIComponent(orderId)}/fulfillment`,
@@ -57,6 +71,61 @@ export async function fetchFulfillmentByOrder(orderId: string): Promise<FetchFul
   if (result.outcome === "error") {
     return { outcome: "error", message: result.message };
   }
+  return result;
+}
+
+function isFulfillmentListBody(
+  value: unknown,
+): value is { readonly items: FulfillmentDetailDto[] } {
+  if (typeof value !== "object" || value === null) return false;
+  const items = (value as { items?: unknown }).items;
+  return Array.isArray(items) && items.every(isFulfillmentDetailDto);
+}
+
+export type FetchFulfillmentsResult =
+  | { readonly outcome: "ok"; readonly fulfillments: readonly FulfillmentDetailDto[] }
+  | { readonly outcome: "unauthorized"; readonly status?: number }
+  /**
+   * The route is not there (an old API answers 404). It is NEVER an empty list: an empty collection is `ok` with
+   * `[]`, and a caller treats `not_found` as "unsupported / unknown" and takes the legacy singular flow.
+   */
+  | { readonly outcome: "not_found" }
+  | { readonly outcome: "error"; readonly message: string };
+
+/**
+ * Every fulfillment order of an order, oldest first (`GET /orders/:orderId/fulfillments`, `fulfillment:read`,
+ * wave 3b-1b-2). `ok` with `[]` is a successful empty collection and nothing else: a 403 comes back as
+ * `unauthorized` with `status: 403`, a 404 as `not_found` and a failed read as `error`, so no failure ever
+ * reads as "no fulfilments".
+ */
+export async function fetchFulfillmentsByOrder(orderId: string): Promise<FetchFulfillmentsResult> {
+  const result = await getAdminApi(
+    `/api/v1/orders/${encodeURIComponent(orderId)}/fulfillments`,
+    isFulfillmentListBody,
+    { reportForbidden: true },
+  );
+  if (result.outcome === "ok") return { outcome: "ok", fulfillments: result.data.items };
+  if (result.outcome === "error") return { outcome: "error", message: result.message };
+  return result;
+}
+
+export type FetchFulfillmentByIdResult =
+  | { readonly outcome: "ok"; readonly fulfillment: FulfillmentDetailDto }
+  | { readonly outcome: "unauthorized"; readonly status?: number }
+  | { readonly outcome: "not_found" }
+  | { readonly outcome: "error"; readonly message: string };
+
+/** One fulfillment order by id (`GET /fulfillments/:fulfillmentOrderId`, `fulfillment:read`, wave 3b-1b-2). */
+export async function fetchFulfillmentById(
+  fulfillmentOrderId: string,
+): Promise<FetchFulfillmentByIdResult> {
+  const result = await getAdminApi(
+    `/api/v1/fulfillments/${encodeURIComponent(fulfillmentOrderId)}`,
+    isFulfillmentDetailDto,
+    { reportForbidden: true },
+  );
+  if (result.outcome === "ok") return { outcome: "ok", fulfillment: result.data };
+  if (result.outcome === "error") return { outcome: "error", message: result.message };
   return result;
 }
 
@@ -94,20 +163,40 @@ export interface CreateFulfillmentInput {
   readonly items: readonly CreateFulfillmentItemInput[];
 }
 
+/** `POST /fulfillments` answers 201 `{ fulfillmentOrderId, status }` (wave 3b-1b-2: now a contract). */
+export interface CreateFulfillmentResult {
+  readonly fulfillmentOrderId: string;
+  readonly status: string;
+}
+
 /**
  * Opens a fulfillment order for an order's items (`POST /fulfillments`, `idempotent: true`,
- * `fulfillment:create`). The created fulfillment order is keyed by `orderRef`, not returned here —
- * the caller re-fetches it via `fetchFulfillmentByOrder`, same as every other write below.
+ * `fulfillment:create`) and returns the created id, so the caller navigates to exactly that fulfilment —
+ * never to "the newest". A 2xx whose body carries no id is an explicit `error` carrying
+ * `UNEXPECTED_CREATE_RESPONSE`, not success: a write may have happened, so the caller revalidates, but it
+ * must not report success or guess a target.
  */
-export function createFulfillment(
+export async function createFulfillment(
   input: CreateFulfillmentInput,
   idempotencyKey: string,
-): Promise<MutationResult<unknown>> {
-  return mutateAdminApi(
+): Promise<MutationResult<CreateFulfillmentResult>> {
+  const result = await mutateAdminApi(
     "/api/v1/fulfillments",
     { method: "POST", body: input, idempotencyKey },
     isUnknown,
   );
+  if (result.outcome !== "ok") return result;
+  const body = result.data as { readonly fulfillmentOrderId?: unknown; readonly status?: unknown };
+  if (typeof body?.fulfillmentOrderId !== "string" || body.fulfillmentOrderId.length === 0) {
+    return { outcome: "error", message: UNEXPECTED_CREATE_RESPONSE };
+  }
+  return {
+    outcome: "ok",
+    data: {
+      fulfillmentOrderId: body.fulfillmentOrderId,
+      status: typeof body.status === "string" ? body.status : "",
+    },
+  };
 }
 
 /**

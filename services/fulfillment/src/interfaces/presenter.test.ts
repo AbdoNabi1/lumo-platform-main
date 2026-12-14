@@ -21,7 +21,7 @@ describe("present — FulfillmentRefusalError", () => {
     },
   );
 
-  it("lists exactly the five codes of the contract (PAYMENT_REFUNDED is a route-layer refusal)", () => {
+  it("lists exactly the nine codes of the contract (PAYMENT_REFUNDED is a route-layer refusal)", () => {
     expect.hasAssertions();
     expect([...FULFILLMENT_REFUSAL_CODES]).toEqual([
       "SHIPMENT_PROVIDER_UNAVAILABLE",
@@ -29,8 +29,27 @@ describe("present — FulfillmentRefusalError", () => {
       "ALREADY_SHIPPED",
       "FULFILLMENT_NOT_SHIPPABLE",
       "ORDER_NOT_OPEN",
+      "OVER_FULFILLMENT",
+      "LEGACY_FULFILMENT_AMBIGUOUS",
+      "PARTIAL_FULFILLMENT_DISABLED",
+      "CARRIER_PARTIAL_UNSUPPORTED",
     ]);
   });
+
+  it.each([
+    "OVER_FULFILLMENT",
+    "LEGACY_FULFILMENT_AMBIGUOUS",
+    "PARTIAL_FULFILLMENT_DISABLED",
+    "CARRIER_PARTIAL_UNSUPPORTED",
+  ] as const)(
+    "answers the partial-quantity refusal %s with 409 and its code, never 422",
+    (code) => {
+      expect.hasAssertions();
+      const response = present(err(new FulfillmentRefusalError(code, "merchant-safe text")), 201);
+      expect(response.status).toBe(409);
+      expect(response.body).toMatchObject({ code, message: `${code}: merchant-safe text` });
+    },
+  );
 
   it("leaves the other error statuses and the success path alone", () => {
     expect.hasAssertions();

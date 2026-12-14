@@ -12,6 +12,8 @@ vi.mock("jose", () => ({
 
 const {
   fetchFulfillmentByOrder,
+  fetchFulfillmentsByOrder,
+  fetchFulfillmentById,
   createFulfillment,
   advanceFulfillment,
   reserveFulfillment,
@@ -35,6 +37,8 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.resetAllMocks();
 });
+
+import { UNEXPECTED_CREATE_RESPONSE } from "@/lib/fulfillment/create-errors";
 
 const fulfillmentDetail = {
   id: "fulfillment-1",
@@ -92,12 +96,15 @@ describe("T5.4 fulfillment write functions", () => {
     return fetchMock.mock.calls[0] as [string, RequestInit];
   }
 
-  it("createFulfillment posts to /fulfillments with orderRef and items", async () => {
-    const fetchMock = stubOk();
+  it("createFulfillment posts to /fulfillments with orderRef and items and returns the CREATED id", async () => {
+    const fetchMock = stubOk({ fulfillmentOrderId: "ful-9", status: "created" });
     const input = { orderRef: "order-1", items: [{ productRef: "product-1", quantity: 2 }] };
     const result = await createFulfillment(input, "key-1");
 
-    expect(result.outcome).toBe("ok");
+    expect(result).toEqual({
+      outcome: "ok",
+      data: { fulfillmentOrderId: "ful-9", status: "created" },
+    });
     const [url, init] = requestOf(fetchMock);
     expect(url).toBe("http://runtime.test/api/v1/fulfillments");
     expect(init.method).toBe("POST");
@@ -105,8 +112,33 @@ describe("T5.4 fulfillment write functions", () => {
     expect((init.headers as Record<string, string>)["idempotency-key"]).toBe("key-1");
   });
 
+  it.each([{}, { status: "created" }, { fulfillmentOrderId: "" }, { fulfillmentOrderId: 7 }, null])(
+    "createFulfillment: a 2xx without a usable id (%j) is an explicit error, never ok",
+    async (body) => {
+      stubOk(body);
+      const result = await createFulfillment(
+        { orderRef: "order-1", items: [{ productRef: "product-1", quantity: 2 }] },
+        "key-1",
+      );
+      expect(result).toEqual({ outcome: "error", message: UNEXPECTED_CREATE_RESPONSE });
+    },
+  );
+
+  it("createFulfillment passes a refusal through with its code (409) and never reads an id off it", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValue(jsonResponse(409, { code: "OVER_FULFILLMENT", message: "no" }));
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubEnv("RUNTIME_API_URL", "http://runtime.test");
+    const result = await createFulfillment(
+      { orderRef: "order-1", items: [{ productRef: "product-1", quantity: 2 }] },
+      "key-1",
+    );
+    expect(result).toMatchObject({ outcome: "conflict", code: "OVER_FULFILLMENT" });
+  });
+
   it("createFulfillment sends the order-line refs it is given, and only those (wave 3b-1b, R4)", async () => {
-    const fetchMock = stubOk();
+    const fetchMock = stubOk({ fulfillmentOrderId: "ful-9", status: "created" });
     const input = {
       orderRef: "order-1",
       items: [
@@ -244,5 +276,81 @@ describe("T5.4 fulfillment write functions", () => {
     vi.stubGlobal("fetch", fetchMock);
     const result = await advanceFulfillment("fulfillment-1", "cancelled", "key-6");
     expect(result).toEqual({ outcome: "forbidden" });
+  });
+});
+
+describe("fetchFulfillmentsByOrder (wave 3b-1b-2)", () => {
+  function stub(response: Response): ReturnType<typeof vi.fn> {
+    const fetchMock = vi.fn().mockResolvedValue(response);
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubEnv("RUNTIME_API_URL", "http://runtime.test");
+    return fetchMock;
+  }
+
+  it("reads the collection oldest-first from the plural route", async () => {
+    const second = { ...fulfillmentDetail, id: "fulfillment-2" };
+    const fetchMock = stub(jsonResponse(200, { items: [fulfillmentDetail, second] }));
+
+    const result = await fetchFulfillmentsByOrder("order-1");
+
+    expect(result).toEqual({ outcome: "ok", fulfillments: [fulfillmentDetail, second] });
+    expect((fetchMock.mock.calls[0] as [string])[0]).toBe(
+      "http://runtime.test/api/v1/orders/order-1/fulfillments",
+    );
+  });
+
+  it("a successful EMPTY collection is ok with []", async () => {
+    stub(jsonResponse(200, { items: [] }));
+    expect(await fetchFulfillmentsByOrder("order-1")).toEqual({ outcome: "ok", fulfillments: [] });
+  });
+
+  it("a 404 (an old API has no such route) is NOT an empty list: it is not_found", async () => {
+    stub(jsonResponse(404, { code: "NOT_FOUND" }));
+    expect(await fetchFulfillmentsByOrder("order-1")).toEqual({ outcome: "not_found" });
+  });
+
+  it("a 403 is forbidden (status 403) and a 401 plain unauthorized — neither is an empty list", async () => {
+    stub(jsonResponse(403, {}));
+    expect(await fetchFulfillmentsByOrder("order-1")).toEqual({
+      outcome: "unauthorized",
+      status: 403,
+    });
+    stub(jsonResponse(401, {}));
+    expect(await fetchFulfillmentsByOrder("order-1")).toEqual({ outcome: "unauthorized" });
+  });
+
+  it("a 5xx, a network failure and a malformed body are errors — never []", async () => {
+    stub(jsonResponse(503, {}));
+    expect((await fetchFulfillmentsByOrder("order-1")).outcome).toBe("error");
+    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("down")));
+    expect((await fetchFulfillmentsByOrder("order-1")).outcome).toBe("error");
+    stub(jsonResponse(200, { items: "nope" }));
+    expect((await fetchFulfillmentsByOrder("order-1")).outcome).toBe("error");
+    stub(jsonResponse(200, { items: [{ nope: true }] }));
+    expect((await fetchFulfillmentsByOrder("order-1")).outcome).toBe("error");
+    stub(jsonResponse(200, []));
+    expect((await fetchFulfillmentsByOrder("order-1")).outcome).toBe("error");
+  });
+});
+
+describe("fetchFulfillmentById (wave 3b-1b-2)", () => {
+  it("reads one fulfilment by id, encoded, with the quantity class when the API sends it", async () => {
+    const withClass = { ...fulfillmentDetail, quantityClass: "allocated" };
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(200, withClass));
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubEnv("RUNTIME_API_URL", "http://runtime.test");
+
+    expect(await fetchFulfillmentById("a/b")).toEqual({ outcome: "ok", fulfillment: withClass });
+    expect((fetchMock.mock.calls[0] as [string])[0]).toBe(
+      "http://runtime.test/api/v1/fulfillments/a%2Fb",
+    );
+  });
+
+  it("maps 404 to not_found and 403 to forbidden (status 403)", async () => {
+    vi.stubEnv("RUNTIME_API_URL", "http://runtime.test");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse(404, {})));
+    expect(await fetchFulfillmentById("x")).toEqual({ outcome: "not_found" });
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse(403, {})));
+    expect(await fetchFulfillmentById("x")).toEqual({ outcome: "unauthorized", status: 403 });
   });
 });

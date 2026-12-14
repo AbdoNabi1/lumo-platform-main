@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ar } from "@/messages/ar";
 
 const shipping = vi.hoisted(() => ({
@@ -9,13 +9,20 @@ const shipping = vi.hoisted(() => ({
   updateShipmentTracking: vi.fn(),
 }));
 vi.mock("@/lib/api/shipping", () => shipping);
-vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+const revalidatePath = vi.hoisted(() => vi.fn());
+vi.mock("next/cache", () => ({ revalidatePath }));
 vi.mock("next/headers", () => ({
   cookies: () => Promise.resolve({ get: () => ({ value: "ar" }) }),
 }));
 
 const actions = await import("./actions");
-const { advanceShipmentAction } = actions;
+const {
+  advanceShipmentAction,
+  createShipmentAction,
+  recordShipmentWebhookAction,
+  retryShipmentAction,
+  updateShipmentTrackingAction,
+} = actions;
 
 function form(fields: Record<string, string>): FormData {
   const data = new FormData();
@@ -106,4 +113,124 @@ it("a 422 invalid result keeps its field errors", async () => {
   );
   expect(result).toMatchObject({ status: "error" });
   expect(result.status === "error" && result.fieldErrors).toEqual({ shipmentId: "bad id" });
+});
+
+it("a shipment mirrors into the fulfilment status: a write revalidates Home, Analytics and every fulfilment route too", async () => {
+  shipping.advanceShipment.mockResolvedValue({ outcome: "ok", data: {} });
+  await advanceShipmentAction(
+    { status: "idle" },
+    form({ orderId: "o1", shipmentId: "s1", toStatus: "cancelled" }),
+  );
+  for (const path of [
+    "/",
+    "/analytics",
+    "/orders",
+    "/orders/o1",
+    "/orders/o1/fulfillment",
+    "/orders/o1/shipment",
+  ]) {
+    expect(revalidatePath).toHaveBeenCalledWith(path);
+  }
+});
+
+// T3-2: every action that REACHES the shipping API revalidates the whole fulfilment set — a refusal reveals stale
+// facts and a timeout or rejection may follow a real state change. A failure before the API is reached does not.
+const SCREENS = [
+  "/",
+  "/analytics",
+  "/orders",
+  "/orders/o1",
+  "/orders/o1/fulfillment",
+  "/orders/o1/shipment",
+];
+const PER_ID_PATTERN = "/orders/[orderId]/fulfillments/[fulfillmentId]";
+const calledWith = (path: string) => revalidatePath.mock.calls.some((call) => call[0] === path);
+
+const reaching = [
+  {
+    name: "create",
+    run: () =>
+      createShipmentAction(
+        { status: "idle" },
+        form({
+          orderId: "o1",
+          fulfillmentRef: "ful-9",
+          packageReference: "p1",
+          packageItemRefs: "a",
+          packageWeightGrams: "100",
+        }),
+      ),
+    api: () => shipping.createShipment,
+    exactFulfilment: "ful-9",
+  },
+  {
+    name: "tracking",
+    run: () =>
+      updateShipmentTrackingAction(
+        { status: "idle" },
+        form({ orderId: "o1", shipmentId: "s1", description: "Scanned" }),
+      ),
+    api: () => shipping.updateShipmentTracking,
+  },
+  {
+    name: "retry",
+    run: () => retryShipmentAction({ status: "idle" }, form({ orderId: "o1", shipmentId: "s1" })),
+    api: () => shipping.retryShipment,
+  },
+  {
+    name: "webhook",
+    run: () =>
+      recordShipmentWebhookAction(
+        { status: "idle" },
+        form({ orderId: "o1", shipmentId: "s1", carrier: "c", eventId: "e", kind: "k" }),
+      ),
+    api: () => shipping.recordShipmentWebhook,
+  },
+  {
+    name: "advance",
+    run: () =>
+      advanceShipmentAction(
+        { status: "idle" },
+        form({ orderId: "o1", shipmentId: "s1", toStatus: "cancelled" }),
+      ),
+    api: () => shipping.advanceShipment,
+  },
+] as const;
+
+describe.each(reaching)("$name shipment action revalidates every API-reaching outcome", (entry) => {
+  const outcomes: ReadonlyArray<readonly [string, () => void]> = [
+    ["ok", () => entry.api().mockResolvedValue({ outcome: "ok", data: {} })],
+    [
+      "a refusal (conflict)",
+      () => entry.api().mockResolvedValue({ outcome: "conflict", message: "stale" }),
+    ],
+    [
+      "a network error",
+      () => entry.api().mockResolvedValue({ outcome: "error", message: "timeout" }),
+    ],
+    ["a rejected call", () => entry.api().mockRejectedValue(new Error("socket hang up"))],
+  ];
+
+  it.each(outcomes)("%s", async (_name, arrange) => {
+    arrange();
+    const result = await entry.run();
+
+    for (const path of SCREENS) expect(calledWith(path)).toBe(true);
+    if ("exactFulfilment" in entry) {
+      // the fulfilment is known: its own page is revalidated by exact id
+      expect(calledWith(`/orders/o1/fulfillments/${entry.exactFulfilment}`)).toBe(true);
+    } else {
+      // unknown: the per-fulfilment route pattern is
+      expect(calledWith(PER_ID_PATTERN)).toBe(true);
+    }
+    // a rejection is an error state, never a thrown action
+    if (_name === "a rejected call") expect(result.status).toBe("error");
+  });
+});
+
+it("a malformed submission never reaches the API and revalidates nothing", async () => {
+  const result = await retryShipmentAction({ status: "idle" }, form({ orderId: "o1" }));
+  expect(result.status).toBe("error");
+  expect(shipping.retryShipment).not.toHaveBeenCalled();
+  expect(revalidatePath).not.toHaveBeenCalled();
 });

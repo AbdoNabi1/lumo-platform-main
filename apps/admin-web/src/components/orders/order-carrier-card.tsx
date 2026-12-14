@@ -4,6 +4,7 @@ import type { CarrierShipmentViewDto } from "@/lib/api/carrier-shipments";
 import type { OrderFulfillmentStatus } from "@/lib/api/orders";
 import type { Locale } from "@/lib/i18n";
 import { carrierLabel } from "@/lib/shipping/carrier-label";
+import { carrierErrorMessage } from "@/lib/shipping/carrier-errors";
 import type { Dictionary } from "@/messages/en";
 import { CancelShipmentButton, ShipAgainButton, ShipButton } from "./carrier-shipment-actions";
 import { CopyButton } from "./copy-button";
@@ -26,6 +27,15 @@ const LABELLED: ReadonlySet<string> = new Set([
 /** Statuses where shipping again is possible (the backend resumes or uses the next reference). */
 const REPEATABLE: ReadonlySet<string> = new Set(["created", "voided", "cancelled", "closed"]);
 
+/** A refused start explained in words — shown instead of a button, never beside one. */
+function refusalNote(message: string | null): ReactNode {
+  return message === null ? null : (
+    <p role="note" className="text-muted-foreground text-sm">
+      {message}
+    </p>
+  );
+}
+
 /**
  * The order page's carrier card (spec §8.6). What it offers follows the shipment's state: ship,
  * the label with print / cancel, or the review note with "ship again". Renders nothing when there is
@@ -47,7 +57,14 @@ export function OrderCarrierCard({
   const copy = t.carrierShipping;
   const shipment = view.shipment;
   const carrier = view.carriers[0];
-  const canShip = carrier !== undefined && SHIPPABLE_FULFILLMENT.has(fulfillmentStatus);
+  // The server's eligibility decides on a new API (`canShip` is present); ONLY its absence falls back to the old
+  // status rule. A partially fulfilled order is never shippable by the status enum alone.
+  const eligible = view.canShip ?? SHIPPABLE_FULFILLMENT.has(fulfillmentStatus);
+  const canShip = carrier !== undefined && eligible;
+  const refused =
+    carrier !== undefined && view.canShip === false && typeof view.shipRefusal === "string"
+      ? carrierErrorMessage(view.shipRefusal, t)
+      : null;
   const carrierName =
     carrier === undefined ? "" : carrierLabel(carrier.key, carrier.displayName, t);
 
@@ -60,7 +77,7 @@ export function OrderCarrierCard({
   let timeline = false;
 
   if (shipment === null) {
-    body = shipButton;
+    body = shipButton ?? refusalNote(refused);
   } else if (
     shipment.status === "exception" ||
     (shipment.needsReview && shipment.status === "created")
@@ -70,14 +87,20 @@ export function OrderCarrierCard({
         <p role="note" className="text-sm">
           {copy.needsReview}
         </p>
-        {shipment.needsReview && carrier !== undefined && (
-          <ShipAgainButton
-            orderId={orderId}
-            shipmentId={shipment.id}
-            carrierKey={carrier.key}
-            t={t}
-          />
-        )}
+        {/* "Ship again" retries the shipment and then ships: a start. The server's `canShip` decides on a new
+            API (false → the refusal is explained instead); only its ABSENCE keeps the old rule (needs review). */}
+        {shipment.needsReview &&
+          carrier !== undefined &&
+          (view.canShip !== false ? (
+            <ShipAgainButton
+              orderId={orderId}
+              shipmentId={shipment.id}
+              carrierKey={carrier.key}
+              t={t}
+            />
+          ) : (
+            refusalNote(refused)
+          ))}
       </div>
     );
   } else if (LABELLED.has(shipment.status) && shipment.trackingNumber !== null) {
@@ -126,7 +149,7 @@ export function OrderCarrierCard({
       </div>
     );
   } else if (REPEATABLE.has(shipment.status)) {
-    body = shipment.status === "closed" && !canShip ? null : shipButton;
+    body = shipment.status === "closed" && !canShip ? null : (shipButton ?? refusalNote(refused));
   }
 
   if (body === null) return null;

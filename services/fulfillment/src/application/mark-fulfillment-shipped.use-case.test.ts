@@ -188,18 +188,50 @@ describe("MarkFulfillmentShipped — the honest manual hand-off", () => {
 
     expect(h.mails[0]?.[3]).toEqual({
       fulfillmentOrderId: FO,
+      items: [{ productRef: "product-1", quantity: 2 }],
       trackingNumber: "TRK-1",
       carrier: "Local Courier",
       trackingUrl: "https://track.example/TRK-1",
     });
   });
 
-  it("a hand-off with nothing typed mails with the fulfilment id alone", async () => {
+  it("the mail detail carries THIS fulfilment's own items with their order-line refs, never the order's", async () => {
+    const h = harness();
+    const partial = must(
+      FulfillmentItem.create(must(ProductRef.create("product-7")), 3, {
+        orderItemRef: "oi-7",
+        variantRef: "v-7",
+      }),
+    );
+    h.store.seed(
+      FulfillmentOrder.reconstitute(
+        UniqueEntityId.from(FO),
+        ORDER,
+        [partial],
+        FulfillmentStatus.from("packing_completed"),
+        0,
+        {},
+      ),
+      TENANT,
+    );
+
+    await h.mark.execute(IDS);
+
+    expect(h.mails[0]?.[3]).toEqual({
+      fulfillmentOrderId: FO,
+      items: [{ productRef: "product-7", quantity: 3, orderItemRef: "oi-7", variantRef: "v-7" }],
+    });
+  });
+
+  it("a hand-off with nothing typed mails with the fulfilment id and its own items only", async () => {
     const h = harness();
 
     await h.mark.execute(IDS);
 
-    expect(h.mails[0]?.[3]).toEqual({ fulfillmentOrderId: FO });
+    expect(h.mails[0]?.[3]).toEqual({
+      fulfillmentOrderId: FO,
+      items: [{ productRef: "product-1", quantity: 2 }],
+    });
   });
 
   it.each([

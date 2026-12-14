@@ -963,8 +963,20 @@ describe("VariantDialog tracking turned on (R16)", () => {
     await waitFor(() => expect(updateVariantDetailsAction).toHaveBeenCalledTimes(2));
     expect(updateVariantDetailsAction.mock.calls[1]![1].get("tracksInventory")).toBe("on");
 
+    // The page re-reads only AFTER the answer to the save (the server action answers, then the
+    // page is revalidated), so the refresh waits for the second answer to be applied: the dialog
+    // closes on success. Refreshing as soon as the action was merely CALLED put the new props into
+    // a render that raced the still-pending dialog action: on a loaded CI runner that render
+    // suspended ("A component suspended inside an `act` scope") and the page kept the open dialog
+    // and no quantity input at all, so the focus wait below only ever saw "Unable to find a label".
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(screen.queryByText(t.trackingOnQuantityHint)).not.toBeInTheDocument();
+
     view.refresh(tracked, stockOf(0, 0));
-    await waitFor(() => expect(screen.getByLabelText(`${t.available}: S`)).toHaveFocus());
+    const input = await screen.findByLabelText(`${t.available}: S`);
+    await waitFor(() => expect(input).toHaveFocus());
+    expect(screen.getByText(t.trackingOnQuantityHint)).toBeInTheDocument();
+    expect(saveProductAction).not.toHaveBeenCalled();
   });
 
   it("says the stock could not be read, and rests focus on the row's Edit button", async () => {

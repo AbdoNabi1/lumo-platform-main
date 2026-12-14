@@ -3,6 +3,7 @@ import type { WiredAdmin } from "../composition";
 import type * as ProductImages from "./product-images";
 import { lineKey, resolveLineImages } from "./product-images";
 import { salesAnalyticsRoutes } from "./sales-analytics-routes";
+import { fakeFulfilment, groupedFulfilments, groupedLines } from "./testing/fulfilment-fakes";
 
 vi.mock("./product-images", async (importOriginal) => ({
   ...(await importOriginal<typeof ProductImages>()),
@@ -36,8 +37,29 @@ function report(current: Record<string, unknown>, previous: Record<string, unkno
   };
 }
 
-function fulfillmentOrder(orderRef: string, status: string) {
-  return { orderRef, status: { value: status } };
+/** One fulfilment of the default line (`<order>-line`, product p-1) of `orderRef`. */
+function stored(orderRef: string, status: string, quantity: number, shipped = false) {
+  return fakeFulfilment({
+    id: `f-${orderRef}-${status}-${quantity}`,
+    orderRef,
+    status,
+    items: [{ productRef: "p-1", quantity, orderItemRef: `${orderRef}-line` }],
+    ...(shipped ? { dispatchedAt: new Date("2026-10-12T10:00:00.000Z") } : {}),
+  });
+}
+
+/** Every order has ONE line of `quantity` units (default 5). */
+function linesOfAll(quantity = 5) {
+  return vi.fn(async (_principal: unknown, input: { orderIds: readonly string[] }) =>
+    groupedLines(
+      Object.fromEntries(
+        input.orderIds.map((id) => [
+          id,
+          [{ orderItemRef: `${id}-line`, productRef: "p-1", variantRef: null, quantity }],
+        ]),
+      ),
+    ),
+  );
 }
 
 const SHOP = { currency: "EGP", timezone: "Africa/Cairo" };
@@ -45,13 +67,15 @@ const SHOP = { currency: "EGP", timezone: "Africa/Cairo" };
 function adminWith(parts: {
   getStoreRegion?: ReturnType<typeof vi.fn>;
   salesReport?: ReturnType<typeof vi.fn>;
-  fulfillmentsOfOrders?: ReturnType<typeof vi.fn>;
+  allFulfillmentsOfOrders?: ReturnType<typeof vi.fn>;
+  orderLinesOfOrders?: ReturnType<typeof vi.fn>;
 }) {
   return {
     orders: {
       salesReport: parts.salesReport ?? vi.fn().mockResolvedValue(report({})),
-      fulfillmentsOfOrders:
-        parts.fulfillmentsOfOrders ?? vi.fn().mockResolvedValue({ status: 200, body: [] }),
+      allFulfillmentsOfOrders:
+        parts.allFulfillmentsOfOrders ?? vi.fn().mockResolvedValue(groupedFulfilments([])),
+      orderLinesOfOrders: parts.orderLinesOfOrders ?? linesOfAll(),
     },
     tenancy: {
       getStoreRegion:
@@ -69,6 +93,7 @@ interface SalesBody {
   readonly previousRange: unknown;
   readonly current: {
     readonly ordersToFulfill: number;
+    readonly ordersToFulfillNeedReview: number;
     readonly topProducts: readonly { readonly imageUrl: string | null }[];
   };
   readonly previous: unknown;
@@ -181,55 +206,98 @@ describe("GET /analytics/sales", () => {
     });
   });
 
-  it("counts as 'to fulfill' only the open orders the Plan 3B derivation calls unfulfilled", async () => {
-    const fulfillmentsOfOrders = vi.fn().mockResolvedValue({
-      status: 200,
-      body: [
-        fulfillmentOrder("o2", "created"), // in progress: no longer waiting to be fulfilled
-        fulfillmentOrder("o3", "shipment_dispatched"), // fulfilled
-        fulfillmentOrder("o5", "failed"), // the reservation failed, nothing is moving: unfulfilled
-      ],
-    });
+  it("counts as 'to fulfill' the open orders with units still to allocate (remainingToAllocate > 0)", async () => {
+    const allFulfillmentsOfOrders = vi.fn().mockResolvedValue(
+      groupedFulfilments([
+        stored("o2", "created", 5), // everything allocated to work in progress: nothing left
+        stored("o3", "shipment_dispatched", 5, true), // everything shipped
+        stored("o5", "failed", 5), // a failed fulfilment keeps its allocation: nothing left
+        stored("o6", "shipment_dispatched", 2, true), // 2 shipped of 5: 3 left
+        stored("o7", "created", 2), // 2 allocated of 5: 3 left
+      ]),
+    );
 
     const response = await invoke(
       adminWith({
         salesReport: vi
           .fn()
-          .mockResolvedValue(report({ openOrderIds: ["o1", "o2", "o3", "o4", "o5"] })),
-        fulfillmentsOfOrders,
+          .mockResolvedValue(report({ openOrderIds: ["o1", "o2", "o3", "o4", "o5", "o6", "o7"] })),
+        allFulfillmentsOfOrders,
       }),
       { from: "2026-10-12", to: "2026-10-13" },
     );
 
-    // o1 and o4 never got a fulfillment order, o5's failed
-    expect(response.body.current.ordersToFulfill).toBe(3);
+    // o1 and o4 never got a fulfilment; o6 and o7 still have 3 units each to allocate
+    expect(response.body.current.ordersToFulfill).toBe(4);
+    expect(response.body.current.ordersToFulfillNeedReview).toBe(0);
   });
 
-  it("shows zero to fulfill when there are no open orders, without asking Fulfillment", async () => {
-    const fulfillmentsOfOrders = vi.fn();
+  it("counts blocked legacy orders separately (never a guessed remaining, never a false zero)", async () => {
+    const response = await invoke(
+      adminWith({
+        salesReport: vi.fn().mockResolvedValue(report({ openOrderIds: ["o1", "o2"] })),
+        // o1 has two lines of one product and a ref-less shipped legacy item: cannot be attributed.
+        orderLinesOfOrders: vi.fn().mockResolvedValue(
+          groupedLines({
+            o1: [
+              { orderItemRef: "a1", productRef: "p-1", variantRef: null, quantity: 3 },
+              { orderItemRef: "a2", productRef: "p-1", variantRef: null, quantity: 2 },
+            ],
+            o2: [{ orderItemRef: "o2-line", productRef: "p-1", variantRef: null, quantity: 5 }],
+          }),
+        ),
+        allFulfillmentsOfOrders: vi.fn().mockResolvedValue(
+          groupedFulfilments([
+            fakeFulfilment({
+              id: "f-legacy",
+              orderRef: "o1",
+              status: "shipment_dispatched",
+              items: [{ productRef: "p-1", quantity: 2 }],
+              dispatchedAt: new Date("2026-10-12T10:00:00.000Z"),
+            }),
+          ]),
+        ),
+      }),
+      { from: "2026-10-12", to: "2026-10-13" },
+    );
 
-    const response = await invoke(adminWith({ fulfillmentsOfOrders }), {
+    expect(response.body.current.ordersToFulfill).toBe(1);
+    expect(response.body.current.ordersToFulfillNeedReview).toBe(1);
+  });
+
+  it("shows zero to fulfill when there are no open orders, without asking Orders or Fulfillment", async () => {
+    const allFulfillmentsOfOrders = vi.fn();
+    const orderLinesOfOrders = vi.fn();
+
+    const response = await invoke(adminWith({ allFulfillmentsOfOrders, orderLinesOfOrders }), {
       from: "2026-10-12",
       to: "2026-10-13",
     });
 
     expect(response.body.current.ordersToFulfill).toBe(0);
-    expect(fulfillmentsOfOrders).not.toHaveBeenCalled();
+    expect(response.body.current.ordersToFulfillNeedReview).toBe(0);
+    expect(allFulfillmentsOfOrders).not.toHaveBeenCalled();
+    expect(orderLinesOfOrders).not.toHaveBeenCalled();
   });
 
-  it("reads Fulfillment in batches of 500 however many orders are open", async () => {
+  it("reads the lines and the fulfilments in batches of 500 however many orders are open", async () => {
     const ids = Array.from({ length: 1200 }, (_, index) => `o${index}`);
-    const fulfillmentsOfOrders = vi.fn().mockResolvedValue({ status: 200, body: [] });
+    const allFulfillmentsOfOrders = vi.fn().mockResolvedValue(groupedFulfilments([]));
+    const orderLinesOfOrders = linesOfAll();
 
     const response = await invoke(
       adminWith({
         salesReport: vi.fn().mockResolvedValue(report({ openOrderIds: ids })),
-        fulfillmentsOfOrders,
+        allFulfillmentsOfOrders,
+        orderLinesOfOrders,
       }),
       { from: "2026-10-12", to: "2026-10-13" },
     );
 
-    expect(fulfillmentsOfOrders.mock.calls.map((call) => call[1].orderIds.length)).toEqual([
+    expect(allFulfillmentsOfOrders.mock.calls.map((call) => call[1].orderIds.length)).toEqual([
+      500, 500, 200,
+    ]);
+    expect(orderLinesOfOrders.mock.calls.map((call) => call[1].orderIds.length)).toEqual([
       500, 500, 200,
     ]);
     expect(response.body.current.ordersToFulfill).toBe(1200);
@@ -239,12 +307,58 @@ describe("GET /analytics/sales", () => {
     const response = await invoke(
       adminWith({
         salesReport: vi.fn().mockResolvedValue(report({ openOrderIds: ["o1"] })),
-        fulfillmentsOfOrders: vi.fn().mockResolvedValue({ status: 500, body: { message: "down" } }),
+        allFulfillmentsOfOrders: vi
+          .fn()
+          .mockResolvedValue({ status: 500, body: { message: "down" } }),
       }),
       { from: "2026-10-12", to: "2026-10-13" },
     );
 
     expect(response.status).toBe(500);
+  });
+
+  it("never shows a made-up count when the order lines cannot be read: it answers the failure", async () => {
+    const allFulfillmentsOfOrders = vi.fn();
+
+    const response = await invoke(
+      adminWith({
+        salesReport: vi.fn().mockResolvedValue(report({ openOrderIds: ["o1"] })),
+        orderLinesOfOrders: vi.fn().mockResolvedValue({ status: 500, body: { message: "down" } }),
+        allFulfillmentsOfOrders,
+      }),
+      { from: "2026-10-12", to: "2026-10-13" },
+    );
+
+    expect(response.status).toBe(500);
+    expect(allFulfillmentsOfOrders).not.toHaveBeenCalled();
+  });
+
+  it("an order the lines read does not answer for fails the card instead of dropping out of the count", async () => {
+    const response = await invoke(
+      adminWith({
+        salesReport: vi.fn().mockResolvedValue(report({ openOrderIds: ["o1", "o2"] })),
+        orderLinesOfOrders: vi.fn().mockResolvedValue(
+          groupedLines({
+            o1: [{ orderItemRef: "o1-line", productRef: "p-1", variantRef: null, quantity: 5 }],
+          }),
+        ),
+      }),
+      { from: "2026-10-12", to: "2026-10-13" },
+    );
+
+    expect(response.status).toBe(503);
+  });
+
+  it("a thrown fulfilment read fails the card (503), never a zero", async () => {
+    const response = await invoke(
+      adminWith({
+        salesReport: vi.fn().mockResolvedValue(report({ openOrderIds: ["o1"] })),
+        allFulfillmentsOfOrders: vi.fn().mockRejectedValue(new Error("db down")),
+      }),
+      { from: "2026-10-12", to: "2026-10-13" },
+    );
+
+    expect(response.status).toBe(503);
   });
 
   it("does not hand the open order ids to the browser", async () => {

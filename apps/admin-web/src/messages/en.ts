@@ -87,6 +87,8 @@ export const en = {
     averageOrderValue: "Average order value",
     ordersToFulfill: "Orders to fulfill",
     ordersToFulfillHint: "Open orders waiting to be fulfilled",
+    ordersToFulfillNeedReview:
+      "{count} more can't be counted until their earlier fulfillments are reviewed.",
     viewOrdersToFulfill: "View orders to fulfill",
     comparedTo: "vs {range}",
     changeNew: "New",
@@ -228,6 +230,15 @@ export const en = {
         order_not_open: "Order is cancelled or closed",
         payment_refunded: "Order was refunded",
         fulfillment_already_open: "Fulfillment already started",
+        nothing_remaining: "Nothing left to fulfill",
+        fulfillment_unresolved:
+          "Needs review — an earlier fulfillment can't be matched to its items",
+        partial_fulfillment_disabled: "Partial fulfillment isn't turned on yet",
+        OVER_FULFILLMENT: "More than what is left to fulfill",
+        LEGACY_FULFILMENT_AMBIGUOUS:
+          "Needs review — an earlier fulfillment can't be matched to its items",
+        ORDER_NOT_OPEN: "Order is cancelled or closed",
+        PARTIAL_FULFILLMENT_DISABLED: "Partial fulfillment isn't turned on yet",
         payment_not_pending: "Payment isn't pending",
         payment_already_requested: "Payment already requested",
         not_cash_on_delivery: "Not an unpaid cash-on-delivery payment",
@@ -345,6 +356,25 @@ export const en = {
     fulfillItems: "Fulfill items",
     fulfillingItems: "Fulfilling…",
     viewFulfillment: "View fulfillment",
+    /** Wave 3b-1b-2 — the items card, from the server's own fulfilment facts. */
+    unfulfilledTitle: "Unfulfilled ({count})",
+    remainingUnits: "Quantity: {count}",
+    existingWorkNote: "{count} units are in fulfillments that haven't shipped yet.",
+    allFulfilledNote: "Everything on this order is already in a fulfillment.",
+    orderedItems: "Ordered items",
+    partialUnavailable: "Partial fulfillment isn't available on this server yet.",
+    fulfilmentsTitle: "Fulfillments",
+    fulfilmentsUnavailable:
+      "We couldn't load this order's fulfillments. Reload the page to try again.",
+    fulfilmentsForbidden: "You don't have permission to view this order's fulfillments.",
+    needsReview: "Needs review",
+    needsReviewNote:
+      "Some items can't be matched to earlier fulfillments, so how many are left isn't known. Review the order before fulfilling more.",
+    warningsTitle: "Data to review",
+    partialDisabledNote:
+      "This order already has a fulfillment, and fulfilling it in parts isn't turned on yet.",
+    legacyBlockedNote:
+      "An earlier fulfillment can't be matched to its items, so more can't be fulfilled until it is reviewed.",
     productImagePlaceholder: "No image",
     paymentSubtotal: "Subtotal",
     paymentShipping: "Shipping",
@@ -731,6 +761,8 @@ export const en = {
   orderFulfillmentStatus: {
     unfulfilled: "Unfulfilled",
     in_progress: "In progress",
+    /** Wave 3b-1b-2: some, not all, of the order's units have shipped (or the data needs review). */
+    partially_fulfilled: "Partially fulfilled",
     fulfilled: "Fulfilled",
     delivered: "Delivered",
   },
@@ -1038,6 +1070,9 @@ export const en = {
     title: "Fulfillment",
     back: "Back to order",
     packages: "Packages",
+    /** Wave 3b-1b-2: the per-fulfilment route's own states. */
+    notFound: "This fulfillment wasn't found for this order.",
+    forbidden: "You don't have permission to view fulfillments.",
   },
   fulfillmentCreateForm: {
     title: "Open a fulfillment order",
@@ -1047,6 +1082,97 @@ export const en = {
     submit: "Open fulfillment",
     submitting: "Opening…",
     noItems: "This order has no items to fulfill.",
+    /** Shown where the whole order is fulfilled at once (an older server, or partial fulfilment is off). */
+    wholeOrderOnly: "This fulfills the whole order at once.",
+    /** The 409 refusals of `POST /fulfillments`, one sentence each (wave 3b-1b-2). */
+    errors: {
+      OVER_FULFILLMENT:
+        "That's more than what is left to fulfill on this order. Reload the page to see the current numbers — nothing was created.",
+      LEGACY_FULFILMENT_AMBIGUOUS:
+        "An earlier fulfillment of this order can't be matched to its items, so more can't be fulfilled until it is reviewed. Nothing was created.",
+      PARTIAL_FULFILLMENT_DISABLED:
+        "This order already has a fulfillment, and fulfilling it in parts isn't turned on yet. Nothing was created.",
+      ORDER_NOT_OPEN: "A cancelled or closed order can't be fulfilled. Nothing was created.",
+      PAYMENT_REFUNDED:
+        "This order has been refunded, so it can't be fulfilled. Nothing was created.",
+      NOTHING_REMAINING:
+        "Every unit of this order is already in a fulfillment. Nothing was created.",
+    },
+  },
+  /** Wave 3b-1b-2 — the quantity form on the order page ("Fulfill items" with per-line quantities). */
+  fulfilItemsForm: {
+    title: "Choose what to fulfill",
+    open: "Fulfill items",
+    quantityLabel: "Quantity to fulfill for {name}",
+    ofRemaining: "of {remaining} remaining",
+    decrease: "One fewer",
+    increase: "One more",
+    selectedUnits: "{count} units selected",
+    nothingSelected: "Choose at least one unit to fulfill.",
+    quantityInvalid: "Enter a whole number from 0 to {max}.",
+    submit: "Create fulfillment",
+    submitting: "Creating…",
+    cancel: "Cancel",
+    dismiss: "Dismiss",
+    unavailableNow:
+      "This order can't take a new fulfillment right now, so nothing more can be created from this form. Dismiss it when you have read the message.",
+    partialDisabled:
+      "Fulfilling this order in parts isn't turned on yet, so everything that is left is fulfilled at once.",
+  },
+  /** Wave 3b-1b-2 — one fulfilment of an order: its items and (on the order page) its own card. */
+  fulfillmentCard: {
+    itemsTitle: "Items in this fulfillment",
+    itemsLine: "{qty} × {name}",
+    unknownItem: "Item that can't be matched",
+    legacyItem: "Recorded before items were tracked per line",
+    title: "Fulfillment {number}",
+    failedNote: "Reserving stock failed. Retry it, or cancel it to free these items.",
+    manage: "Manage",
+    retryOrCancel: "Retry or cancel",
+    carrier: "Carrier",
+    tracking: "Tracking",
+    shippedOn: "Shipped {date}",
+    deliveredOn: "Delivered {date}",
+    deliveredOnHistorical: "Delivered {date} (from an earlier record)",
+    classes: {
+      delivered: "Delivered",
+      shipped: "Shipped",
+      allocated: "Not shipped yet",
+      released: "Released",
+      unknown: "Needs review",
+    },
+    warnings: {
+      LEGACY_ITEM_AMBIGUOUS:
+        "An earlier fulfillment's item can't be matched to a single order line.",
+      LEGACY_ITEM_ORPHAN: "An earlier fulfillment lists a product this order doesn't have.",
+      ITEM_REF_MISMATCH: "A fulfillment item points at an order line of a different product.",
+      DUPLICATE_LINE_ENTRIES: "A fulfillment lists the same order line more than once.",
+      OVER_ALLOCATED: "More units are in fulfillments than were ordered.",
+      OVER_SHIPPED: "More units shipped than were ordered.",
+      UNKNOWN_FULFILMENT_STATUS: "A fulfillment is in a state this page doesn't recognise.",
+      DISPATCH_MARKER_ON_NONSHIPPED_STATUS:
+        "A fulfillment has a shipping record that doesn't match its status.",
+      INVALID_ITEM_QUANTITY: "A fulfillment item has a quantity that can't be used.",
+      generic: "Some fulfillment data needs review.",
+    },
+  },
+  /**
+   * Wave 3b-1b-2 — why a fulfilment write was refused BEFORE it reached the API (stale page, old API, a
+   * forged id). Each is one honest sentence, and every one says nothing was changed.
+   */
+  fulfillmentGuard: {
+    capabilityUnavailable:
+      "We couldn't check what this server supports, so nothing was changed. Try again.",
+    reloadRequired: "This page is out of date. Reload it to continue — nothing was changed.",
+    notFound: "That fulfillment doesn't belong to this order or wasn't found. Nothing was changed.",
+    unavailable: "We couldn't read this fulfillment, so nothing was changed. Try again.",
+    existingWork:
+      "This order already has a fulfillment. Reload the page to see it — nothing was created.",
+    subsetUnsupported: "This server can only fulfill a whole order at once. Nothing was created.",
+    partialUnavailable:
+      "Fulfilling part of this order isn't available right now. Reload the page — nothing was created.",
+    unexpectedResponse:
+      "The server's answer was unexpected, so the fulfillment may or may not have been created. Reload the page to check.",
   },
   /**
    * Gated by `lib/fulfillment-lifecycle.ts`'s transition table. Unlike Returns' exact one-status-
@@ -3021,7 +3147,8 @@ export const en = {
       order_confirmation: "Sent when a customer places an order.",
       order_canceled: "Sent when an order is canceled.",
       order_refunded: "Sent when a refund is issued.",
-      shipping_confirmation: "Sent when an order ships, with its tracking details.",
+      shipping_confirmation:
+        "Sent when an order ships, with the shipped items and its tracking details.",
       draft_order_invoice: "Sent with the payment link when you send an invoice for a draft order.",
       staff_new_order: "Sent to everyone listed here whenever a customer places an order.",
     },
@@ -3215,6 +3342,12 @@ export const en = {
         "Bosta refused to cancel this shipment. Cancel it from Bosta's dashboard.",
       AWB_NOT_AVAILABLE: "Some selected orders have no waybill yet.",
       CARRIER_USE_CANCEL: 'Use "Cancel shipment" on the order page for Bosta shipments.',
+      CARRIER_PARTIAL_UNSUPPORTED:
+        "Bosta ships a whole order at once. This order already has part of it fulfilled or shipped, so ship the rest yourself.",
+      ALREADY_SHIPPED: "Every item in this order has already shipped.",
+      LEGACY_FULFILMENT_AMBIGUOUS:
+        "An earlier fulfillment can't be matched to its items, so Bosta can't ship this order until it is reviewed.",
+      ORDER_NOT_OPEN: "This order is no longer open, so it can't be shipped.",
     },
   },
   shippingSettings: {

@@ -64,7 +64,7 @@ function order(overrides: Partial<OrderDetailDto> = {}): OrderDetailDto {
 beforeEach(() => undefined);
 
 const renderCard = (o: OrderDetailDto, locale: "en" | "ar" = "en") =>
-  render(<OrderItemsCard order={o} t={locale === "en" ? en : ar} locale={locale} />);
+  render(<OrderItemsCard order={o} t={locale === "en" ? en : ar} locale={locale} canFulfill />);
 
 describe("OrderItemsCard — the fulfillment card like Shopify's (Plan 3B)", () => {
   it("is titled with the fulfillment status and the number of items", () => {
@@ -206,6 +206,7 @@ describe("OrderItemsCard line pictures (Plan 2C-3)", () => {
         })}
         t={en}
         locale="en"
+        canFulfill
       />,
     );
     const img = screen.getByRole("img", { name: "Cotton shirt" });

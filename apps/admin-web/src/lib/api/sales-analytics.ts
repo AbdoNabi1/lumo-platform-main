@@ -38,6 +38,11 @@ export interface SalesAnalyticsDto {
   readonly current: SalesRangeDto & {
     /** All-time (not range-bound): open orders still waiting to be fulfilled. */
     readonly ordersToFulfill: number;
+    /**
+     * Wave 3b-1b-2: open orders the server cannot count (an earlier fulfilment that can't be matched to its items).
+     * Absent on an older API; never folded into `ordersToFulfill` and never shown as zero.
+     */
+    readonly ordersToFulfillNeedReview?: number;
     readonly topProducts: readonly SalesTopProductDto[];
   };
   readonly previous: SalesRangeDto;

@@ -4,6 +4,8 @@ import type { Paginated } from "@platform/types";
 import type { Order } from "../domain/order";
 import type {
   CheckoutOrderLookup,
+  OrderLinesQuery,
+  OrderLineSummary,
   OrderListQuery,
   OrderRepository,
 } from "../domain/order-repository";
@@ -38,7 +40,9 @@ function bucketOf<V>(store: Map<string, Map<string, V>>, tenantId: string): Map<
  * BESIDE the aggregate (like the `archived_at` column beside the Prisma row) and `save()` never touches
  * it; `InMemoryOrderAnnotationRepository` writes it through {@link writeArchivedAt}.
  */
-export class InMemoryOrderRepository implements OrderRepository, CheckoutOrderLookup {
+export class InMemoryOrderRepository
+  implements OrderRepository, CheckoutOrderLookup, OrderLinesQuery
+{
   private readonly store = new Map<string, Map<string, Order>>();
   private readonly archived = new Map<string, Map<string, Date>>();
   private readonly notes = new Map<string, Map<string, string>>();
@@ -143,6 +147,28 @@ export class InMemoryOrderRepository implements OrderRepository, CheckoutOrderLo
       .filter((order) => order.checkoutRef === checkoutRef && order.status !== "cancelled")
       .sort((a, b) => (a.id.toString() < b.id.toString() ? -1 : 1));
     return Promise.resolve(matches[0] ?? null);
+  }
+
+  /** The lines of every given order of this tenant (another tenant's ids answer nothing), one read. */
+  linesOfOrders(
+    orderIds: readonly string[],
+    tenantId: string,
+  ): Promise<ReadonlyMap<string, readonly OrderLineSummary[]>> {
+    const grouped = new Map<string, readonly OrderLineSummary[]>();
+    for (const id of new Set(orderIds)) {
+      const order = this.store.get(tenantId)?.get(id);
+      if (order === undefined) continue;
+      grouped.set(
+        id,
+        order.items.map((item) => ({
+          orderItemRef: item.id.toString(),
+          productRef: item.snapshot.productId,
+          variantRef: item.snapshot.variantRef ?? null,
+          quantity: item.quantity,
+        })),
+      );
+    }
+    return Promise.resolve(grouped);
   }
 
   /** Most-recently-placed-first cursor page, mirroring `PrismaOrderRepository.list` predicate for predicate. */

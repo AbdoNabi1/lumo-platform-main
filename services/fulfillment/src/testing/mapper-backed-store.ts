@@ -105,6 +105,18 @@ export class MapperBackedFulfillmentOrders implements FulfillmentOrderRepository
     return Promise.resolve(found);
   }
 
+  findAllByOrderRefs(
+    orderRefs: readonly string[],
+    tenantId: string,
+  ): Promise<ReadonlyMap<string, readonly FulfillmentOrder[]>> {
+    const grouped = new Map<string, readonly FulfillmentOrder[]>();
+    for (const ref of new Set(orderRefs)) {
+      const all = this.all(ref, tenantId);
+      if (all.length > 0) grouped.set(ref, all);
+    }
+    return Promise.resolve(grouped);
+  }
+
   /** What is stored right now, reloaded through the mapper (a fresh aggregate each call). */
   reload(id: string, tenantId: string): FulfillmentOrder | null {
     const stored = this.rows.get(`${tenantId}:${id}`);
