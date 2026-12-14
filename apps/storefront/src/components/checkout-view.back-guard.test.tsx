@@ -245,6 +245,17 @@ describe("CheckoutView: the stale-render guard (renderedStamp)", () => {
     expect(submit().closest("[inert]")).toBeNull();
   });
 
+  it("does not submit when the stamp changes before the click", async () => {
+    setCookies(0, 1);
+    render(view({ renderedStamp: 1 }));
+    fillEverything();
+    setCookies(null, 2);
+    fireEvent.click(submit());
+    await Promise.resolve();
+    expect(contact).not.toHaveBeenCalled();
+    expect(completeCheckout).not.toHaveBeenCalled();
+  });
+
   it("does not initiate payment when the stamp changes before a placed-panel click", async () => {
     setCookies(0, 1);
     render(view({ renderedStamp: 1, session: session({ orderRef: "order-1" }) }));

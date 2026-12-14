@@ -589,8 +589,18 @@ function CheckoutForm({
   readonly renderedStamp: number | undefined;
 }) {
   const router = useRouter();
+  const ownPlacedStamp = useRef<number | null>(null);
+  useEffect(() => {
+    const onPageShow = () => {
+      ownPlacedStamp.current = null;
+    };
+    window.addEventListener("pageshow", onPageShow);
+    return () => window.removeEventListener("pageshow", onPageShow);
+  }, []);
   const isCurrent = useCallback(
-    () => renderedStamp === undefined || renderedStamp >= readCartWriteStamp(document.cookie),
+    () =>
+      renderedStamp === undefined ||
+      Math.max(renderedStamp, ownPlacedStamp.current ?? 0) >= readCartWriteStamp(document.cookie),
     [renderedStamp],
   );
   const rules = shippingRulesFor(settings);
@@ -931,6 +941,7 @@ function CheckoutForm({
     // into the placed-order state instead of showing an editable form.
     if (typeof cartCount === "number") setCartCountClient(cartCount);
     else markCartWritten();
+    ownPlacedStamp.current = readCartWriteStamp(document.cookie);
     // Strictly after completion: the API only opens a payment for a completed checkout.
     setError(null);
     await openPayment();
@@ -1085,7 +1096,7 @@ function CheckoutForm({
 
   function onSubmit(event: React.FormEvent): void {
     event.preventDefault();
-    if (isPending) return;
+    if (isPending || !isCurrent()) return;
     if (placedRef.current) {
       // The order is placed: only the payment is left, so only the payment is retried.
       startTransition(async () => {
