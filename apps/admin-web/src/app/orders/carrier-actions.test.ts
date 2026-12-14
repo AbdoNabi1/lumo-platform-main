@@ -75,6 +75,48 @@ it("ships one order and revalidates both screens", async () => {
   expect(revalidatePath).toHaveBeenCalledWith("/orders/o1");
 });
 
+const FULFILMENT_SCREENS = (id: string) => [
+  `/orders/${id}`,
+  `/orders/${id}/fulfillment`,
+  `/orders/${id}/shipment`,
+];
+
+it("a carrier shipment mirrors into the fulfilment status: ship (ok or refused) revalidates Home, Analytics and every fulfilment route", async () => {
+  api.shipOrderWithCarrier.mockResolvedValue({ outcome: "ok", data: shipped });
+  await shipWithCarrierAction("o1", "bosta");
+  for (const path of ["/", "/analytics", "/orders", ...FULFILMENT_SCREENS("o1")]) {
+    expect(revalidatePath).toHaveBeenCalledWith(path);
+  }
+
+  revalidatePath.mockClear();
+  api.shipOrderWithCarrier.mockResolvedValue({
+    outcome: "conflict",
+    code: "CARRIER_PARTIAL_UNSUPPORTED",
+    message: "x",
+  });
+  await shipWithCarrierAction("o1", "bosta");
+  for (const path of ["/", "/analytics", "/orders", ...FULFILMENT_SCREENS("o1")]) {
+    expect(revalidatePath).toHaveBeenCalledWith(path);
+  }
+});
+
+it("bulk ship revalidates Home, Analytics and every selected order's fulfilment routes", async () => {
+  api.shipOrdersWithCarrier.mockResolvedValue({
+    outcome: "ok",
+    data: { shipped: [{ orderId: "o1", trackingNumber: "T1" }], failed: [] },
+  });
+  await bulkShipWithCarrierAction(["o1", "o2"], "bosta");
+  for (const path of [
+    "/",
+    "/analytics",
+    "/orders",
+    ...FULFILMENT_SCREENS("o1"),
+    ...FULFILMENT_SCREENS("o2"),
+  ]) {
+    expect(revalidatePath).toHaveBeenCalledWith(path);
+  }
+});
+
 it("ORDER_NOT_PAID shows the Egyptian message", async () => {
   api.shipOrderWithCarrier.mockResolvedValue({
     outcome: "conflict",

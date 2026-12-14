@@ -1,7 +1,6 @@
 "use server";
 
 import { cookies } from "next/headers";
-import { revalidatePath } from "next/cache";
 import { newIdempotencyKey, toFormState, type FormState } from "@/lib/api/mutation";
 import {
   advanceShipment,
@@ -12,6 +11,7 @@ import {
   type CreateShipmentPackageInput,
 } from "@/lib/api/shipping";
 import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE } from "@/lib/i18n";
+import { revalidateFulfilmentScreens } from "@/lib/orders/revalidate-fulfilment";
 import { carrierErrorMessage } from "@/lib/shipping/carrier-errors";
 import type { MutationResult } from "@/lib/api/client";
 
@@ -70,10 +70,12 @@ function toShipmentFormState(
   return toFormState(result, t.formErrors);
 }
 
-/** Both screens that show shipment data — the Order Detail card and this route's own page. */
+/**
+ * Every screen that shows shipment or fulfilment data: a shipment mirrors into the fulfilment status, so the
+ * Order Detail, the orders list, this route's own page, Home and Analytics all go stale together.
+ */
 function revalidateShipmentScreens(orderId: string): void {
-  revalidatePath(`/orders/${orderId}`);
-  revalidatePath(`/orders/${orderId}/shipment`);
+  revalidateFulfilmentScreens(orderId);
 }
 
 /**

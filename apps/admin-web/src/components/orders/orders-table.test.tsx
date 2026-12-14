@@ -544,6 +544,22 @@ describe("OrdersTable selection and bulk bar (order operations Part 1)", () => {
     expect(screen.queryByRole("toolbar")).toBeNull();
   });
 
+  it("Fulfill items names the fulfilment UI version (4th argument); the other bulk actions keep their shape", async () => {
+    actions.runBulkOrderAction.mockResolvedValue({ status: "done", results: [] });
+    renderTable(two());
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select all orders on this page" }));
+    fireEvent.click(screen.getByRole("button", { name: "Fulfill items" }));
+
+    await waitFor(() =>
+      expect(actions.runBulkOrderAction).toHaveBeenCalledWith(
+        "fulfill",
+        ["order-1", "order-2"],
+        undefined,
+        "w3b1b2",
+      ),
+    );
+  });
+
   it("says a refunded order was skipped by Fulfill items, in English and Arabic", async () => {
     expect(ar.ordersPage.bulk.reasons.payment_refunded).toBe("تم استرداد مبلغ الطلب");
     actions.runBulkOrderAction.mockResolvedValue({

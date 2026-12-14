@@ -1,7 +1,6 @@
 "use server";
 
 import { cookies } from "next/headers";
-import { revalidatePath } from "next/cache";
 import { unstable_rethrow } from "next/navigation";
 import type { MutationResult } from "@/lib/api/client";
 import {
@@ -11,6 +10,7 @@ import {
 } from "@/lib/api/carrier-shipments";
 import { newIdempotencyKey, type FormState } from "@/lib/api/mutation";
 import { retryShipment } from "@/lib/api/shipping";
+import { revalidateFulfilmentScreens } from "@/lib/orders/revalidate-fulfilment";
 import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE } from "@/lib/i18n";
 import { CARRIER_KEY, carrierErrorMessage } from "@/lib/shipping/carrier-errors";
 import type { Dictionary } from "@/messages/en";
@@ -80,9 +80,9 @@ function failureMessage(
   }
 }
 
+/** A carrier shipment mirrors into the fulfilment status: the full fulfilment set (incl. Home, Analytics) goes stale. */
 function revalidateOrder(orderId: string): void {
-  revalidatePath("/orders");
-  revalidatePath(`/orders/${orderId}`);
+  revalidateFulfilmentScreens(orderId);
 }
 
 async function shipOne(
@@ -126,8 +126,7 @@ export async function bulkShipWithCarrierAction(
       return { status: "error", message: t.formErrors.invalid };
     }
     const result = await shipOrdersWithCarrier(orderIds, carrierKey, newIdempotencyKey());
-    revalidatePath("/orders");
-    for (const orderId of orderIds) revalidatePath(`/orders/${orderId}`);
+    revalidateFulfilmentScreens(orderIds);
     if (result.outcome !== "ok") return { status: "error", message: failureMessage(result, t) };
     return {
       status: "success",

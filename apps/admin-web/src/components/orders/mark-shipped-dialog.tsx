@@ -28,6 +28,7 @@ import {
   validateMarkShippedInput,
   type MarkShippedField,
 } from "@/lib/fulfillment/mark-shipped-input";
+import { FULFILLMENT_UI_VERSION, FULFILLMENT_UI_VERSION_FIELD } from "@/lib/fulfillment/ui-version";
 import type { FormState } from "@/lib/api/mutation";
 import type { Dictionary } from "@/messages/en";
 
@@ -182,6 +183,7 @@ export function MarkShippedDialog({
     const data = new FormData();
     data.set("orderId", orderId);
     data.set("fulfillmentOrderId", fulfillmentOrderId);
+    data.set(FULFILLMENT_UI_VERSION_FIELD, FULFILLMENT_UI_VERSION);
     for (const field of MARK_SHIPPED_FIELD_ORDER) {
       const value = checked.value[field];
       if (value !== undefined) data.set(field, value);

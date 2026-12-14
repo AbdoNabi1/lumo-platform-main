@@ -6,6 +6,7 @@ import { Button } from "@platform/ui";
 import { runBulkOrderAction, type BulkActionState } from "@/app/orders/actions";
 import type { BulkOrderAction, OrderListItemDto } from "@/lib/api/orders";
 import { formatNumber } from "@/lib/format";
+import { FULFILLMENT_UI_VERSION } from "@/lib/fulfillment/ui-version";
 import type { Locale } from "@/lib/i18n";
 import type { OrderActionPermissions } from "@/lib/orders/order-views";
 import type { Dictionary } from "@/messages/en";
@@ -77,7 +78,12 @@ export function OrdersBulkBar({
     startTransition(async () => {
       let state: BulkActionState;
       try {
-        state = await runBulkOrderAction(action, orderIds);
+        // "Fulfill" is a fulfilment write: it names the UI version (an old tab is refused once partial
+        // fulfilment is on). Every other bulk action keeps its three-argument shape.
+        state =
+          action === "fulfill"
+            ? await runBulkOrderAction(action, orderIds, undefined, FULFILLMENT_UI_VERSION)
+            : await runBulkOrderAction(action, orderIds);
       } catch {
         // A thrown action (network) must end as the error state, not as a "Working…" that never clears.
         state = { status: "error", message: t.formErrors.unexpected };

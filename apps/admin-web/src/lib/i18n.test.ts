@@ -32,6 +32,8 @@ const SHARED_VERBATIM = new Set([
   "orderPage.fulfillmentTitle",
   "orderPage.unitTimesQuantity",
   "orderPage.noPaymentMethod",
+  // Wave 3b-1b-2 — a fulfilment's item line "{qty} × {name}" carries only placeholders and a symbol.
+  "fulfillmentCard.itemsLine",
   "securityAuditPage.timelineColumns.sequence",
   // Order operations Part 3 — abandoned checkouts: the em dash for "no region" and "× {count}" carry
   // only a symbol and a placeholder, no words. Nothing to translate (same rationale as the 3B entries).

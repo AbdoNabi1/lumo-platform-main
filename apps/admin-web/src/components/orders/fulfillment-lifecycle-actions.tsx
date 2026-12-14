@@ -8,6 +8,7 @@ import {
   reserveFulfillmentAction,
 } from "@/app/orders/[orderId]/fulfillment/actions";
 import type { FormState } from "@/lib/api/mutation";
+import { FULFILLMENT_UI_VERSION, FULFILLMENT_UI_VERSION_FIELD } from "@/lib/fulfillment/ui-version";
 import {
   advanceableFulfillmentStatusesFrom,
   canMarkShippedFrom,
@@ -47,6 +48,7 @@ function ReserveForm({
     <form action={formAction} className="flex flex-col items-start gap-1">
       <input type="hidden" name="orderId" value={orderId} />
       <input type="hidden" name="fulfillmentOrderId" value={fulfillmentOrderId} />
+      <input type="hidden" name={FULFILLMENT_UI_VERSION_FIELD} value={FULFILLMENT_UI_VERSION} />
       <Button type="submit" size="sm" loading={isPending} disabled={isPending}>
         {isPending ? t.fulfillmentLifecycle.reserving : t.fulfillmentLifecycle.reserve}
       </Button>
@@ -76,6 +78,7 @@ function WebhookForm({
     <form action={formAction} className="flex flex-col items-start gap-2">
       <input type="hidden" name="orderId" value={orderId} />
       <input type="hidden" name="fulfillmentOrderId" value={fulfillmentOrderId} />
+      <input type="hidden" name={FULFILLMENT_UI_VERSION_FIELD} value={FULFILLMENT_UI_VERSION} />
       <div className="flex flex-wrap items-end gap-2">
         <div className="flex flex-col gap-1">
           <Label htmlFor={`${formId}-carrier`} className="text-muted-foreground text-xs">
@@ -140,6 +143,7 @@ function AdvanceForm({
     <form action={formAction} className="flex flex-col items-start gap-1">
       <input type="hidden" name="orderId" value={orderId} />
       <input type="hidden" name="fulfillmentOrderId" value={fulfillmentOrderId} />
+      <input type="hidden" name={FULFILLMENT_UI_VERSION_FIELD} value={FULFILLMENT_UI_VERSION} />
       <div className="flex items-end gap-2">
         <div className="flex flex-col gap-1">
           <Label htmlFor={`${formId}-toStatus`} className="text-muted-foreground text-xs">

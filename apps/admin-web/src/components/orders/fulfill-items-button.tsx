@@ -4,51 +4,71 @@ import { useActionState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { AlertTriangleIcon } from "lucide-react";
 import { Button } from "@platform/ui";
-import { createFulfillmentAction } from "@/app/orders/[orderId]/fulfillment/actions";
-import type { OrderDetailItemDto } from "@/lib/api/orders";
-import type { FormState } from "@/lib/api/mutation";
+import {
+  createFulfillmentAction,
+  type CreateFulfillmentFormState,
+} from "@/app/orders/[orderId]/fulfillment/actions";
+import { FULFILLMENT_UI_VERSION, FULFILLMENT_UI_VERSION_FIELD } from "@/lib/fulfillment/ui-version";
+import { fulfillmentHref } from "@/lib/orders/fulfillment-href";
 import type { Dictionary } from "@/messages/en";
 
-const INITIAL_STATE: FormState = { status: "idle" };
+const INITIAL_STATE: CreateFulfillmentFormState = { status: "idle" };
+
+/** One order line the button submits, at the quantity it submits (never an amount typed by the merchant). */
+export interface FulfillLine {
+  readonly orderItemRef: string;
+  readonly productRef: string;
+  readonly variantRef: string | null;
+  readonly quantity: number;
+}
 
 /**
- * "Fulfill items" — opens a fulfillment for EVERY item on the order through the existing
- * open-fulfillment action (`createFulfillmentAction`, the one behind the fulfillment page's form), then
- * goes to the existing fulfillment page where the work continues. The hidden fields are exactly the
- * ones that form submits, so the action is reused unchanged: it re-reads nothing from here but ids and
- * quantities, and the backend remains the judge of what is allowed.
+ * "Fulfill items" for the WHOLE-ORDER flows (no quantity choice): opens a fulfilment for exactly `lines`
+ * through `createFulfillmentAction`, then goes to the page of the fulfilment it returned. `unsupported` (an
+ * old API) submits every ordered line at its full quantity; `whole-order-only` submits the server's whole
+ * remaining. The quantity form (`FulfillItemsForm`) is the only partial path. The action re-reads the
+ * capability itself and the backend remains the judge of what is allowed.
  */
 export function FulfillItemsButton({
   orderId,
-  items,
+  lines,
+  mode,
   t,
 }: {
   readonly orderId: string;
-  readonly items: readonly OrderDetailItemDto[];
+  readonly lines: readonly FulfillLine[];
+  readonly mode: "unsupported" | "whole-order-only";
   readonly t: Dictionary;
 }) {
   const router = useRouter();
   const [state, formAction, isPending] = useActionState(createFulfillmentAction, INITIAL_STATE);
 
   useEffect(() => {
-    if (state.status === "success") router.push(`/orders/${orderId}/fulfillment`);
-  }, [state.status, router, orderId]);
+    if (state.status === "success") {
+      router.push(fulfillmentHref(orderId, state.fulfillmentOrderId, mode));
+    }
+  }, [state, router, orderId, mode]);
 
   return (
     <form action={formAction} className="flex flex-col items-start gap-2">
       <input type="hidden" name="orderRef" value={orderId} />
-      {items.map((item) => (
-        <span key={item.id}>
-          <input type="hidden" name="includeItem" value={item.id} />
-          <input type="hidden" name={`productRef_${item.id}`} value={item.productId} />
-          <input type="hidden" name={`orderItemRef_${item.id}`} value={item.id} />
-          {item.variantRef !== null && (
-            <input type="hidden" name={`variantRef_${item.id}`} value={item.variantRef} />
+      <input type="hidden" name={FULFILLMENT_UI_VERSION_FIELD} value={FULFILLMENT_UI_VERSION} />
+      {lines.map((line) => (
+        <span key={line.orderItemRef}>
+          <input type="hidden" name="includeItem" value={line.orderItemRef} />
+          <input type="hidden" name={`productRef_${line.orderItemRef}`} value={line.productRef} />
+          <input
+            type="hidden"
+            name={`orderItemRef_${line.orderItemRef}`}
+            value={line.orderItemRef}
+          />
+          {line.variantRef !== null && (
+            <input type="hidden" name={`variantRef_${line.orderItemRef}`} value={line.variantRef} />
           )}
-          <input type="hidden" name={`quantity_${item.id}`} value={item.quantity} />
+          <input type="hidden" name={`quantity_${line.orderItemRef}`} value={line.quantity} />
         </span>
       ))}
-      <Button type="submit" loading={isPending} disabled={isPending || items.length === 0}>
+      <Button type="submit" loading={isPending} disabled={isPending || lines.length === 0}>
         {isPending ? t.orderPage.fulfillingItems : t.orderPage.fulfillItems}
       </Button>
       {state.status === "error" && (

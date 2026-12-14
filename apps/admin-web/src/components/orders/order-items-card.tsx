@@ -110,7 +110,19 @@ export function OrderItemsCard({
           ))}
         </ul>
 
-        {canFulfill && <FulfillItemsButton orderId={order.id} items={order.items} t={t} />}
+        {canFulfill && (
+          <FulfillItemsButton
+            orderId={order.id}
+            mode="unsupported"
+            lines={order.items.map((item) => ({
+              orderItemRef: item.id,
+              productRef: item.productId,
+              variantRef: item.variantRef,
+              quantity: item.quantity,
+            }))}
+            t={t}
+          />
+        )}
         {hasFulfillment && (
           <Button variant="outline" asChild className="self-start">
             <Link href={`/orders/${order.id}/fulfillment`}>{t.orderPage.viewFulfillment}</Link>

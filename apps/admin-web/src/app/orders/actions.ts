@@ -22,6 +22,9 @@ import {
   type OrderLineItemInput,
 } from "@/lib/api/orders";
 import { confirmCodCollection, fetchPaymentIntent } from "@/lib/api/payments";
+import { fetchOrdersPage } from "@/lib/api/orders";
+import { FULFILLMENT_UI_VERSION } from "@/lib/fulfillment/ui-version";
+import { revalidateFulfilmentScreens } from "@/lib/orders/revalidate-fulfilment";
 import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE } from "@/lib/i18n";
 
 /**
@@ -84,10 +87,14 @@ function parseAddress(formData: FormData, prefix: string): OrderAddressInput | n
   return { line1, city, postalCode, country };
 }
 
-async function formErrorDictionary() {
+async function fullDictionaryFor() {
   const stored = (await cookies()).get(LOCALE_COOKIE)?.value;
   const locale = isLocale(stored) ? stored : DEFAULT_LOCALE;
-  return dictionaryFor(locale).formErrors;
+  return dictionaryFor(locale);
+}
+
+async function formErrorDictionary() {
+  return (await fullDictionaryFor()).formErrors;
 }
 
 /** Creates an order from a checkout session's snapshot (`app/orders/from-checkout`) — recovery path. */
@@ -314,8 +321,10 @@ export async function runBulkOrderAction(
   action: string,
   orderIds: readonly string[],
   tags?: readonly string[],
+  fulfillmentUiVersion?: string,
 ): Promise<BulkActionState> {
-  const t = await formErrorDictionary();
+  const dictionary = await fullDictionaryFor();
+  const t = dictionary.formErrors;
   const ids = [
     ...new Set(orderIds.filter((id): id is string => typeof id === "string" && id.length > 0)),
   ];
@@ -331,10 +340,28 @@ export async function runBulkOrderAction(
   ) {
     return { status: "error", message: t.invalid };
   }
+  // Wave 3b-1b-2: "Fulfill" is a fulfilment write. It re-reads the CURRENT list capability (fail closed) and,
+  // once partial support is on, refuses a caller that does not carry the current UI version (an old tab)
+  // before ANY mutation. Unrelated bulk actions are untouched.
+  if (action === "fulfill") {
+    const page = await fetchOrdersPage({ first: 1 });
+    if (page.outcome !== "ok") {
+      return { status: "error", message: dictionary.fulfillmentGuard.capabilityUnavailable };
+    }
+    if (
+      page.supportsPartialFulfillment === true &&
+      fulfillmentUiVersion !== FULFILLMENT_UI_VERSION
+    ) {
+      return { status: "error", message: dictionary.fulfillmentGuard.reloadRequired };
+    }
+  }
   const key = newIdempotencyKey();
   const result = needsTags
     ? await bulkOrders(action, ids, key, cleanTags)
     : await bulkOrders(action, ids, key);
+  // "Fulfill" creates fulfilments: a write that reached the API (answered or not) leaves Home, Analytics and
+  // every order page stale, so the fulfilment screens are revalidated whatever the outcome.
+  if (action === "fulfill") revalidateFulfilmentScreens(ids);
   if (result.outcome !== "ok") {
     const state = toFormState(result, t);
     return { status: "error", message: state.status === "error" ? state.message : t.unexpected };

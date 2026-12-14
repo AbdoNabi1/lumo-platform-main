@@ -220,6 +220,13 @@ export const ar: Dictionary = {
         order_not_open: "الطلب ملغي أو مغلق",
         payment_refunded: "تم استرداد مبلغ الطلب",
         fulfillment_already_open: "بدأ التنفيذ بالفعل",
+        nothing_remaining: "مفيش حاجة باقية للتجهيز",
+        fulfillment_unresolved: "محتاج مراجعة — في تجهيز سابق مش متطابق مع أصنافه",
+        partial_fulfillment_disabled: "التجهيز الجزئي مش متفعّل لسه",
+        OVER_FULFILLMENT: "أكتر من الكمية الباقية للتجهيز",
+        LEGACY_FULFILMENT_AMBIGUOUS: "محتاج مراجعة — في تجهيز سابق مش متطابق مع أصنافه",
+        ORDER_NOT_OPEN: "الطلب ملغي أو مقفول",
+        PARTIAL_FULFILLMENT_DISABLED: "التجهيز الجزئي مش متفعّل لسه",
         payment_not_pending: "الدفع ليس معلّقًا",
         payment_already_requested: "تم طلب الدفع بالفعل",
         not_cash_on_delivery: "ليس دفعًا عند الاستلام لم يُحصَّل",
@@ -703,6 +710,7 @@ export const ar: Dictionary = {
   orderFulfillmentStatus: {
     unfulfilled: "لم يتم التجهيز",
     in_progress: "قيد التجهيز",
+    partially_fulfilled: "تم تجهيز جزء منه",
     fulfilled: "تم التجهيز",
     delivered: "تم التوصيل",
   },
@@ -979,6 +987,8 @@ export const ar: Dictionary = {
     title: "التجهيز",
     back: "العودة إلى الطلب",
     packages: "الطرود",
+    notFound: "التجهيز ده مش موجود في الطلب ده.",
+    forbidden: "مالكش صلاحية تشوف التجهيزات.",
   },
   fulfillmentCreateForm: {
     title: "فتح أمر تجهيز",
@@ -988,6 +998,35 @@ export const ar: Dictionary = {
     submit: "فتح التجهيز",
     submitting: "جارٍ الفتح…",
     noItems: "لا توجد عناصر في هذا الطلب لتجهيزها.",
+    wholeOrderOnly: "ده بيجهّز الطلب كله مرة واحدة.",
+    errors: {
+      OVER_FULFILLMENT:
+        "ده أكتر من الكمية الباقية للتجهيز في الطلب ده. حدّث الصفحة وشوف الأرقام الحالية — ماتعملش حاجة.",
+      LEGACY_FULFILMENT_AMBIGUOUS:
+        "في تجهيز سابق للطلب ده مش متطابق مع أصنافه، فمش هينفع تجهّز أكتر لحد ما يتراجع. ماتعملش حاجة.",
+      PARTIAL_FULFILLMENT_DISABLED:
+        "الطلب ده فيه تجهيز بالفعل، والتجهيز على أجزاء مش متفعّل لسه. ماتعملش حاجة.",
+      ORDER_NOT_OPEN: "الطلب الملغي أو المقفول مينفعش يتجهّز. ماتعملش حاجة.",
+      PAYMENT_REFUNDED: "الطلب ده اتردّ مبلغه، فمينفعش يتجهّز. ماتعملش حاجة.",
+      NOTHING_REMAINING: "كل وحدات الطلب ده داخلة في تجهيز بالفعل. ماتعملش حاجة.",
+    },
+  },
+  fulfillmentCard: {
+    itemsTitle: "الأصناف في التجهيز ده",
+    itemsLine: "{qty} × {name}",
+    unknownItem: "صنف مش متطابق",
+    legacyItem: "اتسجّل قبل ما الأصناف تتتبّع بالسطر",
+  },
+  fulfillmentGuard: {
+    capabilityUnavailable: "مقدرناش نتأكد من إمكانيات السيرفر، فماتغيّرش حاجة. جرّب تاني.",
+    reloadRequired: "الصفحة دي قديمة. حدّثها عشان تكمّل — ماتغيّرش حاجة.",
+    notFound: "التجهيز ده مش تابع للطلب ده أو مش موجود. ماتغيّرش حاجة.",
+    unavailable: "مقدرناش نقرأ التجهيز ده، فماتغيّرش حاجة. جرّب تاني.",
+    existingWork: "الطلب ده فيه تجهيز بالفعل. حدّث الصفحة عشان تشوفه — ماتعملش حاجة.",
+    subsetUnsupported: "السيرفر ده بيجهّز الطلب كله مرة واحدة بس. ماتعملش حاجة.",
+    partialUnavailable: "تجهيز جزء من الطلب مش متاح دلوقتي. حدّث الصفحة — ماتعملش حاجة.",
+    unexpectedResponse:
+      "رد السيرفر مكانش متوقع، فممكن التجهيز يكون اتعمل أو لأ. حدّث الصفحة وتأكد.",
   },
   fulfillmentLifecycle: {
     title: "الإجراءات",

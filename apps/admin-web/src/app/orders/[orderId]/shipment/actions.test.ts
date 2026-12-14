@@ -9,7 +9,8 @@ const shipping = vi.hoisted(() => ({
   updateShipmentTracking: vi.fn(),
 }));
 vi.mock("@/lib/api/shipping", () => shipping);
-vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+const revalidatePath = vi.hoisted(() => vi.fn());
+vi.mock("next/cache", () => ({ revalidatePath }));
 vi.mock("next/headers", () => ({
   cookies: () => Promise.resolve({ get: () => ({ value: "ar" }) }),
 }));
@@ -106,4 +107,22 @@ it("a 422 invalid result keeps its field errors", async () => {
   );
   expect(result).toMatchObject({ status: "error" });
   expect(result.status === "error" && result.fieldErrors).toEqual({ shipmentId: "bad id" });
+});
+
+it("a shipment mirrors into the fulfilment status: a write revalidates Home, Analytics and every fulfilment route too", async () => {
+  shipping.advanceShipment.mockResolvedValue({ outcome: "ok", data: {} });
+  await advanceShipmentAction(
+    { status: "idle" },
+    form({ orderId: "o1", shipmentId: "s1", toStatus: "cancelled" }),
+  );
+  for (const path of [
+    "/",
+    "/analytics",
+    "/orders",
+    "/orders/o1",
+    "/orders/o1/fulfillment",
+    "/orders/o1/shipment",
+  ]) {
+    expect(revalidatePath).toHaveBeenCalledWith(path);
+  }
 });

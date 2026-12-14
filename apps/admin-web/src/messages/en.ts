@@ -228,6 +228,15 @@ export const en = {
         order_not_open: "Order is cancelled or closed",
         payment_refunded: "Order was refunded",
         fulfillment_already_open: "Fulfillment already started",
+        nothing_remaining: "Nothing left to fulfill",
+        fulfillment_unresolved:
+          "Needs review — an earlier fulfillment can't be matched to its items",
+        partial_fulfillment_disabled: "Partial fulfillment isn't turned on yet",
+        OVER_FULFILLMENT: "More than what is left to fulfill",
+        LEGACY_FULFILMENT_AMBIGUOUS:
+          "Needs review — an earlier fulfillment can't be matched to its items",
+        ORDER_NOT_OPEN: "Order is cancelled or closed",
+        PARTIAL_FULFILLMENT_DISABLED: "Partial fulfillment isn't turned on yet",
         payment_not_pending: "Payment isn't pending",
         payment_already_requested: "Payment already requested",
         not_cash_on_delivery: "Not an unpaid cash-on-delivery payment",
@@ -731,6 +740,8 @@ export const en = {
   orderFulfillmentStatus: {
     unfulfilled: "Unfulfilled",
     in_progress: "In progress",
+    /** Wave 3b-1b-2: some, not all, of the order's units have shipped (or the data needs review). */
+    partially_fulfilled: "Partially fulfilled",
     fulfilled: "Fulfilled",
     delivered: "Delivered",
   },
@@ -1038,6 +1049,9 @@ export const en = {
     title: "Fulfillment",
     back: "Back to order",
     packages: "Packages",
+    /** Wave 3b-1b-2: the per-fulfilment route's own states. */
+    notFound: "This fulfillment wasn't found for this order.",
+    forbidden: "You don't have permission to view fulfillments.",
   },
   fulfillmentCreateForm: {
     title: "Open a fulfillment order",
@@ -1047,6 +1061,47 @@ export const en = {
     submit: "Open fulfillment",
     submitting: "Opening…",
     noItems: "This order has no items to fulfill.",
+    /** Shown where the whole order is fulfilled at once (an older server, or partial fulfilment is off). */
+    wholeOrderOnly: "This fulfills the whole order at once.",
+    /** The 409 refusals of `POST /fulfillments`, one sentence each (wave 3b-1b-2). */
+    errors: {
+      OVER_FULFILLMENT:
+        "That's more than what is left to fulfill on this order. Reload the page to see the current numbers — nothing was created.",
+      LEGACY_FULFILMENT_AMBIGUOUS:
+        "An earlier fulfillment of this order can't be matched to its items, so more can't be fulfilled until it is reviewed. Nothing was created.",
+      PARTIAL_FULFILLMENT_DISABLED:
+        "This order already has a fulfillment, and fulfilling it in parts isn't turned on yet. Nothing was created.",
+      ORDER_NOT_OPEN: "A cancelled or closed order can't be fulfilled. Nothing was created.",
+      PAYMENT_REFUNDED:
+        "This order has been refunded, so it can't be fulfilled. Nothing was created.",
+      NOTHING_REMAINING:
+        "Every unit of this order is already in a fulfillment. Nothing was created.",
+    },
+  },
+  /** Wave 3b-1b-2 — one fulfilment of an order: its items and (on the order page) its own card. */
+  fulfillmentCard: {
+    itemsTitle: "Items in this fulfillment",
+    itemsLine: "{qty} × {name}",
+    unknownItem: "Item that can't be matched",
+    legacyItem: "Recorded before items were tracked per line",
+  },
+  /**
+   * Wave 3b-1b-2 — why a fulfilment write was refused BEFORE it reached the API (stale page, old API, a
+   * forged id). Each is one honest sentence, and every one says nothing was changed.
+   */
+  fulfillmentGuard: {
+    capabilityUnavailable:
+      "We couldn't check what this server supports, so nothing was changed. Try again.",
+    reloadRequired: "This page is out of date. Reload it to continue — nothing was changed.",
+    notFound: "That fulfillment doesn't belong to this order or wasn't found. Nothing was changed.",
+    unavailable: "We couldn't read this fulfillment, so nothing was changed. Try again.",
+    existingWork:
+      "This order already has a fulfillment. Reload the page to see it — nothing was created.",
+    subsetUnsupported: "This server can only fulfill a whole order at once. Nothing was created.",
+    partialUnavailable:
+      "Fulfilling part of this order isn't available right now. Reload the page — nothing was created.",
+    unexpectedResponse:
+      "The server's answer was unexpected, so the fulfillment may or may not have been created. Reload the page to check.",
   },
   /**
    * Gated by `lib/fulfillment-lifecycle.ts`'s transition table. Unlike Returns' exact one-status-
