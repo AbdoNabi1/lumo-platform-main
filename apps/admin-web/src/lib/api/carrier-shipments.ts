@@ -22,6 +22,13 @@ export interface CarrierShipmentViewDto {
       })
     | null;
   readonly carriers: readonly { readonly key: string; readonly displayName: string }[];
+  /**
+   * Wave 3b-1b-2: whether a whole-order Bosta shipment may start (eligibility only — a configured carrier stays
+   * `carriers[0] !== undefined`). ABSENT on an older API; only absence falls back to the old status rule.
+   */
+  readonly canShip?: boolean;
+  /** Why `canShip` is false: CARRIER_PARTIAL_UNSUPPORTED | LEGACY_FULFILMENT_AMBIGUOUS | ORDER_NOT_OPEN | ALREADY_SHIPPED | null. */
+  readonly shipRefusal?: string | null;
 }
 
 export interface ShipResultDto {
@@ -53,7 +60,11 @@ function isView(value: unknown): value is CarrierShipmentViewDto {
   return (
     isRecord(value) &&
     Array.isArray(value["carriers"]) &&
-    (value["shipment"] === null || isRecord(value["shipment"]))
+    (value["shipment"] === null || isRecord(value["shipment"])) &&
+    (value["canShip"] === undefined || typeof value["canShip"] === "boolean") &&
+    (value["shipRefusal"] === undefined ||
+      value["shipRefusal"] === null ||
+      typeof value["shipRefusal"] === "string")
   );
 }
 

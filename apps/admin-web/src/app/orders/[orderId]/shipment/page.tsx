@@ -9,6 +9,13 @@ import { ShipmentCreateForm } from "@/components/orders/shipment-create-form";
 import { ShipmentLifecycleActions } from "@/components/orders/shipment-lifecycle-actions";
 import { fetchOrder } from "@/lib/api/orders";
 import { fetchFulfillmentByOrder } from "@/lib/api/fulfillment";
+import { carrierErrorMessage } from "@/lib/shipping/carrier-errors";
+import {
+  canStartShipmentOn,
+  loadShipmentsOfOrder,
+  shipmentStartRefusal,
+} from "@/lib/fulfillment/shipment-surface";
+import { partialMode } from "@/lib/orders/partial-mode";
 import { fetchShipmentByFulfillment } from "@/lib/api/shipping";
 import { getCurrentUser } from "@/lib/auth/current-user";
 import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE } from "@/lib/i18n";
@@ -90,6 +97,97 @@ export default async function OrderShipmentPage({ params }: OrderShipmentPagePro
       <p className="text-muted-foreground mt-1 text-sm">#{order.orderNumber}</p>
     </div>
   );
+
+  if (partialMode(order) !== "unsupported") {
+    // Wave 3b-1b-2: every fulfilment's shipment is shown and managed; a generic "Open a shipment" is offered only
+    // on the exact whole-order target the server names (review-2 #5) — never on "the newest fulfilment".
+    const loaded = await loadShipmentsOfOrder(orderId);
+    if (loaded.outcome !== "ok" || loaded.entries.length === 0) {
+      return (
+        <AppShell t={t} locale={locale} activeNavId="orders" user={user}>
+          <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
+            {header}
+            <Card>
+              <CardContent className="text-muted-foreground py-8 text-center text-sm">
+                {loaded.outcome === "not_found" || loaded.outcome === "ok"
+                  ? t.orderDetail.shippingNotYetFulfilled
+                  : t.orderDetail.shippingUnavailable}
+              </CardContent>
+            </Card>
+          </div>
+        </AppShell>
+      );
+    }
+    const refusal = shipmentStartRefusal(order);
+    const shown = loaded.entries.flatMap((entry, index) => {
+      const { fulfillment, shipment } = entry;
+      const heading = (
+        <h2 className="text-sm font-medium">
+          {t.fulfillmentCard.title.replace("{number}", String(index + 1))}
+        </h2>
+      );
+      if (shipment.outcome === "ok") {
+        return [
+          <section key={fulfillment.id} className="flex flex-col gap-3">
+            {heading}
+            <Card>
+              <CardHeader>
+                <CardTitle>{t.orderDetail.shippingPanel}</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <ShipmentSummary shipment={shipment.shipment} t={t} locale={locale} />
+              </CardContent>
+            </Card>
+            <ShipmentLifecycleActions
+              orderId={orderId}
+              shipmentId={shipment.shipment.id}
+              status={shipment.shipment.status}
+              t={t}
+            />
+          </section>,
+        ];
+      }
+      if (shipment.outcome === "not_found") {
+        return canStartShipmentOn(order, fulfillment.id)
+          ? [
+              <section key={fulfillment.id} className="flex flex-col gap-3">
+                {heading}
+                <ShipmentCreateForm orderId={orderId} fulfillmentOrderId={fulfillment.id} t={t} />
+              </section>,
+            ]
+          : [];
+      }
+      return [
+        <section key={fulfillment.id} className="flex flex-col gap-3">
+          {heading}
+          <Card>
+            <CardContent className="text-muted-foreground py-8 text-center text-sm">
+              {t.orderDetail.shippingUnavailable}
+            </CardContent>
+          </Card>
+        </section>,
+      ];
+    });
+    return (
+      <AppShell t={t} locale={locale} activeNavId="orders" user={user}>
+        <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
+          {header}
+          {shown}
+          {shown.length === 0 && (
+            <Card>
+              <CardContent className="text-muted-foreground py-8 text-center text-sm">
+                <p role="note">
+                  {refusal === null
+                    ? t.orderDetail.shippingNotRequested
+                    : carrierErrorMessage(refusal, t)}
+                </p>
+              </CardContent>
+            </Card>
+          )}
+        </div>
+      </AppShell>
+    );
+  }
 
   const fulfillmentResult = await fetchFulfillmentByOrder(orderId);
 

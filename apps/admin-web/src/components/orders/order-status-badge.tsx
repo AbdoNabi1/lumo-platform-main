@@ -189,6 +189,8 @@ const ORDER_PAYMENT_STATUS_VARIANT: Readonly<Record<string, BadgeVariant>> = {
 const ORDER_FULFILLMENT_STATUS_VARIANT: Readonly<Record<string, BadgeVariant>> = {
   unfulfilled: "warning",
   in_progress: "info",
+  // Work remains: it reads as unfinished, like Unfulfilled, and never as the neutral "Fulfilled".
+  partially_fulfilled: "warning",
   fulfilled: "neutral",
   delivered: "success",
 };

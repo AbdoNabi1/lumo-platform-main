@@ -89,6 +89,25 @@ describe("itemsCell", () => {
   });
 });
 
+describe("buildOrdersCsv — partially fulfilled (wave 3b-1b-2)", () => {
+  it("prints the localized label, not the raw token, in English and Arabic", () => {
+    expect.hasAssertions();
+    const english = lines(
+      buildOrdersCsv([row({ fulfillmentStatus: "partially_fulfilled" })], options),
+    )[1];
+    expect(english).toContain("Partially fulfilled");
+    expect(english).not.toContain("partially_fulfilled");
+    const arabic = lines(
+      buildOrdersCsv([row({ fulfillmentStatus: "partially_fulfilled" })], {
+        ...options,
+        t: ar,
+        locale: "ar",
+      }),
+    )[1];
+    expect(arabic).toContain(ar.orderFulfillmentStatus.partially_fulfilled);
+  });
+});
+
 describe("buildOrdersCsv", () => {
   it("starts with a UTF-8 BOM, ends lines with CRLF, and prints headers in the spec's order", () => {
     const csv = buildOrdersCsv([row()], options);

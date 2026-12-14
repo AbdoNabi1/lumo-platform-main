@@ -30,6 +30,12 @@ export function HomeKpis({
   readonly label?: string;
 }) {
   const { current, previous, currency } = data;
+  // Orders the server could not count are surfaced as a hint, never added to the number and never read as zero.
+  const reviewCount = current.ordersToFulfillNeedReview;
+  const needReview =
+    typeof reviewCount === "number" && Number.isSafeInteger(reviewCount) && reviewCount > 0
+      ? reviewCount
+      : 0;
   return (
     <section
       aria-label={label ?? t.header.title}
@@ -84,7 +90,11 @@ export function HomeKpis({
           accent="warning"
           title={t.kpi.ordersToFulfill}
           value={formatNumber(locale, current.ordersToFulfill)}
-          hint={t.kpi.ordersToFulfillHint}
+          hint={
+            needReview > 0
+              ? `${t.kpi.ordersToFulfillHint}. ${t.kpi.ordersToFulfillNeedReview.replace("{count}", formatNumber(locale, needReview))}`
+              : t.kpi.ordersToFulfillHint
+          }
           href="/orders?view=unfulfilled"
           hrefLabel={t.kpi.viewOrdersToFulfill}
           t={t}

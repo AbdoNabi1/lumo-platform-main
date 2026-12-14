@@ -2,8 +2,11 @@ import type { ReactNode } from "react";
 import Link from "next/link";
 import { Button, Card, CardContent, CardHeader, CardTitle, Skeleton } from "@platform/ui";
 import { fetchFulfillmentByOrder } from "@/lib/api/fulfillment";
+import type { OrderDetailDto } from "@/lib/api/orders";
 import type { ShipmentDetailDto } from "@/lib/api/shipping";
 import { fetchShipmentByFulfillment } from "@/lib/api/shipping";
+import { loadShipmentsOfOrder } from "@/lib/fulfillment/shipment-surface";
+import { partialMode } from "@/lib/orders/partial-mode";
 import { formatDateTime } from "@/lib/format";
 import type { Locale } from "@/lib/i18n";
 import type { Dictionary } from "@/messages/en";
@@ -51,7 +54,10 @@ export function ShipmentSummary({
       </Row>
       {shipment.shippedAt !== null && (
         <p className="text-muted-foreground text-xs">
-          {t.orderDetail.shippingShipped.replace("{date}", formatDateTime(locale, shipment.shippedAt))}
+          {t.orderDetail.shippingShipped.replace(
+            "{date}",
+            formatDateTime(locale, shipment.shippedAt),
+          )}
         </p>
       )}
       {shipment.deliveredAt !== null && (
@@ -86,13 +92,19 @@ export function ShipmentSummary({
  */
 export async function OrderShippingCard({
   orderId,
+  order,
   t,
   locale,
 }: {
   readonly orderId: string;
+  /** Decides the host: an older API keeps the single-fulfilment card below, a new one lists every fulfilment. */
+  readonly order?: OrderDetailDto;
   readonly t: Dictionary;
   readonly locale: Locale;
 }) {
+  if (order !== undefined && partialMode(order) !== "unsupported") {
+    return FulfilmentShipmentsCard({ orderId, t, locale });
+  }
   const fulfillmentResult = await fetchFulfillmentByOrder(orderId);
 
   if (fulfillmentResult.outcome !== "ok") {
@@ -139,6 +151,74 @@ export async function OrderShippingCard({
         )}
       </CardContent>
     </Card>
+  );
+}
+
+/**
+ * Wave 3b-1b-2: one summary per fulfilment that has a shipment, oldest first — never "the newest fulfilment's".
+ * A failed list read, a 403 and "no fulfilments" are three different sentences; a fulfilment whose own shipment
+ * read failed says so beside the others instead of hiding them.
+ */
+async function FulfilmentShipmentsCard({
+  orderId,
+  t,
+  locale,
+}: {
+  readonly orderId: string;
+  readonly t: Dictionary;
+  readonly locale: Locale;
+}) {
+  const loaded = await loadShipmentsOfOrder(orderId);
+  const shell = (children: ReactNode) => (
+    <Card>
+      <CardHeader>
+        <CardTitle>{t.orderDetail.shippingPanel}</CardTitle>
+      </CardHeader>
+      <CardContent>{children}</CardContent>
+    </Card>
+  );
+  if (loaded.outcome !== "ok") {
+    return shell(
+      <p className="text-muted-foreground text-sm">
+        {loaded.outcome === "not_found"
+          ? t.orderDetail.shippingNotYetFulfilled
+          : t.orderDetail.shippingUnavailable}
+      </p>,
+    );
+  }
+  if (loaded.entries.length === 0) {
+    return shell(
+      <p className="text-muted-foreground text-sm">{t.orderDetail.shippingNotYetFulfilled}</p>,
+    );
+  }
+  const withShipment = loaded.entries.flatMap((entry, index) =>
+    entry.shipment.outcome === "ok" ? [{ ...entry, shipment: entry.shipment.shipment, index }] : [],
+  );
+  const failed = loaded.entries.some(
+    (entry) => entry.shipment.outcome === "error" || entry.shipment.outcome === "unauthorized",
+  );
+  return shell(
+    <div className="flex flex-col gap-4">
+      {withShipment.map(({ fulfillment, shipment, index }) => (
+        <div key={fulfillment.id} className="flex flex-col gap-2">
+          <h3 className="text-sm font-medium">
+            {t.fulfillmentCard.title.replace("{number}", String(index + 1))}
+          </h3>
+          <ShipmentSummary shipment={shipment} t={t} locale={locale} />
+        </div>
+      ))}
+      {withShipment.length === 0 && !failed && (
+        <p className="text-muted-foreground text-sm">{t.orderDetail.shippingNotRequested}</p>
+      )}
+      {failed && (
+        <p role="note" className="text-muted-foreground text-sm">
+          {t.orderDetail.shippingUnavailable}
+        </p>
+      )}
+      <Button variant="outline" size="sm" asChild className="self-start">
+        <Link href={`/orders/${orderId}/shipment`}>{t.orderDetail.manageShipment}</Link>
+      </Button>
+    </div>,
   );
 }
 

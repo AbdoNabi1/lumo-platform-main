@@ -92,6 +92,8 @@ export const ar: Dictionary = {
     averageOrderValue: "متوسط قيمة الطلب",
     ordersToFulfill: "طلبات محتاجة تجهيز",
     ordersToFulfillHint: "طلبات مفتوحة مستنية التجهيز",
+    ordersToFulfillNeedReview:
+      "وفي {count} طلب تاني مش هينفع يتحسبوا لحد ما تجهيزاتهم السابقة تتراجع.",
     viewOrdersToFulfill: "عرض الطلبات المحتاجة تجهيز",
     comparedTo: "مقارنة بـ {range}",
     changeNew: "جديد",
@@ -2968,7 +2970,7 @@ export const ar: Dictionary = {
       order_confirmation: "بتتبعت لما العميل يعمل طلب.",
       order_canceled: "بتتبعت لما الطلب يتلغي.",
       order_refunded: "بتتبعت لما يتم استرداد مبلغ.",
-      shipping_confirmation: "بتتبعت لما الطلب يتشحن، ومعاها بيانات التتبع.",
+      shipping_confirmation: "بتتبعت لما الطلب يتشحن، ومعاها الأصناف المشحونة وبيانات التتبع.",
       draft_order_invoice: "بتتبعت مع رابط الدفع لما تبعت فاتورة لطلب مسودة.",
       staff_new_order: "بتتبعت لكل الموجودين هنا كل ما عميل يعمل طلب.",
     },
@@ -3150,6 +3152,12 @@ export const ar: Dictionary = {
       CARRIER_CANCEL_REFUSED: "بوسطة رفضت تلغي الشحنة. الغيها من لوحة بوسطة.",
       AWB_NOT_AVAILABLE: "في طلبات من اللي حددتها لسه مالهاش بوليصة.",
       CARRIER_USE_CANCEL: "استخدم «الغي الشحنة» من صفحة الطلب لشحنات بوسطة.",
+      CARRIER_PARTIAL_UNSUPPORTED:
+        "بوسطة بتشحن الطلب كله مرة واحدة. الطلب ده جزء منه اتجهّز أو اتشحن بالفعل، فاشحن الباقي بنفسك.",
+      ALREADY_SHIPPED: "كل الأصناف في الطلب ده اتشحنت بالفعل.",
+      LEGACY_FULFILMENT_AMBIGUOUS:
+        "في تجهيز سابق مش متطابق مع أصنافه، فبوسطة مش هتقدر تشحن الطلب ده لحد ما يتراجع.",
+      ORDER_NOT_OPEN: "الطلب ده اتقفل، فمش هينفع يتشحن.",
     },
   },
   shippingSettings: {

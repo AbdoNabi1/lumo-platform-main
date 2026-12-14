@@ -87,6 +87,8 @@ export const en = {
     averageOrderValue: "Average order value",
     ordersToFulfill: "Orders to fulfill",
     ordersToFulfillHint: "Open orders waiting to be fulfilled",
+    ordersToFulfillNeedReview:
+      "{count} more can't be counted until their earlier fulfillments are reviewed.",
     viewOrdersToFulfill: "View orders to fulfill",
     comparedTo: "vs {range}",
     changeNew: "New",
@@ -3142,7 +3144,8 @@ export const en = {
       order_confirmation: "Sent when a customer places an order.",
       order_canceled: "Sent when an order is canceled.",
       order_refunded: "Sent when a refund is issued.",
-      shipping_confirmation: "Sent when an order ships, with its tracking details.",
+      shipping_confirmation:
+        "Sent when an order ships, with the shipped items and its tracking details.",
       draft_order_invoice: "Sent with the payment link when you send an invoice for a draft order.",
       staff_new_order: "Sent to everyone listed here whenever a customer places an order.",
     },
@@ -3336,6 +3339,12 @@ export const en = {
         "Bosta refused to cancel this shipment. Cancel it from Bosta's dashboard.",
       AWB_NOT_AVAILABLE: "Some selected orders have no waybill yet.",
       CARRIER_USE_CANCEL: 'Use "Cancel shipment" on the order page for Bosta shipments.',
+      CARRIER_PARTIAL_UNSUPPORTED:
+        "Bosta ships a whole order at once. This order already has part of it fulfilled or shipped, so ship the rest yourself.",
+      ALREADY_SHIPPED: "Every item in this order has already shipped.",
+      LEGACY_FULFILMENT_AMBIGUOUS:
+        "An earlier fulfillment can't be matched to its items, so Bosta can't ship this order until it is reviewed.",
+      ORDER_NOT_OPEN: "This order is no longer open, so it can't be shipped.",
     },
   },
   shippingSettings: {

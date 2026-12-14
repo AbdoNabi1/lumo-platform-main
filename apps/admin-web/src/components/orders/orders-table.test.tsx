@@ -174,6 +174,7 @@ describe("OrdersTable — like Shopify's orders list (Plan 3B)", () => {
     it.each([
       ["unfulfilled", "Unfulfilled"],
       ["in_progress", "In progress"],
+      ["partially_fulfilled", "Partially fulfilled"],
       ["fulfilled", "Fulfilled"],
       ["delivered", "Delivered"],
     ] as const)("%s reads %s", (status, label) => {
