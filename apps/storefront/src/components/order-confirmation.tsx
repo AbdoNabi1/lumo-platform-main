@@ -52,6 +52,7 @@ function AddressBlock({
     [address.city, address.postalCode]
       .filter((part) => part !== undefined && part !== "")
       .join(" "),
+    ...cityLine({ ...address, city: "" }, locale),
     countryName(address.country, locale),
   ].filter((line): line is string => line !== undefined && line !== null && line.trim() !== "");
   return (
@@ -213,7 +214,18 @@ export function OrderConfirmation({
               {discounts.map((applied, index) => (
                 <SummaryRow
                   key={`${applied.code ?? applied.title}-${index}`}
-                  label={<bdi dir="auto">{applied.code ?? applied.title}</bdi>}
+                  label={
+                    applied.code == null ? (
+                      <bdi dir="auto">{applied.title}</bdi>
+                    ) : (
+                      <bdi
+                        dir="auto"
+                        className="border-border bg-background text-foreground break-all rounded-md border px-2 py-1"
+                      >
+                        {applied.code}
+                      </bdi>
+                    )
+                  }
                   value={`−${money(applied.amountMinor)}`}
                 />
               ))}

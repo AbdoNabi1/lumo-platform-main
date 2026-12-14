@@ -217,6 +217,47 @@ describe("thank-you page: structure", () => {
   });
 });
 
+describe("thank-you page: discount codes", () => {
+  it("shows a noninteractive wrapping chip only for codes and keeps automatic titles and negative amounts", async () => {
+    order.summary = session({
+      discount: {
+        codes: [],
+        applied: [
+          { title: "Sale", code: "SAVE", discountClass: "order", amountMinor: 300 },
+          { title: "Automatic sale", code: null, discountClass: "order", amountMinor: 100 },
+        ],
+      },
+    });
+    await renderPage();
+    const code = screen.getByText("SAVE");
+    expect(code.tagName).toBe("BDI");
+    expect(code).toHaveAttribute("dir", "auto");
+    expect(code).toHaveClass("break-all");
+    expect(code.closest("button, a, input")).toBeNull();
+    expect(code.closest("div")).toHaveTextContent(`−${money(300)}`);
+    expect(screen.getByText("Automatic sale")).not.toHaveClass("break-all");
+  });
+});
+
+describe("thank-you page: governorate in full addresses", () => {
+  it.each(["en", "ar"] as const)(
+    "distinguishes shipping and billing by localized governorate in %s",
+    async (locale) => {
+      request.locale = locale;
+      const address = session().shippingAddress!;
+      order.summary = session({
+        shippingAddress: address,
+        billingAddress: { ...address, province: "EG-ALX" },
+      });
+      await renderPage();
+      const blocks = document.querySelectorAll("address");
+      expect(blocks).toHaveLength(2);
+      expect(blocks[0]).toHaveTextContent(provinceName("EG-C", locale));
+      expect(blocks[1]).toHaveTextContent(provinceName("EG-ALX", locale));
+    },
+  );
+});
+
 describe("thank-you page: the address card", () => {
   it("says where it is going: city and governorate, never the raw province code", async () => {
     expect.hasAssertions();
