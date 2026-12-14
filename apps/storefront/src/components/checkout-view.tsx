@@ -1,6 +1,14 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, useTransition, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useTransition,
+  type ReactNode,
+} from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Button, Card, CardContent, CardHeader, CardTitle, Input, Label } from "@platform/ui";
@@ -37,7 +45,7 @@ import {
   type Line2Mode,
   type PublicCheckoutSettings,
 } from "@/lib/checkout-settings-model";
-import { markCartWritten, setCartCountClient } from "@/lib/cart-count";
+import { markCartWritten, readCartWriteStamp, setCartCountClient } from "@/lib/cart-count";
 import { formatCurrency } from "@/lib/format";
 import type { Locale } from "@/lib/i18n";
 import type {
@@ -466,9 +474,10 @@ export function CheckoutView({
 }) {
   const body =
     session.orderRef !== null ? (
-      <PlacedOrderPanel session={session} t={t} />
+      <PlacedOrderPanel key={session.id} session={session} t={t} />
     ) : (
       <CheckoutForm
+        key={session.id}
         session={session}
         t={t}
         locale={locale}
@@ -476,6 +485,7 @@ export function CheckoutView({
         paymentMethods={paymentMethods}
         shippableCountries={shippableCountries}
         settings={settings}
+        renderedStamp={renderedStamp}
       />
     );
   return renderedStamp === undefined ? (
@@ -550,6 +560,7 @@ function CheckoutForm({
   paymentMethods,
   shippableCountries,
   settings,
+  renderedStamp,
 }: {
   readonly session: CheckoutSessionSummary;
   readonly t: Dictionary;
@@ -558,8 +569,13 @@ function CheckoutForm({
   readonly paymentMethods: readonly string[] | null;
   readonly shippableCountries: ShippableCountries | null;
   readonly settings: PublicCheckoutSettings;
+  readonly renderedStamp: number | undefined;
 }) {
   const router = useRouter();
+  const isCurrent = useCallback(
+    () => renderedStamp === undefined || renderedStamp >= readCartWriteStamp(document.cookie),
+    [renderedStamp],
+  );
   const rules = shippingRulesFor(settings);
   const line2Hidden = settings.line2Mode === "hidden";
   // Marketing consent: asked only when the shop chose to; never ticked for the shopper unless it chose "preselect".
@@ -798,18 +814,19 @@ function CheckoutForm({
     loadQuotesRef.current = () =>
       enqueue(async () => {
         // Listing the methods can select one and recalculate: not while a completion is unresolved.
-        if (completionUnresolved()) return true;
+        if (!isCurrent() || completionUnresolved()) return true;
         const quoted = await requestShippingQuote(session.id);
+        if (!isCurrent()) return true;
         if (!quoted.ok) return fail(quoted.reason);
         applyQuotes(quoted.quotes);
         return chooseFrom(quoted.quotes);
       });
   });
   useEffect(() => {
-    if (draftMode || initialQuotesRequested.current || !hasSavedAddress) return;
+    if (draftMode || initialQuotesRequested.current || !hasSavedAddress || !isCurrent()) return;
     initialQuotesRequested.current = true;
     void loadQuotesRef.current();
-  }, [draftMode, hasSavedAddress]);
+  }, [draftMode, hasSavedAddress, isCurrent]);
 
   // Signed-in customer: apply their account email once, so it never has to be typed.
   useEffect(() => {
@@ -817,7 +834,12 @@ function CheckoutForm({
       return;
     }
     // A completion may still be running: the contact write waits for its resolution.
-    if (completionUnknownRef.current || peekAttemptKey("complete", session.id) !== null) return;
+    if (
+      !isCurrent() ||
+      completionUnknownRef.current ||
+      peekAttemptKey("complete", session.id) !== null
+    )
+      return;
     accountEmailApplied.current = true;
     contactSetRef.current = accountEmail;
     startTransition(async () => {
@@ -827,7 +849,7 @@ function CheckoutForm({
         setError(result.reason);
       }
     });
-  }, [accountEmail, session.contactEmail, session.id]);
+  }, [accountEmail, session.contactEmail, session.id, isCurrent]);
 
   // `manual` is the merchant's own "mark as paid" provider: the public list never holds it, and no
   // path here may choose it even if it somehow did.

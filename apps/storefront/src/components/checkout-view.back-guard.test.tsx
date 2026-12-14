@@ -28,17 +28,24 @@ import { CheckoutView } from "./checkout-view";
 
 const completeCheckout = vi.fn<(id: string, key: string) => Promise<CompleteCheckoutResult>>();
 const initiatePayment = vi.fn<(id: string, key: string) => Promise<PaymentInitiationResult>>();
+const contact = vi.fn();
+const quote = vi.fn();
 const ok = (): Promise<CheckoutActionResult> =>
   Promise.resolve({ ok: true, checkoutSessionId: "checkout-1" });
 vi.mock("@/app/(store)/checkout/actions", () => ({
-  setContactEmail: () => ok(),
+  setContactEmail: (...args: unknown[]) => {
+    contact(...args);
+    return ok();
+  },
   setShippingAddress: () => ok(),
-  requestShippingQuote: (): Promise<ShippingQuoteActionResult> =>
-    Promise.resolve({
+  requestShippingQuote: (...args: unknown[]): Promise<ShippingQuoteActionResult> => {
+    quote(...args);
+    return Promise.resolve({
       ok: true,
       checkoutSessionId: "checkout-1",
       quotes: [{ method: "rate-standard", name: "Standard shipping", rateAmountMinor: 500 }],
-    }),
+    });
+  },
   selectShipping: () => ok(),
   setBillingAddress: () => ok(),
   selectPayment: () => ok(),
@@ -86,13 +93,19 @@ function session(overrides: Partial<CheckoutSessionSummary> = {}): CheckoutSessi
   };
 }
 
-function view(props: { session?: CheckoutSessionSummary; renderedStamp?: number } = {}) {
+function view(
+  props: {
+    session?: CheckoutSessionSummary;
+    renderedStamp?: number;
+    accountEmail?: string | null;
+  } = {},
+) {
   return (
     <CheckoutView
       session={props.session ?? session()}
       t={en}
       locale="en"
-      accountEmail={null}
+      accountEmail={props.accountEmail ?? null}
       paymentMethods={["cod", "stripe"]}
       shippableCountries={{ countries: ["EG"], restOfWorld: false }}
       {...(props.renderedStamp === undefined ? {} : { renderedStamp: props.renderedStamp })}
@@ -136,7 +149,59 @@ afterEach(() => {
   clearCookies();
 });
 
+describe("CheckoutView: session identity", () => {
+  it("replaces checkout A's draft with B's data but keeps same-session edits", () => {
+    setCookies(0, 1);
+    const a = session({ id: "checkout-a", contactEmail: "old@example.test" });
+    const b = session({ id: "checkout-b", contactEmail: "new@example.test" });
+    const page = render(view({ renderedStamp: 1, session: a }));
+    type(en.checkout.contact.label, "draft@example.test");
+    page.rerender(view({ renderedStamp: 1, session: { ...a } }));
+    expect(field(en.checkout.contact.label)).toHaveValue("draft@example.test");
+    setCookies(null, 2);
+    page.rerender(view({ renderedStamp: 2, session: b }));
+    expect(field(en.checkout.contact.label)).toHaveValue("new@example.test");
+  });
+});
+
 describe("CheckoutView: the stale-render guard (renderedStamp)", () => {
+  it("never writes account contact while stale, then applies it to the refreshed session", async () => {
+    setCookies(0, 2);
+    const page = render(view({ renderedStamp: 1, accountEmail: "account@example.test" }));
+    expect(contact).not.toHaveBeenCalled();
+    page.rerender(
+      view({
+        renderedStamp: 2,
+        accountEmail: "account@example.test",
+        session: session({ id: "checkout-b" }),
+      }),
+    );
+    await waitFor(() => expect(contact).toHaveBeenCalledWith("checkout-b", "account@example.test"));
+    expect(contact).toHaveBeenCalledTimes(1);
+  });
+
+  it("holds saved-address quotes until the same session is refreshed", async () => {
+    setCookies(0, 2);
+    const saved = session({
+      shippingAddress: {
+        name: "Mona",
+        phone: "01012345678",
+        line1: "1 Main",
+        line2: "",
+        city: "Cairo",
+        postalCode: "",
+        country: "EG",
+        province: "EG-C",
+      },
+    });
+    const page = render(view({ renderedStamp: 1, session: saved }));
+    await Promise.resolve();
+    expect(quote).not.toHaveBeenCalled();
+    page.rerender(view({ renderedStamp: 2, session: saved }));
+    await waitFor(() => expect(quote).toHaveBeenCalledTimes(1));
+    expect(quote).toHaveBeenCalledWith("checkout-1");
+  });
+
   it("rendered at stamp 1 with the cookie at 2: refreshes once and the form is inert and busy meanwhile", () => {
     expect.hasAssertions();
     setCookies(0, 2);
