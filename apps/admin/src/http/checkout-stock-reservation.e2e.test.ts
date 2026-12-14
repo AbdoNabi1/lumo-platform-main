@@ -226,7 +226,7 @@ describe("the stock is reserved when the order is placed (Plan 3C, G-114)", () =
 
     expect(done.statusCode).toBe(409);
     const body = done.json() as { code: string; message: string };
-    expect(body.code).toBe("BUSINESS_RULE");
+    expect(body.code).toBe("OUT_OF_STOCK");
     expect(body.message.startsWith("OUT_OF_STOCK:")).toBe(true);
     expect(await stock(mug)).toMatchObject({ onHand: 2, reserved: 0, available: 2 });
     const orders = ok<{ items: { status: string }[] }>(
@@ -236,6 +236,12 @@ describe("the stock is reserved when the order is placed (Plan 3C, G-114)", () =
     expect(orders.items.map((o) => o.status)).toEqual(["cancelled"]);
     // The session is untouched and still open, so the shopper can fix the cart and complete again.
     expect(await c.read()).toMatchObject({ status: "started", orderRef: null });
+    // SF-1 (D1, gate 2): the refused order does NOT consume the cart; the shopper keeps it.
+    const current = ok<{ cart: { status: string } | null }>(
+      await send("GET", "/public/carts/current", { ...shopper, "x-cart-session": "s-race" }),
+      "current cart",
+    );
+    expect(current.cart).toMatchObject({ status: "active" });
   });
 
   it("cancelling the order gives its stock back", async () => {

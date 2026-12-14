@@ -15,6 +15,9 @@ export {
 } from "./infrastructure/prisma-checkout-session-repository";
 export { CHECKOUT_PUBLISHED_EVENTS } from "./infrastructure/checkout-event-translator";
 export type {
+  CartConsumptionPort,
+  CartSnapshotPort,
+  CartSnapshotState,
   DiscountEvaluationInput,
   DiscountUsagePort,
   DraftOrderCompletionPort,

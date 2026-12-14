@@ -333,6 +333,8 @@ describe("POST /public/checkout-links/claim (order operations Part 3)", () => {
     const { world, checkoutSessionId, token } = await setup();
     const claimed = unwrap<Claimed>(await claim(world, token, OPENER_REF), "claim");
     const orderRef = await completeCheckout(world, claimed.checkoutSessionId, OPENER_REF);
+    // SF-1 (D1): the recovered checkout consumed the opener's own refilled cart.
+    expect(await cartOf(world, OPENER_REF)).toBeNull();
 
     const again = await claim(world, token, "guest-forwarded-to");
     expect(again.status).toBe(404);

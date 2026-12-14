@@ -18,6 +18,7 @@ import {
 import type { WiredAdmin } from "../composition";
 import type { AdminResponse } from "../interfaces/admin-response";
 import { loginRequirement, readCheckoutSettings } from "./checkout-settings-guard";
+import { withConflictCode } from "./draft-order-pricing";
 import { withLineImagesOnReads } from "./product-images";
 import { resolveCustomerSessionId } from "./public-auth-routes";
 import { resolveSessionRef } from "./public-cart-routes";
@@ -292,6 +293,42 @@ function notFoundResponse(): AdminResponse {
   return { status: 404, body: toErrorEnvelope(new NotFoundError("Checkout session not found")) };
 }
 
+/**
+ * SF-1 (A1): the caller's OWN cart is no longer active (it was already ordered). Only ever answered
+ * after the cart was proved to be the caller's, so a stranger can never reach it. The same envelope
+ * the guest `/complete` gives when the bound cart went inactive (`withConflictCode` adds the code).
+ */
+function cartNotActiveResponse(): AdminResponse {
+  return withConflictCode({
+    status: 409,
+    body: toErrorEnvelope(new BusinessRuleError("CART_NOT_ACTIVE: Cart is not active")),
+  });
+}
+
+/**
+ * SF-1 (A1): loads the cart a checkout is bound to, in the context tenant, and answers whether it is
+ * the caller's own ACTIVE cart. Ownership (`cart.sessionRef === sessionRef`) is decided BEFORE the
+ * status is looked at, so a missing cart, another tenant's, another session's (active or not) all
+ * give the identical checkout 404 and never reveal that a cart exists. Only an owned cart that is no
+ * longer active gives the 409. An infrastructure failure is not caught here: it propagates.
+ */
+async function requireBoundCart(
+  admin: WiredAdmin,
+  tenantId: string,
+  cartId: string,
+  sessionRef: string,
+): Promise<
+  | { readonly ok: true; readonly cart: Cart }
+  | { readonly ok: false; readonly response: AdminResponse }
+> {
+  const found = await admin.publicReads.cart.get({ tenantId, cartId });
+  if (found.status < 200 || found.status >= 300) return { ok: false, response: notFoundResponse() };
+  const cart = found.body as Cart;
+  if (cart.sessionRef !== sessionRef) return { ok: false, response: notFoundResponse() };
+  if (cart.status !== "active") return { ok: false, response: cartNotActiveResponse() };
+  return { ok: true, cart };
+}
+
 /** Part 4 (spec §4.4): what the merchant fixed on a draft order's checkout cannot be changed here. */
 export function draftLockedResponse(): AdminResponse {
   return {
@@ -424,25 +461,25 @@ export function publicCheckoutRoutes(
           settings,
         );
         if (loginRequired !== null) return loginRequired;
+        // SF-1 (A1): the cart is always resolved, even with no shop limit: it must be the caller's own
+        // ACTIVE cart before a checkout is bound to it. One read serves the limit check below.
+        const bound = await requireBoundCart(
+          admin,
+          context.tenantId,
+          body.cartRef,
+          body.sessionRef,
+        );
+        if (!bound.ok) return bound.response;
         if (settings.cartLineLimit !== null) {
           // The limit may have been lowered after the cart was filled: re-check the cart's own lines.
-          const found = await admin.publicReads.cart.get({
-            tenantId: context.tenantId,
-            cartId: body.cartRef,
-          });
-          if (found.status >= 200 && found.status < 300) {
-            const cart = found.body as Cart;
-            if (cart.sessionRef === body.sessionRef) {
-              const over = cart.items
-                .map((line) => cartLineLimitIssue(settings.cartLineLimit, line.quantity.value))
-                .find((issue) => issue !== null);
-              if (over !== undefined && over !== null) {
-                return {
-                  status: 422,
-                  body: toErrorEnvelope(new ValidationError("Cart limit exceeded", [over])),
-                };
-              }
-            }
+          const over = bound.cart.items
+            .map((line) => cartLineLimitIssue(settings.cartLineLimit, line.quantity.value))
+            .find((issue) => issue !== null);
+          if (over !== undefined && over !== null) {
+            return {
+              status: 422,
+              body: toErrorEnvelope(new ValidationError("Cart limit exceeded", [over])),
+            };
           }
         }
         const started = await admin.publicReads.checkout.start({
@@ -517,16 +554,14 @@ export function publicCheckoutRoutes(
         if (!(owned instanceof CheckoutSession)) return owned;
         // Ownership first (a stranger still gets the uniform 404), then the draft lock.
         if (owned.draftTerms !== undefined) return draftLockedResponse();
-        const cartResponse = await admin.publicReads.cart.get({
-          tenantId: context.tenantId,
-          cartId: body.cartId,
-        });
-        if (cartResponse.status < 200 || cartResponse.status >= 300) return cartResponse;
-        const cart = cartResponse.body as Cart;
-        // The cart must also belong to the caller — otherwise a guest could load a stranger's cart
-        // contents into their own checkout session. Same 404-on-mismatch rule as everywhere else.
-        if (cart.sessionRef !== body.sessionRef) return notFoundResponse();
-        const items = checkoutItemsOf(cart);
+        // SF-1 (A1): the lines come from the cart this checkout was STARTED from, and from no other
+        // (a second cart of the same shopper is the uniform 404). That cart must also belong to the
+        // caller — otherwise a guest could load a stranger's cart contents into their own checkout
+        // session — and still be active. Ownership is decided before status.
+        if (body.cartId !== owned.cartRef) return notFoundResponse();
+        const bound = await requireBoundCart(admin, context.tenantId, body.cartId, body.sessionRef);
+        if (!bound.ok) return bound.response;
+        const items = checkoutItemsOf(bound.cart);
         const settings = await readCheckoutSettings(admin, context.tenantId);
         const result = await admin.publicReads.checkout.loadItems({
           tenantId: context.tenantId,
@@ -891,8 +926,13 @@ export function publicCheckoutRoutes(
           tenantId: context.tenantId,
           checkoutSessionId: params.checkoutSessionId,
           idempotencyKey: body.idempotencyKey,
+          // SF-1 (A5b): set here and nowhere else (never read from the JSON body): a guest order is
+          // placed only from the shopper's own active cart while it still holds these lines.
+          requireCartSnapshot: true,
         });
-        if (result.status < 200 || result.status >= 300) return result;
+        // SF-1 (D4): `OUT_OF_STOCK:`, `CART_NOT_ACTIVE:` and `CART_CHANGED:` 409s also carry their code
+        // (and `DISCOUNTS_CHANGED:` too; the storefront reads that one by its message prefix).
+        if (result.status < 200 || result.status >= 300) return withConflictCode(result);
         const completed = await admin.publicReads.checkout.get({
           ...params,
           tenantId: context.tenantId,

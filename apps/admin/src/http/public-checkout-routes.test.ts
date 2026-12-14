@@ -1150,3 +1150,312 @@ describe("public checkout routes — pictures only on reads", () => {
     expect(getByIds).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("public checkout routes — the cart is bound to the checkout (SF-1 A1)", () => {
+  const SESSION_A = "session-00000000-0000-4000-8000-0000000000a1";
+  const SESSION_B = "session-00000000-0000-4000-8000-0000000000b1";
+
+  /** Settings that hold a shop line limit, without touching the stored settings. */
+  async function withLineLimit(rawAdmin: WiredAdmin, limit: number | null): Promise<void> {
+    const real = await rawAdmin.publicReads.checkout.getPublicSettings({
+      tenantId: "tenant-local",
+    });
+    vi.spyOn(rawAdmin.publicReads.checkout, "getPublicSettings").mockResolvedValue({
+      status: 200,
+      body: { ...(real.body as object), cartLineLimit: limit },
+    });
+  }
+
+  async function newCart(
+    rawAdmin: WiredAdmin,
+    sessionRef: string,
+    product: SeededProduct,
+    quantity: number,
+  ): Promise<string> {
+    const routes = routesFor(rawAdmin);
+    const cart = unwrap<{ id: string }>(await routes.createCart(sessionRef), "create cart");
+    if (quantity > 0) {
+      unwrap(await routes.addCartItem(cart.id, sessionRef, product.productId, quantity), "add");
+    }
+    return cart.id;
+  }
+
+  function startIn(rawAdmin: WiredAdmin, tenantId: string, body: unknown): Promise<Response> {
+    return byPathAndMethod(publicCheckoutRoutes(rawAdmin), "POST", "/public/checkouts").handle({
+      body,
+      params: {},
+      query: {},
+      context: { ...publicContext(), tenantId },
+    } as never) as Promise<Response>;
+  }
+
+  async function orderCount(rawAdmin: WiredAdmin): Promise<number> {
+    const orders = await rawAdmin.orders.listOrders(staff, { tenantId: "tenant-local", first: 50 });
+    return (orders.body as { items: unknown[] }).items.length;
+  }
+
+  const notFoundEnvelope = async (rawAdmin: WiredAdmin) =>
+    JSON.stringify((await routesFor(rawAdmin).get("no-such-session", SESSION_B)).body);
+
+  describe("start", () => {
+    it("an unknown cart is the uniform checkout 404, with no shop limit set", async () => {
+      expect.hasAssertions();
+      const rawAdmin = buildAdmin();
+      const response = await routesFor(rawAdmin).start({
+        sessionRef: SESSION_A,
+        cartRef: "00000000-0000-4000-8000-0000000000ff",
+        currency: "USD",
+      });
+      expect(response.status).toBe(404);
+      expect(JSON.stringify(response.body)).toBe(await notFoundEnvelope(rawAdmin));
+    });
+
+    it("another session's cart is the same 404, whether a shop limit is off or on", async () => {
+      expect.hasAssertions();
+      const rawAdmin = buildAdmin();
+      const product = await seedProduct(rawAdmin, 1999);
+      const victimCart = await newCart(rawAdmin, SESSION_A, product, 5);
+      const routes = routesFor(rawAdmin);
+      const off = await routes.start({
+        sessionRef: SESSION_B,
+        cartRef: victimCart,
+        currency: "USD",
+      });
+      expect(off.status).toBe(404);
+      expect(JSON.stringify(off.body)).toBe(await notFoundEnvelope(rawAdmin));
+      await withLineLimit(rawAdmin, 3);
+      const on = await routes.start({
+        sessionRef: SESSION_B,
+        cartRef: victimCart,
+        currency: "USD",
+      });
+      expect(on.status).toBe(404);
+      expect(JSON.stringify(on.body)).toBe(JSON.stringify(off.body));
+    });
+
+    it("another tenant's cart is the same 404", async () => {
+      expect.hasAssertions();
+      const rawAdmin = buildAdmin();
+      const product = await seedProduct(rawAdmin, 1999);
+      const cartId = await newCart(rawAdmin, SESSION_A, product, 1);
+      const response = await startIn(rawAdmin, "tenant-other", {
+        sessionRef: SESSION_A,
+        cartRef: cartId,
+        currency: "USD",
+      });
+      expect(response.status).toBe(404);
+      expect(JSON.stringify(response.body)).toBe(await notFoundEnvelope(rawAdmin));
+    });
+
+    it("another session's INACTIVE cart is still the same 404 (ownership before status)", async () => {
+      expect.hasAssertions();
+      const rawAdmin = buildAdmin();
+      const product = await seedProduct(rawAdmin, 1999);
+      const victimCart = await newCart(rawAdmin, SESSION_A, product, 1);
+      await rawAdmin.publicReads.cart.checkOut({ tenantId: "tenant-local", cartId: victimCart });
+      const response = await routesFor(rawAdmin).start({
+        sessionRef: SESSION_B,
+        cartRef: victimCart,
+        currency: "USD",
+      });
+      expect(response.status).toBe(404);
+      expect(JSON.stringify(response.body)).toBe(await notFoundEnvelope(rawAdmin));
+    });
+
+    it("the caller's own non-active cart is 409 CART_NOT_ACTIVE, limits off and on", async () => {
+      expect.hasAssertions();
+      const rawAdmin = buildAdmin();
+      const product = await seedProduct(rawAdmin, 1999);
+      const cartId = await newCart(rawAdmin, SESSION_A, product, 5);
+      await rawAdmin.publicReads.cart.checkOut({ tenantId: "tenant-local", cartId });
+      const routes = routesFor(rawAdmin);
+      const off = await routes.start({ sessionRef: SESSION_A, cartRef: cartId, currency: "USD" });
+      expect(off.status).toBe(409);
+      expect(off.body).toMatchObject({
+        code: "CART_NOT_ACTIVE",
+        message: "CART_NOT_ACTIVE: Cart is not active",
+      });
+      await withLineLimit(rawAdmin, 3);
+      const on = await routes.start({ sessionRef: SESSION_A, cartRef: cartId, currency: "USD" });
+      expect(on.status).toBe(409);
+      expect(on.body).toMatchObject({ code: "CART_NOT_ACTIVE" });
+    });
+
+    it("the caller's own active cart starts a checkout, limits off and on", async () => {
+      expect.hasAssertions();
+      const rawAdmin = buildAdmin();
+      const product = await seedProduct(rawAdmin, 1999);
+      const cartId = await newCart(rawAdmin, SESSION_A, product, 2);
+      const routes = routesFor(rawAdmin);
+      expect(
+        (await routes.start({ sessionRef: SESSION_A, cartRef: cartId, currency: "USD" })).status,
+      ).toBe(201);
+      await withLineLimit(rawAdmin, 5);
+      expect(
+        (await routes.start({ sessionRef: SESSION_A, cartRef: cartId, currency: "USD" })).status,
+      ).toBe(201);
+    });
+  });
+
+  describe("items", () => {
+    async function started(rawAdmin: WiredAdmin) {
+      const product = await seedProduct(rawAdmin, 1999);
+      const cartA = await newCart(rawAdmin, SESSION_A, product, 1);
+      const cartB = await newCart(rawAdmin, SESSION_A, product, 2);
+      const routes = routesFor(rawAdmin);
+      const session = unwrap<PublicCheckoutSessionDto>(
+        await routes.start({ sessionRef: SESSION_A, cartRef: cartA, currency: "USD" }),
+        "start",
+      );
+      return { routes, session, cartA, cartB, product };
+    }
+
+    it("the cart the session was started from loads its items", async () => {
+      expect.hasAssertions();
+      const { routes, session, cartA } = await started(buildAdmin());
+      const loaded = await routes.items(session.id, { sessionRef: SESSION_A, cartId: cartA });
+      expect(loaded.status).toBe(200);
+      expect((loaded.body as PublicCheckoutSessionDto).items).toHaveLength(1);
+    });
+
+    it("the caller's OTHER cart (own A vs own B) is the uniform 404; nothing is loaded", async () => {
+      expect.hasAssertions();
+      const rawAdmin = buildAdmin();
+      const { routes, session, cartB } = await started(rawAdmin);
+      const response = await routes.items(session.id, { sessionRef: SESSION_A, cartId: cartB });
+      expect(response.status).toBe(404);
+      expect(JSON.stringify(response.body)).toBe(await notFoundEnvelope(rawAdmin));
+      const after = unwrap<PublicCheckoutSessionDto>(
+        await routes.get(session.id, SESSION_A),
+        "get",
+      );
+      expect(after.items).toHaveLength(0);
+    });
+
+    it("the bound cart, once consumed, is 409 CART_NOT_ACTIVE", async () => {
+      expect.hasAssertions();
+      const rawAdmin = buildAdmin();
+      const { routes, session, cartA } = await started(rawAdmin);
+      await rawAdmin.publicReads.cart.checkOut({ tenantId: "tenant-local", cartId: cartA });
+      const response = await routes.items(session.id, { sessionRef: SESSION_A, cartId: cartA });
+      expect(response.status).toBe(409);
+      expect(response.body).toMatchObject({ code: "CART_NOT_ACTIVE" });
+    });
+
+    it("a stranger's session is still the uniform 404 whatever cart it names", async () => {
+      expect.hasAssertions();
+      const rawAdmin = buildAdmin();
+      const { routes, session, cartA } = await started(rawAdmin);
+      const response = await routes.items(session.id, { sessionRef: SESSION_B, cartId: cartA });
+      expect(response.status).toBe(404);
+      expect(JSON.stringify(response.body)).toBe(await notFoundEnvelope(rawAdmin));
+    });
+  });
+
+  describe("complete", () => {
+    /** A checkout ready to complete over an EXISTING cart (several sessions can share one cart). */
+    async function readyOver(rawAdmin: WiredAdmin, cartId: string, sessionRef: string) {
+      const routes = routesFor(rawAdmin);
+      const started = unwrap<PublicCheckoutSessionDto>(
+        await routes.start({ sessionRef, cartRef: cartId, currency: "USD" }),
+        "start",
+      );
+      const id = started.id;
+      unwrap(await routes.items(id, { sessionRef, cartId }), "items");
+      await routes.billingAddress(id, { sessionRef, ...address });
+      await routes.shippingAddress(id, { sessionRef, ...address });
+      await routes.shippingSelection(id, { sessionRef, method: "standard" });
+      await routes.paymentSelection(id, {
+        sessionRef,
+        paymentMethodRef: "pm_1",
+        provider: "stripe",
+      });
+      unwrap(await routes.contact(id, { sessionRef, email: "guest@example.test" }), "contact");
+      await routes.recalculate(id, { sessionRef });
+      return { routes, id };
+    }
+
+    it("two checkouts preloaded from one cart: the first places the order, the second is refused with no second order", async () => {
+      expect.hasAssertions();
+      const rawAdmin = buildAdmin();
+      const product = await seedProduct(rawAdmin, 1999);
+      const cartId = await newCart(rawAdmin, SESSION_A, product, 1);
+      const first = await readyOver(rawAdmin, cartId, SESSION_A);
+      const second = await readyOver(rawAdmin, cartId, SESSION_A);
+
+      const placed = await first.routes.complete(first.id, {
+        sessionRef: SESSION_A,
+        idempotencyKey: "idem-first",
+      });
+      expect(placed.status).toBe(200);
+      expect(await orderCount(rawAdmin)).toBe(1);
+
+      const refused = await second.routes.complete(second.id, {
+        sessionRef: SESSION_A,
+        idempotencyKey: "idem-second",
+      });
+      expect(refused.status).toBe(409);
+      expect(refused.body).toMatchObject({
+        code: "CART_NOT_ACTIVE",
+        message: "CART_NOT_ACTIVE: Cart is not active",
+      });
+      expect(await orderCount(rawAdmin)).toBe(1);
+    });
+
+    it("the first session replayed (fresh key) still returns its own order, never another", async () => {
+      expect.hasAssertions();
+      const rawAdmin = buildAdmin();
+      const product = await seedProduct(rawAdmin, 1999);
+      const cartId = await newCart(rawAdmin, SESSION_A, product, 1);
+      const first = await readyOver(rawAdmin, cartId, SESSION_A);
+      const placed = unwrap<PublicCheckoutSessionDto>(
+        await first.routes.complete(first.id, { sessionRef: SESSION_A, idempotencyKey: "idem-1" }),
+        "complete",
+      );
+      const replay = unwrap<PublicCheckoutSessionDto>(
+        await first.routes.complete(first.id, { sessionRef: SESSION_A, idempotencyKey: "idem-2" }),
+        "replay",
+      );
+      expect(replay.orderRef).toBe(placed.orderRef);
+      expect(await orderCount(rawAdmin)).toBe(1);
+    });
+
+    it("a cart changed after the lines were loaded is 409 CART_CHANGED and places no order", async () => {
+      expect.hasAssertions();
+      const rawAdmin = buildAdmin();
+      const product = await seedProduct(rawAdmin, 1999);
+      const cartId = await newCart(rawAdmin, SESSION_A, product, 1);
+      const ready = await readyOver(rawAdmin, cartId, SESSION_A);
+      unwrap(await routesFor(rawAdmin).addCartItem(cartId, SESSION_A, product.productId, 1), "add");
+      const refused = await ready.routes.complete(ready.id, {
+        sessionRef: SESSION_A,
+        idempotencyKey: "idem-1",
+      });
+      expect(refused.status).toBe(409);
+      expect(refused.body).toMatchObject({
+        code: "CART_CHANGED",
+        message: "CART_CHANGED: Cart changed",
+      });
+      expect(await orderCount(rawAdmin)).toBe(0);
+    });
+
+    it("a completed checkout consumes its cart: it is checked out and the session has no current cart", async () => {
+      expect.hasAssertions();
+      const rawAdmin = buildAdmin();
+      const product = await seedProduct(rawAdmin, 1999);
+      const cartId = await newCart(rawAdmin, SESSION_A, product, 1);
+      const ready = await readyOver(rawAdmin, cartId, SESSION_A);
+      expect(
+        (await ready.routes.complete(ready.id, { sessionRef: SESSION_A, idempotencyKey: "i-1" }))
+          .status,
+      ).toBe(200);
+      const cart = await rawAdmin.publicReads.cart.get({ tenantId: "tenant-local", cartId });
+      expect((cart.body as { status: string }).status).toBe("checked_out");
+      const current = await rawAdmin.publicReads.cart.getCurrent({
+        tenantId: "tenant-local",
+        sessionRef: SESSION_A,
+      });
+      expect(current.body).toBeNull();
+    });
+  });
+});

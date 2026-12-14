@@ -151,9 +151,16 @@ describe("public checkout routes on a draft order's checkout (spec §4.4)", () =
 
   it("an ordinary checkout's DTO has no draft invoice", async () => {
     const world = recoveryWorld();
+    // SF-1 (A1): a checkout is bound to a real cart of the caller's own session.
+    const cart = unwrap<{ id: string }>(
+      await world.publicCall("POST", "/public/carts", {
+        body: { sessionRef: "guest-9", currency: "EGP" },
+      }),
+      "cart",
+    );
     const started = unwrap<{ id: string }>(
       await world.publicCall("POST", "/public/checkouts", {
-        body: { sessionRef: "guest-9", cartRef: "cart-9", currency: "EGP" },
+        body: { sessionRef: "guest-9", cartRef: cart.id, currency: "EGP" },
       }),
       "start",
     );

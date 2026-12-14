@@ -230,6 +230,12 @@ describe("guest checkout through the real HTTP pipeline (WP-1, G-52)", () => {
     expect(body.contactEmail).toBe("guest@example.com");
     // The order is real: tenant A's staff can read it, attached to a customer.
     expect((await orderCustomerRef("tok-a", body.orderRef as string)).length).toBeGreaterThan(0);
+    // SF-1 (D1): the cart that was ordered is consumed: the shopper has no current cart any more.
+    const current = await get("/public/carts/current", {
+      ...storefront("tenant-a"),
+      "x-cart-session": "sess-1",
+    });
+    expect(current.json()).toEqual({ cart: null });
   });
 
   // Plan 3A, end to end over HTTP: the recipient typed at checkout is what staff read on the order.
@@ -339,7 +345,7 @@ describe("guest checkout through the real HTTP pipeline (WP-1, G-52)", () => {
 
     expect(done.statusCode).toBe(409);
     const body = done.json() as { code: string; message: string };
-    expect(body.code).toBe("BUSINESS_RULE");
+    expect(body.code).toBe("OUT_OF_STOCK");
     expect(body.message.startsWith("OUT_OF_STOCK:")).toBe(true);
     const after = ok<{ status: string; orderRef: string | null }>(
       await get(

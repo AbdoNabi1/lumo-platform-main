@@ -12,6 +12,8 @@ import {
   wireCheckout,
   type CheckoutController,
   type CheckoutSession,
+  type CartConsumptionPort,
+  type CartSnapshotPort,
   type InventoryValidationPort,
   type ExistingOrderLookupPort,
   type OrderCancellationPort as CheckoutOrderCancellationPort,
@@ -173,6 +175,7 @@ import {
   PrismaPlatformMerchantFactsQuery,
   UnavailablePlatformMerchantFacts,
 } from "./infrastructure/cross-context/platform-merchant-facts-query";
+import { CartConsumptionAdapter } from "./infrastructure/cross-context/cart-consumption.adapter";
 import { InventoryValidationAdapter } from "./infrastructure/cross-context/inventory-validation.adapter";
 import {
   mediaImageRefs,
@@ -691,6 +694,10 @@ export interface AdminWiringDeps {
   readonly fulfillmentOrderLines?: OrderLinesPort;
   /** Wave 2b: announces a placed order (confirmation + staff new-order). Absent ⇒ the real adapter. */
   readonly orderPlaced?: OrderPlacedPort;
+  /** SF-1 (D1): overrides the real cart consumption after an order is placed (tests). Absent ⇒ the real adapter over Cart. */
+  readonly cartConsumption?: CartConsumptionPort;
+  /** SF-1 (A5b): overrides the guard that proves the bound cart still matches the checkout (tests). Absent ⇒ the real adapter over Cart, independent of any `cartConsumption` override. */
+  readonly cartSnapshot?: CartSnapshotPort;
   /**
    * G-72: dispatches the "complete your account" / "you already have an account" signup emails.
    * Absent ⇒ `LoggingSignupEmailAdapter` (logs instead of sending), same as before this field
@@ -1413,8 +1420,13 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
   // wired here (after `orders` above) rather than left to `wireCheckout`'s own
   // `deps.orderCreation ?? new InMemoryOrderCreationAdapter()` fallback.
   const realShippingAndTax = deps.realShippingAndTax ?? deps.prisma !== undefined;
+  // SF-1: carts are real in every composition (in-memory or Prisma), so these two ports are not behind
+  // the `orderCreation` stub guard below; a stub `orderCreation` with a fabricated cart ref just logs.
+  const cartAdapter = new CartConsumptionAdapter(cart.cart);
   const checkoutDeps = {
     ...deps,
+    cartConsumption: deps.cartConsumption ?? cartAdapter,
+    cartSnapshot: deps.cartSnapshot ?? cartAdapter,
     ...(realShippingAndTax
       ? {
           // Plan 3C: the shop's own zones/rates and tax settings, lines resolved from Catalog.
