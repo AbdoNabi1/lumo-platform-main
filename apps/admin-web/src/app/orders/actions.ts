@@ -356,9 +356,17 @@ export async function runBulkOrderAction(
     }
   }
   const key = newIdempotencyKey();
-  const result = needsTags
-    ? await bulkOrders(action, ids, key, cleanTags)
-    : await bulkOrders(action, ids, key);
+  let result: Awaited<ReturnType<typeof bulkOrders>>;
+  try {
+    result = needsTags
+      ? await bulkOrders(action, ids, key, cleanTags)
+      : await bulkOrders(action, ids, key);
+  } catch (caught) {
+    // "Fulfill" may have created fulfilments before the call failed: refresh, then fail as an error outcome.
+    if (action !== "fulfill") throw caught;
+    revalidateFulfilmentScreens(ids);
+    return { status: "error", message: t.unexpected };
+  }
   // "Fulfill" creates fulfilments: a write that reached the API (answered or not) leaves Home, Analytics and
   // every order page stale, so the fulfilment screens are revalidated whatever the outcome.
   if (action === "fulfill") revalidateFulfilmentScreens(ids);

@@ -1113,6 +1113,9 @@ export const en = {
     submit: "Create fulfillment",
     submitting: "Creating…",
     cancel: "Cancel",
+    dismiss: "Dismiss",
+    unavailableNow:
+      "This order can't take a new fulfillment right now, so nothing more can be created from this form. Dismiss it when you have read the message.",
     partialDisabled:
       "Fulfilling this order in parts isn't turned on yet, so everything that is left is fulfilled at once.",
   },

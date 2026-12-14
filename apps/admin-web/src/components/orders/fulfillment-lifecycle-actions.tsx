@@ -190,6 +190,7 @@ export function FulfillmentLifecycleActions({
   fulfillmentOrderId,
   status,
   canMarkShipped,
+  canManage,
   orderAllowsShipping = true,
   t,
 }: {
@@ -198,6 +199,8 @@ export function FulfillmentLifecycleActions({
   readonly status: string;
   /** `fulfillment:ship` (operator, admin): decided on the server from the session's role. */
   readonly canMarkShipped: boolean;
+  /** `fulfillment:update` (operator, admin) — reserve, advance and record a webhook: decided on the server, a viewer sees none. */
+  readonly canManage: boolean;
   /** The order is not over or fully refunded (decided on the server); gates only a NEW hand-off. */
   readonly orderAllowsShipping?: boolean;
   readonly t: Dictionary;
@@ -210,7 +213,7 @@ export function FulfillmentLifecycleActions({
 
   const markShippedEligible = orderAllowsShipping && canMarkShippedFrom(status);
   const sections: ReactNode[] = [];
-  if (canReserveFrom(status)) {
+  if (canManage && canReserveFrom(status)) {
     sections.push(
       <ReserveForm key="reserve" orderId={orderId} fulfillmentOrderId={fulfillmentOrderId} t={t} />,
     );
@@ -230,7 +233,7 @@ export function FulfillmentLifecycleActions({
       />,
     );
   }
-  const advanceTargets = advanceableFulfillmentStatusesFrom(status);
+  const advanceTargets = canManage ? advanceableFulfillmentStatusesFrom(status) : [];
   if (advanceTargets.length > 0) {
     sections.push(
       <AdvanceForm
@@ -242,7 +245,7 @@ export function FulfillmentLifecycleActions({
       />,
     );
   }
-  if (canRecordFulfillmentWebhookFrom(status)) {
+  if (canManage && canRecordFulfillmentWebhookFrom(status)) {
     sections.push(
       <WebhookForm key="webhook" orderId={orderId} fulfillmentOrderId={fulfillmentOrderId} t={t} />,
     );

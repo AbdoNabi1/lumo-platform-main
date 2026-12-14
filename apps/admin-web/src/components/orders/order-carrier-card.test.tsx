@@ -205,6 +205,52 @@ describe("OrderCarrierCard", () => {
     });
   });
 
+  describe("Ship again is a START: the server's canShip decides it (T3-3)", () => {
+    const shipAgain = () => screen.queryByRole("button", { name: ar.carrierShipping.shipAgain });
+    const stuck = (status: "exception" | "created") =>
+      shipment({ status, needsReview: true, trackingNumber: null });
+    const withShip = (
+      next: Shipment,
+      canShip: boolean | undefined,
+      shipRefusal: string | null | undefined,
+    ): CarrierShipmentViewDto => ({
+      ...view(next),
+      ...(canShip === undefined ? {} : { canShip }),
+      ...(shipRefusal === undefined ? {} : { shipRefusal }),
+    });
+
+    it.each(["exception", "created"] as const)(
+      "a %s shipment that needs review but is not shippable offers NO retry and explains the refusal",
+      (status) => {
+        card(withShip(stuck(status), false, "CARRIER_PARTIAL_UNSUPPORTED"));
+        expect(shipAgain()).toBeNull();
+        expect(shipButton()).not.toBeInTheDocument();
+        // the review information stays; the refusal is explained instead of a start
+        expect(screen.getByText(ar.carrierShipping.needsReview)).toBeInTheDocument();
+        expect(screen.getAllByRole("note").map((note) => note.textContent)).toContain(
+          ar.carrierShipping.errors["CARRIER_PARTIAL_UNSUPPORTED"],
+        );
+      },
+    );
+
+    it.each(["exception", "created"] as const)(
+      "a %s shipment that needs review offers the retry when canShip is true or ABSENT (legacy)",
+      (status) => {
+        const first = card(withShip(stuck(status), true, null));
+        expect(shipAgain()).toBeInTheDocument();
+        first.unmount();
+        card(withShip(stuck(status), undefined, undefined));
+        expect(shipAgain()).toBeInTheDocument();
+      },
+    );
+
+    it("canShip=false without a reason hides the retry without inventing a note", () => {
+      card(withShip(stuck("exception"), false, null));
+      expect(shipAgain()).toBeNull();
+      expect(screen.getAllByRole("note")).toHaveLength(1);
+    });
+  });
+
   it("the timeline renders scans in bdi", () => {
     card(view(shipment()));
     const scan = screen.getByText("Received at warehouse");

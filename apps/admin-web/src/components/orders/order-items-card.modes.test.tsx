@@ -26,7 +26,7 @@ const show = (
   order: ReturnType<typeof newApiOrder>,
   t: Dictionary = en,
   locale: "en" | "ar" = "en",
-) => render(<OrderItemsCard order={order} t={t} locale={locale} />);
+) => render(<OrderItemsCard order={order} t={t} locale={locale} canFulfill />);
 
 beforeEach(() => {
   expect.hasAssertions();
@@ -34,7 +34,7 @@ beforeEach(() => {
 
 describe("unsupported (an older API): exactly today's card", () => {
   it("full lines with price × quantity and totals, the old badge count, the all-items button and the old link", () => {
-    render(<OrderItemsCard order={oldApiOrder()} t={en} locale="en" />);
+    render(<OrderItemsCard order={oldApiOrder()} t={en} locale="en" canFulfill />);
 
     expect(screen.getByText("Unfulfilled (7)")).toBeInTheDocument();
     expect(screen.getAllByText(/× 5/).length).toBeGreaterThan(0);
@@ -47,12 +47,14 @@ describe("unsupported (an older API): exactly today's card", () => {
   });
 
   it("says plainly that partial fulfilment isn't available on this server yet", () => {
-    render(<OrderItemsCard order={oldApiOrder()} t={en} locale="en" />);
+    render(<OrderItemsCard order={oldApiOrder()} t={en} locale="en" canFulfill />);
     expect(screen.getByRole("note")).toHaveTextContent(en.orderPage.partialUnavailable);
   });
 
   it("the whole-order button submits every line at its full ordered quantity (no quantity choice)", () => {
-    const { container } = render(<OrderItemsCard order={oldApiOrder()} t={en} locale="en" />);
+    const { container } = render(
+      <OrderItemsCard order={oldApiOrder()} t={en} locale="en" canFulfill />,
+    );
     const form = container.querySelector("form") as HTMLFormElement;
     const data = new FormData(form);
     expect(data.getAll("includeItem")).toEqual(["a", "b"]);
@@ -63,7 +65,7 @@ describe("unsupported (an older API): exactly today's card", () => {
 
   it("a stale 'partially_fulfilled' token from the API with no facts is still unsupported (never derived)", () => {
     const order = oldApiOrder({ fulfillmentStatus: "partially_fulfilled" });
-    render(<OrderItemsCard order={order} t={en} locale="en" />);
+    render(<OrderItemsCard order={order} t={en} locale="en" canFulfill />);
     expect(screen.queryByText(en.orderPage.orderedItems)).toBeNull();
     expect(screen.getByRole("link", { name: en.orderPage.viewFulfillment })).toHaveAttribute(
       "href",

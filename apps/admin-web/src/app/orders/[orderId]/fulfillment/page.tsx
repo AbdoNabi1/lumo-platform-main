@@ -144,6 +144,7 @@ export default async function OrderFulfillmentPage({ params }: OrderFulfillmentP
               fulfillmentOrderId={fulfillmentResult.fulfillment.id}
               status={fulfillmentResult.fulfillment.status}
               canMarkShipped={permissions.canShip}
+              canManage={permissions.canFulfill}
               orderAllowsShipping={orderAllowsShipping}
               t={t}
             />

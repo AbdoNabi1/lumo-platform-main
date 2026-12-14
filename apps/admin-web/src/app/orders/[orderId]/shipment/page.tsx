@@ -109,7 +109,9 @@ export default async function OrderShipmentPage({ params }: OrderShipmentPagePro
             {header}
             <Card>
               <CardContent className="text-muted-foreground py-8 text-center text-sm">
-                {loaded.outcome === "not_found" || loaded.outcome === "ok"
+                {/* Only a SUCCESSFUL empty list means "nothing fulfilled yet": on a server that advertises the
+                    new contract a missing list route (404) is an unavailable read, not proof of absence. */}
+                {loaded.outcome === "ok"
                   ? t.orderDetail.shippingNotYetFulfilled
                   : t.orderDetail.shippingUnavailable}
               </CardContent>

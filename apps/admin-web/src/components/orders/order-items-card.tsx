@@ -108,25 +108,34 @@ function FullOrderLines({
  *
  * Fulfillment never waits for payment: a cash-on-delivery order can be fulfilled while its payment is
  * still pending — opening a fulfillment asks nothing of the order's payment status.
+ *
+ * `canFulfill` is the SERVER-derived `fulfillment:create` permission (a viewer sees no creation control). The two
+ * creation owners (the quantity form, the whole-order button) are ALWAYS rendered in a fixed slot and told whether
+ * a NEW request may start (`eligible`): creating a fulfilment revalidates this very page, so the re-read facts must
+ * never unmount an owner that still holds the request's result (the navigation to the created id, a refusal and
+ * the draft) — eligibility gates starting, not receiving.
  */
 export function OrderItemsCard({
   order,
   t,
   locale,
+  canFulfill,
 }: {
   readonly order: OrderDetailDto;
   readonly t: Dictionary;
   readonly locale: Locale;
+  readonly canFulfill: boolean;
 }) {
   const facts = order.fulfillment;
   if (partialMode(order) === "unsupported" || facts === undefined) {
-    return <LegacyItemsCard order={order} t={t} locale={locale} />;
+    return <LegacyItemsCard order={order} t={t} locale={locale} mayFulfill={canFulfill} />;
   }
   return (
     <FactsItemsCard
       order={order}
       facts={facts}
       mode={order.supportsPartialFulfillment === true ? "partial" : "whole-order-only"}
+      mayFulfill={canFulfill}
       t={t}
       locale={locale}
     />
@@ -138,15 +147,18 @@ function LegacyItemsCard({
   order,
   t,
   locale,
+  mayFulfill,
 }: {
   readonly order: OrderDetailDto;
   readonly t: Dictionary;
   readonly locale: Locale;
+  readonly mayFulfill: boolean;
 }) {
   const itemCount = order.items.reduce((sum, item) => sum + item.quantity, 0);
   // Wave 3b-1a (R12): a fully refunded order keeps its lifecycle status now (the refund no longer makes it
   // terminal), so the payment status closes the gap; a partial refund still has items to fulfil.
-  const canFulfill =
+  const fulfillable =
+    mayFulfill &&
     order.fulfillmentStatus === "unfulfilled" &&
     !NOTHING_TO_FULFILL.has(order.status) &&
     order.paymentStatus !== "refunded";
@@ -169,19 +181,21 @@ function LegacyItemsCard({
       <CardContent className="flex flex-col gap-4">
         <FullOrderLines order={order} t={t} locale={locale} />
 
-        {canFulfill && (
-          <FulfillItemsButton
-            orderId={order.id}
-            mode="unsupported"
-            lines={order.items.map((item) => ({
-              orderItemRef: item.id,
-              productRef: item.productId,
-              variantRef: item.variantRef,
-              quantity: item.quantity,
-            }))}
-            t={t}
-          />
-        )}
+        {/* Always in this slot: a created fulfilment turns the status, and the re-read must not unmount the
+            owner of the request that is navigating to it. */}
+        <FulfillItemsButton
+          key={order.id}
+          orderId={order.id}
+          mode="unsupported"
+          eligible={fulfillable}
+          lines={order.items.map((item) => ({
+            orderItemRef: item.id,
+            productRef: item.productId,
+            variantRef: item.variantRef,
+            quantity: item.quantity,
+          }))}
+          t={t}
+        />
         {hasFulfillment && (
           <Button variant="outline" asChild className="self-start">
             <Link href={`/orders/${order.id}/fulfillment`}>{t.orderPage.viewFulfillment}</Link>
@@ -207,12 +221,14 @@ function FactsItemsCard({
   order,
   facts,
   mode,
+  mayFulfill,
   t,
   locale,
 }: {
   readonly order: OrderDetailDto;
   readonly facts: OrderFulfilmentFactsDto;
   readonly mode: "whole-order-only" | "partial";
+  readonly mayFulfill: boolean;
   readonly t: Dictionary;
   readonly locale: Locale;
 }) {
@@ -223,6 +239,7 @@ function FactsItemsCard({
   const remainingTotal = facts.exact ? facts.totals.remainingToAllocate : null;
   const unshipped = facts.totals.allocatedUnshippedUnits;
   const canFulfill = !NOTHING_TO_FULFILL.has(order.status) && order.paymentStatus !== "refunded";
+  const mayStart = mayFulfill && canFulfill && facts.canCreate.allowed;
   const reason = facts.canCreate.reason;
   const warningCodes = [...new Set(facts.warnings.map((warning) => warning.code))];
 
@@ -326,45 +343,53 @@ function FactsItemsCard({
           </section>
         )}
 
-        {canFulfill && facts.canCreate.allowed && mode === "partial" && (
-          <FulfillItemsForm
-            orderId={order.id}
-            lines={remainingLines.flatMap((line) => {
-              const item = itemsById.get(line.orderItemRef);
-              return item === undefined || line.remainingToAllocate === null
-                ? []
-                : [
-                    {
-                      orderItemRef: line.orderItemRef,
-                      productRef: item.productId,
-                      variantRef: item.variantRef,
-                      name: item.name,
-                      variantTitle: item.variantTitle,
-                      remaining: line.remainingToAllocate,
-                    },
-                  ];
-            })}
-            t={t}
-          />
-        )}
-        {canFulfill && facts.canCreate.allowed && mode === "whole-order-only" && (
-          <FulfillItemsButton
-            orderId={order.id}
-            mode="whole-order-only"
-            lines={wholeRemaining}
-            t={t}
-          />
-        )}
-        {canFulfill && !facts.canCreate.allowed && reason === "PARTIAL_FULFILLMENT_DISABLED" && (
-          <p role="note" className="text-muted-foreground text-sm">
-            {t.orderPage.partialDisabledNote}
-          </p>
-        )}
-        {canFulfill && !facts.canCreate.allowed && reason === "LEGACY_FULFILMENT_AMBIGUOUS" && (
-          <p role="note" className="text-muted-foreground text-sm">
-            {t.orderPage.legacyBlockedNote}
-          </p>
-        )}
+        {/* The two creation owners sit in fixed slots whatever the latest facts say: they render nothing until
+            one is engaged, and an engaged one outlives the refresh its own request caused (see the doc above). */}
+        <FulfillItemsForm
+          key={`form-${order.id}`}
+          orderId={order.id}
+          eligible={mayStart && mode === "partial"}
+          lines={remainingLines.flatMap((line) => {
+            const item = itemsById.get(line.orderItemRef);
+            return item === undefined || line.remainingToAllocate === null
+              ? []
+              : [
+                  {
+                    orderItemRef: line.orderItemRef,
+                    productRef: item.productId,
+                    variantRef: item.variantRef,
+                    name: item.name,
+                    variantTitle: item.variantTitle,
+                    remaining: line.remainingToAllocate,
+                  },
+                ];
+          })}
+          t={t}
+        />
+        <FulfillItemsButton
+          key={`button-${order.id}`}
+          orderId={order.id}
+          mode="whole-order-only"
+          eligible={mayStart && mode === "whole-order-only"}
+          lines={wholeRemaining}
+          t={t}
+        />
+        {mayFulfill &&
+          canFulfill &&
+          !facts.canCreate.allowed &&
+          reason === "PARTIAL_FULFILLMENT_DISABLED" && (
+            <p role="note" className="text-muted-foreground text-sm">
+              {t.orderPage.partialDisabledNote}
+            </p>
+          )}
+        {mayFulfill &&
+          canFulfill &&
+          !facts.canCreate.allowed &&
+          reason === "LEGACY_FULFILMENT_AMBIGUOUS" && (
+            <p role="note" className="text-muted-foreground text-sm">
+              {t.orderPage.legacyBlockedNote}
+            </p>
+          )}
 
         <details className="group">
           <summary className="text-muted-foreground hover:text-foreground cursor-pointer text-sm font-medium">

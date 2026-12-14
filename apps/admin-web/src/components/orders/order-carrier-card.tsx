@@ -87,14 +87,20 @@ export function OrderCarrierCard({
         <p role="note" className="text-sm">
           {copy.needsReview}
         </p>
-        {shipment.needsReview && carrier !== undefined && (
-          <ShipAgainButton
-            orderId={orderId}
-            shipmentId={shipment.id}
-            carrierKey={carrier.key}
-            t={t}
-          />
-        )}
+        {/* "Ship again" retries the shipment and then ships: a start. The server's `canShip` decides on a new
+            API (false → the refusal is explained instead); only its ABSENCE keeps the old rule (needs review). */}
+        {shipment.needsReview &&
+          carrier !== undefined &&
+          (view.canShip !== false ? (
+            <ShipAgainButton
+              orderId={orderId}
+              shipmentId={shipment.id}
+              carrierKey={carrier.key}
+              t={t}
+            />
+          ) : (
+            refusalNote(refused)
+          ))}
       </div>
     );
   } else if (LABELLED.has(shipment.status) && shipment.trackingNumber !== null) {

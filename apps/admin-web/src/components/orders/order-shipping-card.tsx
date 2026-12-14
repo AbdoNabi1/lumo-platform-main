@@ -35,17 +35,19 @@ export function ShipmentSummary({
       </Row>
       {shipment.carrier !== null && (
         <Row label={t.orderDetail.shippingCarrier}>
-          <span>{shipment.carrier}</span>
+          <bdi dir="auto">{shipment.carrier}</bdi>
         </Row>
       )}
       {shipment.carrierService !== null && (
         <Row label={t.orderDetail.shippingService}>
-          <span>{shipment.carrierService}</span>
+          <bdi dir="auto">{shipment.carrierService}</bdi>
         </Row>
       )}
       <Row label={t.orderDetail.shippingTracking}>
         {shipment.trackingNumber !== null ? (
-          <span className="font-mono text-xs">{shipment.trackingNumber}</span>
+          <bdi dir="auto" className="font-mono text-xs">
+            {shipment.trackingNumber}
+          </bdi>
         ) : (
           <span className="text-muted-foreground">
             {t.orderDetail.shippingTrackingUrlUnavailable}
@@ -178,11 +180,11 @@ async function FulfilmentShipmentsCard({
     </Card>
   );
   if (loaded.outcome !== "ok") {
+    // Only a SUCCESSFUL empty list means "nothing fulfilled yet" (below): on a server that advertises the new
+    // contract a missing list route (404) is an unavailable read, never proof that nothing was fulfilled.
     return shell(
-      <p className="text-muted-foreground text-sm">
-        {loaded.outcome === "not_found"
-          ? t.orderDetail.shippingNotYetFulfilled
-          : t.orderDetail.shippingUnavailable}
+      <p role="note" className="text-muted-foreground text-sm">
+        {t.orderDetail.shippingUnavailable}
       </p>,
     );
   }

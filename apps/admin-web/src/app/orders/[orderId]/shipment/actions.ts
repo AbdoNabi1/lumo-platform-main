@@ -74,8 +74,31 @@ function toShipmentFormState(
  * Every screen that shows shipment or fulfilment data: a shipment mirrors into the fulfilment status, so the
  * Order Detail, the orders list, this route's own page, Home and Analytics all go stale together.
  */
-function revalidateShipmentScreens(orderId: string): void {
-  revalidateFulfilmentScreens(orderId);
+function revalidateShipmentScreens(orderId: string, fulfillmentRef?: string): void {
+  // The per-fulfilment page is invalidated by exact id when the write knows it, by route pattern otherwise.
+  revalidateFulfilmentScreens(orderId, fulfillmentRef, {
+    anyFulfilment: fulfillmentRef === undefined,
+  });
+}
+
+/**
+ * Runs one shipment API call that REACHES the API: a throw is an error outcome, and the screens are revalidated
+ * whatever the answer was — a refusal reveals stale facts, and a timeout or rejection may follow a real state
+ * change. (A failure before the API is reached, such as a malformed form, changes nothing and does not revalidate.)
+ */
+async function reachShipmentApi<T>(
+  orderId: string,
+  fulfillmentRef: string | undefined,
+  call: () => Promise<MutationResult<T>>,
+): Promise<MutationResult<T>> {
+  let result: MutationResult<T>;
+  try {
+    result = await call();
+  } catch {
+    result = { outcome: "error", message: "The request did not complete" };
+  }
+  revalidateShipmentScreens(orderId, fulfillmentRef);
+  return result;
 }
 
 /**
@@ -146,12 +169,10 @@ export async function createShipmentAction(
     };
   }
 
-  const result = await createShipment({ fulfillmentRef, packages }, newIdempotencyKey());
-  if (result.outcome === "ok") {
-    revalidateShipmentScreens(orderId);
-    return { status: "success" };
-  }
-  return toFormState(result, t);
+  const result = await reachShipmentApi(orderId, fulfillmentRef, () =>
+    createShipment({ fulfillmentRef, packages }, newIdempotencyKey()),
+  );
+  return result.outcome === "ok" ? { status: "success" } : toFormState(result, t);
 }
 
 /** Appends a carrier tracking scan (`TrackingForm`, offered at the "in motion" statuses). */
@@ -172,16 +193,10 @@ export async function updateShipmentTrackingAction(
   }
   const location = optionalStringField(formData, "location");
 
-  const result = await updateShipmentTracking(
-    shipmentId,
-    { description, location },
-    newIdempotencyKey(),
+  const result = await reachShipmentApi(orderId, undefined, () =>
+    updateShipmentTracking(shipmentId, { description, location }, newIdempotencyKey()),
   );
-  if (result.outcome === "ok") {
-    revalidateShipmentScreens(orderId);
-    return { status: "success" };
-  }
-  return toFormState(result, t);
+  return result.outcome === "ok" ? { status: "success" } : toFormState(result, t);
 }
 
 /** Retries a shipment from a recoverable state (`RetryForm`, offered at `rejected`/`delivery_failed`/`exception`). */
@@ -196,12 +211,10 @@ export async function retryShipmentAction(
     return { status: "error", message: t.invalid, fieldErrors: {} };
   }
 
-  const result = await retryShipment(shipmentId, newIdempotencyKey());
-  if (result.outcome === "ok") {
-    revalidateShipmentScreens(orderId);
-    return { status: "success" };
-  }
-  return toFormState(result, t);
+  const result = await reachShipmentApi(orderId, undefined, () =>
+    retryShipment(shipmentId, newIdempotencyKey()),
+  );
+  return result.outcome === "ok" ? { status: "success" } : toFormState(result, t);
 }
 
 /** Records a carrier webhook (`WebhookForm`, offered at any non-terminal status). */
@@ -229,16 +242,10 @@ export async function recordShipmentWebhookAction(
     return { status: "error", message: t.invalid, fieldErrors };
   }
 
-  const result = await recordShipmentWebhook(
-    shipmentId,
-    { carrier, eventId, kind },
-    newIdempotencyKey(),
+  const result = await reachShipmentApi(orderId, undefined, () =>
+    recordShipmentWebhook(shipmentId, { carrier, eventId, kind }, newIdempotencyKey()),
   );
-  if (result.outcome === "ok") {
-    revalidateShipmentScreens(orderId);
-    return { status: "success" };
-  }
-  return toFormState(result, t);
+  return result.outcome === "ok" ? { status: "success" } : toFormState(result, t);
 }
 
 /**
@@ -263,10 +270,8 @@ export async function advanceShipmentAction(
     };
   }
 
-  const result = await advanceShipment(shipmentId, toStatus, newIdempotencyKey());
-  if (result.outcome === "ok") {
-    revalidateShipmentScreens(orderId);
-    return { status: "success" };
-  }
-  return toShipmentFormState(result, dictionary);
+  const result = await reachShipmentApi(orderId, undefined, () =>
+    advanceShipment(shipmentId, toStatus, newIdempotencyKey()),
+  );
+  return result.outcome === "ok" ? { status: "success" } : toShipmentFormState(result, dictionary);
 }

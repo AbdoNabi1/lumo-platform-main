@@ -19,6 +19,7 @@ import {
 import { FULFILLMENT_UI_VERSION, FULFILLMENT_UI_VERSION_FIELD } from "@/lib/fulfillment/ui-version";
 import { fulfillmentHref } from "@/lib/orders/fulfillment-href";
 import type { Dictionary } from "@/messages/en";
+import { ORDER_FULFILLMENT_HEADING_ID } from "./order-fulfillment-heading";
 
 const INITIAL_STATE: CreateFulfillmentFormState = { status: "idle" };
 
@@ -50,17 +51,32 @@ function parseQuantity(text: string, max: number): number | null {
  * native form action: React 19 resets native controls after an action resolves — even a refused one — and a
  * refused create must keep every quantity the merchant chose. One request at a time (a synchronous guard),
  * and a created fulfilment is opened by the id the action returned, never "the newest".
+ *
+ * The action revalidates the order page before it answers, so the host re-renders with the NEW facts while this
+ * form still owns the request, the refusal and the draft: a whole-remaining success leaves nothing to fulfil, a
+ * competing allocation may leave no capacity. `eligible` (the host's latest read) therefore gates only STARTING a
+ * request; the form stays mounted for as long as it is open — keeping its submitted line snapshot, its draft and
+ * its result (the success navigation, the refusal) — until it is explicitly dismissed.
  */
 export function FulfillItemsForm({
   orderId,
-  lines,
+  lines: latestLines,
+  eligible = true,
   t,
 }: {
   readonly orderId: string;
+  /** The lines the host's latest read offers; ignored (the last offered snapshot is kept) once `eligible` is false. */
   readonly lines: readonly FulfillFormLine[];
+  /** A NEW request may start (the host's latest read says a create is allowed, in partial mode, to someone who may). */
+  readonly eligible?: boolean;
   readonly t: Dictionary;
 }) {
   const copy = t.fulfilItemsForm;
+  // The last offered lines: while eligible they follow the host's reads; afterwards they stay as submitted.
+  const signature = JSON.stringify(latestLines);
+  const [held, setHeld] = useState({ signature, lines: latestLines });
+  if (eligible && held.signature !== signature) setHeld({ signature, lines: latestLines });
+  const lines = eligible ? latestLines : held.lines;
   const router = useRouter();
   const [state, formAction, isPending] = useActionState(createFulfillmentAction, INITIAL_STATE);
   const [open, setOpen] = useState(false);
@@ -110,7 +126,7 @@ export function FulfillItemsForm({
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (dispatched.current || isPending) return;
+    if (!eligible || dispatched.current || isPending) return;
 
     const errors: Record<string, string> = {};
     const chosen: { readonly line: FulfillFormLine; readonly quantity: number }[] = [];
@@ -158,11 +174,15 @@ export function FulfillItemsForm({
     setOpen(false);
     setBanner(null);
     setLineErrors({});
-    // The panel is about to unmount with the focus inside it: hand it back to the control that opened it.
-    requestAnimationFrame(() => toggle.current?.focus());
+    // The panel is about to unmount with the focus inside it: hand it back to the control that opened it — or,
+    // when no new request may start, to the card's stable heading.
+    requestAnimationFrame(() =>
+      (toggle.current ?? document.getElementById(ORDER_FULFILLMENT_HEADING_ID))?.focus(),
+    );
   };
 
   if (!open) {
+    if (!eligible) return null;
     return (
       <Button
         ref={toggle}
@@ -178,6 +198,7 @@ export function FulfillItemsForm({
   }
 
   const refusal = state.status === "error" ? state.message : null;
+  const locked = isPending || !eligible;
 
   return (
     <form
@@ -214,7 +235,7 @@ export function FulfillItemsForm({
                     size="icon"
                     variant="outline"
                     aria-label={copy.decrease}
-                    disabled={isPending || (parsed ?? 0) <= 0}
+                    disabled={locked || (parsed ?? 0) <= 0}
                     onClick={() => step(line, -1)}
                   >
                     <MinusIcon aria-hidden="true" />
@@ -227,7 +248,7 @@ export function FulfillItemsForm({
                     autoComplete="off"
                     className="w-16 text-center tabular-nums"
                     value={value}
-                    disabled={isPending}
+                    disabled={locked}
                     aria-label={copy.quantityLabel.replace("{name}", line.name)}
                     aria-invalid={error !== undefined || undefined}
                     aria-describedby={error !== undefined ? `${fieldId(line)}-error` : undefined}
@@ -238,7 +259,7 @@ export function FulfillItemsForm({
                     size="icon"
                     variant="outline"
                     aria-label={copy.increase}
-                    disabled={isPending || (parsed ?? 0) >= line.remaining}
+                    disabled={locked || (parsed ?? 0) >= line.remaining}
                     onClick={() => step(line, 1)}
                   >
                     <PlusIcon aria-hidden="true" />
@@ -277,12 +298,17 @@ export function FulfillItemsForm({
           {refusal}
         </p>
       )}
+      {!eligible && state.status !== "success" && (
+        <p role="note" className="text-muted-foreground text-sm">
+          {copy.unavailableNow}
+        </p>
+      )}
       <div className="flex flex-wrap items-center gap-2">
-        <Button type="submit" loading={isPending} disabled={isPending}>
+        <Button type="submit" loading={isPending} disabled={locked}>
           {isPending ? copy.submitting : copy.submit}
         </Button>
         <Button type="button" variant="outline" disabled={isPending} onClick={close}>
-          {copy.cancel}
+          {eligible ? copy.cancel : copy.dismiss}
         </Button>
       </div>
     </form>

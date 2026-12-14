@@ -107,7 +107,12 @@ export default async function OrderDetailPage({ params }: OrderDetailPageProps) 
 
         <div className="grid gap-6 xl:grid-cols-3 [&>*]:min-w-0">
           <div className="flex flex-col gap-6 xl:col-span-2">
-            <OrderItemsCard order={order} t={t} locale={locale} />
+            <OrderItemsCard
+              order={order}
+              t={t}
+              locale={locale}
+              canFulfill={permissions.canFulfill}
+            />
 
             {partialMode(order) === "unsupported" ? (
               /* An older API: today's "Ship it yourself" card for its one (newest) fulfilment, exactly as

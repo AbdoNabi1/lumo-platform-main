@@ -7,6 +7,7 @@ import {
   oldApiOrder,
   untouchedFacts,
 } from "@/lib/fulfillment/test-fixtures";
+import { ar } from "@/messages/ar";
 import { en } from "@/messages/en";
 
 // Wave 3b-1b-2 (review-2 #5): shipment DISPLAY vs permission to START. Real page, mocked reads + children.
@@ -27,7 +28,12 @@ vi.mock("@/lib/fulfillment/shipment-surface", async (importOriginal) => ({
   loadShipmentsOfOrder: mocks.load,
 }));
 vi.mock("@/lib/auth/current-user", () => ({ getCurrentUser: async () => null }));
-vi.mock("next/headers", () => ({ cookies: async () => ({ get: () => undefined }) }));
+const cookie = vi.hoisted(() => ({ locale: undefined as string | undefined }));
+vi.mock("next/headers", () => ({
+  cookies: async () => ({
+    get: () => (cookie.locale === undefined ? undefined : { value: cookie.locale }),
+  }),
+}));
 vi.mock("@/components/app-shell", () => ({
   AppShell: ({ children }: { children: ReactNode }) => <main>{children}</main>,
 }));
@@ -58,6 +64,7 @@ const target = (allowed: boolean, id: string | null, reason: string | null = nul
 
 beforeEach(() => {
   expect.hasAssertions();
+  cookie.locale = undefined;
   for (const mock of Object.values(mocks)) mock.mockReset();
 });
 afterEach(cleanup);
@@ -152,7 +159,7 @@ describe("shipment page — new API", () => {
   });
 
   it.each([
-    ["not_found", en.orderDetail.shippingNotYetFulfilled],
+    ["not_found", en.orderDetail.shippingUnavailable],
     ["error", en.orderDetail.shippingUnavailable],
     ["unauthorized", en.orderDetail.shippingUnavailable],
   ])("a %s fulfilment list is its own message, never a create form", async (outcome, text) => {
@@ -162,6 +169,28 @@ describe("shipment page — new API", () => {
     expect(screen.getByText(text)).toBeInTheDocument();
     expect(screen.queryByTestId("create-form")).toBeNull();
   });
+
+  it.each([
+    ["en", en],
+    ["ar", ar],
+  ] as const)(
+    "T3-4 (%s): a missing list route (404) is UNAVAILABLE, only a successful empty list is 'not fulfilled yet'",
+    async (locale, dictionary) => {
+      cookie.locale = locale;
+      mocks.fetchOrder.mockResolvedValue({ outcome: "ok", order: newApiOrder({ partial: true }) });
+
+      mocks.load.mockResolvedValue({ outcome: "not_found" });
+      const missing = await show();
+      expect(screen.getByText(dictionary.orderDetail.shippingUnavailable)).toBeInTheDocument();
+      expect(screen.queryByText(dictionary.orderDetail.shippingNotYetFulfilled)).toBeNull();
+      missing.unmount();
+
+      mocks.load.mockResolvedValue({ outcome: "ok", entries: [] });
+      await show();
+      expect(screen.getByText(dictionary.orderDetail.shippingNotYetFulfilled)).toBeInTheDocument();
+      expect(screen.queryByText(dictionary.orderDetail.shippingUnavailable)).toBeNull();
+    },
+  );
 
   it("an empty successful list is 'not fulfilled yet', no form", async () => {
     mocks.fetchOrder.mockResolvedValue({ outcome: "ok", order: newApiOrder({ partial: true }) });

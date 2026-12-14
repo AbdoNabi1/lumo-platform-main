@@ -6,6 +6,7 @@ import {
   oldApiOrder,
   partialFacts,
 } from "@/lib/fulfillment/test-fixtures";
+import { ar } from "@/messages/ar";
 import { en } from "@/messages/en";
 
 const mocks = vi.hoisted(() => ({
@@ -81,7 +82,7 @@ describe("OrderShippingCard hosts", () => {
   });
 
   it.each([
-    ["not_found", en.orderDetail.shippingNotYetFulfilled],
+    ["not_found", en.orderDetail.shippingUnavailable],
     ["error", en.orderDetail.shippingUnavailable],
     ["unauthorized", en.orderDetail.shippingUnavailable],
   ])("a %s list read is its own sentence, not 'no shipments'", async (outcome, text) => {
@@ -119,5 +120,65 @@ describe("OrderShippingCard hosts", () => {
     });
     await show();
     expect(screen.getByText(en.orderDetail.shippingNotRequested)).toBeInTheDocument();
+  });
+
+  it.each([
+    ["en", en],
+    ["ar", ar],
+  ] as const)(
+    "T3-4 (%s): a missing list route is UNAVAILABLE; only a successful empty list is 'not fulfilled yet'",
+    async (locale, t) => {
+      const render404 = async (outcome: unknown) => {
+        mocks.load.mockResolvedValue(outcome);
+        return render(
+          await OrderShippingCard({
+            orderId: "order-1",
+            order: newApiOrder({ partial: true, facts: partialFacts() }),
+            t: t as typeof en,
+            locale,
+          }),
+        );
+      };
+      const missing = await render404({ outcome: "not_found" });
+      expect(screen.getByText(t.orderDetail.shippingUnavailable)).toBeInTheDocument();
+      expect(screen.queryByText(t.orderDetail.shippingNotYetFulfilled)).toBeNull();
+      missing.unmount();
+
+      await render404({ outcome: "ok", entries: [] });
+      expect(screen.getByText(t.orderDetail.shippingNotYetFulfilled)).toBeInTheDocument();
+      expect(screen.queryByText(t.orderDetail.shippingUnavailable)).toBeNull();
+    },
+  );
+
+  it("T3-6: the summary isolates carrier, service and tracking in bdi (Arabic render, real summary)", async () => {
+    mocks.load.mockResolvedValue({
+      outcome: "ok",
+      entries: [
+        {
+          fulfillment: fulfillmentDto({ id: "ful-1" }),
+          shipment: {
+            outcome: "ok",
+            shipment: {
+              ...shipmentOf("s1", "TRK-123"),
+              carrier: "بوسطة Bosta",
+              carrierService: "Express توصيل",
+            },
+          },
+        },
+      ],
+    });
+    render(
+      await OrderShippingCard({
+        orderId: "order-1",
+        order: newApiOrder({ partial: true, facts: partialFacts() }),
+        t: ar as typeof en,
+        locale: "ar",
+      }),
+    );
+    for (const text of ["بوسطة Bosta", "Express توصيل", "TRK-123"]) {
+      const node = screen.getByText(text);
+      expect(node.tagName).toBe("BDI");
+      expect(node).toHaveAttribute("dir", "auto");
+    }
   });
 });

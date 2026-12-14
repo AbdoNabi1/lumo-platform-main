@@ -22,6 +22,7 @@ function mount(
       fulfillmentOrderId="ful-1"
       status={status}
       canMarkShipped={options.canMarkShipped ?? true}
+      canManage
       t={options.t ?? en}
     />,
   );

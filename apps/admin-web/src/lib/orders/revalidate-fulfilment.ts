@@ -6,10 +6,14 @@ import { revalidatePath } from "next/cache";
  * the merchant is looking at is then stale): the orders list, the order page, the old fulfilment route, the
  * exact per-fulfilment route (when the id is known), the shipment screen, Home (its "Orders to fulfill" KPI)
  * and Analytics. Server-only (`next/cache`).
+ *
+ * A shipment write knows its shipment, not always the fulfilment it belongs to: `anyFulfilment` then revalidates the
+ * per-fulfilment route PATTERN, so a stale per-id page can never survive the write.
  */
 export function revalidateFulfilmentScreens(
   orderIds: string | readonly string[],
   fulfillmentId?: string,
+  options: { readonly anyFulfilment?: boolean } = {},
 ): void {
   const ids = typeof orderIds === "string" ? [orderIds] : orderIds;
   revalidatePath("/orders");
@@ -22,6 +26,9 @@ export function revalidateFulfilmentScreens(
     }
     // A shipment mirror changes the fulfilment status, and the Shipping screen resolves through it.
     revalidatePath(`/orders/${orderId}/shipment`);
+  }
+  if (options.anyFulfilment === true) {
+    revalidatePath("/orders/[orderId]/fulfillments/[fulfillmentId]", "page");
   }
   // Home's "Orders to fulfill" count and the sales analytics read the same truth.
   revalidatePath("/");

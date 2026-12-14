@@ -1,4 +1,4 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ar } from "@/messages/ar";
 
 const api = vi.hoisted(() => ({
@@ -243,4 +243,79 @@ it("invalid arguments never reach the API or revalidate", async () => {
   expect(shipping.retryShipment).not.toHaveBeenCalled();
   expect(api.shipOrderWithCarrier).not.toHaveBeenCalled();
   expect(revalidatePath).not.toHaveBeenCalled();
+});
+
+// T3-2: a REJECTED API call (the request may have changed state before it failed) revalidates like any answer.
+describe("a rejected carrier call still revalidates the fulfilment screens", () => {
+  const PER_ID_PATTERN = "/orders/[orderId]/fulfillments/[fulfillmentId]";
+  const expectRevalidated = (ids: readonly string[]) => {
+    for (const id of ids) {
+      for (const path of FULFILMENT_SCREENS(id)) expect(revalidatePath).toHaveBeenCalledWith(path);
+    }
+    for (const path of ["/", "/analytics", "/orders"]) {
+      expect(revalidatePath).toHaveBeenCalledWith(path);
+    }
+    expect(revalidatePath).toHaveBeenCalledWith(PER_ID_PATTERN, "page");
+  };
+
+  it("ship (a single order)", async () => {
+    api.shipOrderWithCarrier.mockRejectedValue(new Error("socket hang up"));
+    expect(await shipWithCarrierAction("o1", "bosta")).toEqual({
+      status: "error",
+      message: ar.formErrors.unexpected,
+    });
+    expectRevalidated(["o1"]);
+  });
+
+  it("bulk ship", async () => {
+    api.shipOrdersWithCarrier.mockRejectedValue(new Error("socket hang up"));
+    expect(await bulkShipWithCarrierAction(["o1", "o2"], "bosta")).toEqual({
+      status: "error",
+      message: ar.formErrors.unexpected,
+    });
+    expectRevalidated(["o1", "o2"]);
+  });
+
+  it("cancel", async () => {
+    api.cancelCarrierShipment.mockRejectedValue(new Error("socket hang up"));
+    expect(await cancelCarrierShipmentAction("o1", "s1")).toEqual({
+      status: "error",
+      message: ar.formErrors.unexpected,
+      fieldErrors: {},
+    });
+    expectRevalidated(["o1"]);
+  });
+
+  it("retry: the rejected retry revalidates and ships nothing", async () => {
+    shipping.retryShipment.mockRejectedValue(new Error("socket hang up"));
+    expect(await retryCarrierShipmentAction("o1", "s1", "bosta")).toEqual({
+      status: "error",
+      message: ar.formErrors.unexpected,
+    });
+    expect(api.shipOrderWithCarrier).not.toHaveBeenCalled();
+    expectRevalidated(["o1"]);
+  });
+
+  it("every resolved non-ok answer revalidates too (refusal, network error)", async () => {
+    for (const outcome of [
+      { outcome: "conflict", code: "CARRIER_PARTIAL_UNSUPPORTED", message: "x" },
+      { outcome: "error", message: "timeout" },
+    ]) {
+      revalidatePath.mockClear();
+      api.cancelCarrierShipment.mockResolvedValue(outcome);
+      await cancelCarrierShipmentAction("o1", "s1");
+      expectRevalidated(["o1"]);
+
+      revalidatePath.mockClear();
+      api.shipOrdersWithCarrier.mockResolvedValue(outcome);
+      await bulkShipWithCarrierAction(["o1"], "bosta");
+      expectRevalidated(["o1"]);
+    }
+  });
+
+  it("a malformed request never reaches the API and revalidates nothing", async () => {
+    await cancelCarrierShipmentAction("o1", "a/b");
+    await bulkShipWithCarrierAction([], "bosta");
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
 });

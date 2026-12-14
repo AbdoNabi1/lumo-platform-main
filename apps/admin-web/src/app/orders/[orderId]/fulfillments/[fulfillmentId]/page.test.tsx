@@ -31,6 +31,7 @@ vi.mock("@/components/orders/fulfillment-lifecycle-actions", () => ({
     fulfillmentOrderId: string;
     status: string;
     canMarkShipped: boolean;
+    canManage: boolean;
     orderAllowsShipping: boolean;
   }) => (
     <div
@@ -39,6 +40,7 @@ vi.mock("@/components/orders/fulfillment-lifecycle-actions", () => ({
       data-fulfillment={props.fulfillmentOrderId}
       data-status={props.status}
       data-can-ship={String(props.canMarkShipped)}
+      data-can-manage={String(props.canManage)}
       data-allows={String(props.orderAllowsShipping)}
     />
   ),
@@ -79,6 +81,7 @@ describe("per-fulfilment page", () => {
     expect(actions).toHaveAttribute("data-order", "order-1");
     expect(actions).toHaveAttribute("data-status", "packing_completed");
     expect(actions).toHaveAttribute("data-can-ship", "true");
+    expect(actions).toHaveAttribute("data-can-manage", "true");
     expect(screen.getByRole("link", { name: en.fulfillmentScreen.back })).toHaveAttribute(
       "href",
       "/orders/order-1",
@@ -148,6 +151,7 @@ describe("per-fulfilment page", () => {
     const actions = screen.getByTestId("lifecycle-actions");
     expect(within(document.body).getByTestId("lifecycle-actions")).toBe(actions);
     expect(actions).toHaveAttribute("data-can-ship", "false");
+    expect(actions).toHaveAttribute("data-can-manage", "false");
     expect(actions).toHaveAttribute("data-allows", "false");
   });
 });

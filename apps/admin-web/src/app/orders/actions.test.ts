@@ -343,6 +343,19 @@ describe("runBulkOrderAction — Fulfill is a fulfilment write (wave 3b-1b-2)", 
     expect(revalidated()).toEqual([...FULFIL_SCREENS].sort());
   });
 
+  it("a REJECTED bulk fulfil write (it may have created fulfilments first) revalidates and fails as an error state", async () => {
+    orders.bulkOrders.mockRejectedValue(new Error("socket hang up"));
+    const state = await runBulkOrderAction("fulfill", ["o-1", "o-2"], undefined, "w3b1b2");
+    expect(state).toEqual({ status: "error", message: en.formErrors.unexpected });
+    expect(revalidated()).toEqual([...FULFIL_SCREENS].sort());
+  });
+
+  it("an unrelated bulk action's rejection is left exactly as it was (it still throws, nothing revalidated)", async () => {
+    orders.bulkOrders.mockRejectedValue(new Error("socket hang up"));
+    await expect(runBulkOrderAction("archive", ["o-1"])).rejects.toThrow("socket hang up");
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
   it("the other bulk actions never read the capability and ignore the UI version", async () => {
     await runBulkOrderAction("archive", ["o-1"], undefined, "anything");
     expect(orders.fetchOrdersPage).not.toHaveBeenCalled();

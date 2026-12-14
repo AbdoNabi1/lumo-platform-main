@@ -81,8 +81,29 @@ function failureMessage(
 }
 
 /** A carrier shipment mirrors into the fulfilment status: the full fulfilment set (incl. Home, Analytics) goes stale. */
-function revalidateOrder(orderId: string): void {
-  revalidateFulfilmentScreens(orderId);
+function revalidateOrder(orderId: string | readonly string[]): void {
+  // The fulfilment id is not known to a carrier write: the per-fulfilment route pattern goes stale with it.
+  revalidateFulfilmentScreens(orderId, undefined, { anyFulfilment: true });
+}
+
+/**
+ * Runs one carrier API call that reaches the API: a REJECTION is an error outcome (the request may have
+ * changed state before it failed), and the screens are revalidated whatever the answer was. Next's own
+ * control-flow throws are re-thrown untouched.
+ */
+async function reachCarrierApi<T>(
+  orderId: string | readonly string[],
+  call: () => Promise<MutationResult<T>>,
+): Promise<MutationResult<T>> {
+  let result: MutationResult<T>;
+  try {
+    result = await call();
+  } catch (caught) {
+    unstable_rethrow(caught);
+    result = { outcome: "error", message: "The request did not complete" };
+  }
+  revalidateOrder(orderId);
+  return result;
 }
 
 async function shipOne(
@@ -90,10 +111,11 @@ async function shipOne(
   carrierKey: string,
   t: Dictionary,
 ): Promise<ShipActionResult> {
-  const result = await shipOrderWithCarrier(orderId, carrierKey, newIdempotencyKey());
   // Any answer from the API may have changed server state (CARRIER_RESULT_UNKNOWN persists a
-  // review-required shipment), so the screens refresh on ok and non-ok alike.
-  revalidateOrder(orderId);
+  // review-required shipment), so the screens refresh on ok, non-ok and a rejected call alike.
+  const result = await reachCarrierApi(orderId, () =>
+    shipOrderWithCarrier(orderId, carrierKey, newIdempotencyKey()),
+  );
   if (result.outcome === "ok") {
     return { status: "success", trackingNumber: result.data.trackingNumber };
   }
@@ -125,8 +147,9 @@ export async function bulkShipWithCarrierAction(
     if (!isIdList(orderIds) || !isCarrierKey(carrierKey)) {
       return { status: "error", message: t.formErrors.invalid };
     }
-    const result = await shipOrdersWithCarrier(orderIds, carrierKey, newIdempotencyKey());
-    revalidateFulfilmentScreens(orderIds);
+    const result = await reachCarrierApi(orderIds, () =>
+      shipOrdersWithCarrier(orderIds, carrierKey, newIdempotencyKey()),
+    );
     if (result.outcome !== "ok") return { status: "error", message: failureMessage(result, t) };
     return {
       status: "success",
@@ -152,8 +175,9 @@ export async function cancelCarrierShipmentAction(
     if (!isId(orderId) || !isId(shipmentId)) {
       return { status: "error", message: t.formErrors.invalid, fieldErrors: {} };
     }
-    const result = await cancelCarrierShipment(shipmentId, newIdempotencyKey());
-    revalidateOrder(orderId);
+    const result = await reachCarrierApi(orderId, () =>
+      cancelCarrierShipment(shipmentId, newIdempotencyKey()),
+    );
     if (result.outcome === "ok") return { status: "success" };
     return { status: "error", message: failureMessage(result, t), fieldErrors: {} };
   } catch (caught) {
@@ -173,8 +197,9 @@ export async function retryCarrierShipmentAction(
     if (!isId(orderId) || !isId(shipmentId) || !isCarrierKey(carrierKey)) {
       return { status: "error", message: t.formErrors.invalid };
     }
-    const retried = await retryShipment(shipmentId, newIdempotencyKey());
-    revalidateOrder(orderId);
+    const retried = await reachCarrierApi(orderId, () =>
+      retryShipment(shipmentId, newIdempotencyKey()),
+    );
     if (retried.outcome !== "ok") return { status: "error", message: failureMessage(retried, t) };
     return await shipOne(orderId, carrierKey, t);
   } catch (caught) {
