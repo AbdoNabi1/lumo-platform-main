@@ -73,6 +73,8 @@ export {
   isValidEmail,
 } from "./domain/messaging/sender-resolution";
 export { escapeHtml, renderTemplate, formatMoney } from "./domain/messaging/template-renderer";
+export type { ShipmentItemsData } from "./domain/messaging/template-renderer";
+export { parseShipmentItems } from "./infrastructure/templated-email-provider";
 export { NotificationsController } from "./interfaces/notifications.controller";
 export type { ControllerResponse } from "./interfaces/presenter";
 export { Notification } from "./domain/notification";

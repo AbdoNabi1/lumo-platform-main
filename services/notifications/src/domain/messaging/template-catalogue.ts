@@ -113,15 +113,19 @@ export const TEMPLATE_CATALOGUE: Readonly<Record<TemplateKey, TemplateDefinition
       // with no tracking prints no empty "Tracking number:" label. The three variables above stay listed
       // so a merchant's saved custom template that uses them keeps rendering as before.
       { name: "tracking_details", kind: "block", sample: "" },
+      // Wave 3b-1b-2: THIS shipment's own items ("2 × Wagon (Red)"), built from the fulfilment's immutable
+      // quantities — a partial dispatch never lists, or labels as shipped, what has not left. Empty when
+      // unknown. A saved custom template that does not use it keeps rendering exactly as before.
+      { name: "shipment_items", kind: "block", sample: "" },
     ],
     defaults: {
       en: {
-        subject: "Your order {{order_number}} is on its way",
-        body: "Hi {{customer_name}},\n\nGood news: your order {{order_number}} from {{store_name}} has shipped.{{tracking_details}}",
+        subject: "Items from your order {{order_number}} are on their way",
+        body: "Hi {{customer_name}},\n\nItems from your order {{order_number}} from {{store_name}} have shipped.{{shipment_items}}{{tracking_details}}",
       },
       ar: {
-        subject: "طلبك {{order_number}} في الطريق إليك",
-        body: "أهلاً {{customer_name}}،\n\nأخبار سارة: تم شحن طلبك رقم {{order_number}} من {{store_name}}.{{tracking_details}}",
+        subject: "أصناف من طلبك {{order_number}} في الطريق إليك",
+        body: "أهلاً {{customer_name}}،\n\nتم شحن أصناف من طلبك رقم {{order_number}} من {{store_name}}.{{shipment_items}}{{tracking_details}}",
       },
     },
   },

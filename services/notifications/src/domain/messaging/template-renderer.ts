@@ -30,6 +30,19 @@ export interface OrderBlockData {
   readonly totalMinor?: number;
 }
 
+/**
+ * Wave 3b-1b-2: the items of ONE shipment (a fulfilment's own quantities, named from the order's snapshot).
+ * `more` counts items beyond the listed ones, or whose name could not be resolved.
+ */
+export interface ShipmentItemsData {
+  readonly lines: readonly {
+    readonly name: string;
+    readonly variantTitle?: string | null;
+    readonly quantity: number;
+  }[];
+  readonly more: number;
+}
+
 export interface RenderInput {
   readonly subject: string;
   readonly body: string;
@@ -38,6 +51,7 @@ export interface RenderInput {
   readonly variables: Readonly<Record<string, string>>;
   readonly catalogueVariables: readonly TemplateVariable[];
   readonly order?: OrderBlockData;
+  readonly shipmentItems?: ShipmentItemsData;
 }
 
 export interface RenderedMail {
@@ -232,6 +246,36 @@ function trackingDetailsBlock(
   return { html, text };
 }
 
+const SHIPMENT_ITEMS_LABELS: Readonly<
+  Record<TemplateLocale, { heading: string; more: (count: number) => string }>
+> = {
+  en: { heading: "Items in this shipment:", more: (count) => `+${count} more` },
+  ar: { heading: "المنتجات في هذه الشحنة:", more: (count) => `و${count} أخرى` },
+};
+
+/**
+ * This shipment's items, one line each ("2 × Wagon (Red)") under a heading, plus "+n more". Empty (no
+ * heading) when there is nothing to list, so a mail never prints a label over nothing. Control characters go
+ * and whitespace runs collapse so an item stays on its own line; the HTML part escapes every value.
+ */
+function shipmentItemsBlock(data: ShipmentItemsData, locale: TemplateLocale): Block {
+  const labels = SHIPMENT_ITEMS_LABELS[locale];
+  const oneLine = (value: string): string => stripControl(value).replace(/\s+/g, " ").trim();
+  const rows: string[] = [];
+  for (const line of data.lines) {
+    const name = oneLine(line.name);
+    if (!Number.isInteger(line.quantity) || line.quantity <= 0 || name === "") continue;
+    const variant = oneLine(line.variantTitle ?? "");
+    rows.push(`${line.quantity} × ${variant === "" ? name : `${name} (${variant})`}`);
+  }
+  if (Number.isInteger(data.more) && data.more > 0) rows.push(labels.more(data.more));
+  if (rows.length === 0) return { html: "", text: "" };
+  return {
+    html: "<br><br>" + [labels.heading, ...rows].map(escapeHtml).join("<br>"),
+    text: "\n\n" + [labels.heading, ...rows].join("\n"),
+  };
+}
+
 function substituteLine(pattern: string, resolve: (name: string) => string): string {
   return pattern.replace(PLACEHOLDER, (_match, name: string) => resolve(name));
 }
@@ -246,6 +290,10 @@ export function renderTemplate(input: RenderInput): RenderedMail {
   };
   const blocks: Record<string, Block> = {
     tracking_details: trackingDetailsBlock(input.variables, input.locale),
+    shipment_items:
+      input.shipmentItems === undefined
+        ? { html: "", text: "" }
+        : shipmentItemsBlock(input.shipmentItems, input.locale),
     ...(input.order === undefined
       ? {}
       : {
