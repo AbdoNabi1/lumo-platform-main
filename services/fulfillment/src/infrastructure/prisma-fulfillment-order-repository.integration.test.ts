@@ -242,6 +242,24 @@ describe.runIf(Boolean(databaseUrl))("PrismaFulfillmentOrderRepository (integrat
     await ctx.prisma.$disconnect();
   });
 
+  it("findById is tenant-scoped (another tenant's id is null) and a MALFORMED id is not a normal 'not found'", async () => {
+    const ctx = wire();
+    const tenantA = crypto.randomUUID();
+    const tenantB = crypto.randomUUID();
+    const mine = await persisted(ctx, tenantA, newOrder(crypto.randomUUID()));
+
+    expect((await ctx.repository.findById(mine.id.toString(), tenantA))?.id.toString()).toBe(
+      mine.id.toString(),
+    );
+    expect(await ctx.repository.findById(mine.id.toString(), tenantB)).toBeNull();
+    expect(await ctx.repository.findById(crypto.randomUUID(), tenantA)).toBeNull();
+    // The `id` column is a uuid: Postgres rejects a malformed one, so the admin route pre-checks the id and
+    // answers 404 BEFORE this call (`GET /fulfillments/:fulfillmentOrderId`). Pinned so the pre-check is
+    // known to be load-bearing rather than redundant.
+    await expect(ctx.repository.findById("not-a-uuid", tenantA)).rejects.toThrow();
+    await ctx.prisma.$disconnect();
+  });
+
   it("findAllByOrderRefs groups every fulfilment per order oldest first, per tenant, without attempts", async () => {
     const ctx = wire();
     const tenantA = crypto.randomUUID();
