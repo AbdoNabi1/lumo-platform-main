@@ -958,6 +958,7 @@ export interface WiredAdmin {
    */
   readonly publicReads: {
     readonly stockValidation: InventoryValidationPort;
+    readonly activeWarehouseIds: (tenantId: string) => Promise<ReadonlySet<string>>;
     readonly products: ProductController;
     readonly categories: CategoryController;
     readonly collections: CollectionController;
@@ -2096,6 +2097,12 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
     },
     publicReads: {
       stockValidation: checkoutDeps.inventoryValidation,
+      activeWarehouseIds: async (tenantId) =>
+        new Set(
+          (await inventory.warehouseRepository.list({ first: 100 }, tenantId)).items
+            .filter((warehouse) => warehouse.active)
+            .map((warehouse) => warehouse.id.value),
+        ),
       products: catalog.products,
       categories: catalog.categories,
       collections: catalog.collections,

@@ -322,6 +322,17 @@ describe("public cart add — stock at the moment the line is written (D3)", () 
       warehouseId: bigId,
     });
     expect(deactivated.status).toBe(200);
+    const other = await admin.inventory.registerWarehouse(
+      { ...staff, tenantId: "tenant-other" },
+      { tenantId: "tenant-other", code: "OTHER", name: "Other" },
+    );
+    expect(other.status).toBe(201);
+    const otherId = (other.body as { warehouseId: string }).warehouseId;
+    const active = await admin.publicReads.activeWarehouseIds(T);
+    expect(active.has(bigId)).toBe(false);
+    expect(active.has(otherId)).toBe(false);
+    expect(active.size).toBeGreaterThan(0);
+    expect(await admin.publicReads.activeWarehouseIds("tenant-other")).toEqual(new Set([otherId]));
     const g = guest(admin);
     const cartId = await g.open();
     const over = await g.add(cartId, {
@@ -943,6 +954,14 @@ describe("tenant isolation through the real multi-tenant HTTP pipeline (A3 case 
 
     const productA = await publish("tok-a", "MUG-A", 5);
     const productB = await publish("tok-b", "MUG-B", 0);
+    const inventoryA = await get("/public/inventory", storefront("tenant-a"));
+    const inventoryB = await get("/public/inventory", storefront("tenant-b"));
+    expect(inventoryA.statusCode).toBe(200);
+    expect(inventoryA.json()).toMatchObject({
+      items: [expect.objectContaining({ productId: productA.productId, warehouseActive: true })],
+    });
+    expect(inventoryB.statusCode).toBe(200);
+    expect(inventoryB.json()).toMatchObject({ items: [] });
     const validate = vi.spyOn(InventoryValidationAdapter.prototype, "validate");
     const cartA = await cartOf("tenant-a", "sess-a");
     const cartB = await cartOf("tenant-b", "sess-b");
