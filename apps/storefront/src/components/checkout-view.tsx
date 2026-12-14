@@ -590,6 +590,13 @@ function CheckoutForm({
 }) {
   const router = useRouter();
   const ownPlacedStamp = useRef<number | null>(null);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   useEffect(() => {
     const onPageShow = () => {
       ownPlacedStamp.current = null;
@@ -599,8 +606,10 @@ function CheckoutForm({
   }, []);
   const isCurrent = useCallback(
     () =>
-      renderedStamp === undefined ||
-      Math.max(renderedStamp, ownPlacedStamp.current ?? 0) >= readCartWriteStamp(document.cookie),
+      mounted.current &&
+      (renderedStamp === undefined ||
+        Math.max(renderedStamp, ownPlacedStamp.current ?? 0) >=
+          readCartWriteStamp(document.cookie)),
     [renderedStamp],
   );
   const rules = shippingRulesFor(settings);

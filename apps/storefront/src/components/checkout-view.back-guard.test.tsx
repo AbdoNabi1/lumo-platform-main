@@ -30,6 +30,7 @@ const completeCheckout = vi.fn<(id: string, key: string) => Promise<CompleteChec
 const initiatePayment = vi.fn<(id: string, key: string) => Promise<PaymentInitiationResult>>();
 const contact = vi.fn();
 const quote = vi.fn();
+const selectShippingSpy = vi.fn();
 const ok = (): Promise<CheckoutActionResult> =>
   Promise.resolve({ ok: true, checkoutSessionId: "checkout-1" });
 vi.mock("@/app/(store)/checkout/actions", () => ({
@@ -46,7 +47,10 @@ vi.mock("@/app/(store)/checkout/actions", () => ({
       quotes: [{ method: "rate-standard", name: "Standard shipping", rateAmountMinor: 500 }],
     });
   },
-  selectShipping: () => ok(),
+  selectShipping: (...args: unknown[]) => {
+    selectShippingSpy(...args);
+    return ok();
+  },
   setBillingAddress: () => ok(),
   selectPayment: () => ok(),
   recalculate: (): Promise<RecalculateActionResult> =>
@@ -178,6 +182,28 @@ describe("CheckoutView: the stale-render guard (renderedStamp)", () => {
     );
     await waitFor(() => expect(contact).toHaveBeenCalledWith("checkout-b", "account@example.test"));
     expect(contact).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not dispatch an initial quote after the checkout unmounts", async () => {
+    setCookies(0, 1);
+    const saved = session({
+      shippingAddress: {
+        name: "Mona",
+        phone: "01012345678",
+        line1: "1 Main",
+        line2: "",
+        city: "Cairo",
+        postalCode: "",
+        country: "EG",
+        province: "EG-C",
+      },
+    });
+    const page = render(view({ renderedStamp: 1, session: saved }));
+    page.unmount();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(quote).not.toHaveBeenCalled();
+    expect(selectShippingSpy).not.toHaveBeenCalled();
   });
 
   it("holds saved-address quotes until the same session is refreshed", async () => {
