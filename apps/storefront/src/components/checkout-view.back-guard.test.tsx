@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import {
   CART_COUNT_COOKIE,
   CART_WRITE_STAMP_COOKIE,
@@ -31,13 +31,11 @@ const initiatePayment = vi.fn<(id: string, key: string) => Promise<PaymentInitia
 const contact = vi.fn();
 const quote = vi.fn();
 const selectShippingSpy = vi.fn();
+const billingSpy = vi.fn();
 const ok = (): Promise<CheckoutActionResult> =>
   Promise.resolve({ ok: true, checkoutSessionId: "checkout-1" });
 vi.mock("@/app/(store)/checkout/actions", () => ({
-  setContactEmail: (...args: unknown[]) => {
-    contact(...args);
-    return ok();
-  },
+  setContactEmail: (...args: unknown[]) => contact(...args) ?? ok(),
   setShippingAddress: () => ok(),
   requestShippingQuote: (...args: unknown[]): Promise<ShippingQuoteActionResult> => {
     quote(...args);
@@ -51,7 +49,10 @@ vi.mock("@/app/(store)/checkout/actions", () => ({
     selectShippingSpy(...args);
     return ok();
   },
-  setBillingAddress: () => ok(),
+  setBillingAddress: (...args: unknown[]) => {
+    billingSpy(...args);
+    return ok();
+  },
   selectPayment: () => ok(),
   recalculate: (): Promise<RecalculateActionResult> =>
     Promise.resolve({
@@ -269,6 +270,28 @@ describe("CheckoutView: the stale-render guard (renderedStamp)", () => {
 
     expect(refresh).not.toHaveBeenCalled();
     expect(submit().closest("[inert]")).toBeNull();
+  });
+
+  it("stops preparation when contact resolves after the stamp changes", async () => {
+    setCookies(0, 1);
+    completeCheckout.mockResolvedValue({ ok: false, reason: "network" });
+    let resolveContact!: (value: CheckoutActionResult) => void;
+    contact.mockReturnValueOnce(
+      new Promise<CheckoutActionResult>((resolve) => {
+        resolveContact = resolve;
+      }),
+    );
+    render(view({ renderedStamp: 1 }));
+    fillEverything();
+    fireEvent.click(submit());
+    await waitFor(() => expect(contact).toHaveBeenCalledTimes(1));
+    setCookies(null, 2);
+    await act(async () => {
+      resolveContact({ ok: true, checkoutSessionId: "checkout-1" });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    expect(billingSpy).not.toHaveBeenCalled();
+    expect(completeCheckout).not.toHaveBeenCalled();
   });
 
   it("does not submit when the stamp changes before the click", async () => {

@@ -1015,6 +1015,7 @@ function CheckoutForm({
         answer === undefined
           ? await setContactEmail(session.id, emailValue)
           : await setContactEmail(session.id, emailValue, answer);
+      if (!isCurrent()) return false;
       if (!contact.ok) return fail(contact.reason);
       contactSetRef.current = emailValue;
       if (answer !== undefined) contactMarketingRef.current = answer;
