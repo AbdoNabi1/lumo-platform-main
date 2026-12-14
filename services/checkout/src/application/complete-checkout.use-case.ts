@@ -11,6 +11,7 @@ import {
   ValidationError,
 } from "@platform/utils";
 import type { CheckoutSession } from "../domain/checkout-session";
+import { OutOfStockError } from "../domain/out-of-stock-error";
 import type { CheckoutSessionRepository } from "../domain/checkout-session-repository";
 import { addressRuleIssues, addressRulesFor } from "../domain/checkout-settings";
 import type { CheckoutSettingsRepository } from "../domain/checkout-settings-repository";
@@ -279,7 +280,7 @@ export class CompleteCheckout implements UseCase<
             );
             if (!stock.valid) {
               return err(
-                new BusinessRuleError(`OUT_OF_STOCK: ${stock.reason ?? "insufficient stock"}`),
+                new OutOfStockError(stock.reason ?? "insufficient stock", stock.lines ?? []),
               );
             }
           }
@@ -311,7 +312,17 @@ export class CompleteCheckout implements UseCase<
           const reserved = await this.reserveStock(orderRef, session.items, input.tenantId);
           if (!reserved.ok) {
             await this.undoOrder(orderRef, input.tenantId);
-            return err(new BusinessRuleError(`OUT_OF_STOCK: ${reserved.reason}`));
+            let lines: NonNullable<
+              Awaited<ReturnType<InventoryValidationPort["validate"]>>["lines"]
+            > = [];
+            try {
+              lines =
+                (await this.deps.inventoryValidation?.validate(session.items, input.tenantId))
+                  ?.lines ?? [];
+            } catch {
+              // Refusal remains authoritative if the advisory recheck fails.
+            }
+            return err(new OutOfStockError(reserved.reason, lines));
           }
         }
 

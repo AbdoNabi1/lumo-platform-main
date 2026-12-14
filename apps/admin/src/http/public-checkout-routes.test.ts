@@ -358,6 +358,68 @@ function callAuth(
 }
 
 describe("public checkout routes — route inventory", () => {
+  it("keeps the discounts-changed prefix while coding the conflict", async () => {
+    const rawAdmin = buildAdmin();
+    const { admin, checkoutId, sessionRef } = await readyGuestCheckout(rawAdmin, "session-a");
+    vi.spyOn(rawAdmin.publicReads.checkout, "complete").mockResolvedValue({
+      status: 409,
+      body: { code: "BUSINESS_RULE", message: "DISCOUNTS_CHANGED: review" },
+    });
+    const response = await admin.complete(checkoutId, { sessionRef, idempotencyKey: "key-1" });
+    expect(response).toMatchObject({
+      status: 409,
+      body: { code: "DISCOUNTS_CHANGED", message: "DISCOUNTS_CHANGED: review" },
+    });
+  });
+  it("returns every shortage on the guest 409 and preserves old client matching", async () => {
+    const rawAdmin = buildAdmin();
+    const { admin, checkoutId, sessionRef } = await readyGuestCheckout(
+      rawAdmin,
+      "session-a",
+      "a@example.com",
+    );
+    const lines = [
+      { productId: "p1", variantId: null, title: null, requested: 2, available: 1 },
+      { productId: "p2", variantId: null, title: null, requested: 3, available: 0 },
+    ];
+    vi.spyOn(rawAdmin.publicReads.stockValidation, "validate").mockResolvedValue({
+      valid: false,
+      reason: "first",
+      lines,
+    });
+    const response = await admin.complete(checkoutId, { sessionRef, idempotencyKey: "key-1" });
+    expect(response).toMatchObject({
+      status: 409,
+      body: { code: "OUT_OF_STOCK", message: "OUT_OF_STOCK: first", lines },
+    });
+    const body = response.body as { code: string; message: string };
+    expect(body.code === "OUT_OF_STOCK").toBe(true);
+    expect(body.message.startsWith("OUT_OF_STOCK:")).toBe(true);
+    expect((await admin.get(checkoutId, sessionRef)).body).toMatchObject({ orderRef: null });
+  });
+  it("shows payment initiation only as a boolean to the owned checkout", async () => {
+    const rawAdmin = buildAdmin();
+    const { admin, checkoutId, sessionRef } = await readyGuestCheckout(
+      rawAdmin,
+      "session-a",
+      "a@example.com",
+    );
+    const before = await admin.get(checkoutId, sessionRef);
+    expect(before.body).toMatchObject({ paymentInitiated: false });
+    const completed = await admin.complete(checkoutId, { sessionRef, idempotencyKey: "key-1" });
+    expect(completed.status).toBe(200);
+    const session = (
+      await rawAdmin.publicReads.checkout.get({
+        tenantId: "tenant-local",
+        checkoutSessionId: checkoutId,
+      })
+    ).body as CheckoutSession;
+    session.attachPaymentIntent("private-payment-ref");
+    const after = await admin.get(checkoutId, sessionRef);
+    expect(after.body).toMatchObject({ paymentInitiated: true });
+    expect(JSON.stringify(after.body)).not.toContain("private-payment-ref");
+    expect(await admin.get(checkoutId, "foreign")).toMatchObject({ status: 404 });
+  });
   it("exposes exactly the 17 guest-completable routes, all public", () => {
     const admin = routesFor(buildAdmin());
     const paths = admin.routes.map((r) => `${r.method} ${r.path}`).sort();

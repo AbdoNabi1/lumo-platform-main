@@ -151,6 +151,22 @@ function fakeProducts(
 }
 
 describe("InventoryValidationAdapter (Checkout -> Inventory, C-3)", () => {
+  it("reports every short line in order with the first reason and legacy identity", async () => {
+    const adapter = new InventoryValidationAdapter(
+      fakeProducts({ p1: [{ id: "v1" }], p2: [{ id: "v2" }] }),
+      fakeInventoryController({ p1: 1, p2: 0 }),
+      new FakeWarehouseRepository([warehouseFixture("wh-1")]),
+    );
+    const result = await adapter.validate(
+      [checkoutItem("p1", 3, 100, "USD", "v1"), checkoutItem("p2", 2, 100, "USD")],
+      "tenant-a",
+    );
+    expect(result.reason).toBe('insufficient stock for product "p1": requested 3, 1 available');
+    expect(result.lines).toEqual([
+      { productId: "p1", variantId: "v1", title: "p1", requested: 3, available: 1 },
+      { productId: "p2", variantId: null, title: null, requested: 2, available: 0 },
+    ]);
+  });
   it("valid: single warehouse, sufficient stock for every item", async () => {
     const inventory = fakeInventoryController({ "product-1": 10, "product-2": 5 });
     const warehouses = new FakeWarehouseRepository([warehouseFixture("wh-1")]);

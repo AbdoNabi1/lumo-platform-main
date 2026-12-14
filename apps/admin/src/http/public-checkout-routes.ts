@@ -188,6 +188,7 @@ export interface PublicCheckoutSessionDto {
   readonly selectedShippingMethod: string | null;
   /** The payment method the shopper selected ("stripe" | "paymob" | "cod"), or null before they choose. */
   readonly selectedPaymentMethod: string | null;
+  readonly paymentInitiated?: boolean;
   /** The caller's own receipt address (WP-1) — visible only to the session's owner, same as the addresses. */
   readonly contactEmail: string | null;
   readonly orderRef: string | null;
@@ -527,10 +528,13 @@ export function publicCheckoutRoutes(
         if (!(owned instanceof CheckoutSession)) return owned;
         return {
           status: 200,
-          body: toPublicCheckoutSessionDto(
-            owned,
-            await orderNumberOfSession(admin, context.tenantId, owned),
-          ),
+          body: {
+            ...toPublicCheckoutSessionDto(
+              owned,
+              await orderNumberOfSession(admin, context.tenantId, owned),
+            ),
+            paymentInitiated: owned.paymentIntentRef !== undefined,
+          },
         };
       },
     }),

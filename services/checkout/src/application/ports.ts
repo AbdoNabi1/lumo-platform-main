@@ -1,3 +1,4 @@
+import type { StockShortLine } from "../domain/out-of-stock-error";
 import type { CheckoutAddress } from "../domain/value-objects/checkout-address";
 import type { CheckoutItem } from "../domain/value-objects/checkout-item";
 import type { CheckoutTotals } from "../domain/value-objects/checkout-totals";
@@ -20,16 +21,12 @@ export interface PricingValidationPort {
   ): Promise<PricingValidationResult>;
 }
 
+export type { StockShortLine } from "../domain/out-of-stock-error";
+
 export interface InventoryValidationResult {
   readonly valid: boolean;
   readonly reason?: string;
-  readonly lines?: readonly {
-    readonly productId: string;
-    readonly variantId: string | null;
-    readonly title: string | null;
-    readonly requested: number;
-    readonly available: number;
-  }[];
+  readonly lines?: readonly StockShortLine[];
 }
 
 /** Requests stock-availability validation — Checkout never reserves/modifies stock itself. ADR-0014 (WP-10, T10.3): `tenantId` is an explicit per-call parameter. */

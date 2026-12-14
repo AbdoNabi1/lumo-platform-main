@@ -66,27 +66,28 @@ export class InventoryValidationAdapter implements InventoryValidationPort {
       (warehouse) => warehouse.active,
     );
 
+    const lines: NonNullable<InventoryValidationResult["lines"]>[number][] = [];
+    let reason: string | undefined;
     for (const item of items) {
-      const short = (available: number) => [
-        {
+      const short = (available: number, message: string) => {
+        reason ??= message;
+        lines.push({
           productId: item.productRef,
           variantId: item.variantRef ?? null,
           title: item.title ?? null,
           requested: item.quantity,
           available,
-        },
-      ];
+        });
+      };
       const productResponse = await this.products.get({ productId: item.productRef, tenantId });
       if (productResponse.status !== 200) {
-        return { valid: false, reason: `product "${item.productRef}" not found`, lines: short(0) };
+        short(0, `product "${item.productRef}" not found`);
+        continue;
       }
       const variant = variantOf(productResponse.body as Product, item.variantRef);
       if (variant === undefined) {
-        return {
-          valid: false,
-          reason: `no matching variant for product "${item.productRef}"`,
-          lines: short(0),
-        };
+        short(0, `no matching variant for product "${item.productRef}"`);
+        continue;
       }
       if (!variant.isStockLimited()) continue;
 
@@ -108,22 +109,17 @@ export class InventoryValidationAdapter implements InventoryValidationPort {
 
       const chosen = pickLocation(levels, item.quantity);
       if (chosen === null) {
-        return {
-          valid: false,
-          reason: `no active location can supply product "${item.productRef}"`,
-          lines: short(0),
-        };
+        short(0, `no active location can supply product "${item.productRef}"`);
+        continue;
       }
       if (!chosen.covers) {
-        return {
-          valid: false,
-          reason:
-            `insufficient stock for product "${item.productRef}": requested ${item.quantity}, ` +
+        short(
+          chosen.available,
+          `insufficient stock for product "${item.productRef}": requested ${item.quantity}, ` +
             `${chosen.available} available`,
-          lines: short(chosen.available),
-        };
+        );
       }
     }
-    return { valid: true };
+    return lines.length === 0 ? { valid: true } : { valid: false, reason, lines };
   }
 }

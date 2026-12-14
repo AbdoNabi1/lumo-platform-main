@@ -4,6 +4,7 @@ export type { GetCheckoutSessionInput } from "./application/get-checkout-session
 export { CheckoutController } from "./interfaces/checkout.controller";
 export type { ControllerResponse } from "./interfaces/presenter";
 export { CheckoutSession } from "./domain/checkout-session";
+export { OutOfStockError } from "./domain/out-of-stock-error";
 export type { OrderDraft, PaymentIntentRequest } from "./domain/checkout-session";
 export { CheckoutItem } from "./domain/value-objects/checkout-item";
 export { CheckoutAddress } from "./domain/value-objects/checkout-address";
@@ -27,6 +28,7 @@ export type {
   OrderPlacedPort,
   OrderStockReservationPort,
   StockReservationResult,
+  StockShortLine,
   InventoryValidationResult,
   OrderCreationPort,
   PaymentInitiationPort,
