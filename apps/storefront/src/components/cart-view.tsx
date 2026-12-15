@@ -13,6 +13,7 @@ import {
 } from "@/app/(store)/cart/actions";
 import { startCheckout } from "@/app/(store)/checkout/actions";
 import { LineThumb } from "./line-thumb";
+import { IsolatedText } from "./isolated-text";
 import { LoginRequiredNotice } from "./login-required-notice";
 import {
   DEFAULT_PUBLIC_CHECKOUT_SETTINGS,
@@ -57,6 +58,7 @@ export function CartView({
   t,
   locale,
   settings = DEFAULT_PUBLIC_CHECKOUT_SETTINGS,
+  stockCaps = {},
 }: {
   readonly cart: CartSummary;
   readonly lines: readonly ResolvedCartLine[];
@@ -64,6 +66,7 @@ export function CartView({
   readonly locale: Locale;
   /** Wave 2a: the shop's add-to-cart limit and whether it takes sign-ups; the defaults are today's cart. */
   readonly settings?: PublicCheckoutSettings;
+  readonly stockCaps?: Readonly<Record<string, number>>;
 }) {
   const lineLimit = settings.cartLineLimit;
   const router = useRouter();
@@ -77,6 +80,11 @@ export function CartView({
   const [checkoutError, setCheckoutError] = useState(false);
   /** Wave 2a: what the shop's add-to-cart limit said about the last change, worded for the shopper. */
   const [limitNotice, setLimitNotice] = useState<string | null>(null);
+  const [stockNotice, setStockNotice] = useState<{
+    key: string;
+    available: number;
+    inCart: number;
+  } | null>(null);
   /** Wave 2a: the shop only takes orders from signed-in customers. */
   const [loginRequired, setLoginRequired] = useState(false);
 
@@ -88,21 +96,37 @@ export function CartView({
     return t.cart.lineLimit.replace("{limit}", formatNumber(locale, Number(limit)));
   }
 
-  function afterMutation(result: CartActionResult): void {
+  function afterMutation(result: CartActionResult, attemptedLine?: ResolvedCartLine): void {
     setPendingLineKey(null);
     setPendingClear(false);
     if (!result.ok) {
       if (result.reason === "limit") {
         setError(null);
-        setLimitNotice(limitText(result.message));
+        if (
+          attemptedLine !== undefined &&
+          result.available !== undefined &&
+          result.inCart !== undefined
+        ) {
+          setStockNotice({
+            key: lineKey(attemptedLine),
+            available: result.available,
+            inCart: result.inCart,
+          });
+          setLimitNotice(null);
+        } else {
+          setStockNotice(null);
+          setLimitNotice(limitText(result.message));
+        }
         return;
       }
       setLimitNotice(null);
+      setStockNotice(null);
       setError(result.reason === "unavailable" ? "network" : result.reason);
       return;
     }
     setError(null);
     setLimitNotice(null);
+    setStockNotice(null);
     notifyCartChanged();
   }
 
@@ -115,6 +139,7 @@ export function CartView({
     startTransition(async () => {
       afterMutation(
         await changeQuantity(cart.id, line.productId, nextQuantity, line.variantId ?? undefined),
+        line,
       );
     });
   }
@@ -187,10 +212,14 @@ export function CartView({
         <ul className="flex flex-col gap-2">
           {lines.map((line) => {
             const linePending = isPending && pendingLineKey === lineKey(line);
+            const stockCap = stockCaps[lineKey(line)];
+            const stockBinds =
+              stockCap !== undefined && (lineLimit === null || stockCap <= lineLimit);
+            const atStockCap = stockBinds && line.quantity >= stockCap;
             return (
               <li
                 key={lineKey(line)}
-                className="border-border flex items-center justify-between gap-3 rounded-md border px-3 py-2 text-sm"
+                className="border-border flex flex-wrap items-center justify-between gap-3 rounded-md border px-3 py-2 text-sm"
               >
                 <LineThumb
                   url={line.imageUrl}
@@ -208,6 +237,39 @@ export function CartView({
                   )}
                   {line.variantTitle !== null && (
                     <span className="text-muted-foreground text-xs">{line.variantTitle}</span>
+                  )}
+                  {stockNotice?.key === lineKey(line) && (
+                    <p role="alert" className="text-destructive break-words text-xs">
+                      {stockNotice.available > 0 && stockNotice.inCart < stockNotice.available ? (
+                        t.cart.limit.onlyN.replace(
+                          "{count}",
+                          formatNumber(locale, stockNotice.available),
+                        )
+                      ) : (
+                        <IsolatedText
+                          template={
+                            stockNotice.available === 0
+                              ? t.cart.limit.soldOut
+                              : t.cart.limit.cantAddMore
+                          }
+                          token="{title}"
+                          value={line.name ?? t.cart.productUnavailable}
+                        />
+                      )}
+                    </p>
+                  )}
+                  {atStockCap && (
+                    <p className="text-destructive break-words text-xs" role="status">
+                      {stockCap === 0 ? (
+                        <IsolatedText
+                          template={t.cart.limit.soldOut}
+                          token="{title}"
+                          value={line.name ?? t.cart.productUnavailable}
+                        />
+                      ) : (
+                        t.cart.limit.onlyN.replace("{count}", formatNumber(locale, stockCap))
+                      )}
+                    </p>
                   )}
                   <span className="text-muted-foreground text-xs">
                     {t.cart.unitPrice.replace(
@@ -236,7 +298,11 @@ export function CartView({
                       variant="outline"
                       size="icon"
                       aria-label={t.cart.increaseQuantity}
-                      disabled={linePending || (lineLimit !== null && line.quantity >= lineLimit)}
+                      disabled={
+                        linePending ||
+                        atStockCap ||
+                        (lineLimit !== null && line.quantity >= lineLimit)
+                      }
                       onClick={() => onQuantityChange(line, line.quantity + 1)}
                     >
                       <PlusIcon aria-hidden="true" />
