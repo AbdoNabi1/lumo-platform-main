@@ -66,6 +66,7 @@ export interface ResolvedCartLine {
   readonly variantId: string | null;
   /** Inventory lookup identity, distinct from the line's cart identity. */
   readonly inventoryVariantId?: string;
+  readonly inventoryProductId?: string;
   /** Absent when the matched variant or its policy could not be resolved. */
   readonly sellableWhenOutOfStock?: boolean;
   /** Plan 2A: the variant's label (`"L"`, `"Red / L"`); null when the line has none. */
@@ -115,6 +116,9 @@ function resolveLine(item: CartItemSummary, products: readonly ProductSummary[])
       ? {}
       : {
           inventoryVariantId: variant.id,
+          ...(product !== undefined && product.id !== item.productId
+            ? { inventoryProductId: product.id }
+            : {}),
           ...(typeof variant.sellableWhenOutOfStock === "boolean"
             ? { sellableWhenOutOfStock: variant.sellableWhenOutOfStock }
             : {}),

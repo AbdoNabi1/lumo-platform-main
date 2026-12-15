@@ -142,10 +142,26 @@ describe("resolveCurrentCart — stock policy", () => {
     });
     getCurrentCart.mockResolvedValue({
       status: 200,
-      body: { cart: cart({ items: [line("v1"), line("v2"), line("missing"), line(null)] }) },
+      body: {
+        cart: cart({ items: [line("v1"), line("v2"), line("missing"), line(null), line("v3")] }),
+      },
     });
     getProducts.mockResolvedValue([
-      product({ variants: [variant("v1", false), variant("v2", true)] }),
+      product({
+        variants: [
+          variant("v1", false),
+          variant("v2", true),
+          {
+            id: "v3",
+            sku: "v3",
+            priceAmountMinor: 1,
+            currency: "USD",
+            selection: null,
+            title: null,
+            compareAtAmountMinor: null,
+          } as ProductSummary["variants"][number],
+        ],
+      }),
     ]);
     const result = await resolveCurrentCart("s");
     expect(result.status).toBe("ok");
@@ -153,6 +169,7 @@ describe("resolveCurrentCart — stock policy", () => {
     expect(result.lines.map((l) => l.sellableWhenOutOfStock)).toEqual([
       false,
       true,
+      undefined,
       undefined,
       undefined,
     ]);
@@ -285,6 +302,12 @@ describe("resolveCurrentCart", () => {
     expect(result.status).toBe("ok");
     if (result.status !== "ok") return;
     expect(result.lines[0]?.name).toBe("Wooden Blocks");
+    expect(result.lines[0]).toMatchObject({
+      productId: "variant-1",
+      variantId: null,
+      inventoryProductId: "prod-1",
+      inventoryVariantId: "variant-1",
+    });
   });
 
   it("does not fabricate a name when the product can't be resolved", async () => {
