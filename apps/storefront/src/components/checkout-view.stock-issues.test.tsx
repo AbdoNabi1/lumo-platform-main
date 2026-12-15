@@ -17,6 +17,10 @@ const api = vi.hoisted(() => ({
   start: vi.fn(),
   current: vi.fn(),
   items: vi.fn(),
+  addCartItem: vi.fn(),
+  changeCartItemQuantity: vi.fn(),
+  removeCartItem: vi.fn(),
+  clearCart: vi.fn(),
 }));
 vi.mock("@/lib/runtime-api", () => ({
   completeCheckout: api.complete,
@@ -29,6 +33,10 @@ vi.mock("@/lib/runtime-api", () => ({
   startCheckout: api.start,
   getCurrentCart: api.current,
   loadCheckoutItems: api.items,
+  addCartItem: api.addCartItem,
+  changeCartItemQuantity: api.changeCartItemQuantity,
+  removeCartItem: api.removeCartItem,
+  clearCart: api.clearCart,
 }));
 vi.mock("next/headers", () => ({
   cookies: async () => ({
@@ -119,7 +127,22 @@ async function submit(t: typeof en | typeof ar) {
   await waitFor(() => expect(api.complete).toHaveBeenCalled());
   return await screen.findByRole("alert");
 }
+function expectNoCartWritesOrPayment() {
+  expect(api.addCartItem).not.toHaveBeenCalled();
+  expect(api.changeCartItemQuantity).not.toHaveBeenCalled();
+  expect(api.removeCartItem).not.toHaveBeenCalled();
+  expect(api.clearCart).not.toHaveBeenCalled();
+  expect(api.payment).not.toHaveBeenCalled();
+}
+function expectNativeCartLink(banner: HTMLElement, label: string) {
+  const links = within(banner).getAllByRole("link");
+  expect(links).toHaveLength(1);
+  expect(links[0]).toHaveAttribute("href", "/cart");
+  expect(links[0]?.tagName).toBe("A");
+  expect(links[0]).toHaveTextContent(label);
+}
 beforeEach(() => {
+  expect.hasAssertions();
   cleanup();
   vi.resetAllMocks();
   clearAttemptKey("complete", ID);
@@ -148,6 +171,23 @@ describe("real checkout action stock compatibility", () => {
       expect(banner).toHaveTextContent("Small");
       expect(banner).toHaveTextContent(t.cart.productUnavailable);
       const rows = within(banner).getAllByRole("listitem");
+      expect(rows).toHaveLength(3);
+      expect(rows[0]?.querySelector("bdi")).toHaveTextContent(/^قميص Linen \(Large\)$/);
+      expect(rows[1]?.querySelector("bdi")).toHaveTextContent(/^قميص Linen \(Small\)$/);
+      expect(rows[2]?.querySelector("bdi")).toHaveTextContent(t.cart.productUnavailable);
+      expect(rows[0]).toHaveTextContent(
+        t.checkout.stockIssues.lineSoldOut.replace("{title}", "قميص Linen (Large)"),
+      );
+      expect(rows[1]).toHaveTextContent(
+        t.checkout.stockIssues.lineLeft
+          .replace("{title}", "قميص Linen (Small)")
+          .replace("{count}", formatNumber(locale, 2)),
+      );
+      expect(rows[2]).toHaveTextContent(
+        t.checkout.stockIssues.lineLeft
+          .replace("{title}", t.cart.productUnavailable)
+          .replace("{count}", formatNumber(locale, 1)),
+      );
       expect(rows[0]).toHaveTextContent("Large");
       expect(rows[0]).toHaveTextContent(locale === "ar" ? "نفدت الكمية" : "sold out");
       expect(rows[1]).toHaveTextContent("Small");
@@ -156,6 +196,11 @@ describe("real checkout action stock compatibility", () => {
       expect(banner.textContent).not.toContain("secret");
       expect(within(banner).getByRole("link")).toHaveAttribute("href", "/cart");
       expect(api.payment).not.toHaveBeenCalled();
+      expectNativeCartLink(banner, t.checkout.stockIssues.editCart);
+      expect(api.billing).toHaveBeenCalled();
+      expect(api.selectPayment).toHaveBeenCalled();
+      expect(api.tax).toHaveBeenCalled();
+      expectNoCartWritesOrPayment();
     },
   );
   it("degrades the old prefix-only API and replaces prior details on retry", async () => {
@@ -168,6 +213,7 @@ describe("real checkout action stock compatibility", () => {
     const t = mount();
     const banner = await submit(t);
     expect(banner).toHaveTextContent("Large");
+    expectNoCartWritesOrPayment();
     await waitFor(() =>
       expect(screen.getByRole("button", { name: t.checkout.completeOrder })).not.toBeDisabled(),
     );
@@ -175,6 +221,8 @@ describe("real checkout action stock compatibility", () => {
     await waitFor(() => expect(api.complete).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(t.checkout.outOfStock));
     expect(screen.getByRole("alert")).not.toHaveTextContent("Large");
+    expectNativeCartLink(screen.getByRole("alert"), t.checkout.backToCart);
+    expectNoCartWritesOrPayment();
   });
   it("shows a fresh cart link for a changed cart", async () => {
     api.complete.mockResolvedValue({ status: 409, body: { code: "CART_CHANGED" } });
@@ -182,6 +230,8 @@ describe("real checkout action stock compatibility", () => {
     const banner = await submit(t);
     expect(within(banner).getByRole("link")).toHaveAttribute("href", "/cart");
     expect(api.payment).not.toHaveBeenCalled();
+    expectNativeCartLink(banner, t.checkout.backToCart);
+    expectNoCartWritesOrPayment();
   });
   it("does not retain stock details on an unrelated retry", async () => {
     api.complete
@@ -189,6 +239,7 @@ describe("real checkout action stock compatibility", () => {
       .mockResolvedValueOnce({ status: 500, body: null });
     const t = mount();
     expect(await submit(t)).toHaveTextContent("Large");
+    expectNoCartWritesOrPayment();
     await waitFor(() =>
       expect(screen.getByRole("button", { name: t.checkout.completeOrder })).not.toBeDisabled(),
     );
@@ -199,15 +250,34 @@ describe("real checkout action stock compatibility", () => {
     );
     expect(screen.getByRole("alert")).not.toHaveTextContent("Large");
     expect(within(screen.getByRole("alert")).queryByRole("link")).not.toBeInTheDocument();
+    expectNoCartWritesOrPayment();
   });
   it("keeps invoice stock failures non-editable even when details are returned", async () => {
     api.complete.mockResolvedValue({ status: 409, body: { code: "OUT_OF_STOCK", lines } });
     const t = mount("en", { ...session, draftInvoice: { draftNumber: "D3" } });
     fireEvent.click(screen.getByRole("button", { name: t.checkout.completeOrder }));
     const banner = await screen.findByRole("alert");
+    expect(api.complete).toHaveBeenCalledTimes(1);
     expect(banner).toHaveTextContent(t.checkout.invoiceOutOfStock);
     expect(within(banner).queryByRole("link")).not.toBeInTheDocument();
     expect(banner).not.toHaveTextContent("Large");
     expect(api.payment).not.toHaveBeenCalled();
+    expectNoCartWritesOrPayment();
   });
+  it.each(["en", "ar"] as const)(
+    "rejects mixed malformed stock details in %s without cart writes",
+    async (locale) => {
+      api.complete.mockResolvedValue({
+        status: 409,
+        body: { code: "OUT_OF_STOCK", lines: [lines[0], { ...lines[1], available: -1 }] },
+      });
+      const t = mount(locale);
+      const banner = await submit(t);
+      expect(banner).toHaveTextContent(t.checkout.outOfStock);
+      expect(within(banner).queryByRole("listitem")).not.toBeInTheDocument();
+      expect(banner.textContent).not.toContain("secret");
+      expectNativeCartLink(banner, t.checkout.backToCart);
+      expectNoCartWritesOrPayment();
+    },
+  );
 });
