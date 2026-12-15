@@ -43,6 +43,64 @@ beforeEach(() => {
   });
 });
 
+describe("structured stock refusals", () => {
+  const stock = {
+    status: 422,
+    body: {
+      code: "VALIDATION",
+      message: "Cart limit exceeded",
+      retryable: false,
+      fields: [
+        {
+          field: "quantity",
+          message: "Only 3 available",
+          code: "INSUFFICIENT_STOCK",
+          available: 3,
+          inCart: 1,
+        },
+      ],
+    },
+  };
+
+  it("exposes stock on an actual add refusal", async () => {
+    addCartItem.mockResolvedValue(stock);
+    expect(await actions.addToCart("p1", 1, "v1")).toEqual({
+      ok: false,
+      reason: "limit",
+      message: "Only 3 available",
+      available: 3,
+      inCart: 1,
+    });
+  });
+
+  it("accepts zero and rejects malformed numeric data without exposing the message", async () => {
+    for (const [available, inCart, expected] of [
+      [0, 0, { ok: false, reason: "limit", message: "Only 3 available", available: 0, inCart: 0 }],
+      [-1, 0, { ok: false, reason: "limit" }],
+      [1.5, 0, { ok: false, reason: "limit" }],
+      [3, Number.MAX_SAFE_INTEGER + 1, { ok: false, reason: "limit" }],
+      [3, "1", { ok: false, reason: "limit" }],
+    ] as const) {
+      addCartItem.mockResolvedValue({
+        ...stock,
+        body: { ...stock.body, fields: [{ ...stock.body.fields[0], available, inCart }] },
+      });
+      expect(await actions.addToCart("p1", 1, "v1")).toEqual(expected);
+    }
+  });
+
+  it("exposes stock on an actual quantity refusal", async () => {
+    changeCartItemQuantity.mockResolvedValue(stock);
+    expect(await actions.changeQuantity("cart-1", "p1", 4, "v1")).toEqual({
+      ok: false,
+      reason: "limit",
+      message: "Only 3 available",
+      available: 3,
+      inCart: 1,
+    });
+  });
+});
+
 describe("the shop's add-to-cart limit", () => {
   it("changing a line above the limit says so with the server's sentence, and refreshes nothing", async () => {
     changeCartItemQuantity.mockResolvedValue(LIMIT_422);
