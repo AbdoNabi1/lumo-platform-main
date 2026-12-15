@@ -55,7 +55,7 @@ import type {
 } from "@/lib/runtime-api";
 import type { Dictionary } from "@/messages/en";
 import { IsolatedText } from "./isolated-text";
-import { CartFreshness } from "./cart-freshness";
+import { CartFreshness, useCartFreshnessCheck } from "./cart-freshness";
 import { CheckoutDiscountCode } from "./checkout-discount-code";
 import { LoginRequiredNotice } from "./login-required-notice";
 import { CurrencyAmount, OrderSummaryLines, OrderSummaryTotal, SummaryRow } from "./order-summary";
@@ -513,6 +513,7 @@ function PlacedOrderPanel({
   readonly renderedStamp: number | undefined;
 }) {
   const router = useRouter();
+  const checkFreshness = useCartFreshnessCheck();
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -520,9 +521,13 @@ function PlacedOrderPanel({
       mounted.current = false;
     };
   }, []);
-  const isCurrent = () =>
-    mounted.current &&
-    (renderedStamp === undefined || renderedStamp >= readCartWriteStamp(document.cookie));
+  const isCurrent = () => {
+    if (!mounted.current) return false;
+    const current =
+      renderedStamp === undefined || renderedStamp >= readCartWriteStamp(document.cookie);
+    if (!current) checkFreshness();
+    return current;
+  };
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState<ErrorReason | null>(null);
   const [redirecting, setRedirecting] = useState(false);
@@ -594,6 +599,7 @@ function CheckoutForm({
   readonly renderedStamp: number | undefined;
 }) {
   const router = useRouter();
+  const checkFreshness = useCartFreshnessCheck();
   const ownPlacedStamp = useRef<number | null>(null);
   const mounted = useRef(true);
   useEffect(() => {
@@ -609,14 +615,14 @@ function CheckoutForm({
     window.addEventListener("pageshow", onPageShow);
     return () => window.removeEventListener("pageshow", onPageShow);
   }, []);
-  const isCurrent = useCallback(
-    () =>
-      mounted.current &&
-      (renderedStamp === undefined ||
-        Math.max(renderedStamp, ownPlacedStamp.current ?? 0) >=
-          readCartWriteStamp(document.cookie)),
-    [renderedStamp],
-  );
+  const isCurrent = useCallback(() => {
+    if (!mounted.current) return false;
+    const current =
+      renderedStamp === undefined ||
+      Math.max(renderedStamp, ownPlacedStamp.current ?? 0) >= readCartWriteStamp(document.cookie);
+    if (!current) checkFreshness();
+    return current;
+  }, [renderedStamp, checkFreshness]);
   const rules = shippingRulesFor(settings);
   const line2Hidden = settings.line2Mode === "hidden";
   // Marketing consent: asked only when the shop chose to; never ticked for the shopper unless it chose "preselect".

@@ -158,6 +158,40 @@ afterEach(() => {
 });
 
 describe("CheckoutView: discount freshness", () => {
+  it.each(["apply", "remove"])(
+    "heals a refused stale discount %s without pageshow",
+    async (action) => {
+      setCookies(0, 1);
+      const saved = session({
+        discount: { codes: [{ code: "SAVE", applicable: true, reason: null }], applied: [] },
+      });
+      const page = render(view({ renderedStamp: 1, session: saved }));
+      const input = screen.getAllByLabelText(en.checkout.discount.label)[0]!;
+      fireEvent.change(input, { target: { value: "NEW" } });
+      const button =
+        action === "apply"
+          ? screen.getAllByRole("button", { name: en.checkout.discount.apply })[0]!
+          : screen.getAllByRole("button", {
+              name: en.checkout.discount.removeLabel.replace("{code}", "SAVE"),
+            })[0]!;
+      setCookies(null, 2);
+      fireEvent.click(button);
+      fireEvent.click(button);
+      expect(applyDiscount).not.toHaveBeenCalled();
+      expect(removeDiscount).not.toHaveBeenCalled();
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(button.closest("[inert]")).toHaveAttribute("aria-busy", "true");
+      page.rerender(view({ renderedStamp: 2, session: saved }));
+      expect(button.closest("[inert]")).toBeNull();
+      expect(applyDiscount).not.toHaveBeenCalled();
+      expect(removeDiscount).not.toHaveBeenCalled();
+      fireEvent.click(button);
+      await waitFor(() =>
+        expect(action === "apply" ? applyDiscount : removeDiscount).toHaveBeenCalledTimes(1),
+      );
+    },
+  );
+
   it("ignores a delayed apply after a newer same-session render", async () => {
     setCookies(0, 1);
     let resolveApply!: (value: CheckoutActionResult) => void;
@@ -178,6 +212,8 @@ describe("CheckoutView: discount freshness", () => {
       resolveApply({ ok: true, checkoutSessionId: "checkout-1" });
     });
     expect(input).toHaveValue("NEW");
+    expect(refresh).not.toHaveBeenCalled();
+    expect(input.closest("[inert]")).toBeNull();
   });
 
   it.each(["apply", "remove"])("ignores stale %s failures after refresh", async (action) => {
@@ -734,10 +770,11 @@ describe("CheckoutView: the stale-render guard (renderedStamp)", () => {
         resolveCompletion = resolve;
       }),
     );
-    render(view({ renderedStamp: 1 }));
+    const page = render(view({ renderedStamp: 1 }));
     fillEverything();
     fireEvent.click(submit());
     await waitFor(() => expect(completeCheckout).toHaveBeenCalledTimes(1));
+    const key = completeCheckout.mock.calls[0]?.[1];
     setCookies(7, 2);
     await act(async () => {
       resolveCompletion({ ok: true, checkoutSessionId: "checkout-1", cartCount: 0 });
@@ -745,6 +782,38 @@ describe("CheckoutView: the stale-render guard (renderedStamp)", () => {
     expect(readCartCount(document.cookie)).toBe(7);
     expect(initiatePayment).not.toHaveBeenCalled();
     expect(push).not.toHaveBeenCalled();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(submit().closest("[inert]")).toHaveAttribute("aria-busy", "true");
+    page.rerender(view({ renderedStamp: 2 }));
+    expect(submit().closest("[inert]")).toBeNull();
+    expect(completeCheckout).toHaveBeenCalledTimes(1);
+    completeCheckout.mockResolvedValueOnce({ ok: false, reason: "network" });
+    fireEvent.click(submit());
+    await waitFor(() => expect(completeCheckout).toHaveBeenCalledTimes(2));
+    expect(completeCheckout.mock.calls[1]?.[1]).toBe(key);
+  });
+
+  it("ignores an unmounted deferred completion after a newer write", async () => {
+    setCookies(3, 1);
+    let resolveCompletion!: (value: CompleteCheckoutResult) => void;
+    completeCheckout.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveCompletion = resolve;
+      }),
+    );
+    const page = render(view({ renderedStamp: 1 }));
+    fillEverything();
+    fireEvent.click(submit());
+    await waitFor(() => expect(completeCheckout).toHaveBeenCalledTimes(1));
+    page.unmount();
+    setCookies(7, 2);
+    await act(async () => {
+      resolveCompletion({ ok: true, checkoutSessionId: "checkout-1", cartCount: 0 });
+    });
+    expect(refresh).not.toHaveBeenCalled();
+    expect(push).not.toHaveBeenCalled();
+    expect(initiatePayment).not.toHaveBeenCalled();
+    expect(readCartCount(document.cookie)).toBe(7);
   });
 
   it("does not navigate when payment resolves after a newer cart write", async () => {
@@ -768,23 +837,45 @@ describe("CheckoutView: the stale-render guard (renderedStamp)", () => {
   });
 
   it("does not submit when the stamp changes before the click", async () => {
+    completeCheckout.mockResolvedValue({ ok: false, reason: "network" });
     setCookies(0, 1);
-    render(view({ renderedStamp: 1 }));
+    const page = render(view({ renderedStamp: 1 }));
     fillEverything();
     setCookies(null, 2);
+    fireEvent.click(submit());
     fireEvent.click(submit());
     await Promise.resolve();
     expect(contact).not.toHaveBeenCalled();
     expect(completeCheckout).not.toHaveBeenCalled();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(submit().closest("[inert]")).toHaveAttribute("aria-busy", "true");
+    setCookies(null, 3);
+    fireEvent.click(submit());
+    expect(refresh).toHaveBeenCalledTimes(2);
+    page.rerender(view({ renderedStamp: 3 }));
+    expect(submit().closest("[inert]")).toBeNull();
+    expect(completeCheckout).not.toHaveBeenCalled();
+    fireEvent.click(submit());
+    await waitFor(() => expect(completeCheckout).toHaveBeenCalledTimes(1));
   });
 
   it("does not initiate payment when the stamp changes before a placed-panel click", async () => {
     setCookies(0, 1);
-    render(view({ renderedStamp: 1, session: session({ orderRef: "order-1" }) }));
+    const placed = session({ orderRef: "order-1" });
+    const page = render(view({ renderedStamp: 1, session: placed }));
     setCookies(null, 2);
+    fireEvent.click(screen.getByRole("button", { name: en.checkout.paymentPayNow }));
     fireEvent.click(screen.getByRole("button", { name: en.checkout.paymentPayNow }));
     await Promise.resolve();
     expect(initiatePayment).not.toHaveBeenCalled();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(submit().closest("[inert]")).toHaveAttribute("aria-busy", "true");
+    page.rerender(view({ renderedStamp: 2, session: placed }));
+    expect(submit().closest("[inert]")).toBeNull();
+    expect(initiatePayment).not.toHaveBeenCalled();
+    fireEvent.click(submit());
+    await waitFor(() => expect(initiatePayment).toHaveBeenCalledTimes(1));
+    expect(completeCheckout).not.toHaveBeenCalled();
   });
 
   it("a placed order shows only the payment panel, never the form, and is inert while stale", () => {
