@@ -316,8 +316,10 @@ async function openPaymentFor(
   // answer was lost the transport replays it - hosted URL included - and when it is still opening the
   // intent the retry is refused as "processing" instead of creating a second payment.
   if (handlers.isCurrent?.() === false) return;
-  const opened = await initiatePayment(checkoutSessionId, attemptKey("payment", checkoutSessionId));
-  if (handlers.isCurrent?.() === false) return;
+  const key = attemptKey("payment", checkoutSessionId);
+  const opened = await initiatePayment(checkoutSessionId, key);
+  if (handlers.isCurrent?.() === false || peekAttemptKey("payment", checkoutSessionId) !== key)
+    return;
   if (!opened.ok) {
     // A definitive refusal is replayed under the same key forever, so it ends the attempt; an unknown
     // outcome (no answer, still processing) and a missing handle keep it.
@@ -350,13 +352,16 @@ const COMPLETION_POLL_MAX_MS = 30_000;
  */
 async function waitForCompletion(
   checkoutSessionId: string,
+  isCurrent: () => boolean,
 ): Promise<
   | { readonly state: "completed"; readonly cartCount: number | null }
-  | { readonly state: "pending" | "gone" }
+  | { readonly state: "pending" | "gone" | "stale" }
 > {
   const deadline = Date.now() + COMPLETION_POLL_MAX_MS;
   for (;;) {
+    if (!isCurrent()) return { state: "stale" };
     const status = await checkCompletion(checkoutSessionId);
+    if (!isCurrent()) return { state: "stale" };
     if (status.ok && status.completed) return { state: "completed", cartCount: status.cartCount };
     if (!status.ok && status.reason === "ownership") return { state: "gone" };
     if (Date.now() >= deadline) return { state: "pending" };
@@ -701,7 +706,10 @@ function CheckoutForm({
   const queueRef = useRef<Promise<unknown>>(Promise.resolve());
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const accountEmailApplied = useRef(false);
+  const accountEmailInFlight = useRef(false);
+  const [accountEmailRetry, setAccountEmailRetry] = useState(0);
   const initialQuotesRequested = useRef(false);
+  const initialQuoteStamp = useRef(renderedStamp);
 
   function markUnresolved(value: boolean): void {
     completionUnknownRef.current = value;
@@ -777,6 +785,7 @@ function CheckoutForm({
    * otherwise selects the first, then recalculates so the totals follow.
    */
   async function chooseFrom(list: readonly ShippingQuoteSummary[]): Promise<boolean> {
+    if (!isCurrent() || placedRef.current || completionUnresolved()) return false;
     const current = selectedRef.current;
     if (current !== null && list.some((quote) => quote.method === current)) return true;
     const first = list[0];
@@ -785,9 +794,11 @@ function CheckoutForm({
       return true;
     }
     const selected = await selectShipping(session.id, first.method);
+    if (!isCurrent() || completionUnresolved()) return false;
     if (!selected.ok) return fail(selected.reason);
     setSelectedMethod(first.method);
     const recalculated = await recalculate(session.id);
+    if (!isCurrent() || completionUnresolved()) return false;
     return recalculated.ok ? true : fail(recalculated.reason);
   }
 
@@ -797,6 +808,7 @@ function CheckoutForm({
    * newer request is dropped.
    */
   async function syncAddress(seq: number): Promise<boolean> {
+    if (!isCurrent()) return false;
     if (placedRef.current) return true; // the order exists: the address is final
     // A completion may still be running: saving now would bump the session under it.
     if (completionUnresolved()) return true;
@@ -806,6 +818,7 @@ function CheckoutForm({
     if (sig === lastSavedRef.current) return true;
 
     const saved = await setShippingAddress(session.id, toInput(form, line2Hidden));
+    if (!isCurrent() || completionUnresolved()) return false;
     if (!saved.ok) return seq !== requestedRef.current ? true : failFrom(saved);
     setFieldErrors({});
     lastSavedRef.current = sig;
@@ -813,6 +826,7 @@ function CheckoutForm({
     if (draftMode) return true;
 
     const quoted = await requestShippingQuote(session.id);
+    if (!isCurrent() || completionUnresolved()) return false;
     if (seq !== requestedRef.current) return true;
     if (!quoted.ok) return fail(quoted.reason);
     applyQuotes(quoted.quotes);
@@ -850,23 +864,32 @@ function CheckoutForm({
     loadQuotesRef.current = () =>
       enqueue(async () => {
         // Listing the methods can select one and recalculate: not while a completion is unresolved.
-        if (!isCurrent() || completionUnresolved()) return true;
+        if (!isCurrent() || completionUnresolved() || initialQuotesRequested.current) return true;
+        initialQuotesRequested.current = true;
         const quoted = await requestShippingQuote(session.id);
-        if (!isCurrent()) return true;
+        if (!isCurrent() || completionUnresolved()) return true;
         if (!quoted.ok) return fail(quoted.reason);
         applyQuotes(quoted.quotes);
         return chooseFrom(quoted.quotes);
       });
   });
   useEffect(() => {
+    if (initialQuoteStamp.current !== renderedStamp) {
+      initialQuoteStamp.current = renderedStamp;
+      initialQuotesRequested.current = false;
+    }
     if (draftMode || initialQuotesRequested.current || !hasSavedAddress || !isCurrent()) return;
-    initialQuotesRequested.current = true;
     void loadQuotesRef.current();
-  }, [draftMode, hasSavedAddress, isCurrent]);
+  }, [draftMode, hasSavedAddress, isCurrent, renderedStamp]);
 
   // Signed-in customer: apply their account email once, so it never has to be typed.
   useEffect(() => {
-    if (accountEmail === null || session.contactEmail !== null || accountEmailApplied.current) {
+    if (
+      accountEmail === null ||
+      session.contactEmail !== null ||
+      accountEmailApplied.current ||
+      accountEmailInFlight.current
+    ) {
       return;
     }
     // A completion may still be running: the contact write waits for its resolution.
@@ -876,16 +899,22 @@ function CheckoutForm({
       peekAttemptKey("complete", session.id) !== null
     )
       return;
-    accountEmailApplied.current = true;
-    contactSetRef.current = accountEmail;
+    accountEmailInFlight.current = true;
     startTransition(async () => {
       const result = await setContactEmail(session.id, accountEmail);
+      accountEmailInFlight.current = false;
+      if (!isCurrent()) {
+        if (mounted.current) setAccountEmailRetry((value) => value + 1);
+        return;
+      }
+      accountEmailApplied.current = true;
       if (!result.ok) {
-        contactSetRef.current = null;
         setError(result.reason);
+      } else {
+        contactSetRef.current = accountEmail;
       }
     });
-  }, [accountEmail, session.contactEmail, session.id, isCurrent]);
+  }, [accountEmail, accountEmailRetry, session.contactEmail, session.id, isCurrent]);
 
   // `manual` is the merchant's own "mark as paid" provider: the public list never holds it, and no
   // path here may choose it even if it somehow did.
@@ -905,9 +934,11 @@ function CheckoutForm({
   const formLocked = unresolved || submitting || placed;
 
   function onSelectShippingMethod(method: string): void {
-    if (placedRef.current || completionUnresolved()) return;
+    if (!isCurrent() || placedRef.current || completionUnresolved()) return;
     startTransition(async () => {
+      if (!isCurrent() || completionUnresolved()) return;
       const selected = await selectShipping(session.id, method);
+      if (!isCurrent() || completionUnresolved()) return;
       if (!selected.ok) {
         setError(selected.reason);
         return;
@@ -915,6 +946,7 @@ function CheckoutForm({
       setError(null);
       setSelectedMethod(method);
       const recalculated = await recalculate(session.id);
+      if (!isCurrent() || completionUnresolved()) return;
       if (!recalculated.ok) setError(recalculated.reason);
     });
   }
@@ -922,6 +954,7 @@ function CheckoutForm({
   /** Opens the payment of the placed order; the same handlers serve the first call and every retry. */
   function openPayment(): Promise<void> {
     return openPaymentFor(session.id, {
+      isCurrent,
       onError: (reason) => setError(reason),
       onRedirect: (url) => {
         setRedirecting(true);
@@ -937,6 +970,7 @@ function CheckoutForm({
    * failure leaves a payment-only retry (`onSubmit`), never the preparation steps again.
    */
   async function afterPlaced(cartCount: number | null | undefined): Promise<void> {
+    if (!isCurrent()) return;
     // Resolved: the order exists. The key has done its work (a payment retry never completes again).
     markUnresolved(false);
     clearAttemptKey("complete", session.id);
@@ -961,14 +995,18 @@ function CheckoutForm({
    * (no answer, or "still processing"), so a completion that is still running on the server is joined,
    * never duplicated. Only a definitive refusal ends the attempt (the next one gets a new key).
    */
-  async function completeWithKey(): Promise<CheckoutActionResult> {
+  async function completeWithKey(): Promise<CheckoutActionResult | null> {
+    if (!isCurrent()) return null;
     const key = attemptKey("complete", session.id);
     const outcome = await completeCheckout(session.id, key);
+    if (!isCurrent() || peekAttemptKey("complete", session.id) !== key) return null;
     if (!outcome.ok && outcome.reason === "processing") {
       markUnresolved(true);
       // The runtime is still on this attempt: keep Processing and watch the owned checkout. Only the
       // order appearing resolves it; a failed or open read changes nothing (the key is kept).
-      const waited = await waitForCompletion(session.id);
+      const waited = await waitForCompletion(session.id, isCurrent);
+      if (!isCurrent() || peekAttemptKey("complete", session.id) !== key) return null;
+      if (waited.state === "stale") return null;
       if (waited.state === "completed") {
         return { ok: true, checkoutSessionId: session.id, cartCount: waited.cartCount };
       }
@@ -998,6 +1036,7 @@ function CheckoutForm({
    * completion's outcome is unknown) - see `placeOrder`.
    */
   async function prepareOrder(emailValue: string): Promise<boolean> {
+    if (!isCurrent() || completionUnresolved()) return false;
     // The discounts the shopper reviewed. Tax and recalculation below refresh them server-side and
     // store the new snapshot, so completion's own check would compare against the refreshed one.
     const seen = {
@@ -1015,13 +1054,13 @@ function CheckoutForm({
         answer === undefined
           ? await setContactEmail(session.id, emailValue)
           : await setContactEmail(session.id, emailValue, answer);
-      if (!isCurrent()) return false;
+      if (!isCurrent() || completionUnresolved()) return false;
       if (!contact.ok) return fail(contact.reason);
       contactSetRef.current = emailValue;
       if (answer !== undefined) contactMarketingRef.current = answer;
     }
     // 2. Shipping address, its quote and a method (all skipped when the page already did them).
-    if (!(await requestSync())) return false;
+    if (!(await requestSync()) || !isCurrent() || completionUnresolved()) return false;
     // No method to ship by: the address has no rate at all (nothing to choose from), or none is chosen.
     if (!draftMode && selectedRef.current === null) {
       return fail(quoteCountRef.current === 0 ? "no-rates" : "no-shipping-method");
@@ -1029,19 +1068,23 @@ function CheckoutForm({
     // 3. Billing: the shipping address when "same".
     const billingForm = billingMode === "same" ? shippingRef.current : billing;
     const billed = await setBillingAddress(session.id, toInput(billingForm, line2Hidden));
+    if (!isCurrent() || completionUnresolved()) return false;
     if (!billed.ok) return fail(billed.reason);
     // 4. Payment: no stored instrument exists yet, so the ref is the provider key itself.
     if (chosenPayment === null) return fail("no-payment");
     const payment = await selectPayment(session.id, chosenPayment, chosenPayment);
+    if (!isCurrent() || completionUnresolved()) return false;
     if (!payment.ok) return fail(payment.reason);
     // 5. Tax.
     const taxed = await requestTax(session.id);
+    if (!isCurrent() || completionUnresolved()) return false;
     if (!taxed.ok) return fail(taxed.reason);
     // 6. Fresh totals. Stop before completing when the discounts are no longer the ones the
     // shopper saw (a code expired, a limit was reached): `recalculate` revalidated `/checkout`, so
     // the new total is on screen. Only discounts are compared — tax may legitimately appear here.
     // Unreadable figures (`null`) go on; completion's DISCOUNTS_CHANGED 409 is the backstop.
     const recalculated = await recalculate(session.id);
+    if (!isCurrent() || completionUnresolved()) return false;
     if (!recalculated.ok) {
       // The tax step above no longer re-renders the page, yet it committed fresh discounts, tax and
       // totals. With the confirming recalculation lost, nothing else would show them: re-read the page
@@ -1064,6 +1107,7 @@ function CheckoutForm({
 
   /** Every step of "Complete order", in order, stopping at the first failure. */
   async function placeOrder(emailValue: string): Promise<void> {
+    if (!isCurrent()) return;
     if (timerRef.current !== null) {
       clearTimeout(timerRef.current);
       timerRef.current = null;
@@ -1082,6 +1126,7 @@ function CheckoutForm({
       }
       // 7. Completion.
       const completed = await completeWithKey();
+      if (!isCurrent() || completed === null) return;
       if (!completed.ok) {
         failFrom(completed);
         return;
@@ -1089,7 +1134,14 @@ function CheckoutForm({
       // 8. Strictly after completion.
       await afterPlaced(completed.cartCount);
     } finally {
-      setSubmitting(false);
+      if (mounted.current) {
+        // A stale completion can still be in flight on the server. Keep its stored key locked,
+        // but release this finished submission so a fresh same-session render can recover.
+        if (!placedRef.current && peekAttemptKey("complete", session.id) !== null) {
+          markUnresolved(true);
+        }
+        setSubmitting(false);
+      }
     }
   }
 
