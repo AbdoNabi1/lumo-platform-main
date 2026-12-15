@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { CartActionResult } from "@/app/(store)/cart/actions";
 import type { ResolvedCartLine } from "@/lib/cart";
 import type { CartSummary } from "@/lib/runtime-api";
@@ -170,6 +170,8 @@ it("notifies a successful removal even when its line retired before the response
 
 it("clears retired feedback and all feedback on a successful clear", async () => {
   expect.hasAssertions();
+  const pendingClear = deferred();
+  api.clear.mockReturnValueOnce(pendingClear.promise);
   api.change.mockResolvedValue(refusal(0, 2));
   const { rerender } = render(view());
   fireEvent.click(plus(0));
@@ -181,9 +183,26 @@ it("clears retired feedback and all feedback on a successful clear", async () =>
   await within(row(0)).findByRole("alert");
   fireEvent.click(plus(1));
   await within(row(1)).findByRole("alert");
-  fireEvent.click(screen.getByRole("button", { name: en.cart.clearCart }));
-  await act(async () => {});
+  expect(within(row(0)).getByRole("alert")).toBeInTheDocument();
+  expect(within(row(1)).getByRole("alert")).toBeInTheDocument();
+  const clear = screen.getByRole("button", { name: en.cart.clearCart });
+  expect(api.clear).not.toHaveBeenCalled();
+  await waitFor(() => expect(clear).toBeEnabled());
+  expect(api.clear).not.toHaveBeenCalled();
+  fireEvent.click(clear);
+  expect(api.clear).toHaveBeenCalledTimes(1);
+  expect(api.clear).toHaveBeenCalledWith("c");
+  expect(clear).toBeDisabled();
+  expect(within(row(0)).getByRole("alert")).toBeInTheDocument();
+  expect(within(row(1)).getByRole("alert")).toBeInTheDocument();
+  fireEvent.click(clear);
+  expect(api.clear).toHaveBeenCalledTimes(1);
+  await act(async () => pendingClear.resolve({ ok: true }));
+  await waitFor(() => expect(clear).toBeEnabled());
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  expect(plus(0)).toBeEnabled();
+  expect(plus(1)).toBeEnabled();
+  expect(api.clear).toHaveBeenCalledTimes(1);
 });
 
 it("cart replacement immediately clears prior feedback and permits the same line key", async () => {
