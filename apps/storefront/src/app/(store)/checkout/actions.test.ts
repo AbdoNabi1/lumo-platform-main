@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   CheckoutSessionSummary,
   CurrentCartResponse,
@@ -150,6 +150,61 @@ describe("startCheckout — session cookie handling", () => {
 
     expect(result).toEqual({ ok: false, reason: "network" });
     expect(startCheckoutApi).not.toHaveBeenCalled();
+  });
+});
+
+describe("startCheckout — stale current cart preflight", () => {
+  beforeEach(() => {
+    startCheckoutApi.mockResolvedValue({ status: 201, body: session() });
+    loadCheckoutItems.mockResolvedValue({ status: 200, body: session() });
+  });
+  afterEach(() => {
+    getCurrentCart.mockReset();
+    startCheckoutApi.mockReset();
+    loadCheckoutItems.mockReset();
+  });
+  it.each([
+    ["no current cart", { cart: null }],
+    ["replacement cart", cartResponse({ id: "cart-2" }).body],
+  ])("refuses %s without checkout writes", async (_label, body) => {
+    expect.hasAssertions();
+    cookieStore.set("morbeh-storefront-guest-session", "session-a");
+    cookieStore.set("morbeh_checkout_session", "old");
+    getCurrentCart.mockResolvedValue({ status: 200, body });
+    expect(await actions.startCheckout("cart-1")).toEqual({ ok: false, reason: "cart-conflict" });
+    expect(startCheckoutApi).not.toHaveBeenCalled();
+    expect(loadCheckoutItems).not.toHaveBeenCalled();
+    expect(cookieSet).not.toHaveBeenCalled();
+    expect(cookieDelete).not.toHaveBeenCalled();
+    expect(cookieStore.get("morbeh_checkout_session")).toBe("old");
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["null body", null],
+    ["missing cart", {}],
+    ["missing id", { cart: { currency: "USD" } }],
+    ["blank id", { cart: { id: " ", currency: "USD" } }],
+    ["numeric id", { cart: { id: 4, currency: "USD" } }],
+    ["missing currency", { cart: { id: "cart-1" } }],
+  ])("keeps malformed %s as network", async (_label, body) => {
+    expect.hasAssertions();
+    cookieStore.set("morbeh-storefront-guest-session", "session-a");
+    getCurrentCart.mockResolvedValue({ status: 200, body });
+    expect(await actions.startCheckout("cart-1")).toEqual({ ok: false, reason: "network" });
+    expect(startCheckoutApi).not.toHaveBeenCalled();
+    expect(loadCheckoutItems).not.toHaveBeenCalled();
+    expect(cookieSet).not.toHaveBeenCalled();
+  });
+
+  it("keeps API 404 ownership after a matching preflight", async () => {
+    expect.hasAssertions();
+    cookieStore.set("morbeh-storefront-guest-session", "session-a");
+    getCurrentCart.mockResolvedValue(cartResponse());
+    startCheckoutApi.mockResolvedValue({ status: 404, body: null });
+    expect(await actions.startCheckout("cart-1")).toEqual({ ok: false, reason: "ownership" });
+    expect(loadCheckoutItems).not.toHaveBeenCalled();
+    expect(cookieSet).not.toHaveBeenCalled();
   });
 });
 

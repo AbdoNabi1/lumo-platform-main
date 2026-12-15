@@ -441,17 +441,33 @@ export async function startCheckout(cartId: string): Promise<CheckoutActionResul
     current.status < 200 ||
     current.status >= 300 ||
     current.body === null ||
-    current.body.cart === null
+    typeof current.body !== "object" ||
+    Array.isArray(current.body)
   ) {
     return { ok: false, reason: "network" };
   }
+  const cart: unknown = current.body.cart;
+  if (cart === null) return { ok: false, reason: "cart-conflict" };
+  if (typeof cart !== "object" || cart === null || Array.isArray(cart)) {
+    return { ok: false, reason: "network" };
+  }
+  const { id, currency } = cart as Record<string, unknown>;
+  if (
+    typeof id !== "string" ||
+    id.trim() === "" ||
+    typeof currency !== "string" ||
+    currency.trim() === ""
+  ) {
+    return { ok: false, reason: "network" };
+  }
+  if (id !== cartId) return { ok: false, reason: "cart-conflict" };
 
   // Wave 2a: a shop that requires sign-in wants the customer's session on create (and on complete).
   const customerSession = await customerSessionId();
   const started =
     customerSession === undefined
-      ? await startCheckoutApi(sessionRef, cartId, current.body.cart.currency)
-      : await startCheckoutApi(sessionRef, cartId, current.body.cart.currency, customerSession);
+      ? await startCheckoutApi(sessionRef, cartId, currency)
+      : await startCheckoutApi(sessionRef, cartId, currency, customerSession);
   if (started.status < 200 || started.status >= 300 || started.body === null) {
     if (isCartConflict(started)) return { ok: false, reason: "cart-conflict" };
     return failure(started);
