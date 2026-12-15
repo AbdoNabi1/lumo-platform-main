@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { en } from "@/messages/en";
 import { ar } from "@/messages/ar";
 import { formatNumber } from "@/lib/format";
@@ -349,3 +349,74 @@ it("keeps the attempted line pending until a delayed refusal and leaves the othe
   );
   expect(within(large!).getByRole("button", { name: en.cart.increaseQuantity })).toBeEnabled();
 });
+
+it.each(["refusal first", "success first"])(
+  "overlapping lines retain ownership: %s",
+  async (order) => {
+    expect.hasAssertions();
+    api.getInventoryAll.mockResolvedValue(null);
+    let refuse!: (value: { ok: false; reason: "limit"; available: number; inCart: number }) => void;
+    let succeed!: (value: { ok: true }) => void;
+    api.change
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            refuse = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            succeed = resolve;
+          }),
+      );
+    const event = vi.fn();
+    window.addEventListener("morbeh:cart-count", event);
+    try {
+      render(await CartPage());
+      expect(event).toHaveBeenCalledTimes(1);
+      expect(readCartCount(document.cookie)).toBe(3);
+      event.mockClear();
+      const stamp = readCartWriteStamp(document.cookie);
+      const [a, b] = screen.getAllByRole("listitem");
+      const aPlus = within(a!).getByRole("button", { name: en.cart.increaseQuantity });
+      const bPlus = within(b!).getByRole("button", { name: en.cart.increaseQuantity });
+      fireEvent.click(aPlus);
+      expect(readCartWriteStamp(document.cookie)).toBeGreaterThan(stamp);
+      expect(bPlus).toBeEnabled();
+      fireEvent.click(bPlus);
+      expect(aPlus).toBeDisabled();
+      expect(bPlus).toBeDisabled();
+      fireEvent.click(aPlus);
+      fireEvent.click(bPlus);
+      expect(api.change).toHaveBeenCalledTimes(2);
+      expect(api.change).toHaveBeenNthCalledWith(1, "cart", "p", 2, "small");
+      expect(api.change).toHaveBeenNthCalledWith(2, "cart", "p", 3, "large");
+      expect(screen.getByRole("button", { name: en.cart.clearCart })).toBeDisabled();
+      expect(screen.getByRole("button", { name: en.cart.proceedToCheckout })).toBeDisabled();
+      if (order === "refusal first") {
+        await act(async () => refuse({ ok: false, reason: "limit", available: 1, inCart: 1 }));
+        expect(within(a!).getByRole("alert")).toHaveTextContent(
+          en.cart.limit.cantAddMore.replace("{title}", "قميص Shirt"),
+        );
+        expect(bPlus).toBeDisabled();
+        expect(event).not.toHaveBeenCalled();
+        await act(async () => succeed({ ok: true }));
+      } else {
+        await act(async () => succeed({ ok: true }));
+        expect(aPlus).toBeDisabled();
+        expect(event).toHaveBeenCalledTimes(1);
+        await act(async () => refuse({ ok: false, reason: "limit", available: 1, inCart: 1 }));
+      }
+      expect(within(a!).getByRole("alert")).toHaveTextContent(
+        en.cart.limit.cantAddMore.replace("{title}", "قميص Shirt"),
+      );
+      expect(event).toHaveBeenCalledTimes(1);
+      expect(readCartCount(document.cookie)).toBe(3);
+      expect(aPlus).toBeEnabled();
+      expect(bPlus).toBeEnabled();
+    } finally {
+      window.removeEventListener("morbeh:cart-count", event);
+    }
+  },
+);
