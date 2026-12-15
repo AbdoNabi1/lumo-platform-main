@@ -132,6 +132,83 @@ describe("catalog single reads", () => {
   });
 });
 
+describe("complete inventory reads", () => {
+  const row = (available: number) => ({
+    id: String(available),
+    productId: "p",
+    variantId: null,
+    warehouseId: "w",
+    onHand: available,
+    reserved: 0,
+    available,
+  });
+  it("reads all pages with encoded cursors and tenant headers", async () => {
+    fetchMock.mockResolvedValueOnce(
+      json({ items: [row(0)], pageInfo: { hasNextPage: true, endCursor: "a /+" } }),
+    );
+    fetchMock.mockResolvedValueOnce(
+      json({ items: [row(8)], pageInfo: { hasNextPage: false, endCursor: null } }),
+    );
+    expect(await api.getInventoryAll()).toEqual([row(0), row(8)]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const first = new URL(fetchMock.mock.calls[0]![0]);
+    expect(first.searchParams.get("first")).toBe("100");
+    expect(lastCall().url.searchParams.get("after")).toBe("a /+");
+    expect(lastCall().headers["x-tenant-id"]).toEqual(expect.any(String));
+    expect(lastCall().init.cache).toBe("no-store");
+  });
+
+  it("discards earlier rows when a later page fails or is malformed", async () => {
+    for (const bad of [
+      json({}, 500),
+      json({ items: [] }),
+      json({ pageInfo: { hasNextPage: false } }),
+      json({ items: [null], pageInfo: { hasNextPage: false, endCursor: null } }),
+    ]) {
+      fetchMock.mockReset();
+      fetchMock.mockResolvedValueOnce(
+        json({ items: [row(3)], pageInfo: { hasNextPage: true, endCursor: "next" } }),
+      );
+      fetchMock.mockResolvedValueOnce(bad);
+      expect(await api.getInventoryAll()).toBeNull();
+    }
+  });
+
+  it("rejects invalid or cyclic continuation cursors", async () => {
+    for (const cursor of [null, "", "  ", 3]) {
+      fetchMock.mockReset();
+      fetchMock.mockResolvedValue(
+        json({ items: [], pageInfo: { hasNextPage: true, endCursor: cursor } }),
+      );
+      expect(await api.getInventoryAll()).toBeNull();
+    }
+    fetchMock.mockReset();
+    for (const endCursor of ["a", "b", "a"])
+      fetchMock.mockResolvedValueOnce(
+        json({ items: [], pageInfo: { hasNextPage: true, endCursor } }),
+      );
+    expect(await api.getInventoryAll()).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("accepts a terminal tenth page but rejects continuation beyond the limit", async () => {
+    for (const continues of [false, true]) {
+      fetchMock.mockReset();
+      for (let i = 1; i <= 10; i++)
+        fetchMock.mockResolvedValueOnce(
+          json({
+            items: [row(i)],
+            pageInfo: { hasNextPage: i < 10 || continues, endCursor: String(i) },
+          }),
+        );
+      expect(await api.getInventoryAll()).toEqual(
+        continues ? null : Array.from({ length: 10 }, (_, i) => row(i + 1)),
+      );
+      expect(fetchMock).toHaveBeenCalledTimes(10);
+    }
+  });
+});
+
 describe("cursor-paged reads", () => {
   it("getCollectionProducts passes the cursor and returns pageInfo", async () => {
     const pageInfo = { hasNextPage: true, endCursor: "c2" };

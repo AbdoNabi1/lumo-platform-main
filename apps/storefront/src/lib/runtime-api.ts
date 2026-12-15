@@ -107,6 +107,8 @@ export interface InventoryItemSummary {
   /** Plan 2B-1: the variant this stock belongs to; null on a legacy product-level row. */
   readonly variantId: string | null;
   readonly warehouseId: string;
+  /** Absent on older APIs, whose warehouses are treated as active. */
+  readonly warehouseActive?: boolean;
   readonly onHand: number;
   readonly reserved: number;
   readonly available: number;
@@ -582,6 +584,65 @@ export function getInventory(
   first: number = MAX_PAGE_SIZE,
 ): Promise<readonly InventoryItemSummary[] | null> {
   return fetchList<InventoryItemSummary>("/api/v1/public/inventory", { first });
+}
+
+/** Complete inventory or null: partial pages must never be used as stock caps. */
+export async function getInventoryAll(): Promise<readonly InventoryItemSummary[] | null> {
+  try {
+    const shopId = await currentShopId();
+    const items: InventoryItemSummary[] = [];
+    const seen = new Set<string>();
+    let after: string | undefined;
+    for (let page = 0; page < 10; page++) {
+      const query = new URLSearchParams({ first: String(MAX_PAGE_SIZE) });
+      if (after !== undefined) query.set("after", after);
+      const response = await fetch(`${RUNTIME_API_URL}/api/v1/public/inventory?${query}`, {
+        headers: { "x-tenant-id": shopId },
+        cache: "no-store",
+      });
+      if (!response.ok) return null;
+      const body: unknown = await response.json();
+      if (typeof body !== "object" || body === null) return null;
+      const data = body as { items?: unknown; pageInfo?: unknown };
+      if (!Array.isArray(data.items) || typeof data.pageInfo !== "object" || data.pageInfo === null)
+        return null;
+      if (
+        !data.items.every((item: unknown) => {
+          if (typeof item !== "object" || item === null) return false;
+          const row = item as Record<string, unknown>;
+          return (
+            typeof row.id === "string" &&
+            typeof row.productId === "string" &&
+            typeof row.warehouseId === "string" &&
+            (row.variantId === null || typeof row.variantId === "string") &&
+            (row.warehouseActive === undefined || typeof row.warehouseActive === "boolean") &&
+            typeof row.onHand === "number" &&
+            Number.isFinite(row.onHand) &&
+            typeof row.reserved === "number" &&
+            Number.isFinite(row.reserved) &&
+            typeof row.available === "number" &&
+            Number.isFinite(row.available)
+          );
+        })
+      )
+        return null;
+      const info = data.pageInfo as { hasNextPage?: unknown; endCursor?: unknown };
+      if (typeof info.hasNextPage !== "boolean") return null;
+      items.push(...(data.items as InventoryItemSummary[]));
+      if (!info.hasNextPage) return items;
+      if (
+        typeof info.endCursor !== "string" ||
+        info.endCursor.trim() === "" ||
+        seen.has(info.endCursor)
+      )
+        return null;
+      seen.add(info.endCursor);
+      after = info.endCursor;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 /**

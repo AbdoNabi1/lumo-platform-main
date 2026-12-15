@@ -5,6 +5,7 @@ const createCart = vi.fn();
 const addCartItem = vi.fn();
 const getPublicStore = vi.fn();
 const getInventory = vi.fn();
+const getInventoryAll = vi.fn();
 
 vi.mock("@/lib/runtime-api", () => ({
   getCurrentCart: (...args: unknown[]) => getCurrentCart(...args),
@@ -12,6 +13,7 @@ vi.mock("@/lib/runtime-api", () => ({
   addCartItem: (...args: unknown[]) => addCartItem(...args),
   getPublicStore: (...args: unknown[]) => getPublicStore(...args),
   getInventory: (...args: unknown[]) => getInventory(...args),
+  getInventoryAll: (...args: unknown[]) => getInventoryAll(...args),
   changeCartItemQuantity: vi.fn(),
   clearCart: vi.fn(),
   removeCartItem: vi.fn(),
@@ -65,6 +67,7 @@ describe("addToCart does only the work the add needs", () => {
     expect.hasAssertions();
     await actions.addToCart("p-0", 1, "v-0");
     expect(getInventory).not.toHaveBeenCalled();
+    expect(getInventoryAll).not.toHaveBeenCalled();
     const body = addCartItem.mock.calls[0]?.[1] as Record<string, unknown>;
     expect(body["inventoryAvailable"]).toBeUndefined();
   });

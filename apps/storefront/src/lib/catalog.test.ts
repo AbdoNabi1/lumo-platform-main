@@ -25,7 +25,7 @@ vi.mock("./runtime-api", () => ({
   getCollectionBySlug: (slug: string) => getCollectionBySlug(slug),
   getCollectionProducts: (slug: string, first?: number, after?: string) =>
     getCollectionProducts(slug, first, after),
-  getInventory: () => getInventory(),
+  getInventoryAll: () => getInventory(),
   searchProducts: (query: string) => searchProducts(query),
 }));
 
@@ -235,7 +235,7 @@ describe("priceOf (Plan 2C-1: the variant is the only price source)", () => {
 });
 
 describe("AvailabilityBook", () => {
-  it("sums availability across warehouses for the same product", async () => {
+  it("uses the best warehouse for the same product", async () => {
     getInventory.mockResolvedValue([
       {
         id: "i1",
@@ -257,7 +257,7 @@ describe("AvailabilityBook", () => {
       },
     ]);
     const book = await AvailabilityBook.load();
-    expect(book?.resolve("prod-1")).toEqual({ status: "ok", available: 13 });
+    expect(book?.resolve("prod-1")).toEqual({ status: "ok", available: 8 });
   });
 
   it("reports 'unknown' rather than zero for a product with no inventory row", async () => {
@@ -288,11 +288,33 @@ describe("AvailabilityBook — per variant (Plan 2B-1)", () => {
     available,
   });
 
+  it("chooses the best active warehouse, resolving exact or sole legacy rows per warehouse", async () => {
+    getInventory.mockResolvedValue([
+      { ...row("a", "v-m", 5), warehouseId: "w1" },
+      { ...row("b", "v-m", 1), warehouseId: "w1" },
+      { ...row("c", null, 8), warehouseId: "w2" },
+      { ...row("d", "v-m", 99), warehouseId: "w3", warehouseActive: false },
+    ]);
+    const book = await AvailabilityBook.load();
+    expect(book?.resolve("prod-1", "v-m")).toEqual({ status: "ok", available: 8 });
+  });
+
+  it("reports zero for inactive-only and ambiguous legacy warehouses", async () => {
+    getInventory.mockResolvedValue([
+      { ...row("a", null, 9), warehouseId: "w1" },
+      { ...row("b", null, 4), warehouseId: "w1" },
+      { ...row("c", "v-m", 99), warehouseId: "w2", warehouseActive: false },
+    ]);
+    const book = await AvailabilityBook.load();
+    expect(book?.resolve("prod-1", "v-m")).toEqual({ status: "ok", available: 0 });
+    expect(book?.resolve("missing", "v-m")).toEqual({ status: "unknown" });
+  });
+
   it("resolves one variant from its own rows only", async () => {
     getInventory.mockResolvedValue([row("a", "v-m", 5), row("b", "v-l", 2), row("c", "v-m", 1)]);
     const book = await AvailabilityBook.load();
 
-    expect(book?.resolve("prod-1", "v-m")).toEqual({ status: "ok", available: 6 });
+    expect(book?.resolve("prod-1", "v-m")).toEqual({ status: "ok", available: 5 });
     expect(book?.resolve("prod-1", "v-l")).toEqual({ status: "ok", available: 2 });
   });
 
@@ -338,6 +360,15 @@ describe("AvailabilityBook — per variant (Plan 2B-1)", () => {
       getInventory.mockResolvedValue([row("a", "v-0", 3), row("b", "v-1", 4)]);
       const book = await AvailabilityBook.load();
 
+      expect(book?.resolveProduct({ id: "prod-1", variants: variants(false, false) })).toEqual({
+        status: "ok",
+        available: 7,
+      });
+    });
+
+    it("counts one legacy pool only once across multiple variants", async () => {
+      getInventory.mockResolvedValue([row("a", null, 7)]);
+      const book = await AvailabilityBook.load();
       expect(book?.resolveProduct({ id: "prod-1", variants: variants(false, false) })).toEqual({
         status: "ok",
         available: 7,
