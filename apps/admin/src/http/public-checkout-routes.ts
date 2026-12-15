@@ -323,7 +323,8 @@ async function requireBoundCart(
   | { readonly ok: false; readonly response: AdminResponse }
 > {
   const found = await admin.publicReads.cart.get({ tenantId, cartId });
-  if (found.status < 200 || found.status >= 300) return { ok: false, response: notFoundResponse() };
+  if (found.status === 404) return { ok: false, response: notFoundResponse() };
+  if (found.status !== 200) throw new Error(`Cart not readable (status ${found.status})`);
   const cart = found.body as Cart;
   if (cart.sessionRef !== sessionRef) return { ok: false, response: notFoundResponse() };
   if (cart.status !== "active") return { ok: false, response: cartNotActiveResponse() };

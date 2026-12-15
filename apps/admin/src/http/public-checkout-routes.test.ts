@@ -42,10 +42,17 @@ const staff: Principal = {
   tenantId: "tenant-local",
 };
 
-function buildAdmin(): WiredAdmin {
+function buildAdmin(paymentMethods?: {
+  enabledMethods(tenantId: string): Promise<readonly string[]>;
+}): WiredAdmin {
   let n = 0;
   const idGenerator: IdGenerator = { generate: () => `id-${(n += 1)}` };
-  return wireAdmin({ serializer: new InMemoryEventSerializer(), idGenerator, clock });
+  return wireAdmin({
+    serializer: new InMemoryEventSerializer(),
+    idGenerator,
+    clock,
+    paymentMethods,
+  });
 }
 
 /**
@@ -447,6 +454,51 @@ describe("public checkout routes — route inventory", () => {
     expect(after.body).toMatchObject({ paymentInitiated: true });
     expect(JSON.stringify(after.body)).not.toContain("private-payment-ref");
     expect(await admin.get(checkoutId, "foreign")).toMatchObject({ status: 404 });
+  });
+  it("reports initiation only after a placed COD checkout has an intent", async () => {
+    const rawAdmin = buildAdmin({ enabledMethods: () => Promise.resolve(["stripe", "cod"]) });
+    const { admin, checkoutId, sessionRef } = await readyGuestCheckout(
+      rawAdmin,
+      "session-cod",
+      "cod@example.com",
+    );
+    unwrap(
+      await admin.paymentSelection(checkoutId, {
+        sessionRef,
+        paymentMethodRef: "cod",
+        provider: "cod",
+      }),
+      "select COD",
+    );
+    const completed = unwrap<PublicCheckoutSessionDto>(
+      await admin.complete(checkoutId, { sessionRef, idempotencyKey: "key-cod" }),
+      "complete COD",
+    );
+    expect(completed.status).toBe("completed");
+    expect(completed.orderRef).toBeTruthy();
+    const session = (
+      await rawAdmin.publicReads.checkout.get({
+        tenantId: "tenant-local",
+        checkoutSessionId: checkoutId,
+      })
+    ).body as CheckoutSession;
+    expect(session.paymentSelection?.provider).toBe("cod");
+    expect(session.paymentIntentRef).toBeUndefined();
+    const before = await admin.get(checkoutId, sessionRef);
+    expect(before.body).toMatchObject({
+      status: "completed",
+      orderRef: completed.orderRef,
+      paymentInitiated: false,
+    });
+    session.attachPaymentIntent("private-cod-ref");
+    const after = await admin.get(checkoutId, sessionRef);
+    expect(after.body).toMatchObject({
+      status: "completed",
+      orderRef: completed.orderRef,
+      paymentInitiated: true,
+    });
+    expect(JSON.stringify(after.body)).not.toContain("private-cod-ref");
+    expect(await admin.get(checkoutId, "foreign")).toEqual(await admin.get("missing", "foreign"));
   });
   it("exposes exactly the 17 guest-completable routes, all public", () => {
     const admin = routesFor(buildAdmin());
@@ -1286,6 +1338,68 @@ describe("public checkout routes — the cart is bound to the checkout (SF-1 A1)
 
   const notFoundEnvelope = async (rawAdmin: WiredAdmin) =>
     JSON.stringify((await routesFor(rawAdmin).get("no-such-session", SESSION_B)).body);
+
+  describe("cart read infrastructure failures", () => {
+    it.each(["start", "items"] as const)(
+      "propagates returned 503 on %s without a write",
+      async (path) => {
+        const rawAdmin = buildAdmin();
+        const product = await seedProduct(rawAdmin, 1999);
+        const cartId = await newCart(rawAdmin, SESSION_A, product, 1);
+        const routes = routesFor(rawAdmin);
+        const session = unwrap<PublicCheckoutSessionDto>(
+          await routes.start({ sessionRef: SESSION_A, cartRef: cartId, currency: "USD" }),
+          "start",
+        );
+        const write = vi.spyOn(
+          rawAdmin.publicReads.checkout,
+          path === "start" ? "start" : "loadItems",
+        );
+        const read = vi.spyOn(rawAdmin.publicReads.cart, "get").mockResolvedValue({
+          status: 503,
+          body: { message: "private-sentinel" },
+        });
+        const attempt =
+          path === "start"
+            ? routes.start({ sessionRef: SESSION_A, cartRef: cartId, currency: "USD" })
+            : routes.items(session.id, { sessionRef: SESSION_A, cartId });
+        const error = await attempt.catch((err: unknown) => err);
+        expect(error).toBeInstanceOf(Error);
+        expect(mapError(error).status).toBe(500);
+        expect(JSON.stringify(mapError(error))).not.toContain("private-sentinel");
+        expect(write).not.toHaveBeenCalled();
+        expect(read).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it.each(["start", "items"] as const)(
+      "propagates thrown reads on %s without a write",
+      async (path) => {
+        const rawAdmin = buildAdmin();
+        const product = await seedProduct(rawAdmin, 1999);
+        const cartId = await newCart(rawAdmin, SESSION_A, product, 1);
+        const routes = routesFor(rawAdmin);
+        const session = unwrap<PublicCheckoutSessionDto>(
+          await routes.start({ sessionRef: SESSION_A, cartRef: cartId, currency: "USD" }),
+          "start",
+        );
+        const write = vi.spyOn(
+          rawAdmin.publicReads.checkout,
+          path === "start" ? "start" : "loadItems",
+        );
+        vi.spyOn(rawAdmin.publicReads.cart, "get").mockRejectedValue(new Error("private-sentinel"));
+        const attempt =
+          path === "start"
+            ? routes.start({ sessionRef: SESSION_A, cartRef: cartId, currency: "USD" })
+            : routes.items(session.id, { sessionRef: SESSION_A, cartId });
+        const error = await attempt.catch((err: unknown) => err);
+        expect(error).toBeInstanceOf(Error);
+        expect(mapError(error).status).toBe(500);
+        expect(JSON.stringify(mapError(error))).not.toContain("private-sentinel");
+        expect(write).not.toHaveBeenCalled();
+      },
+    );
+  });
 
   describe("start", () => {
     it("an unknown cart is the uniform checkout 404, with no shop limit set", async () => {
