@@ -597,6 +597,113 @@ describe("initiatePayment — the attempt key", () => {
   });
 });
 
+describe("cart conflicts at checkout boundaries", () => {
+  it.each(["CART_NOT_ACTIVE", "CART_CHANGED"])(
+    "maps %s on start without writing the checkout cookie",
+    async (code) => {
+      cookieStore.set("morbeh-storefront-guest-session", "session-a");
+      getCurrentCart.mockResolvedValue(cartResponse());
+      startCheckoutApi.mockResolvedValue({ status: 409, body: { code } });
+      expect(await actions.startCheckout("cart-1")).toEqual({ ok: false, reason: "cart-conflict" });
+      expect(loadCheckoutItems).not.toHaveBeenCalled();
+      expect(cookieSet).not.toHaveBeenCalled();
+    },
+  );
+  it.each(["CART_NOT_ACTIVE", "CART_CHANGED"])(
+    "maps %s on items without writing the checkout cookie",
+    async (code) => {
+      cookieStore.set("morbeh-storefront-guest-session", "session-a");
+      getCurrentCart.mockResolvedValue(cartResponse());
+      startCheckoutApi.mockResolvedValue({ status: 201, body: session() });
+      loadCheckoutItems.mockResolvedValue({ status: 409, body: { code } });
+      expect(await actions.startCheckout("cart-1")).toEqual({ ok: false, reason: "cart-conflict" });
+      expect(cookieSet).not.toHaveBeenCalled();
+    },
+  );
+  it.each(["CART_NOT_ACTIVE", "CART_CHANGED"])(
+    "maps %s on complete without reading cart count",
+    async (code) => {
+      cookieStore.set("morbeh-storefront-guest-session", "session-a");
+      completeCheckoutApi.mockResolvedValue({ status: 409, body: { code } });
+      expect(await actions.completeCheckout("checkout-1", KEY)).toEqual({
+        ok: false,
+        reason: "cart-conflict",
+      });
+      expect(getCurrentCart).not.toHaveBeenCalled();
+      expect(cookieSet).not.toHaveBeenCalled();
+    },
+  );
+  it("does not change unrelated mutations for a cart conflict code", async () => {
+    cookieStore.set("morbeh-storefront-guest-session", "session-a");
+    setCheckoutShippingAddress.mockResolvedValue({ status: 409, body: { code: "CART_CHANGED" } });
+    expect(await actions.setShippingAddress("checkout-1", address)).toEqual({
+      ok: false,
+      reason: "unavailable",
+    });
+  });
+});
+
+describe("completeCheckout — structured stock issues", () => {
+  const line = { productId: "p1", variantId: null, title: null, requested: 2, available: 0 };
+
+  it.each([{ code: "OUT_OF_STOCK" }, { code: "BUSINESS_RULE", message: "OUT_OF_STOCK: short" }])(
+    "maps complete valid lines for %o without leaking extra fields",
+    async (envelope) => {
+      cookieStore.set("morbeh-storefront-guest-session", "session-a");
+      completeCheckoutApi.mockResolvedValue({
+        status: 409,
+        body: {
+          ...envelope,
+          lines: [
+            { ...line, secret: "not exposed" },
+            { productId: "p1", variantId: "v2", title: "Shirt", requested: 5, available: 3 },
+          ],
+        },
+      });
+      expect(await actions.completeCheckout("checkout-1", KEY)).toEqual({
+        ok: false,
+        reason: "out-of-stock",
+        lines: [
+          line,
+          { productId: "p1", variantId: "v2", title: "Shirt", requested: 5, available: 3 },
+        ],
+      });
+      expect(getCurrentCart).not.toHaveBeenCalled();
+      expect(cookieSet).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    undefined,
+    null,
+    [],
+    {},
+    [null],
+    [line, null],
+    [line, "bad"],
+    [{ ...line, productId: " " }],
+    [{ ...line, productId: 1 }],
+    [{ ...line, variantId: "" }],
+    [{ ...line, variantId: "  " }],
+    [{ ...line, variantId: 4 }],
+    [{ ...line, title: undefined }],
+    [{ ...line, title: 3 }],
+    [{ ...line, requested: 1.5 }],
+    [{ ...line, requested: Number.MAX_SAFE_INTEGER + 1 }],
+    [{ ...line, available: -1 }],
+    [{ ...line, available: 0.5 }],
+    [{ ...line, available: 2 }],
+    [{ ...line, requested: "2" }],
+  ])("falls back to the exact generic result for invalid lines %#", async (lines) => {
+    cookieStore.set("morbeh-storefront-guest-session", "session-a");
+    completeCheckoutApi.mockResolvedValue({ status: 409, body: { code: "OUT_OF_STOCK", lines } });
+    expect(await actions.completeCheckout("checkout-1", KEY)).toEqual({
+      ok: false,
+      reason: "out-of-stock",
+    });
+  });
+});
+
 describe("completeCheckout — out of stock (Plan 2B-3)", () => {
   it("maps a 409 whose message starts with OUT_OF_STOCK: to the out-of-stock reason", async () => {
     cookieStore.set("morbeh-storefront-guest-session", "session-a");

@@ -66,6 +66,7 @@ type ErrorReason =
   | "validation"
   | "unavailable"
   | "out-of-stock"
+  | "cart-conflict"
   | "draft-locked"
   | "discounts-changed"
   | "login-required"
