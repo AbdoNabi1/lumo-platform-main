@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import {
   CART_COUNT_COOKIE,
   CART_WRITE_STAMP_COOKIE,
@@ -58,28 +58,61 @@ vi.mock("@/lib/customer-session", () => ({
 
 const ok = () => Promise.resolve({ ok: true as const, checkoutSessionId: "cs-1" });
 const completeCheckout = vi.hoisted(() => vi.fn());
+const initiatePayment = vi.hoisted(() => vi.fn());
+const preparation = vi.hoisted(() => ({
+  setContactEmail: vi.fn(),
+  setShippingAddress: vi.fn(),
+  requestShippingQuote: vi.fn(),
+  selectShipping: vi.fn(),
+  setBillingAddress: vi.fn(),
+  selectPayment: vi.fn(),
+  recalculate: vi.fn(),
+  requestTax: vi.fn(),
+}));
 vi.mock("@/app/(store)/checkout/actions", () => ({
-  setContactEmail: () => ok(),
-  setShippingAddress: () => ok(),
-  requestShippingQuote: () =>
-    Promise.resolve({
+  setContactEmail: (...args: unknown[]) => {
+    preparation.setContactEmail(...args);
+    return ok();
+  },
+  setShippingAddress: (...args: unknown[]) => {
+    preparation.setShippingAddress(...args);
+    return ok();
+  },
+  requestShippingQuote: (...args: unknown[]) => {
+    preparation.requestShippingQuote(...args);
+    return Promise.resolve({
       ok: true,
       checkoutSessionId: "cs-1",
       quotes: [{ method: "rate-standard", name: "Standard shipping", rateAmountMinor: 500 }],
-    }),
-  selectShipping: () => ok(),
-  setBillingAddress: () => ok(),
-  selectPayment: () => ok(),
-  recalculate: () =>
-    Promise.resolve({
+    });
+  },
+  selectShipping: (...args: unknown[]) => {
+    preparation.selectShipping(...args);
+    return ok();
+  },
+  setBillingAddress: (...args: unknown[]) => {
+    preparation.setBillingAddress(...args);
+    return ok();
+  },
+  selectPayment: (...args: unknown[]) => {
+    preparation.selectPayment(...args);
+    return ok();
+  },
+  recalculate: (...args: unknown[]) => {
+    preparation.recalculate(...args);
+    return Promise.resolve({
       ok: true,
       checkoutSessionId: "cs-1",
       discounts: { order: 0, shipping: 0 },
-    }),
-  requestTax: () => ok(),
+    });
+  },
+  requestTax: (...args: unknown[]) => {
+    preparation.requestTax(...args);
+    return ok();
+  },
   completeCheckout,
   checkCompletion: () => Promise.resolve({ ok: true, completed: false }),
-  initiatePayment: () => Promise.resolve({ ok: true, next: "confirmation" }),
+  initiatePayment,
   applyDiscountCode: () => ok(),
   removeDiscountCode: () => ok(),
 }));
@@ -131,6 +164,7 @@ function clearBrowser(): void {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  initiatePayment.mockReset().mockResolvedValue({ ok: true, next: "confirmation" });
   clearBrowser();
   clearAttemptKey("complete", "cs-1");
   clearAttemptKey("payment", "cs-1");
@@ -145,10 +179,69 @@ afterEach(() => {
   clearBrowser();
 });
 
+function fillCheckout() {
+  fireEvent.change(screen.getByLabelText(en.checkout.contact.label), {
+    target: { value: "guest@example.com" },
+  });
+  for (const [label, value] of [
+    [en.checkout.address.name, "Mona Ali"],
+    [en.checkout.address.line1, "1 Main St"],
+    [en.checkout.address.city, "Cairo"],
+    [en.checkout.address.phone, "01012345678"],
+    [en.checkout.address.governorate, "EG-C"],
+  ] as const)
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+}
+
+const prepCounts = () => Object.values(preparation).map((spy) => spy.mock.calls.length);
+
 const placed = (overrides: Partial<CheckoutSessionSummary> = {}) =>
   session({ orderRef: "order-1", selectedPaymentMethod: "cod", ...overrides });
 
 describe("/checkout: a placed cash-on-delivery order", () => {
+  it.each(["false", "absent"] as const)(
+    "COD network failure, reload and retry (%s)",
+    async (flag) => {
+      let resolvePayment!: (value: { ok: false; reason: "network" }) => void;
+      const pending = new Promise<{ ok: false; reason: "network" }>((resolve) => {
+        resolvePayment = resolve;
+      });
+      initiatePayment
+        .mockImplementationOnce(() => pending)
+        .mockResolvedValueOnce({ ok: true, next: "confirmation" });
+      completeCheckout.mockResolvedValue({ ok: true, checkoutSessionId: "cs-1", cartCount: null });
+      jar.set(CART_WRITE_STAMP_COOKIE, "1");
+      document.cookie = `${CART_WRITE_STAMP_COOKIE}=1; Path=/`;
+      const first = await renderPage();
+      fillCheckout();
+      fireEvent.click(screen.getByRole("button", { name: /Complete order|Pay now/ }));
+      await waitFor(() => expect(initiatePayment).toHaveBeenCalledTimes(1));
+      expect(completeCheckout).toHaveBeenCalledTimes(1);
+      expect(router.push).not.toHaveBeenCalled();
+      const [id, key] = initiatePayment.mock.calls[0]!;
+      expect(id).toBe("cs-1");
+      expect(key).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
+      );
+      await act(async () => resolvePayment({ ok: false, reason: "network" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent(en.checkout.paymentOpenError);
+      expect(router.push).not.toHaveBeenCalled();
+      expect(window.sessionStorage.getItem("morbeh.checkout.payment-attempt.cs-1")).toBe(key);
+      first.unmount();
+      jar.set(CART_WRITE_STAMP_COOKIE, String(readCartWriteStamp(document.cookie)));
+      found.session = flag === "false" ? placed({ paymentInitiated: false }) : placed();
+      await renderPage();
+      expect(router.redirect).not.toHaveBeenCalled();
+      const before = prepCounts();
+      fireEvent.click(screen.getByRole("button", { name: en.checkout.paymentPayNow }));
+      await waitFor(() => expect(router.push).toHaveBeenCalledTimes(1));
+      expect(router.push).toHaveBeenCalledWith("/checkout/confirmation/cs-1");
+      expect(initiatePayment).toHaveBeenCalledTimes(2);
+      expect(initiatePayment.mock.calls[1]).toEqual([id, key]);
+      expect(completeCheckout).toHaveBeenCalledTimes(1);
+      expect(prepCounts()).toEqual(before);
+    },
+  );
   it("initiated (paymentInitiated true): goes to its receipt and shows no payment panel", async () => {
     expect.hasAssertions();
     found.session = placed({ paymentInitiated: true });
@@ -206,6 +299,42 @@ describe("/checkout: a placed cash-on-delivery order", () => {
 });
 
 describe("/checkout: Back after an order (the page echoes the cart write stamp)", () => {
+  it("persisted pageshow on a fresh mounted page blocks stale submission until fresh placed output", async () => {
+    completeCheckout.mockResolvedValue({ ok: true, checkoutSessionId: "cs-1", cartCount: null });
+    document.cookie = `${CART_COUNT_COOKIE}=3; Path=/`;
+    document.cookie = `${CART_WRITE_STAMP_COOKIE}=1; Path=/`;
+    jar.set(CART_WRITE_STAMP_COOKIE, "1");
+    const view = await renderPage();
+    expect(router.refresh).not.toHaveBeenCalled();
+    fillCheckout();
+    fireEvent.click(screen.getByRole("button", { name: /Complete order|Pay now/ }));
+    await waitFor(() => expect(router.push).toHaveBeenCalledTimes(1));
+    expect(readCartCount(document.cookie)).toBe(3);
+    expect(readCartWriteStamp(document.cookie)).toBeGreaterThan(1);
+    act(() => {
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    });
+    const wrapper = document.body.querySelector("[inert]");
+    expect(wrapper).not.toBeNull();
+    expect(wrapper).toHaveAttribute("aria-busy", "true");
+    expect(router.refresh).toHaveBeenCalledTimes(1);
+    const before = prepCounts();
+    act(() => {
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Complete order|Pay now/ }));
+    expect(router.refresh).toHaveBeenCalledTimes(1);
+    expect(completeCheckout).toHaveBeenCalledTimes(1);
+    expect(initiatePayment).toHaveBeenCalledTimes(1);
+    expect(prepCounts()).toEqual(before);
+    jar.set(CART_WRITE_STAMP_COOKIE, String(readCartWriteStamp(document.cookie)));
+    found.session = placed({ paymentInitiated: false });
+    view.rerender(await CheckoutPage({ searchParams: Promise.resolve({}) }));
+    await waitFor(() => expect(document.body.querySelector("[inert]")).toBeNull());
+    expect(document.body.querySelector('[aria-busy="true"]')).toBeNull();
+    expect(screen.getByRole("button", { name: en.checkout.paymentPayNow })).toBeInTheDocument();
+    expect(completeCheckout).toHaveBeenCalledTimes(1);
+  });
   it("rendered under stamp 1 while the browser is at 2: refreshes once, the form is inert", async () => {
     expect.hasAssertions();
     jar.set(CART_WRITE_STAMP_COOKIE, "1");
