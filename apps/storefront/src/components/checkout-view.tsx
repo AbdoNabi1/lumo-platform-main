@@ -9,7 +9,7 @@ import {
   useTransition,
   type ReactNode,
 } from "react";
-import Link from "next/link";
+
 import { useRouter } from "next/navigation";
 import { Button, Card, CardContent, CardHeader, CardTitle, Input, Label } from "@platform/ui";
 import {
@@ -26,6 +26,7 @@ import {
   setShippingAddress,
   type CheckoutActionResult,
   type CheckoutFieldError,
+  type StockIssue,
 } from "@/app/(store)/checkout/actions";
 import { hasProvinces, PROVINCES } from "@platform/regions";
 import { attemptKey, clearAttemptKey, peekAttemptKey } from "@/lib/checkout-attempt-key";
@@ -46,7 +47,7 @@ import {
   type PublicCheckoutSettings,
 } from "@/lib/checkout-settings-model";
 import { markCartWritten, readCartWriteStamp, setCartCountClient } from "@/lib/cart-count";
-import { formatCurrency } from "@/lib/format";
+import { formatCurrency, formatNumber } from "@/lib/format";
 import type { Locale } from "@/lib/i18n";
 import type {
   CheckoutAddressInput,
@@ -283,6 +284,7 @@ function errorBody(reason: ErrorReason, t: Dictionary, invoice: boolean): string
   if (reason === "validation") return t.checkout.validationErrorBody;
   if (reason === "unavailable") return t.checkout.unavailableErrorBody;
   if (reason === "out-of-stock") return t.checkout.outOfStock;
+  if (reason === "cart-conflict") return t.checkout.cartConflict;
   if (reason === "discounts-changed") return t.checkout.discountsChanged;
   if (reason === "login-required") return t.checkout.loginRequired.title;
   if (reason === "paymentOpen") return t.checkout.paymentOpenError;
@@ -376,12 +378,18 @@ function ErrorBanner({
   bannerRef,
   invoice = false,
   showRegister = true,
+  lines,
+  session,
+  locale,
 }: {
   readonly reason: ErrorReason;
   readonly t: Dictionary;
   readonly bannerRef: React.RefObject<HTMLDivElement | null>;
   readonly invoice?: boolean;
   readonly showRegister?: boolean;
+  readonly lines?: readonly StockIssue[];
+  readonly session?: CheckoutSessionSummary;
+  readonly locale?: Locale;
 }) {
   // Wave 2a: the shop only takes orders from signed-in customers; say so, with the way in.
   if (reason === "login-required") {
@@ -402,13 +410,49 @@ function ErrorBanner({
           : "border-destructive/40 bg-destructive/10 text-destructive rounded-md border px-3 py-2 text-sm"
       }
     >
-      {errorBody(reason, t, invoice)}
-      {reason === "out-of-stock" && !invoice && (
+      {reason === "out-of-stock" &&
+      !invoice &&
+      lines !== undefined &&
+      session !== undefined &&
+      locale !== undefined ? (
+        <>
+          {t.checkout.stockIssues.intro}
+          <ul>
+            {lines.map((line, index) => {
+              const item = session.items.find(
+                (candidate) =>
+                  candidate.productId === line.productId &&
+                  (candidate.variantId ?? null) === line.variantId,
+              );
+              const title = line.title?.trim() || item?.title?.trim() || t.cart.productUnavailable;
+              const variant = item?.variantTitle?.trim();
+              const label = variant ? `${title} (${variant})` : title;
+              const template =
+                line.available === 0
+                  ? t.checkout.stockIssues.lineSoldOut
+                  : t.checkout.stockIssues.lineLeft.replace(
+                      "{count}",
+                      formatNumber(locale, line.available),
+                    );
+              return (
+                <li key={index}>
+                  <IsolatedText template={template} token="{title}" value={label} />
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      ) : (
+        errorBody(reason, t, invoice)
+      )}
+      {((reason === "out-of-stock" && !invoice) || reason === "cart-conflict") && (
         <>
           {" "}
-          <Link href="/cart" className="font-medium underline">
-            {t.checkout.backToCart}
-          </Link>
+          <a href="/cart" className="font-medium underline">
+            {reason === "out-of-stock" && lines !== undefined
+              ? t.checkout.stockIssues.editCart
+              : t.checkout.backToCart}
+          </a>
         </>
       )}
     </div>
@@ -644,7 +688,12 @@ function CheckoutForm({
   );
   const initialBillingCountry = defaultCountry(billingCountries);
   const [isPending, startTransition] = useTransition();
-  const [error, setError] = useState<ErrorReason | null>(null);
+  const [error, setErrorState] = useState<ErrorReason | null>(null);
+  const [stockLines, setStockLines] = useState<readonly StockIssue[] | undefined>();
+  function setError(reason: ErrorReason | null): void {
+    setStockLines(undefined);
+    setErrorState(reason);
+  }
   // Counts the times the same banner was asked for again, so a second press scrolls back to it.
   const [errorAgain, setErrorAgain] = useState(0);
   const [redirecting, setRedirecting] = useState(false);
@@ -756,8 +805,9 @@ function CheckoutForm({
     setSelectedMethodState(method);
   }
 
-  function fail(reason: ErrorReason): false {
-    setError(reason);
+  function fail(reason: ErrorReason, lines?: readonly StockIssue[]): false {
+    setErrorState(reason);
+    setStockLines(lines);
     setErrorAgain((count) => count + 1);
     return false;
   }
@@ -772,11 +822,12 @@ function CheckoutForm({
   /** A refused action: its reason, and the inputs a 422 named. */
   function failFrom(result: Extract<CheckoutActionResult, { readonly ok: false }>): false {
     setFieldErrors(fieldMessages(result.fields, t));
-    return fail(result.reason);
+    return fail(result.reason, result.reason === "out-of-stock" ? result.lines : undefined);
   }
 
   /** Like choosing a shipping method: a change the shopper just made supersedes the old message. */
   function clearError(): void {
+    setStockLines(undefined);
     setError(null);
   }
 
@@ -1294,6 +1345,9 @@ function CheckoutForm({
               bannerRef={bannerRef}
               invoice={draftMode}
               showRegister={settings.accountsMode !== "disabled"}
+              lines={error === "out-of-stock" ? stockLines : undefined}
+              session={session}
+              locale={locale}
             />
           )}
 

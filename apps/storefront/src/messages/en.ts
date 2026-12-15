@@ -362,6 +362,14 @@ export const en = {
     unavailableErrorBody: "This checkout can no longer be changed. Start again from your cart.",
     outOfStock:
       "Some items in your cart are no longer available in the quantity you chose. Update your cart and try again.",
+    cartConflict:
+      "Your cart has changed or is no longer active. Open your current cart to continue.",
+    stockIssues: {
+      intro: "Some items aren't available in the quantity you chose:",
+      lineLeft: "{title}: only {count} available",
+      lineSoldOut: "{title}: sold out",
+      editCart: "Edit quantities in cart",
+    },
     itemsDropped: "Some items are no longer available",
     /** Order operations Part 4 — a checkout that pays a merchant's draft order. */
     invoiceBadge: "Invoice #{draft}",

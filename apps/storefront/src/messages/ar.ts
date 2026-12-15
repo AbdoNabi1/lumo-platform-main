@@ -353,6 +353,13 @@ export const ar: Dictionary = {
     validationErrorBody: "هناك خطأ في هذه الخطوة. تحقق من البيانات وحاول مرة أخرى.",
     unavailableErrorBody: "لم يعد بالإمكان تعديل عملية الدفع هذه. ابدأ مرة أخرى من سلتك.",
     outOfStock: "في منتجات في سلتك الكمية المطلوبة منها مش متاحة دلوقتي. عدّل السلة وجرّب تاني.",
+    cartConflict: "السلة اتغيّرت أو مبقتش متاحة. افتح سلتك الحالية علشان تكمل.",
+    stockIssues: {
+      intro: "في منتجات الكمية المطلوبة منها مش متاحة:",
+      lineLeft: "{title}: المتاح {count} بس",
+      lineSoldOut: "{title}: نفدت الكمية",
+      editCart: "عدّل الكميات في السلة",
+    },
     itemsDropped: "بعض المنتجات لم تعد متاحة",
     invoiceBadge: "فاتورة #{draft}",
     fixedShippingHint: "حدّد المتجر الشحن لهذا الطلب.",

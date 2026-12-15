@@ -78,6 +78,7 @@ export function CartView({
     "unavailable" | "choose-variant" | "ownership" | "network" | null
   >(null);
   const [checkoutError, setCheckoutError] = useState(false);
+  const [cartConflict, setCartConflict] = useState(false);
   /** Wave 2a: what the shop's add-to-cart limit said about the last change, worded for the shopper. */
   const [limitNotice, setLimitNotice] = useState<string | null>(null);
   const [stockNotice, setStockNotice] = useState<{
@@ -167,12 +168,18 @@ export function CartView({
       setPendingCheckout(false);
       if (!result.ok) {
         const over = result.fields?.find((entry) => entry.field === "quantity");
+        setCartConflict(result.reason === "cart-conflict");
         setLoginRequired(result.reason === "login-required");
         setLimitNotice(over === undefined ? null : limitText(over.message));
-        setCheckoutError(result.reason !== "login-required" && over === undefined);
+        setCheckoutError(
+          result.reason !== "login-required" &&
+            result.reason !== "cart-conflict" &&
+            over === undefined,
+        );
         return;
       }
       setCheckoutError(false);
+      setCartConflict(false);
       setLoginRequired(false);
       setLimitNotice(null);
       router.push("/checkout");
@@ -346,6 +353,14 @@ export function CartView({
           </div>
         </div>
         {checkoutError && <p className="text-destructive text-xs">{t.cart.checkoutErrorBody}</p>}
+        {cartConflict && (
+          <p role="alert" className="text-destructive text-xs">
+            {t.checkout.cartConflict}{" "}
+            <a href="/cart" className="font-medium underline">
+              {t.checkout.backToCart}
+            </a>
+          </p>
+        )}
         {loginRequired && (
           <LoginRequiredNotice t={t} showRegister={settings.accountsMode !== "disabled"} />
         )}
