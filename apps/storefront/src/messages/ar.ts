@@ -120,6 +120,7 @@ export const ar: Dictionary = {
     inStock: "متوفر {count}",
     inStockNoCount: "متوفر",
     outOfStock: "نفد المخزون",
+    stock: { soldOut: "نفدت الكمية", lowStock: "المتبقي {count} بس" },
     availabilityUnknown: "التوفر غير معروف",
     backToShop: "العودة إلى المتجر",
     addToCart: "أضف إلى السلة",
@@ -217,6 +218,11 @@ export const ar: Dictionary = {
     startingCheckout: "جارٍ بدء الدفع…",
     checkoutErrorBody: "تعذّر بدء عملية الدفع. حاول مرة أخرى.",
     lineLimit: "تقدر تضيف لحد {limit} من هذا المنتج",
+    limit: {
+      onlyN: "تقدر تضيف {count} بس من المنتج ده لسلتك.",
+      cantAddMore: "مينفعش تضيف كمية أكتر من {title} للسلة.",
+      soldOut: "المنتج «{title}» نفدت كميته.",
+    },
   },
   checkout: {
     title: "الدفع",

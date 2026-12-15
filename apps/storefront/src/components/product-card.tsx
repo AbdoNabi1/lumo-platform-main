@@ -102,6 +102,8 @@ export function ProductCard({
         <CardFooter>
           <AddToCartButton
             productId={product.id}
+            productName={product.name}
+            locale={locale}
             variantId={product.variants[0]?.id}
             outOfStock={outOfStock}
             sellableWhenOutOfStock={product.variants[0]?.sellableWhenOutOfStock}

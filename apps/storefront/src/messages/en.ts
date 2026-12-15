@@ -117,6 +117,7 @@ export const en = {
     inStock: "{count} in stock",
     inStockNoCount: "In stock",
     outOfStock: "Out of stock",
+    stock: { soldOut: "Sold out", lowStock: "Low stock: {count} left" },
     availabilityUnknown: "Availability unknown",
     backToShop: "Back to shop",
     addToCart: "Add to cart",
@@ -216,6 +217,11 @@ export const en = {
     checkoutErrorBody: "Couldn't start checkout. Try again.",
     /** Wave 2a: the shop caps how many of one item a cart line may hold. */
     lineLimit: "You can add up to {limit} of this item",
+    limit: {
+      onlyN: "You can only add {count} of this item to your cart.",
+      cantAddMore: "You can't add more {title} to the cart.",
+      soldOut: "{title} is already sold out.",
+    },
   },
   checkout: {
     title: "Checkout",

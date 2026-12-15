@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { formatNumber } from "@/lib/format";
+import { ar } from "@/messages/ar";
 import { en } from "@/messages/en";
 import type { CartActionResult } from "@/app/(store)/cart/actions";
 import { AddToCartButton } from "./add-to-cart-button";
@@ -23,6 +25,65 @@ beforeEach(() => {
 });
 
 describe("AddToCartButton (Task 9 entry point)", () => {
+  it("uses total available for a structured stock refusal", async () => {
+    addToCart.mockResolvedValue({
+      ok: false,
+      reason: "limit",
+      message: "Only 3 available",
+      available: 3,
+      inCart: 1,
+    });
+    render(<AddToCartButton productId="prod-1" outOfStock={false} t={en} />);
+    fireEvent.click(screen.getByRole("button", { name: en.product.addToCart }));
+    expect(
+      await screen.findByText("You can only add 3 of this item to your cart."),
+    ).toBeInTheDocument();
+  });
+
+  it.each([
+    [0, 0, "is already sold out"],
+    [3, 3, "can't add more"],
+  ] as const)("isolates the title for stock %i held %i", async (available, inCart, text) => {
+    addToCart.mockResolvedValue({
+      ok: false,
+      reason: "limit",
+      message: "server text",
+      available,
+      inCart,
+    });
+    render(
+      <AddToCartButton
+        productId="p"
+        productName="Shirt قميص"
+        outOfStock={false}
+        t={en}
+        locale="en"
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: en.product.addToCart }));
+    const title = await screen.findByText("Shirt قميص");
+    expect(title.tagName).toBe("BDI");
+    expect(title.parentElement).toHaveTextContent(text);
+    expect(screen.queryByText("server text")).not.toBeInTheDocument();
+  });
+
+  it("formats the stock refusal count in Arabic", async () => {
+    addToCart.mockResolvedValue({
+      ok: false,
+      reason: "limit",
+      message: "Only 3 available",
+      available: 3,
+      inCart: 1,
+    });
+    render(
+      <AddToCartButton productId="p" productName="قميص" outOfStock={false} t={ar} locale="ar" />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: ar.product.addToCart }));
+    expect(
+      await screen.findByText(`تقدر تضيف ${formatNumber("ar", 3)} بس من المنتج ده لسلتك.`),
+    ).toBeInTheDocument();
+  });
+
   it("adds a single unit of the product and shows the success state with a link to the cart", async () => {
     addToCart.mockResolvedValue({ ok: true });
     render(<AddToCartButton productId="prod-1" outOfStock={false} t={en} />);

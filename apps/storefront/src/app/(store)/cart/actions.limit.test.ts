@@ -89,6 +89,26 @@ describe("structured stock refusals", () => {
     }
   });
 
+  it("does not take stock data from the top level or a different field", async () => {
+    addCartItem.mockResolvedValue({
+      status: 422,
+      body: {
+        code: "INSUFFICIENT_STOCK",
+        available: 3,
+        inCart: 1,
+        fields: [
+          { field: "quantity", message: "You can add up to 5 of this item" },
+          { field: "other", code: "INSUFFICIENT_STOCK", available: 3, inCart: 1 },
+        ],
+      },
+    });
+    expect(await actions.addToCart("p1", 1, "v1")).toEqual({
+      ok: false,
+      reason: "limit",
+      message: "You can add up to 5 of this item",
+    });
+  });
+
   it("exposes stock on an actual quantity refusal", async () => {
     changeCartItemQuantity.mockResolvedValue(stock);
     expect(await actions.changeQuantity("cart-1", "p1", 4, "v1")).toEqual({

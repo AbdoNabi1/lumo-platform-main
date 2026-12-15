@@ -5,6 +5,9 @@ import Link from "next/link";
 import { Button } from "@platform/ui";
 import { addToCart } from "@/app/(store)/cart/actions";
 import { markCartWritten, notifyCartChanged, setCartCountClient } from "@/lib/cart-count";
+import { formatNumber } from "@/lib/format";
+import type { Locale } from "@/lib/i18n";
+import { IsolatedText } from "./isolated-text";
 import type { Dictionary } from "@/messages/en";
 import { usePreviewMode } from "./preview-mode";
 
@@ -17,12 +20,18 @@ import { usePreviewMode } from "./preview-mode";
  */
 export function AddToCartButton({
   productId,
+  productName = "",
+  locale = "en",
+  soldOut = false,
   variantId,
   outOfStock,
   sellableWhenOutOfStock,
   t,
 }: {
   readonly productId: string;
+  readonly productName?: string;
+  readonly locale?: Locale;
+  readonly soldOut?: boolean;
   /** Plan 2A: the variant being bought; omitted only for a product the server can default (one variant). */
   readonly variantId?: string;
   readonly outOfStock: boolean;
@@ -37,6 +46,9 @@ export function AddToCartButton({
   >("idle");
   /** Wave 2a: the shop's add-to-cart limit, as the server worded it. */
   const [limitMessage, setLimitMessage] = useState<string | null>(null);
+  const [stockMessage, setStockMessage] = useState<{ available: number; inCart: number } | null>(
+    null,
+  );
 
   function onClick(): void {
     startTransition(async () => {
@@ -57,6 +69,11 @@ export function AddToCartButton({
         return;
       }
       if (response.reason === "limit") {
+        setStockMessage(
+          response.available !== undefined && response.inCart !== undefined
+            ? { available: response.available, inCart: response.inCart }
+            : null,
+        );
         const limit = response.message === undefined ? null : /\d+/.exec(response.message)?.[0];
         setLimitMessage(
           limit === undefined || limit === null
@@ -79,7 +96,11 @@ export function AddToCartButton({
         loading={isPending}
         onClick={onClick}
       >
-        {isPending ? t.product.addingToCart : t.product.addToCart}
+        {isPending
+          ? t.product.addingToCart
+          : soldOut
+            ? t.product.stock.soldOut
+            : t.product.addToCart}
       </Button>
       {/* Ruling 15: a preview is view-only (the middleware refuses its POSTs anyway). */}
       {preview.active && <p className="text-muted-foreground text-xs">{t.preview.unavailable}</p>}
@@ -95,7 +116,21 @@ export function AddToCartButton({
         <p className="text-destructive text-xs">{t.product.addToCartUnavailable}</p>
       )}
       {result === "limit" && (
-        <p className="text-destructive text-xs">{limitMessage ?? t.product.addToCartError}</p>
+        <p className="text-destructive text-xs">
+          {stockMessage === null ? (
+            (limitMessage ?? t.product.addToCartError)
+          ) : stockMessage.available > 0 && stockMessage.inCart < stockMessage.available ? (
+            t.cart.limit.onlyN.replace("{count}", formatNumber(locale, stockMessage.available))
+          ) : (
+            <IsolatedText
+              template={
+                stockMessage.available === 0 ? t.cart.limit.soldOut : t.cart.limit.cantAddMore
+              }
+              token="{title}"
+              value={productName}
+            />
+          )}
+        </p>
       )}
       {result === "choose-variant" && (
         <p className="text-destructive text-xs">{t.product.chooseVariant}</p>

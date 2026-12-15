@@ -19,6 +19,29 @@ vi.mock("@/app/(store)/cart/actions", () => ({
 beforeEach(() => addToCart.mockReset());
 
 describe("AddToCartButton tells the header bubble", () => {
+  it("does not change count, stamp or announce on a stock refusal", async () => {
+    document.cookie = "morbeh_cart_count=4; Path=/";
+    const before = markCartWritten();
+    const seen = vi.fn();
+    window.addEventListener(CART_COUNT_EVENT, seen);
+    addToCart.mockResolvedValue({
+      ok: false,
+      reason: "limit",
+      message: "Only 3 available",
+      available: 3,
+      inCart: 1,
+    });
+    render(<AddToCartButton productId="p" outOfStock={false} t={en} />);
+    fireEvent.click(screen.getByRole("button", { name: en.product.addToCart }));
+    expect(
+      await screen.findByText("You can only add 3 of this item to your cart."),
+    ).toBeInTheDocument();
+    expect(readCartCount(document.cookie)).toBe(4);
+    expect(readCartWriteStamp(document.cookie)).toBe(before);
+    expect(seen).not.toHaveBeenCalled();
+    window.removeEventListener(CART_COUNT_EVENT, seen);
+  });
+
   it("announces a cart change after a successful add", async () => {
     expect.hasAssertions();
     addToCart.mockResolvedValue({ ok: true });
