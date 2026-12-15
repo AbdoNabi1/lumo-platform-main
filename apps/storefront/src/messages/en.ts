@@ -297,6 +297,9 @@ export const en = {
       show: "Show order summary",
       quantity: "Quantity",
       subtotal: "Subtotal",
+      /** The thank-you summary's subtotal line; `{count}` is the number of pieces ordered. */
+      subtotalItems: "Subtotal · {count} items",
+      subtotalItem: "Subtotal · 1 item",
       shipping: "Shipping",
       discount: "Discount",
       enterShippingAddress: "Enter shipping address",
@@ -374,6 +377,20 @@ export const en = {
       thankYouNoName: "Thank you!",
       orderNumber: "Order #{number}",
       confirmed: "Your order is confirmed",
+      /** The address card's label; the full address in the customer card keeps `shippingAddress`. */
+      deliveringTo: "Delivering to",
+      /** Only said when the order has a contact email (the confirmation mail is best effort, no timing). */
+      confirmedBodyEmail: "Check your email for your order confirmation.",
+      /** `{phone}` is the contact phone; only said for a nonblank phone and no email. */
+      confirmedBodyPhone: "We'll contact you on {phone} if we need to confirm anything.",
+      updatesTitle: "Order updates",
+      /** Only said when the order has a contact email (the shipping confirmation mail). No delivery promise. */
+      updatesBody: "Check your email for shipping updates.",
+      billingSameAsShipping: "Same as shipping address",
+      needHelp: "Need help?",
+      contactUs: "Contact us",
+      /** `aria-label` of the store's policy links. */
+      policiesLabel: "Store policies",
       contactInformation: "Contact information",
       shippingAddress: "Shipping address",
       /** A payment method this page has no wording for (never a raw provider id). */

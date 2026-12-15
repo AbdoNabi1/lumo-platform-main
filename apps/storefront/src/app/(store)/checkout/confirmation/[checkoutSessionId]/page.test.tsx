@@ -23,6 +23,7 @@ const request = vi.hoisted(() => ({ token: null as string | null, locale: "en" a
 vi.mock("@/lib/request-locale", () => ({
   getRequestLocale: async () => request.locale,
   getPreviewToken: async () => request.token,
+  getRequestShell: async () => ({ footer: { policies: [] } }),
 }));
 
 // The thank-you page must not need any Server Action (those are what re-render the route).
@@ -43,7 +44,8 @@ const getCheckoutSession = vi.hoisted(() =>
   ),
 );
 const resolveCurrentCustomer = vi.hoisted(() => vi.fn());
-vi.mock("@/lib/runtime-api", () => ({ getCheckoutSession }));
+const getCurrentCart = vi.hoisted(() => vi.fn(async () => ({ status: 200, body: { cart: null } })));
+vi.mock("@/lib/runtime-api", () => ({ getCheckoutSession, getCurrentCart }));
 vi.mock("@/lib/customer-session", () => ({
   CUSTOMER_SESSION_COOKIE: "customer",
   resolveCurrentCustomer,
@@ -262,7 +264,9 @@ describe("thank-you page: the Shopify layout", () => {
 
     const payment = screen.getByText(en.checkout.sections.payment).closest("section");
     expect(payment).toHaveTextContent(en.checkout.paymentMethod.cod);
-    expect(payment).toHaveTextContent(`Pay ${money(26000)} in cash when your order arrives`);
+    expect(
+      screen.getByText(`Pay ${money(26000)} in cash when your order arrives`),
+    ).toBeInTheDocument();
   });
 
   it("a card payment says nothing about cash", async () => {
@@ -301,7 +305,7 @@ describe("thank-you page: the Shopify layout", () => {
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("شكراً يا Mona!");
     expect(screen.getByText(/^طلب رقم #/)).toHaveTextContent("طلب رقم #1001");
     expect(screen.getByText(ar.checkout.confirmation.confirmed)).toBeInTheDocument();
-    expect(screen.getByText(/ادفع .* كاش لما الطلب يوصلك/)).toBeInTheDocument();
+    expect(screen.getByText(/ادفع .* كاش للمندوب لما الطلب يوصلك/)).toBeInTheDocument();
     expect(
       screen.getByRole("link", { name: ar.checkout.confirmation.continueShopping }),
     ).toBeInTheDocument();

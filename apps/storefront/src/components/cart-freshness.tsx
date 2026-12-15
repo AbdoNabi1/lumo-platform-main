@@ -1,6 +1,15 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useRouter } from "next/navigation";
 import { readCartWriteStamp } from "@/lib/cart-count";
 
@@ -16,6 +25,12 @@ import { readCartWriteStamp } from "@/lib/cart-count";
  * Wraps the whole page body (lines, the empty panel, the error panel) because a restored EMPTY cart
  * is just as wrong after an add. Its wrapper is `display: contents`: layout is unchanged.
  */
+const FreshnessCheck = createContext<() => void>(() => {});
+
+export function useCartFreshnessCheck(): () => void {
+  return useContext(FreshnessCheck);
+}
+
 export function CartFreshness({
   renderedStamp,
   children,
@@ -26,27 +41,44 @@ export function CartFreshness({
   const router = useRouter();
   const [stale, setStale] = useState(false);
   const refreshedFor = useRef(0);
-
-  useEffect(() => {
-    const check = (): void => {
-      const latest = readCartWriteStamp(document.cookie);
-      if (renderedStamp >= latest) {
-        setStale(false);
-        return;
-      }
-      setStale(true);
-      if (refreshedFor.current >= latest) return;
-      refreshedFor.current = latest;
-      router.refresh();
-    };
-    check();
-    window.addEventListener("pageshow", check);
-    return () => window.removeEventListener("pageshow", check);
+  const current = useRef({ renderedStamp, router });
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    current.current = { renderedStamp, router };
   }, [renderedStamp, router]);
 
+  const check = useCallback((): void => {
+    if (!mounted.current) return;
+    const latest = readCartWriteStamp(document.cookie);
+    if (current.current.renderedStamp >= latest) {
+      setStale(false);
+      return;
+    }
+    setStale(true);
+    if (refreshedFor.current >= latest) return;
+    refreshedFor.current = latest;
+    current.current.router.refresh();
+  }, []);
+
+  useEffect(() => {
+    mounted.current = true;
+    check();
+    window.addEventListener("pageshow", check);
+    return () => {
+      mounted.current = false;
+      window.removeEventListener("pageshow", check);
+    };
+  }, [check, renderedStamp]);
+
   return (
-    <div className="contents" aria-busy={stale ? true : undefined} inert={stale ? true : undefined}>
-      {children}
-    </div>
+    <FreshnessCheck.Provider value={check}>
+      <div
+        className="contents"
+        aria-busy={stale ? true : undefined}
+        inert={stale ? true : undefined}
+      >
+        {children}
+      </div>
+    </FreshnessCheck.Provider>
   );
 }

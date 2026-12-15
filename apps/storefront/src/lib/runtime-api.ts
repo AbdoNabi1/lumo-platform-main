@@ -1189,6 +1189,12 @@ export interface CheckoutSessionSummary {
   /** The payment method the shopper selected ("cod", "stripe"…), or null before they choose. */
   readonly selectedPaymentMethod: string | null;
   readonly orderRef: string | null;
+  /**
+   * A payment intent is attached to this checkout (owned GET only; never the reference itself). A
+   * placed cash-on-delivery order whose initiation succeeded has nothing left to do at `/checkout`:
+   * only `true` sends it to the receipt. `false` or absent (an older API) keeps the payment-only retry.
+   */
+  readonly paymentInitiated?: boolean;
   /** The placed order's number ("1001"), or null before an order exists (absent on an older API). */
   readonly orderNumber?: string | null;
   /** Part 4: this checkout pays a merchant's draft order — its discount and shipping are fixed. */

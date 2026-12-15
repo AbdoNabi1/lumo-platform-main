@@ -1,6 +1,14 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, useTransition, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useTransition,
+  type ReactNode,
+} from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Button, Card, CardContent, CardHeader, CardTitle, Input, Label } from "@platform/ui";
@@ -37,7 +45,7 @@ import {
   type Line2Mode,
   type PublicCheckoutSettings,
 } from "@/lib/checkout-settings-model";
-import { setCartCountClient } from "@/lib/cart-count";
+import { markCartWritten, readCartWriteStamp, setCartCountClient } from "@/lib/cart-count";
 import { formatCurrency } from "@/lib/format";
 import type { Locale } from "@/lib/i18n";
 import type {
@@ -47,9 +55,10 @@ import type {
 } from "@/lib/runtime-api";
 import type { Dictionary } from "@/messages/en";
 import { IsolatedText } from "./isolated-text";
+import { CartFreshness, useCartFreshnessCheck } from "./cart-freshness";
 import { CheckoutDiscountCode } from "./checkout-discount-code";
-import { LineThumb } from "./line-thumb";
 import { LoginRequiredNotice } from "./login-required-notice";
+import { CurrencyAmount, OrderSummaryLines, OrderSummaryTotal, SummaryRow } from "./order-summary";
 
 /** `"paymentOpen"` / `"handoff"` only ever follow a PLACED order — see `openPaymentFor`. */
 type ErrorReason =
@@ -297,6 +306,7 @@ function errorBody(reason: ErrorReason, t: Dictionary, invoice: boolean): string
 async function openPaymentFor(
   checkoutSessionId: string,
   handlers: {
+    readonly isCurrent?: () => boolean;
     readonly onError: (reason: ErrorReason) => void;
     readonly onRedirect: (url: string) => void;
     readonly onConfirmation: () => void;
@@ -305,7 +315,11 @@ async function openPaymentFor(
   // One key for this checkout's payment, kept across retries (and a reload): when the first call's
   // answer was lost the transport replays it - hosted URL included - and when it is still opening the
   // intent the retry is refused as "processing" instead of creating a second payment.
-  const opened = await initiatePayment(checkoutSessionId, attemptKey("payment", checkoutSessionId));
+  if (handlers.isCurrent?.() === false) return;
+  const key = attemptKey("payment", checkoutSessionId);
+  const opened = await initiatePayment(checkoutSessionId, key);
+  if (handlers.isCurrent?.() === false || peekAttemptKey("payment", checkoutSessionId) !== key)
+    return;
   if (!opened.ok) {
     // A definitive refusal is replayed under the same key forever, so it ends the attempt; an unknown
     // outcome (no answer, still processing) and a missing handle keep it.
@@ -338,13 +352,16 @@ const COMPLETION_POLL_MAX_MS = 30_000;
  */
 async function waitForCompletion(
   checkoutSessionId: string,
+  isCurrent: () => boolean,
 ): Promise<
   | { readonly state: "completed"; readonly cartCount: number | null }
-  | { readonly state: "pending" | "gone" }
+  | { readonly state: "pending" | "gone" | "stale" }
 > {
   const deadline = Date.now() + COMPLETION_POLL_MAX_MS;
   for (;;) {
+    if (!isCurrent()) return { state: "stale" };
     const status = await checkCompletion(checkoutSessionId);
+    if (!isCurrent()) return { state: "stale" };
     if (status.ok && status.completed) return { state: "completed", cartCount: status.cartCount };
     if (!status.ok && status.reason === "ownership") return { state: "gone" };
     if (Date.now() >= deadline) return { state: "pending" };
@@ -429,10 +446,18 @@ export function CheckoutView({
   paymentMethods,
   shippableCountries,
   settings = DEFAULT_PUBLIC_CHECKOUT_SETTINGS,
+  renderedStamp,
 }: {
   readonly session: CheckoutSessionSummary;
   readonly t: Dictionary;
   readonly locale: Locale;
+  /**
+   * The cart write stamp this page was rendered under (the page echoes the cookie, like `/cart`).
+   * When it is lower than the browser's stamp this render is older than a cart write (an order
+   * placed here, then Back): the form is inert and the page refreshes into the real, placed-order
+   * state (`CartFreshness`). Left out, nothing is guarded (every existing caller).
+   */
+  readonly renderedStamp?: number;
   /**
    * Wave 2a: the shop's checkout settings (`GET /public/checkout-settings`, read fresh by the page).
    * Left out, it is the defaults, which are today's form exactly (D33).
@@ -455,38 +480,64 @@ export function CheckoutView({
    */
   readonly paymentMethods: readonly string[] | null;
 }) {
-  if (session.orderRef !== null) {
-    return <PlacedOrderPanel session={session} t={t} />;
-  }
-  return (
-    <CheckoutForm
-      session={session}
-      t={t}
-      locale={locale}
-      accountEmail={accountEmail}
-      paymentMethods={paymentMethods}
-      shippableCountries={shippableCountries}
-      settings={settings}
-    />
+  const body =
+    session.orderRef !== null ? (
+      <PlacedOrderPanel key={session.id} session={session} t={t} renderedStamp={renderedStamp} />
+    ) : (
+      <CheckoutForm
+        key={session.id}
+        session={session}
+        t={t}
+        locale={locale}
+        accountEmail={accountEmail}
+        paymentMethods={paymentMethods}
+        shippableCountries={shippableCountries}
+        settings={settings}
+        renderedStamp={renderedStamp}
+      />
+    );
+  return renderedStamp === undefined ? (
+    body
+  ) : (
+    <CartFreshness renderedStamp={renderedStamp}>{body}</CartFreshness>
   );
 }
 
 function PlacedOrderPanel({
   session,
   t,
+  renderedStamp,
 }: {
   readonly session: CheckoutSessionSummary;
   readonly t: Dictionary;
+  readonly renderedStamp: number | undefined;
 }) {
   const router = useRouter();
+  const checkFreshness = useCartFreshnessCheck();
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const isCurrent = () => {
+    if (!mounted.current) return false;
+    const current =
+      renderedStamp === undefined || renderedStamp >= readCartWriteStamp(document.cookie);
+    if (!current) checkFreshness();
+    return current;
+  };
   const [isPending, startTransition] = useTransition();
   const [error, setError] = useState<ErrorReason | null>(null);
   const [redirecting, setRedirecting] = useState(false);
   const bannerRef = useScrollToError(error);
 
   function onPayNow(): void {
+    if (!isCurrent()) return;
     startTransition(async () => {
       await openPaymentFor(session.id, {
+        isCurrent,
         onError: setError,
         onRedirect: (url) => {
           setError(null);
@@ -536,6 +587,7 @@ function CheckoutForm({
   paymentMethods,
   shippableCountries,
   settings,
+  renderedStamp,
 }: {
   readonly session: CheckoutSessionSummary;
   readonly t: Dictionary;
@@ -544,8 +596,33 @@ function CheckoutForm({
   readonly paymentMethods: readonly string[] | null;
   readonly shippableCountries: ShippableCountries | null;
   readonly settings: PublicCheckoutSettings;
+  readonly renderedStamp: number | undefined;
 }) {
   const router = useRouter();
+  const checkFreshness = useCartFreshnessCheck();
+  const ownPlacedStamp = useRef<number | null>(null);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    const onPageShow = () => {
+      ownPlacedStamp.current = null;
+    };
+    window.addEventListener("pageshow", onPageShow);
+    return () => window.removeEventListener("pageshow", onPageShow);
+  }, []);
+  const isCurrent = useCallback(() => {
+    if (!mounted.current) return false;
+    const current =
+      renderedStamp === undefined ||
+      Math.max(renderedStamp, ownPlacedStamp.current ?? 0) >= readCartWriteStamp(document.cookie);
+    if (!current) checkFreshness();
+    return current;
+  }, [renderedStamp, checkFreshness]);
   const rules = shippingRulesFor(settings);
   const line2Hidden = settings.line2Mode === "hidden";
   // Marketing consent: asked only when the shop chose to; never ticked for the shopper unless it chose "preselect".
@@ -635,7 +712,10 @@ function CheckoutForm({
   const queueRef = useRef<Promise<unknown>>(Promise.resolve());
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const accountEmailApplied = useRef(false);
+  const accountEmailInFlight = useRef(false);
+  const [accountEmailRetry, setAccountEmailRetry] = useState(0);
   const initialQuotesRequested = useRef(false);
+  const initialQuoteStamp = useRef(renderedStamp);
 
   function markUnresolved(value: boolean): void {
     completionUnknownRef.current = value;
@@ -711,6 +791,7 @@ function CheckoutForm({
    * otherwise selects the first, then recalculates so the totals follow.
    */
   async function chooseFrom(list: readonly ShippingQuoteSummary[]): Promise<boolean> {
+    if (!isCurrent() || placedRef.current || completionUnresolved()) return false;
     const current = selectedRef.current;
     if (current !== null && list.some((quote) => quote.method === current)) return true;
     const first = list[0];
@@ -719,9 +800,11 @@ function CheckoutForm({
       return true;
     }
     const selected = await selectShipping(session.id, first.method);
+    if (!isCurrent() || completionUnresolved()) return false;
     if (!selected.ok) return fail(selected.reason);
     setSelectedMethod(first.method);
     const recalculated = await recalculate(session.id);
+    if (!isCurrent() || completionUnresolved()) return false;
     return recalculated.ok ? true : fail(recalculated.reason);
   }
 
@@ -731,6 +814,7 @@ function CheckoutForm({
    * newer request is dropped.
    */
   async function syncAddress(seq: number): Promise<boolean> {
+    if (!isCurrent()) return false;
     if (placedRef.current) return true; // the order exists: the address is final
     // A completion may still be running: saving now would bump the session under it.
     if (completionUnresolved()) return true;
@@ -740,6 +824,7 @@ function CheckoutForm({
     if (sig === lastSavedRef.current) return true;
 
     const saved = await setShippingAddress(session.id, toInput(form, line2Hidden));
+    if (!isCurrent() || completionUnresolved()) return false;
     if (!saved.ok) return seq !== requestedRef.current ? true : failFrom(saved);
     setFieldErrors({});
     lastSavedRef.current = sig;
@@ -747,6 +832,7 @@ function CheckoutForm({
     if (draftMode) return true;
 
     const quoted = await requestShippingQuote(session.id);
+    if (!isCurrent() || completionUnresolved()) return false;
     if (seq !== requestedRef.current) return true;
     if (!quoted.ok) return fail(quoted.reason);
     applyQuotes(quoted.quotes);
@@ -784,36 +870,57 @@ function CheckoutForm({
     loadQuotesRef.current = () =>
       enqueue(async () => {
         // Listing the methods can select one and recalculate: not while a completion is unresolved.
-        if (completionUnresolved()) return true;
+        if (!isCurrent() || completionUnresolved() || initialQuotesRequested.current) return true;
+        initialQuotesRequested.current = true;
         const quoted = await requestShippingQuote(session.id);
+        if (!isCurrent() || completionUnresolved()) return true;
         if (!quoted.ok) return fail(quoted.reason);
         applyQuotes(quoted.quotes);
         return chooseFrom(quoted.quotes);
       });
   });
   useEffect(() => {
-    if (draftMode || initialQuotesRequested.current || !hasSavedAddress) return;
-    initialQuotesRequested.current = true;
+    if (initialQuoteStamp.current !== renderedStamp) {
+      initialQuoteStamp.current = renderedStamp;
+      initialQuotesRequested.current = false;
+    }
+    if (draftMode || initialQuotesRequested.current || !hasSavedAddress || !isCurrent()) return;
     void loadQuotesRef.current();
-  }, [draftMode, hasSavedAddress]);
+  }, [draftMode, hasSavedAddress, isCurrent, renderedStamp]);
 
   // Signed-in customer: apply their account email once, so it never has to be typed.
   useEffect(() => {
-    if (accountEmail === null || session.contactEmail !== null || accountEmailApplied.current) {
+    if (
+      accountEmail === null ||
+      session.contactEmail !== null ||
+      accountEmailApplied.current ||
+      accountEmailInFlight.current
+    ) {
       return;
     }
     // A completion may still be running: the contact write waits for its resolution.
-    if (completionUnknownRef.current || peekAttemptKey("complete", session.id) !== null) return;
-    accountEmailApplied.current = true;
-    contactSetRef.current = accountEmail;
+    if (
+      !isCurrent() ||
+      completionUnknownRef.current ||
+      peekAttemptKey("complete", session.id) !== null
+    )
+      return;
+    accountEmailInFlight.current = true;
     startTransition(async () => {
       const result = await setContactEmail(session.id, accountEmail);
+      accountEmailInFlight.current = false;
+      if (!isCurrent()) {
+        if (mounted.current) setAccountEmailRetry((value) => value + 1);
+        return;
+      }
+      accountEmailApplied.current = true;
       if (!result.ok) {
-        contactSetRef.current = null;
         setError(result.reason);
+      } else {
+        contactSetRef.current = accountEmail;
       }
     });
-  }, [accountEmail, session.contactEmail, session.id]);
+  }, [accountEmail, accountEmailRetry, session.contactEmail, session.id, isCurrent]);
 
   // `manual` is the merchant's own "mark as paid" provider: the public list never holds it, and no
   // path here may choose it even if it somehow did.
@@ -833,9 +940,11 @@ function CheckoutForm({
   const formLocked = unresolved || submitting || placed;
 
   function onSelectShippingMethod(method: string): void {
-    if (placedRef.current || completionUnresolved()) return;
+    if (!isCurrent() || placedRef.current || completionUnresolved()) return;
     startTransition(async () => {
+      if (!isCurrent() || completionUnresolved()) return;
       const selected = await selectShipping(session.id, method);
+      if (!isCurrent() || completionUnresolved()) return;
       if (!selected.ok) {
         setError(selected.reason);
         return;
@@ -843,6 +952,7 @@ function CheckoutForm({
       setError(null);
       setSelectedMethod(method);
       const recalculated = await recalculate(session.id);
+      if (!isCurrent() || completionUnresolved()) return;
       if (!recalculated.ok) setError(recalculated.reason);
     });
   }
@@ -850,6 +960,7 @@ function CheckoutForm({
   /** Opens the payment of the placed order; the same handlers serve the first call and every retry. */
   function openPayment(): Promise<void> {
     return openPaymentFor(session.id, {
+      isCurrent,
       onError: (reason) => setError(reason),
       onRedirect: (url) => {
         setRedirecting(true);
@@ -865,6 +976,7 @@ function CheckoutForm({
    * failure leaves a payment-only retry (`onSubmit`), never the preparation steps again.
    */
   async function afterPlaced(cartCount: number | null | undefined): Promise<void> {
+    if (!isCurrent()) return;
     // Resolved: the order exists. The key has done its work (a payment retry never completes again).
     markUnresolved(false);
     clearAttemptKey("complete", session.id);
@@ -873,7 +985,12 @@ function CheckoutForm({
     // The header bubble shows what the shopper's current cart holds now (0 after a cart checkout,
     // their own quantity after an invoice one). Written here, not by the Server Action, so
     // completing never re-renders `/checkout` (no "Pay now" flash); unreadable (`null`) changes nothing.
+    // An unreadable count (`null`/absent) still raises the cart write stamp (never guessing a zero):
+    // a `/checkout` page Next hands back on Back was rendered under an older stamp, so it refreshes
+    // into the placed-order state instead of showing an editable form.
     if (typeof cartCount === "number") setCartCountClient(cartCount);
+    else markCartWritten();
+    ownPlacedStamp.current = readCartWriteStamp(document.cookie);
     // Strictly after completion: the API only opens a payment for a completed checkout.
     setError(null);
     await openPayment();
@@ -884,14 +1001,18 @@ function CheckoutForm({
    * (no answer, or "still processing"), so a completion that is still running on the server is joined,
    * never duplicated. Only a definitive refusal ends the attempt (the next one gets a new key).
    */
-  async function completeWithKey(): Promise<CheckoutActionResult> {
+  async function completeWithKey(): Promise<CheckoutActionResult | null> {
+    if (!isCurrent()) return null;
     const key = attemptKey("complete", session.id);
     const outcome = await completeCheckout(session.id, key);
+    if (!isCurrent() || peekAttemptKey("complete", session.id) !== key) return null;
     if (!outcome.ok && outcome.reason === "processing") {
       markUnresolved(true);
       // The runtime is still on this attempt: keep Processing and watch the owned checkout. Only the
       // order appearing resolves it; a failed or open read changes nothing (the key is kept).
-      const waited = await waitForCompletion(session.id);
+      const waited = await waitForCompletion(session.id, isCurrent);
+      if (!isCurrent() || peekAttemptKey("complete", session.id) !== key) return null;
+      if (waited.state === "stale") return null;
       if (waited.state === "completed") {
         return { ok: true, checkoutSessionId: session.id, cartCount: waited.cartCount };
       }
@@ -921,6 +1042,7 @@ function CheckoutForm({
    * completion's outcome is unknown) - see `placeOrder`.
    */
   async function prepareOrder(emailValue: string): Promise<boolean> {
+    if (!isCurrent() || completionUnresolved()) return false;
     // The discounts the shopper reviewed. Tax and recalculation below refresh them server-side and
     // store the new snapshot, so completion's own check would compare against the refreshed one.
     const seen = {
@@ -938,12 +1060,13 @@ function CheckoutForm({
         answer === undefined
           ? await setContactEmail(session.id, emailValue)
           : await setContactEmail(session.id, emailValue, answer);
+      if (!isCurrent() || completionUnresolved()) return false;
       if (!contact.ok) return fail(contact.reason);
       contactSetRef.current = emailValue;
       if (answer !== undefined) contactMarketingRef.current = answer;
     }
     // 2. Shipping address, its quote and a method (all skipped when the page already did them).
-    if (!(await requestSync())) return false;
+    if (!(await requestSync()) || !isCurrent() || completionUnresolved()) return false;
     // No method to ship by: the address has no rate at all (nothing to choose from), or none is chosen.
     if (!draftMode && selectedRef.current === null) {
       return fail(quoteCountRef.current === 0 ? "no-rates" : "no-shipping-method");
@@ -951,19 +1074,23 @@ function CheckoutForm({
     // 3. Billing: the shipping address when "same".
     const billingForm = billingMode === "same" ? shippingRef.current : billing;
     const billed = await setBillingAddress(session.id, toInput(billingForm, line2Hidden));
+    if (!isCurrent() || completionUnresolved()) return false;
     if (!billed.ok) return fail(billed.reason);
     // 4. Payment: no stored instrument exists yet, so the ref is the provider key itself.
     if (chosenPayment === null) return fail("no-payment");
     const payment = await selectPayment(session.id, chosenPayment, chosenPayment);
+    if (!isCurrent() || completionUnresolved()) return false;
     if (!payment.ok) return fail(payment.reason);
     // 5. Tax.
     const taxed = await requestTax(session.id);
+    if (!isCurrent() || completionUnresolved()) return false;
     if (!taxed.ok) return fail(taxed.reason);
     // 6. Fresh totals. Stop before completing when the discounts are no longer the ones the
     // shopper saw (a code expired, a limit was reached): `recalculate` revalidated `/checkout`, so
     // the new total is on screen. Only discounts are compared — tax may legitimately appear here.
     // Unreadable figures (`null`) go on; completion's DISCOUNTS_CHANGED 409 is the backstop.
     const recalculated = await recalculate(session.id);
+    if (!isCurrent() || completionUnresolved()) return false;
     if (!recalculated.ok) {
       // The tax step above no longer re-renders the page, yet it committed fresh discounts, tax and
       // totals. With the confirming recalculation lost, nothing else would show them: re-read the page
@@ -986,6 +1113,7 @@ function CheckoutForm({
 
   /** Every step of "Complete order", in order, stopping at the first failure. */
   async function placeOrder(emailValue: string): Promise<void> {
+    if (!isCurrent()) return;
     if (timerRef.current !== null) {
       clearTimeout(timerRef.current);
       timerRef.current = null;
@@ -1004,6 +1132,7 @@ function CheckoutForm({
       }
       // 7. Completion.
       const completed = await completeWithKey();
+      if (!isCurrent() || completed === null) return;
       if (!completed.ok) {
         failFrom(completed);
         return;
@@ -1011,7 +1140,14 @@ function CheckoutForm({
       // 8. Strictly after completion.
       await afterPlaced(completed.cartCount);
     } finally {
-      setSubmitting(false);
+      if (mounted.current) {
+        // A stale completion can still be in flight on the server. Keep its stored key locked,
+        // but release this finished submission so a fresh same-session render can recover.
+        if (!placedRef.current && peekAttemptKey("complete", session.id) !== null) {
+          markUnresolved(true);
+        }
+        setSubmitting(false);
+      }
     }
   }
 
@@ -1028,7 +1164,7 @@ function CheckoutForm({
 
   function onSubmit(event: React.FormEvent): void {
     event.preventDefault();
-    if (isPending) return;
+    if (isPending || !isCurrent()) return;
     if (placedRef.current) {
       // The order is placed: only the payment is left, so only the payment is retried.
       startTransition(async () => {
@@ -1144,6 +1280,7 @@ function CheckoutForm({
               onError={setError}
               onDiscountChange={clearError}
               codesLocked={formLocked}
+              isCurrent={isCurrent}
             />
           </div>
         </details>
@@ -1408,6 +1545,7 @@ function CheckoutForm({
             onError={setError}
             onDiscountChange={clearError}
             codesLocked={formLocked}
+            isCurrent={isCurrent}
           />
         </aside>
       </div>
@@ -1712,10 +1850,11 @@ function TotalValue({
   readonly locale: Locale;
 }) {
   return (
-    <>
-      <span className="text-muted-foreground me-1.5 text-xs font-normal">{session.currency}</span>
-      {formatCurrency(locale, totalAmount(session, quotes, selected), session.currency)}
-    </>
+    <CurrencyAmount
+      currency={session.currency}
+      locale={locale}
+      amountMinor={totalAmount(session, quotes, selected)}
+    />
   );
 }
 
@@ -1728,7 +1867,9 @@ function SummaryBody({
   onError,
   onDiscountChange,
   codesLocked,
+  isCurrent,
 }: {
+  readonly isCurrent: () => boolean;
   /** Codes are written to the checkout: not while a completion may be running or is unresolved. */
   readonly codesLocked: boolean;
   readonly session: CheckoutSessionSummary;
@@ -1744,34 +1885,7 @@ function SummaryBody({
   const shippingDiscountMinor = session.totals?.shippingDiscountMinor ?? 0;
   return (
     <div className="flex flex-col gap-4">
-      <ul className="flex flex-col gap-3">
-        {session.items.map((item, index) => (
-          <li key={`${item.productId}-${item.variantId ?? index}`} className="flex gap-3 text-sm">
-            <LineThumb
-              url={item.imageUrl}
-              alt={item.title ?? item.productId}
-              size={64}
-              noImageLabel={t.product.gallery.noImage}
-            >
-              <span
-                aria-label={`${t.checkout.summary.quantity} ${item.quantity}`}
-                className="bg-muted-foreground text-background absolute -end-2 -top-2 flex min-w-5 items-center justify-center rounded-full px-1.5 text-xs"
-              >
-                {item.quantity}
-              </span>
-            </LineThumb>
-            <span className="flex min-w-0 flex-1 flex-col">
-              <span className="truncate font-medium">{item.title ?? item.productId}</span>
-              {item.variantTitle != null && (
-                <span className="text-muted-foreground text-xs">{item.variantTitle}</span>
-              )}
-            </span>
-            <span className="tabular-nums">
-              {formatCurrency(locale, item.unitPriceAmountMinor * item.quantity, session.currency)}
-            </span>
-          </li>
-        ))}
-      </ul>
+      <OrderSummaryLines items={session.items} currency={session.currency} locale={locale} t={t} />
       {session.draftInvoice == null && (
         <CheckoutDiscountCode
           checkoutSessionId={session.id}
@@ -1780,6 +1894,7 @@ function SummaryBody({
           onError={onError}
           onSuccess={onDiscountChange}
           locked={codesLocked}
+          isCurrent={isCurrent}
         />
       )}
       <dl className="border-border flex flex-col gap-1.5 border-t pt-3 text-sm">
@@ -1837,12 +1952,12 @@ function SummaryBody({
               value={formatCurrency(locale, session.totals.taxMinor, session.currency)}
             />
           )}
-        <div className="border-border mt-1 flex items-baseline justify-between border-t pt-3">
-          <dt className="text-base font-semibold">{t.checkout.summary.total}</dt>
-          <dd className="text-xl font-semibold">
-            <TotalValue session={session} quotes={quotes} selected={selected} locale={locale} />
-          </dd>
-        </div>
+        <OrderSummaryTotal
+          label={t.checkout.summary.total}
+          currency={session.currency}
+          locale={locale}
+          amountMinor={totalAmount(session, quotes, selected)}
+        />
         {session.totals !== null &&
           session.totals.taxMinor > 0 &&
           session.totals.taxIncluded === true && (
@@ -1883,21 +1998,4 @@ function draftShippingLabel(session: CheckoutSessionSummary, t: Dictionary): str
   return name === undefined || name === null || name === "" || freeByDefault
     ? t.checkout.summary.shipping
     : name;
-}
-
-function SummaryRow({
-  label,
-  value,
-  muted = false,
-}: {
-  readonly label: ReactNode;
-  readonly value: ReactNode;
-  readonly muted?: boolean;
-}) {
-  return (
-    <div className="flex items-center justify-between gap-3">
-      <dt className="text-muted-foreground">{label}</dt>
-      <dd className={muted ? "text-muted-foreground text-xs" : "tabular-nums"}>{value}</dd>
-    </div>
-  );
 }
