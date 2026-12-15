@@ -36,6 +36,8 @@ const addressSpy = vi.fn();
 const taxSpy = vi.fn();
 const paymentSpy = vi.fn();
 const recalculateSpy = vi.fn();
+const applyDiscount = vi.fn();
+const removeDiscount = vi.fn();
 const ok = (): Promise<CheckoutActionResult> =>
   Promise.resolve({ ok: true, checkoutSessionId: "checkout-1" });
 vi.mock("@/app/(store)/checkout/actions", () => ({
@@ -66,8 +68,8 @@ vi.mock("@/app/(store)/checkout/actions", () => ({
   checkCompletion: (): Promise<CompletionStatusResult> =>
     Promise.resolve({ ok: true, completed: false }),
   initiatePayment: (id: string, key: string) => initiatePayment(id, key),
-  applyDiscountCode: () => ok(),
-  removeDiscountCode: () => ok(),
+  applyDiscountCode: (...args: unknown[]) => applyDiscount(...args) ?? ok(),
+  removeDiscountCode: (...args: unknown[]) => removeDiscount(...args) ?? ok(),
 }));
 
 const push = vi.fn();
@@ -155,7 +157,228 @@ afterEach(() => {
   clearCookies();
 });
 
+describe("CheckoutView: discount freshness", () => {
+  it("ignores a delayed apply after a newer same-session render", async () => {
+    setCookies(0, 1);
+    let resolveApply!: (value: CheckoutActionResult) => void;
+    applyDiscount.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveApply = resolve;
+      }),
+    );
+    const page = render(view({ renderedStamp: 1 }));
+    const input = screen.getAllByLabelText(en.checkout.discount.label)[0]!;
+    fireEvent.change(input, { target: { value: "OLD" } });
+    fireEvent.click(screen.getAllByRole("button", { name: en.checkout.discount.apply })[0]!);
+    expect(applyDiscount).toHaveBeenCalledWith("checkout-1", "OLD");
+    setCookies(null, 2);
+    page.rerender(view({ renderedStamp: 2 }));
+    fireEvent.change(input, { target: { value: "NEW" } });
+    await act(async () => {
+      resolveApply({ ok: true, checkoutSessionId: "checkout-1" });
+    });
+    expect(input).toHaveValue("NEW");
+  });
+
+  it.each(["apply", "remove"])("ignores stale %s failures after refresh", async (action) => {
+    setCookies(0, 1);
+    let resolveAction!: (value: unknown) => void;
+    const deferred = new Promise((resolve) => {
+      resolveAction = resolve;
+    });
+    if (action === "apply") applyDiscount.mockReturnValueOnce(deferred);
+    else removeDiscount.mockReturnValueOnce(deferred);
+    const saved = session({
+      discount: { codes: [{ code: "SAVE", applicable: true, reason: null }], applied: [] },
+    });
+    const page = render(view({ renderedStamp: 1, session: saved }));
+    const input = screen.getAllByLabelText(en.checkout.discount.label)[0]!;
+    if (action === "apply") {
+      fireEvent.change(input, { target: { value: "OLD" } });
+      fireEvent.click(screen.getAllByRole("button", { name: en.checkout.discount.apply })[0]!);
+      expect(applyDiscount).toHaveBeenCalledWith("checkout-1", "OLD");
+    } else {
+      fireEvent.click(
+        screen.getAllByRole("button", {
+          name: en.checkout.discount.removeLabel.replace("{code}", "SAVE"),
+        })[0]!,
+      );
+      expect(removeDiscount).toHaveBeenCalledWith("checkout-1", "SAVE");
+    }
+    setCookies(null, 2);
+    page.rerender(view({ renderedStamp: 2, session: saved }));
+    await act(async () => {
+      resolveAction(
+        action === "apply"
+          ? { ok: false, reason: "rejected", rejection: "minimum_not_met" }
+          : { ok: false, reason: "network" },
+      );
+    });
+    expect(
+      screen.queryByText(en.checkout.discount.reasons.minimum_not_met),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(en.checkout.networkErrorBody)).not.toBeInTheDocument();
+  });
+
+  it("allows discount apply without a rendered stamp", async () => {
+    setCookies(0, 9);
+    render(view());
+    fireEvent.change(screen.getAllByLabelText(en.checkout.discount.label)[0]!, {
+      target: { value: "DRAFT" },
+    });
+    fireEvent.click(screen.getAllByRole("button", { name: en.checkout.discount.apply })[0]!);
+    await waitFor(() => expect(applyDiscount).toHaveBeenCalledWith("checkout-1", "DRAFT"));
+  });
+
+  it("ignores a response after the old session unmounts", async () => {
+    setCookies(0, 1);
+    let resolveApply!: (value: unknown) => void;
+    applyDiscount.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveApply = resolve;
+      }),
+    );
+    const page = render(view({ renderedStamp: 1, session: session({ id: "checkout-a" }) }));
+    fireEvent.change(screen.getAllByLabelText(en.checkout.discount.label)[0]!, {
+      target: { value: "OLD" },
+    });
+    fireEvent.click(screen.getAllByRole("button", { name: en.checkout.discount.apply })[0]!);
+    expect(applyDiscount).toHaveBeenCalledWith("checkout-a", "OLD");
+    setCookies(null, 2);
+    page.rerender(view({ renderedStamp: 2, session: session({ id: "checkout-b" }) }));
+    const input = screen.getAllByLabelText(en.checkout.discount.label)[0]!;
+    fireEvent.change(input, { target: { value: "NEW" } });
+    await act(async () => {
+      resolveApply({ ok: false, reason: "rejected", rejection: "minimum_not_met" });
+    });
+    expect(input).toHaveValue("NEW");
+    expect(
+      screen.queryByText(en.checkout.discount.reasons.minimum_not_met),
+    ).not.toBeInTheDocument();
+  });
+
+  it("does not clear a fresh banner when an old removal succeeds", async () => {
+    setCookies(0, 1);
+    let resolveRemove!: (value: CheckoutActionResult) => void;
+    removeDiscount.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveRemove = resolve;
+      }),
+    );
+    applyDiscount.mockResolvedValueOnce({ ok: false, reason: "network" });
+    const saved = session({
+      discount: { codes: [{ code: "SAVE", applicable: true, reason: null }], applied: [] },
+    });
+    const page = render(view({ renderedStamp: 1, session: saved }));
+    fireEvent.click(
+      screen.getAllByRole("button", {
+        name: en.checkout.discount.removeLabel.replace("{code}", "SAVE"),
+      })[0]!,
+    );
+    expect(removeDiscount).toHaveBeenCalledWith("checkout-1", "SAVE");
+    setCookies(null, 2);
+    page.rerender(view({ renderedStamp: 2, session: saved }));
+    const input = screen.getAllByLabelText(en.checkout.discount.label)[1]!;
+    fireEvent.change(input, { target: { value: "NEW" } });
+    fireEvent.click(screen.getAllByRole("button", { name: en.checkout.discount.apply })[1]!);
+    await waitFor(() => expect(screen.getByText(en.checkout.networkErrorBody)).toBeInTheDocument());
+    await act(async () => {
+      resolveRemove({ ok: true, checkoutSessionId: "checkout-1" });
+    });
+    expect(screen.getByText(en.checkout.networkErrorBody)).toBeInTheDocument();
+  });
+
+  it.each([0, 1])(
+    "blocks stale apply and removal in summary %i, but dispatches when fresh",
+    async (index) => {
+      setCookies(0, 1);
+      const saved = session({
+        discount: { codes: [{ code: "SAVE", applicable: true, reason: null }], applied: [] },
+      });
+      render(view({ renderedStamp: 1, session: saved }));
+      const input = screen.getAllByLabelText(en.checkout.discount.label)[index]!;
+      const apply = screen.getAllByRole("button", { name: en.checkout.discount.apply })[index]!;
+      const remove = screen.getAllByRole("button", {
+        name: en.checkout.discount.removeLabel.replace("{code}", "SAVE"),
+      })[index]!;
+      fireEvent.change(input, { target: { value: "FRESH" } });
+      fireEvent.click(apply);
+      await waitFor(() => expect(applyDiscount).toHaveBeenCalledWith("checkout-1", "FRESH"));
+      await waitFor(() => expect(input).toHaveValue(""));
+      fireEvent.click(remove);
+      await waitFor(() => expect(removeDiscount).toHaveBeenCalledWith("checkout-1", "SAVE"));
+      await waitFor(() => expect(remove).toBeEnabled());
+      fireEvent.change(input, { target: { value: "STALE" } });
+      setCookies(null, 2);
+      fireEvent.click(apply);
+      fireEvent.keyDown(input, { key: "Enter" });
+      fireEvent.click(remove);
+      expect(applyDiscount).toHaveBeenCalledTimes(1);
+      expect(removeDiscount).toHaveBeenCalledTimes(1);
+    },
+  );
+});
+
 describe("CheckoutView: session identity", () => {
+  it("isolates addresses and payment when B replaces A and submits only B data", async () => {
+    setCookies(0, 1);
+    const address = (name: string, line1: string) => ({
+      name,
+      line1,
+      line2: "",
+      city: "Cairo",
+      phone: "01012345678",
+      postalCode: "",
+      country: "EG",
+      province: "EG-C",
+    });
+    const a = session({
+      id: "checkout-a",
+      contactEmail: "a@example.test",
+      shippingAddress: address("Alice", "A Street"),
+      billingAddress: address("Alice Billing", "A Billing"),
+      selectedPaymentMethod: "cod",
+    });
+    const b = session({
+      id: "checkout-b",
+      contactEmail: "b@example.test",
+      shippingAddress: address("Bob", "B Street"),
+      billingAddress: address("Bob Billing", "B Billing"),
+      selectedPaymentMethod: "stripe",
+    });
+    completeCheckout.mockResolvedValueOnce({ ok: false, reason: "validation" });
+    const page = render(view({ renderedStamp: 1, session: a }));
+    expect(screen.getByDisplayValue("Alice")).toBeInTheDocument();
+    fireEvent.click(screen.getByDisplayValue("stripe"));
+    expect(screen.getByDisplayValue("stripe")).toBeChecked();
+    setCookies(null, 2);
+    page.rerender(view({ renderedStamp: 2, session: b }));
+    expect(field(en.checkout.contact.label)).toHaveValue("b@example.test");
+    expect(screen.getByDisplayValue("Bob")).toBeInTheDocument();
+    expect(screen.queryByDisplayValue("Alice Billing")).not.toBeInTheDocument();
+    expect(screen.getByDisplayValue("Bob Billing")).toBeInTheDocument();
+    type(en.checkout.contact.label, "b-edited@example.test");
+    fireEvent.change(screen.getByDisplayValue("B Street"), { target: { value: "B Updated" } });
+    await waitFor(() =>
+      expect(selectShippingSpy).toHaveBeenCalledWith("checkout-b", "rate-standard"),
+    );
+    fireEvent.click(submit());
+    await waitFor(() =>
+      expect(billingSpy).toHaveBeenCalledWith(
+        "checkout-b",
+        expect.objectContaining({ name: "Bob Billing", line1: "B Billing" }),
+      ),
+    );
+    expect(contact).toHaveBeenCalledWith("checkout-b", "b-edited@example.test");
+    expect(addressSpy).toHaveBeenCalledWith(
+      "checkout-b",
+      expect.objectContaining({ name: "Bob", line1: "B Updated" }),
+    );
+    expect(screen.getByDisplayValue("cod")).toBeChecked();
+    expect(paymentSpy).toHaveBeenCalledWith("checkout-b", "cod", "cod");
+    expect(completeCheckout).toHaveBeenCalledWith("checkout-b", expect.any(String));
+  });
+
   it("replaces checkout A's draft with B's data but keeps same-session edits", () => {
     setCookies(0, 1);
     const a = session({ id: "checkout-a", contactEmail: "old@example.test" });

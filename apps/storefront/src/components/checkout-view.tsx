@@ -1274,6 +1274,7 @@ function CheckoutForm({
               onError={setError}
               onDiscountChange={clearError}
               codesLocked={formLocked}
+              isCurrent={isCurrent}
             />
           </div>
         </details>
@@ -1538,6 +1539,7 @@ function CheckoutForm({
             onError={setError}
             onDiscountChange={clearError}
             codesLocked={formLocked}
+            isCurrent={isCurrent}
           />
         </aside>
       </div>
@@ -1859,7 +1861,9 @@ function SummaryBody({
   onError,
   onDiscountChange,
   codesLocked,
+  isCurrent,
 }: {
+  readonly isCurrent: () => boolean;
   /** Codes are written to the checkout: not while a completion may be running or is unresolved. */
   readonly codesLocked: boolean;
   readonly session: CheckoutSessionSummary;
@@ -1884,6 +1888,7 @@ function SummaryBody({
           onError={onError}
           onSuccess={onDiscountChange}
           locked={codesLocked}
+          isCurrent={isCurrent}
         />
       )}
       <dl className="border-border flex flex-col gap-1.5 border-t pt-3 text-sm">
