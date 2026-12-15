@@ -123,7 +123,9 @@ function cityLine(address: CheckoutAddressSummary, locale: Locale): string[] {
   if (code !== "") {
     const name = provinceName(code, locale);
     // an unknown code comes back unchanged: never show a raw code
-    if (name !== code) parts.push(name);
+    if (name !== code && trimmed(name).toLowerCase() !== trimmed(address.city).toLowerCase()) {
+      parts.push(name);
+    }
   }
   return parts;
 }

@@ -97,6 +97,73 @@ describe("SummaryRow", () => {
 });
 
 describe("OrderSummaryTotal", () => {
+  it("shows the English EGP code once with text spacing and the correct amount", () => {
+    expect.hasAssertions();
+    const { container } = render(
+      <dl>
+        <OrderSummaryTotal label="Total" currency="EGP" locale="en" amountMinor={95000} />
+      </dl>,
+    );
+    const dd = container.querySelector("dd") as HTMLElement;
+    expect(dd.textContent?.replace(/\s/g, " ")).toBe("EGP 950.00");
+    expect(within(dd).getByText("EGP")).toHaveClass("text-muted-foreground");
+  });
+
+  it.each([
+    ["EGP", -95000, "EGP -950.00"],
+    ["KWD", 950123, "KWD 950.123"],
+  ] as const)(
+    "formats %s minor amount %s without a duplicate code or sign gap",
+    (currency, amountMinor, expected) => {
+      expect.hasAssertions();
+      const { container } = render(
+        <dl>
+          <OrderSummaryTotal
+            label="Total"
+            currency={currency}
+            locale="en"
+            amountMinor={amountMinor}
+          />
+        </dl>,
+      );
+      expect(container.querySelector("dd")!.textContent).toBe(expected);
+    },
+  );
+
+  it("removes a suffix ISO and its spacing while preserving bidi controls", () => {
+    expect.hasAssertions();
+    const { container } = render(
+      <dl>
+        <OrderSummaryTotal label="Total" currency="CHF" locale="ar" amountMinor={-95000} />
+      </dl>,
+    );
+    expect(container.querySelector("dd")!.textContent).toBe("CHF \u200f\u200e-950.00");
+  });
+
+  it.each([
+    ["en", "USD", 95000],
+    ["ar", "EGP", 95000],
+    ["en", "JPY", 950],
+  ] as const)(
+    "preserves localized %s %s formatting for %s minor units",
+    (locale, currency, amountMinor) => {
+      expect.hasAssertions();
+      const { container } = render(
+        <dl>
+          <OrderSummaryTotal
+            label="Total"
+            currency={currency}
+            locale={locale}
+            amountMinor={amountMinor}
+          />
+        </dl>,
+      );
+      const text = container.querySelector("dd")!.textContent!;
+      const formatted = formatCurrency(locale, amountMinor, currency);
+      expect(text).toBe(`${currency} ${formatted}`);
+    },
+  );
+
   it("draws the label, the muted currency code and the amount in one bordered row", () => {
     expect.hasAssertions();
     const { container } = render(

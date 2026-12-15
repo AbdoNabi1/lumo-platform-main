@@ -102,10 +102,19 @@ export function CurrencyAmount({
   readonly locale: Locale;
   readonly amountMinor: number;
 }) {
+  const formatted = formatCurrency(locale, amountMinor, currency);
+  const currencyPart = new Intl.NumberFormat(locale, { style: "currency", currency })
+    .formatToParts(0)
+    .find((part) => part.type === "currency")?.value;
+  const codeIndex = currencyPart === currency ? formatted.indexOf(currency) : -1;
+  const amount =
+    codeIndex < 0
+      ? formatted
+      : formatted.slice(0, codeIndex).replace(/\s+$/, "") +
+        formatted.slice(codeIndex + currency.length).replace(/^\s+/, "");
   return (
     <>
-      <span className="text-muted-foreground me-1.5 text-xs font-normal">{currency}</span>
-      {formatCurrency(locale, amountMinor, currency)}
+      <span className="text-muted-foreground text-xs font-normal">{currency}</span> {amount}
     </>
   );
 }

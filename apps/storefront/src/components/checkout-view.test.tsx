@@ -1501,7 +1501,14 @@ describe("CheckoutView — discount code field, chips and totals (Discounts Part
     expect(summary.getByText("−EGP 24.00", { exact: false })).toBeInTheDocument();
     expect(summary.getByText("−EGP 10.00", { exact: false })).toBeInTheDocument();
     expect(summary.getByText(en.checkout.summary.free)).toBeInTheDocument();
-    expect(summary.getByText("EGP 206.00", { exact: false })).toBeInTheDocument();
+    const totalTerm = summary.getByText("Total", { selector: "dt", exact: true });
+    const total = totalTerm.nextElementSibling as HTMLElement;
+    expect(total.tagName).toBe("DD");
+    expect(total).toBeVisible();
+    expect(total).toHaveTextContent(/^EGP 206\.00$/);
+    const currency = within(total).getAllByText("EGP", { exact: true });
+    expect(currency).toHaveLength(1);
+    expect(currency[0]).toHaveClass("text-muted-foreground");
   });
 
   it("shows the shipping minus a partial shipping discount", () => {
