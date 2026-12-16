@@ -12,6 +12,7 @@ import {
   type CartActionResult,
 } from "@/app/(store)/cart/actions";
 import { startCheckout } from "@/app/(store)/checkout/actions";
+import { CartConflictNotice, CartConflictProvider, useCartConflict } from "./cart-conflict-notice";
 import { LineThumb } from "./line-thumb";
 import { IsolatedText } from "./isolated-text";
 import { LoginRequiredNotice } from "./login-required-notice";
@@ -62,6 +63,15 @@ type CartViewProps = {
 };
 
 export function CartView(props: CartViewProps) {
+  const conflict = useCartConflict();
+  if (conflict === null) {
+    return (
+      <CartConflictProvider>
+        <CartConflictNotice t={props.t} />
+        <CartViewForCart key={props.cart.id} {...props} />
+      </CartConflictProvider>
+    );
+  }
   return <CartViewForCart key={props.cart.id} {...props} />;
 }
 
@@ -75,6 +85,7 @@ function CartViewForCart({
 }: CartViewProps) {
   const lineLimit = settings.cartLineLimit;
   const router = useRouter();
+  const conflict = useCartConflict()!;
   const [isPending, startTransition] = useTransition();
   const pendingRef = useRef(new Map<string, object>());
   const [pendingLines, setPendingLines] = useState<ReadonlyMap<string, object>>(new Map());
@@ -85,7 +96,7 @@ function CartViewForCart({
     "unavailable" | "choose-variant" | "ownership" | "network" | null
   >(null);
   const [checkoutError, setCheckoutError] = useState(false);
-  const [cartConflict, setCartConflict] = useState(false);
+
   /** Wave 2a: what the shop's add-to-cart limit said about the last change, worded for the shopper. */
   const [limitNotice, setLimitNotice] = useState<string | null>(null);
   const [stockNotices, setStockNotices] = useState<
@@ -225,13 +236,16 @@ function CartViewForCart({
 
   function onProceedToCheckout(): void {
     if (pendingRef.current.size > 0 || pendingClear || pendingCheckout) return;
+    const attempt = conflict.begin();
     setPendingCheckout(true);
     startTransition(async () => {
       const result = await startCheckout(cart.id);
+      if (!conflict.finish(attempt, !result.ok && result.reason === "cart-conflict")) return;
+      if (!mounted.current) return;
       setPendingCheckout(false);
       if (!result.ok) {
         const over = result.fields?.find((entry) => entry.field === "quantity");
-        setCartConflict(result.reason === "cart-conflict");
+
         setLoginRequired(result.reason === "login-required");
         setLimitNotice(over === undefined ? null : limitText(over.message));
         setCheckoutError(
@@ -242,7 +256,7 @@ function CartViewForCart({
         return;
       }
       setCheckoutError(false);
-      setCartConflict(false);
+
       setLoginRequired(false);
       setLimitNotice(null);
       router.push("/checkout");
@@ -427,14 +441,7 @@ function CartViewForCart({
           </div>
         </div>
         {checkoutError && <p className="text-destructive text-xs">{t.cart.checkoutErrorBody}</p>}
-        {cartConflict && (
-          <p role="alert" className="text-destructive text-xs">
-            {t.checkout.cartConflict}{" "}
-            <a href="/cart" className="font-medium underline">
-              {t.checkout.backToCart}
-            </a>
-          </p>
-        )}
+
         {loginRequired && (
           <LoginRequiredNotice t={t} showRegister={settings.accountsMode !== "disabled"} />
         )}

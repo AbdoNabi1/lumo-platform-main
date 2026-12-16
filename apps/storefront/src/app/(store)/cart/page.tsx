@@ -2,6 +2,7 @@ import { cookies } from "next/headers";
 import Link from "next/link";
 import { AlertTriangleIcon, ArrowLeftIcon, ShoppingCartIcon } from "lucide-react";
 import { CartCountSync } from "@/components/cart-count-sync";
+import { CartConflictNotice, CartConflictProvider } from "@/components/cart-conflict-notice";
 import { CartFreshness } from "@/components/cart-freshness";
 import { CartView } from "@/components/cart-view";
 import { StatePanel } from "@/components/state-panel";
@@ -91,38 +92,41 @@ export default async function CartPage() {
 
   return (
     <main className="mx-auto flex max-w-2xl flex-col gap-6 p-8">
-      <CartFreshness renderedStamp={renderedStamp}>
-        {total === null ? null : <CartCountSync count={total} renderedStamp={renderedStamp} />}
-        <Link href="/" className="text-muted-foreground inline-flex items-center gap-1.5 text-sm">
-          <ArrowLeftIcon aria-hidden="true" className="size-4 rtl:rotate-180" />
-          {t.cart.backToShop}
-        </Link>
+      <CartConflictProvider>
+        <CartFreshness renderedStamp={renderedStamp}>
+          {total === null ? null : <CartCountSync count={total} renderedStamp={renderedStamp} />}
+          <CartConflictNotice t={t} />
+          <Link href="/" className="text-muted-foreground inline-flex items-center gap-1.5 text-sm">
+            <ArrowLeftIcon aria-hidden="true" className="size-4 rtl:rotate-180" />
+            {t.cart.backToShop}
+          </Link>
 
-        {result.status === "error" ? (
-          <StatePanel
-            icon={<AlertTriangleIcon className="size-6" />}
-            title={t.cart.errorTitle}
-            body={t.cart.errorBody}
-            action={{ href: "/", label: t.cart.backToShop }}
-          />
-        ) : result.status === "empty" || result.cart.items.length === 0 ? (
-          <StatePanel
-            icon={<ShoppingCartIcon className="size-6" />}
-            title={t.cart.emptyTitle}
-            body={t.cart.emptyBody}
-            action={{ href: "/", label: t.cart.backToShop }}
-          />
-        ) : (
-          <CartView
-            cart={result.cart}
-            lines={result.lines}
-            t={t}
-            locale={locale}
-            settings={settings}
-            stockCaps={stockCaps}
-          />
-        )}
-      </CartFreshness>
+          {result.status === "error" ? (
+            <StatePanel
+              icon={<AlertTriangleIcon className="size-6" />}
+              title={t.cart.errorTitle}
+              body={t.cart.errorBody}
+              action={{ href: "/", label: t.cart.backToShop }}
+            />
+          ) : result.status === "empty" || result.cart.items.length === 0 ? (
+            <StatePanel
+              icon={<ShoppingCartIcon className="size-6" />}
+              title={t.cart.emptyTitle}
+              body={t.cart.emptyBody}
+              action={{ href: "/", label: t.cart.backToShop }}
+            />
+          ) : (
+            <CartView
+              cart={result.cart}
+              lines={result.lines}
+              t={t}
+              locale={locale}
+              settings={settings}
+              stockCaps={stockCaps}
+            />
+          )}
+        </CartFreshness>
+      </CartConflictProvider>
     </main>
   );
 }
