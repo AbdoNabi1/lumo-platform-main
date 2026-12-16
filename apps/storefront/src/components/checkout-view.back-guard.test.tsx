@@ -324,9 +324,57 @@ describe("CheckoutView: discount freshness", () => {
     expect(screen.getByText(en.checkout.networkErrorBody)).toBeInTheDocument();
   });
 
-  it.each([0, 1])(
-    "blocks stale apply and removal in summary %i, but dispatches when fresh",
-    async (index) => {
+  it.each([
+    [0, "click"],
+    [0, "Enter"],
+    [1, "click"],
+    [1, "Enter"],
+  ] as const)("applies in summary %i by %s and removes after settlement", async (index, method) => {
+    setCookies(0, 1);
+    const saved = session({
+      discount: { codes: [{ code: "SAVE", applicable: true, reason: null }], applied: [] },
+    });
+    render(view({ renderedStamp: 1, session: saved }));
+    const input = screen.getAllByLabelText(en.checkout.discount.label)[index]!;
+    const apply = screen.getAllByRole("button", { name: en.checkout.discount.apply })[index]!;
+    const remove = screen.getAllByRole("button", {
+      name: en.checkout.discount.removeLabel.replace("{code}", "SAVE"),
+    })[index]!;
+    fireEvent.change(input, { target: { value: "FRESH" } });
+    expect(input).toBeInTheDocument();
+    expect(input).toBeEnabled();
+    expect(apply).toBeInTheDocument();
+    expect(apply).toBeEnabled();
+    expect(apply.closest("[inert]")).toBeNull();
+    await act(async () => {
+      if (method === "click") fireEvent.click(apply);
+      else fireEvent.keyDown(input, { key: "Enter" });
+    });
+    expect(applyDiscount).toHaveBeenCalledTimes(1);
+    expect(applyDiscount).toHaveBeenCalledWith("checkout-1", "FRESH");
+    expect(input).toHaveValue("");
+    expect(remove).toBeInTheDocument();
+    expect(remove).toBeEnabled();
+    expect(remove.closest("[inert]")).toBeNull();
+    await act(async () => {
+      fireEvent.click(remove);
+    });
+    expect(removeDiscount).toHaveBeenCalledTimes(1);
+    expect(removeDiscount).toHaveBeenCalledWith("checkout-1", "SAVE");
+    expect(remove).toBeEnabled();
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [0, "click"],
+    [0, "Enter"],
+    [0, "remove"],
+    [1, "click"],
+    [1, "Enter"],
+    [1, "remove"],
+  ] as const)(
+    "refuses stale action in summary %i by %s on an interactive control",
+    async (index, method) => {
       setCookies(0, 1);
       const saved = session({
         discount: { codes: [{ code: "SAVE", applicable: true, reason: null }], applied: [] },
@@ -337,20 +385,22 @@ describe("CheckoutView: discount freshness", () => {
       const remove = screen.getAllByRole("button", {
         name: en.checkout.discount.removeLabel.replace("{code}", "SAVE"),
       })[index]!;
-      fireEvent.change(input, { target: { value: "FRESH" } });
-      fireEvent.click(apply);
-      await waitFor(() => expect(applyDiscount).toHaveBeenCalledWith("checkout-1", "FRESH"));
-      await waitFor(() => expect(input).toHaveValue(""));
-      fireEvent.click(remove);
-      await waitFor(() => expect(removeDiscount).toHaveBeenCalledWith("checkout-1", "SAVE"));
-      await waitFor(() => expect(remove).toBeEnabled());
       fireEvent.change(input, { target: { value: "STALE" } });
       setCookies(null, 2);
-      fireEvent.click(apply);
-      fireEvent.keyDown(input, { key: "Enter" });
-      fireEvent.click(remove);
-      expect(applyDiscount).toHaveBeenCalledTimes(1);
-      expect(removeDiscount).toHaveBeenCalledTimes(1);
+      for (const control of [input, apply, remove]) {
+        expect(control).toBeInTheDocument();
+        expect(control).toBeEnabled();
+        expect(control.closest("[inert]")).toBeNull();
+      }
+      await act(async () => {
+        if (method === "click") fireEvent.click(apply);
+        else if (method === "Enter") fireEvent.keyDown(input, { key: "Enter" });
+        else fireEvent.click(remove);
+      });
+      expect(applyDiscount).not.toHaveBeenCalled();
+      expect(removeDiscount).not.toHaveBeenCalled();
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(input.closest("[inert]")).toHaveAttribute("aria-busy", "true");
     },
   );
 });
