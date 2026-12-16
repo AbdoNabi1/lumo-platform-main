@@ -1,5 +1,6 @@
 import type { Result } from "@platform/types";
 import { type DomainError, toErrorEnvelope } from "@platform/utils";
+import { OutOfStockError } from "../domain/out-of-stock-error";
 
 export interface ControllerResponse {
   readonly status: number;
@@ -24,5 +25,12 @@ export function present<T>(
   if (result.ok) {
     return { status: successStatus, body: result.value };
   }
-  return { status: STATUS_BY_CODE[result.error.code] ?? 422, body: toErrorEnvelope(result.error) };
+  const envelope = toErrorEnvelope(result.error);
+  return {
+    status: STATUS_BY_CODE[result.error.code] ?? 422,
+    body:
+      result.error instanceof OutOfStockError
+        ? { ...envelope, lines: result.error.lines }
+        : envelope,
+  };
 }

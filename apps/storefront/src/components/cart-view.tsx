@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useLayoutEffect, useRef, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { MinusIcon, PlusIcon, XIcon } from "lucide-react";
@@ -12,7 +12,9 @@ import {
   type CartActionResult,
 } from "@/app/(store)/cart/actions";
 import { startCheckout } from "@/app/(store)/checkout/actions";
+import { CartConflictNotice, CartConflictProvider, useCartConflict } from "./cart-conflict-notice";
 import { LineThumb } from "./line-thumb";
+import { IsolatedText } from "./isolated-text";
 import { LoginRequiredNotice } from "./login-required-notice";
 import {
   DEFAULT_PUBLIC_CHECKOUT_SETTINGS,
@@ -51,34 +53,87 @@ function lineKey(line: ResolvedCartLine): string {
  * Client Component — every line is interactive, so the whole view is one, rather than splitting
  * off a small island per control.
  */
-export function CartView({
+type CartViewProps = {
+  readonly cart: CartSummary;
+  readonly lines: readonly ResolvedCartLine[];
+  readonly t: Dictionary;
+  readonly locale: Locale;
+  readonly settings?: PublicCheckoutSettings;
+  readonly stockCaps?: Readonly<Record<string, number>>;
+};
+
+export function CartView(props: CartViewProps) {
+  const conflict = useCartConflict();
+  if (conflict === null) {
+    return (
+      <CartConflictProvider>
+        <CartConflictNotice t={props.t} />
+        <CartViewForCart key={props.cart.id} {...props} />
+      </CartConflictProvider>
+    );
+  }
+  return <CartViewForCart key={props.cart.id} {...props} />;
+}
+
+function CartViewForCart({
   cart,
   lines,
   t,
   locale,
   settings = DEFAULT_PUBLIC_CHECKOUT_SETTINGS,
-}: {
-  readonly cart: CartSummary;
-  readonly lines: readonly ResolvedCartLine[];
-  readonly t: Dictionary;
-  readonly locale: Locale;
-  /** Wave 2a: the shop's add-to-cart limit and whether it takes sign-ups; the defaults are today's cart. */
-  readonly settings?: PublicCheckoutSettings;
-}) {
+  stockCaps = {},
+}: CartViewProps) {
   const lineLimit = settings.cartLineLimit;
   const router = useRouter();
+  const conflict = useCartConflict()!;
   const [isPending, startTransition] = useTransition();
-  const [pendingLineKey, setPendingLineKey] = useState<string | null>(null);
+  const pendingRef = useRef(new Map<string, object>());
+  const [pendingLines, setPendingLines] = useState<ReadonlyMap<string, object>>(new Map());
+  const mounted = useRef(false);
   const [pendingClear, setPendingClear] = useState(false);
   const [pendingCheckout, setPendingCheckout] = useState(false);
   const [error, setError] = useState<
     "unavailable" | "choose-variant" | "ownership" | "network" | null
   >(null);
   const [checkoutError, setCheckoutError] = useState(false);
+
   /** Wave 2a: what the shop's add-to-cart limit said about the last change, worded for the shopper. */
   const [limitNotice, setLimitNotice] = useState<string | null>(null);
+  const [stockNotices, setStockNotices] = useState<
+    ReadonlyMap<
+      string,
+      {
+        available: number;
+        inCart: number;
+      }
+    >
+  >(new Map());
   /** Wave 2a: the shop only takes orders from signed-in customers. */
   const [loginRequired, setLoginRequired] = useState(false);
+
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  // A retired line's pending token and feedback cannot attach to a later incarnation of its key.
+  useLayoutEffect(() => {
+    const current = new Set(lines.map(lineKey));
+    let changed = false;
+    for (const key of pendingRef.current.keys()) {
+      if (!current.has(key)) {
+        pendingRef.current.delete(key);
+        changed = true;
+      }
+    }
+    if (changed) setPendingLines(new Map(pendingRef.current));
+    setStockNotices((previous) => {
+      if ([...previous.keys()].every((key) => current.has(key))) return previous;
+      return new Map([...previous].filter(([key]) => current.has(key)));
+    });
+  }, [lines]);
 
   /** "You can add up to 3 of this item", in the page's language; the server's own words if no number is found. */
   function limitText(serverMessage: string | undefined): string {
@@ -88,66 +143,120 @@ export function CartView({
     return t.cart.lineLimit.replace("{limit}", formatNumber(locale, Number(limit)));
   }
 
-  function afterMutation(result: CartActionResult): void {
-    setPendingLineKey(null);
-    setPendingClear(false);
+  function afterMutation(result: CartActionResult, attemptedKey?: string): void {
     if (!result.ok) {
       if (result.reason === "limit") {
         setError(null);
-        setLimitNotice(limitText(result.message));
+        if (
+          attemptedKey !== undefined &&
+          result.available !== undefined &&
+          result.inCart !== undefined
+        ) {
+          setStockNotices((previous) =>
+            new Map(previous).set(attemptedKey, {
+              available: result.available!,
+              inCart: result.inCart!,
+            }),
+          );
+          setLimitNotice(null);
+        } else {
+          setLimitNotice(limitText(result.message));
+        }
         return;
       }
       setLimitNotice(null);
+
       setError(result.reason === "unavailable" ? "network" : result.reason);
       return;
     }
     setError(null);
     setLimitNotice(null);
-    notifyCartChanged();
+    setStockNotices((previous) => {
+      if (attemptedKey === undefined) return new Map();
+      const next = new Map(previous);
+      next.delete(attemptedKey);
+      return next;
+    });
   }
 
   // Quantity, remove and clear are cart writes: the stamp rises BEFORE the action is sent, so the
   // request carries it and the page the action re-renders is rendered under it (see CartFreshness).
   function onQuantityChange(line: ResolvedCartLine, nextQuantity: number): void {
     if (nextQuantity < 1) return;
-    setPendingLineKey(lineKey(line));
+    const key = lineKey(line);
+    if (pendingRef.current.has(key) || pendingClear || pendingCheckout) return;
+    const token = {};
+    pendingRef.current.set(key, token);
+    setPendingLines(new Map(pendingRef.current));
     markCartWritten();
     startTransition(async () => {
-      afterMutation(
-        await changeQuantity(cart.id, line.productId, nextQuantity, line.variantId ?? undefined),
+      const result = await changeQuantity(
+        cart.id,
+        line.productId,
+        nextQuantity,
+        line.variantId ?? undefined,
       );
+      if (result.ok) notifyCartChanged();
+      if (!mounted.current || pendingRef.current.get(key) !== token) return;
+      pendingRef.current.delete(key);
+      setPendingLines(new Map(pendingRef.current));
+      afterMutation(result, key);
     });
   }
 
   function onRemove(line: ResolvedCartLine): void {
-    setPendingLineKey(lineKey(line));
+    const key = lineKey(line);
+    if (pendingRef.current.has(key) || pendingClear || pendingCheckout) return;
+    const token = {};
+    pendingRef.current.set(key, token);
+    setPendingLines(new Map(pendingRef.current));
     markCartWritten();
     startTransition(async () => {
-      afterMutation(await removeItem(cart.id, line.productId, line.variantId ?? undefined));
+      const result = await removeItem(cart.id, line.productId, line.variantId ?? undefined);
+      if (result.ok) notifyCartChanged();
+      if (!mounted.current || pendingRef.current.get(key) !== token) return;
+      pendingRef.current.delete(key);
+      setPendingLines(new Map(pendingRef.current));
+      afterMutation(result, key);
     });
   }
 
   function onClear(): void {
+    if (pendingRef.current.size > 0 || pendingClear || pendingCheckout) return;
     setPendingClear(true);
     markCartWritten();
     startTransition(async () => {
-      afterMutation(await clearCart(cart.id));
+      const result = await clearCart(cart.id);
+      if (result.ok) notifyCartChanged();
+      if (!mounted.current) return;
+      setPendingClear(false);
+      afterMutation(result);
     });
   }
 
   function onProceedToCheckout(): void {
+    if (pendingRef.current.size > 0 || pendingClear || pendingCheckout) return;
+    const attempt = conflict.begin();
     setPendingCheckout(true);
     startTransition(async () => {
       const result = await startCheckout(cart.id);
+      if (!conflict.finish(attempt, !result.ok && result.reason === "cart-conflict")) return;
+      if (!mounted.current) return;
       setPendingCheckout(false);
       if (!result.ok) {
         const over = result.fields?.find((entry) => entry.field === "quantity");
+
         setLoginRequired(result.reason === "login-required");
         setLimitNotice(over === undefined ? null : limitText(over.message));
-        setCheckoutError(result.reason !== "login-required" && over === undefined);
+        setCheckoutError(
+          result.reason !== "login-required" &&
+            result.reason !== "cart-conflict" &&
+            over === undefined,
+        );
         return;
       }
       setCheckoutError(false);
+
       setLoginRequired(false);
       setLimitNotice(null);
       router.push("/checkout");
@@ -186,11 +295,16 @@ export function CartView({
         )}
         <ul className="flex flex-col gap-2">
           {lines.map((line) => {
-            const linePending = isPending && pendingLineKey === lineKey(line);
+            const linePending = pendingLines.has(lineKey(line));
+            const stockNotice = stockNotices.get(lineKey(line));
+            const stockCap = stockCaps[lineKey(line)];
+            const stockBinds =
+              stockCap !== undefined && (lineLimit === null || stockCap <= lineLimit);
+            const atStockCap = stockBinds && line.quantity >= stockCap;
             return (
               <li
                 key={lineKey(line)}
-                className="border-border flex items-center justify-between gap-3 rounded-md border px-3 py-2 text-sm"
+                className="border-border flex flex-wrap items-center justify-between gap-3 rounded-md border px-3 py-2 text-sm"
               >
                 <LineThumb
                   url={line.imageUrl}
@@ -209,6 +323,39 @@ export function CartView({
                   {line.variantTitle !== null && (
                     <span className="text-muted-foreground text-xs">{line.variantTitle}</span>
                   )}
+                  {stockNotice !== undefined && (
+                    <p role="alert" className="text-destructive break-words text-xs">
+                      {stockNotice.available > 0 && stockNotice.inCart < stockNotice.available ? (
+                        t.cart.limit.onlyN.replace(
+                          "{count}",
+                          formatNumber(locale, stockNotice.available),
+                        )
+                      ) : (
+                        <IsolatedText
+                          template={
+                            stockNotice.available === 0
+                              ? t.cart.limit.soldOut
+                              : t.cart.limit.cantAddMore
+                          }
+                          token="{title}"
+                          value={line.name ?? t.cart.productUnavailable}
+                        />
+                      )}
+                    </p>
+                  )}
+                  {atStockCap && (
+                    <p className="text-destructive break-words text-xs" role="status">
+                      {stockCap === 0 ? (
+                        <IsolatedText
+                          template={t.cart.limit.soldOut}
+                          token="{title}"
+                          value={line.name ?? t.cart.productUnavailable}
+                        />
+                      ) : (
+                        t.cart.limit.onlyN.replace("{count}", formatNumber(locale, stockCap))
+                      )}
+                    </p>
+                  )}
                   <span className="text-muted-foreground text-xs">
                     {t.cart.unitPrice.replace(
                       "{price}",
@@ -223,7 +370,9 @@ export function CartView({
                       variant="outline"
                       size="icon"
                       aria-label={t.cart.decreaseQuantity}
-                      disabled={linePending || line.quantity <= 1}
+                      disabled={
+                        linePending || pendingClear || pendingCheckout || line.quantity <= 1
+                      }
                       onClick={() => onQuantityChange(line, line.quantity - 1)}
                     >
                       <MinusIcon aria-hidden="true" />
@@ -236,7 +385,13 @@ export function CartView({
                       variant="outline"
                       size="icon"
                       aria-label={t.cart.increaseQuantity}
-                      disabled={linePending || (lineLimit !== null && line.quantity >= lineLimit)}
+                      disabled={
+                        linePending ||
+                        pendingClear ||
+                        pendingCheckout ||
+                        atStockCap ||
+                        (lineLimit !== null && line.quantity >= lineLimit)
+                      }
                       onClick={() => onQuantityChange(line, line.quantity + 1)}
                     >
                       <PlusIcon aria-hidden="true" />
@@ -250,7 +405,7 @@ export function CartView({
                     variant="ghost"
                     size="icon"
                     aria-label={t.cart.remove}
-                    disabled={linePending}
+                    disabled={linePending || pendingClear || pendingCheckout}
                     onClick={() => onRemove(line)}
                   >
                     <XIcon aria-hidden="true" />
@@ -267,7 +422,13 @@ export function CartView({
             type="button"
             variant="outline"
             size="sm"
-            disabled={isPending || lines.length === 0}
+            disabled={
+              isPending ||
+              pendingLines.size > 0 ||
+              pendingClear ||
+              pendingCheckout ||
+              lines.length === 0
+            }
             onClick={onClear}
           >
             {pendingClear && isPending ? t.cart.clearing : t.cart.clearCart}
@@ -280,12 +441,19 @@ export function CartView({
           </div>
         </div>
         {checkoutError && <p className="text-destructive text-xs">{t.cart.checkoutErrorBody}</p>}
+
         {loginRequired && (
           <LoginRequiredNotice t={t} showRegister={settings.accountsMode !== "disabled"} />
         )}
         <Button
           type="button"
-          disabled={isPending || lines.length === 0}
+          disabled={
+            isPending ||
+            pendingLines.size > 0 ||
+            pendingClear ||
+            pendingCheckout ||
+            lines.length === 0
+          }
           loading={pendingCheckout && isPending}
           onClick={onProceedToCheckout}
         >

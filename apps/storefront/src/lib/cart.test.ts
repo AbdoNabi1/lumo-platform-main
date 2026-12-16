@@ -88,6 +88,99 @@ describe("resolveCurrentCart — line pictures (Plan 2C-3)", () => {
   });
 });
 
+describe("resolveCurrentCart — stock policy", () => {
+  it("resolves a sole legacy variant without changing the null cart identity", async () => {
+    const item = {
+      productId: "prod-1",
+      ...LEGACY_LINE,
+      quantity: 2,
+      unitPriceAmountMinor: 500,
+      currency: "USD",
+      lineTotalAmountMinor: 1000,
+    };
+    const sole = {
+      id: "only",
+      sku: "x",
+      priceAmountMinor: 1,
+      currency: "USD",
+      selection: null,
+      title: null,
+      compareAtAmountMinor: null,
+      sellableWhenOutOfStock: false,
+    };
+    getCurrentCart.mockResolvedValue({ status: 200, body: { cart: cart({ items: [item] }) } });
+    getProducts.mockResolvedValue([product({ variants: [sole] })]);
+    const result = await resolveCurrentCart("s");
+    expect(result.status).toBe("ok");
+    if (result.status === "ok")
+      expect(result.lines[0]).toMatchObject({
+        variantId: null,
+        inventoryVariantId: "only",
+        sellableWhenOutOfStock: false,
+      });
+  });
+
+  it("preserves each matched policy without replacing line identity or price snapshots", async () => {
+    const variant = (id: string, sellableWhenOutOfStock: boolean) => ({
+      id,
+      sku: id,
+      priceAmountMinor: 1,
+      currency: "USD",
+      selection: null,
+      title: null,
+      compareAtAmountMinor: null,
+      sellableWhenOutOfStock,
+    });
+    const line = (variantId: string | null) => ({
+      productId: "prod-1",
+      ...LEGACY_LINE,
+      variantId,
+      quantity: 2,
+      unitPriceAmountMinor: 500,
+      currency: "USD",
+      lineTotalAmountMinor: 1000,
+    });
+    getCurrentCart.mockResolvedValue({
+      status: 200,
+      body: {
+        cart: cart({ items: [line("v1"), line("v2"), line("missing"), line(null), line("v3")] }),
+      },
+    });
+    getProducts.mockResolvedValue([
+      product({
+        variants: [
+          variant("v1", false),
+          variant("v2", true),
+          {
+            id: "v3",
+            sku: "v3",
+            priceAmountMinor: 1,
+            currency: "USD",
+            selection: null,
+            title: null,
+            compareAtAmountMinor: null,
+          } as ProductSummary["variants"][number],
+        ],
+      }),
+    ]);
+    const result = await resolveCurrentCart("s");
+    expect(result.status).toBe("ok");
+    if (result.status !== "ok") return;
+    expect(result.lines.map((l) => l.sellableWhenOutOfStock)).toEqual([
+      false,
+      true,
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect(result.lines[0]).toMatchObject({
+      variantId: "v1",
+      unitPriceAmountMinor: 500,
+      lineTotalAmountMinor: 1000,
+    });
+  });
+});
+
 describe("resolveCurrentCart", () => {
   it("resolves an existing cart and joins its lines to Catalog product names", async () => {
     getCurrentCart.mockResolvedValue({
@@ -209,6 +302,12 @@ describe("resolveCurrentCart", () => {
     expect(result.status).toBe("ok");
     if (result.status !== "ok") return;
     expect(result.lines[0]?.name).toBe("Wooden Blocks");
+    expect(result.lines[0]).toMatchObject({
+      productId: "variant-1",
+      variantId: null,
+      inventoryProductId: "prod-1",
+      inventoryVariantId: "variant-1",
+    });
   });
 
   it("does not fabricate a name when the product can't be resolved", async () => {

@@ -117,6 +117,7 @@ export const en = {
     inStock: "{count} in stock",
     inStockNoCount: "In stock",
     outOfStock: "Out of stock",
+    stock: { soldOut: "Sold out", lowStock: "Low stock: {count} left" },
     availabilityUnknown: "Availability unknown",
     backToShop: "Back to shop",
     addToCart: "Add to cart",
@@ -216,6 +217,11 @@ export const en = {
     checkoutErrorBody: "Couldn't start checkout. Try again.",
     /** Wave 2a: the shop caps how many of one item a cart line may hold. */
     lineLimit: "You can add up to {limit} of this item",
+    limit: {
+      onlyN: "You can only add {count} of this item to your cart.",
+      cantAddMore: "You can't add more {title} to the cart.",
+      soldOut: "{title} is already sold out.",
+    },
   },
   checkout: {
     title: "Checkout",
@@ -297,6 +303,9 @@ export const en = {
       show: "Show order summary",
       quantity: "Quantity",
       subtotal: "Subtotal",
+      /** The thank-you summary's subtotal line; `{count}` is the number of pieces ordered. */
+      subtotalItems: "Subtotal · {count} items",
+      subtotalItem: "Subtotal · 1 item",
       shipping: "Shipping",
       discount: "Discount",
       enterShippingAddress: "Enter shipping address",
@@ -353,6 +362,14 @@ export const en = {
     unavailableErrorBody: "This checkout can no longer be changed. Start again from your cart.",
     outOfStock:
       "Some items in your cart are no longer available in the quantity you chose. Update your cart and try again.",
+    cartConflict:
+      "Your cart has changed or is no longer active. Open your current cart to continue.",
+    stockIssues: {
+      intro: "Some items aren't available in the quantity you chose:",
+      lineLeft: "{title}: only {count} available",
+      lineSoldOut: "{title}: sold out",
+      editCart: "Edit quantities in cart",
+    },
     itemsDropped: "Some items are no longer available",
     /** Order operations Part 4 — a checkout that pays a merchant's draft order. */
     invoiceBadge: "Invoice #{draft}",
@@ -374,6 +391,20 @@ export const en = {
       thankYouNoName: "Thank you!",
       orderNumber: "Order #{number}",
       confirmed: "Your order is confirmed",
+      /** The address card's label; the full address in the customer card keeps `shippingAddress`. */
+      deliveringTo: "Delivering to",
+      /** Only said when the order has a contact email (the confirmation mail is best effort, no timing). */
+      confirmedBodyEmail: "Check your email for your order confirmation.",
+      /** `{phone}` is the contact phone; only said for a nonblank phone and no email. */
+      confirmedBodyPhone: "We'll contact you on {phone} if we need to confirm anything.",
+      updatesTitle: "Order updates",
+      /** Only said when the order has a contact email (the shipping confirmation mail). No delivery promise. */
+      updatesBody: "Check your email for shipping updates.",
+      billingSameAsShipping: "Same as shipping address",
+      needHelp: "Need help?",
+      contactUs: "Contact us",
+      /** `aria-label` of the store's policy links. */
+      policiesLabel: "Store policies",
       contactInformation: "Contact information",
       shippingAddress: "Shipping address",
       /** A payment method this page has no wording for (never a raw provider id). */

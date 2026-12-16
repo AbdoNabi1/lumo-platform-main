@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Product, ProductController } from "@platform/catalog";
 import { CheckoutItem } from "@platform/checkout";
 import type { InventoryController } from "@platform/inventory";
@@ -151,6 +151,62 @@ function fakeProducts(
 }
 
 describe("InventoryValidationAdapter (Checkout -> Inventory, C-3)", () => {
+  it("passes the requested tenant to product, warehouse and availability reads", async () => {
+    const products = fakeProducts({ p1: [{ id: "v1" }] });
+    const inventory = fakeInventoryController({ p1: 1 });
+    const warehouses = new FakeWarehouseRepository([warehouseFixture("wh-1")]);
+    const productGet = vi.spyOn(products, "get");
+    const availability = vi.spyOn(inventory, "checkAvailability");
+    const adapter = new InventoryValidationAdapter(products, inventory, warehouses);
+    const result = await adapter.validate([checkoutItem("p1", 2, 100, "USD", "v1")], "tenant-a");
+    expect(result.lines).toEqual([
+      { productId: "p1", variantId: "v1", title: "p1", requested: 2, available: 1 },
+    ]);
+    expect(warehouses.tenantsSeen).toEqual(["tenant-a"]);
+    expect(productGet).toHaveBeenCalledWith(expect.objectContaining({ tenantId: "tenant-a" }));
+    expect(availability).toHaveBeenCalledWith(expect.objectContaining({ tenantId: "tenant-a" }));
+  });
+  it("reports missing product, ambiguous variant and unavailable location as zero while excluding unlimited lines", async () => {
+    const warehouses = new FakeWarehouseRepository([]);
+    const adapter = new InventoryValidationAdapter(
+      fakeProducts({
+        ambiguous: [{ id: "v1" }, { id: "v2" }],
+        limited: [{ id: "v3" }],
+        untracked: [{ id: "v4", tracksInventory: false }],
+        continued: [{ id: "v5", inventoryPolicy: "continue" }],
+      }),
+      fakeInventoryController({}),
+      warehouses,
+    );
+    const result = await adapter.validate(
+      ["missing", "ambiguous", "limited", "untracked", "continued"].map((id) =>
+        checkoutItem(id, 2, 100, "USD"),
+      ),
+      "tenant-a",
+    );
+    expect(result.lines).toEqual([
+      { productId: "missing", variantId: null, title: null, requested: 2, available: 0 },
+      { productId: "ambiguous", variantId: null, title: null, requested: 2, available: 0 },
+      { productId: "limited", variantId: null, title: null, requested: 2, available: 0 },
+    ]);
+    expect(warehouses.tenantsSeen).toEqual(["tenant-a"]);
+  });
+  it("reports every short line in order with the first reason and legacy identity", async () => {
+    const adapter = new InventoryValidationAdapter(
+      fakeProducts({ p1: [{ id: "v1" }], p2: [{ id: "v2" }] }),
+      fakeInventoryController({ p1: 1, p2: 0 }),
+      new FakeWarehouseRepository([warehouseFixture("wh-1")]),
+    );
+    const result = await adapter.validate(
+      [checkoutItem("p1", 3, 100, "USD", "v1"), checkoutItem("p2", 2, 100, "USD")],
+      "tenant-a",
+    );
+    expect(result.reason).toBe('insufficient stock for product "p1": requested 3, 1 available');
+    expect(result.lines).toEqual([
+      { productId: "p1", variantId: "v1", title: "p1", requested: 3, available: 1 },
+      { productId: "p2", variantId: null, title: null, requested: 2, available: 0 },
+    ]);
+  });
   it("valid: single warehouse, sufficient stock for every item", async () => {
     const inventory = fakeInventoryController({ "product-1": 10, "product-2": 5 });
     const warehouses = new FakeWarehouseRepository([warehouseFixture("wh-1")]);

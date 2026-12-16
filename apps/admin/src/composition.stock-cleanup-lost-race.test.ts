@@ -265,9 +265,10 @@ describe("the Checkout lost race with a failing cleanup runner", () => {
       const done = await completeCheckout("s-race", mug, 3);
 
       expect(done.statusCode).toBe(409);
-      const body = done.json() as { code: string; message: string };
-      expect(body.code).toBe("BUSINESS_RULE");
+      const body = done.json() as { code: string; message: string; lines: unknown[] };
+      expect(body.code).toBe("OUT_OF_STOCK");
       expect(body.message.startsWith("OUT_OF_STOCK:")).toBe(true);
+      expect(body.lines).toEqual([]);
       // The runner was reached by BOTH constructions, with this tenant and ONE order...
       expect(calls).toHaveLength(2);
       expect(calls[0]?.tenantId).toBe(TENANT);
@@ -287,6 +288,12 @@ describe("the Checkout lost race with a failing cleanup runner", () => {
       expect(orders.items.map((o) => `${o.id}:${o.status}`)).toEqual([
         `${calls[0]?.orderId}:cancelled`,
       ]);
+      // SF-1 (D1, gate 2): the shopper keeps the cart of the order that was refused.
+      const current = ok<{ cart: { status: string } | null }>(
+        await send("GET", "/public/carts/current", { ...shopper, "x-cart-session": "s-race" }),
+        "current cart",
+      );
+      expect(current.cart).toMatchObject({ status: "active" });
     },
   );
 });

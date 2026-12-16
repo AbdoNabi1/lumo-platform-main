@@ -5,7 +5,7 @@ import { notFound } from "next/navigation";
 import { AlertTriangleIcon, ArrowLeftIcon, PackageIcon } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@platform/ui";
 import { AddToWishlistButton } from "@/components/add-to-wishlist-button";
-import { AvailabilityBadge, PriceLabel } from "@/components/product-card";
+import { PriceLabel } from "@/components/product-card";
 import { ProductGallery } from "@/components/product-gallery";
 import { ProductSelectionProvider } from "@/components/product-selection";
 import { ProductReviews } from "@/components/product-reviews";
@@ -105,7 +105,7 @@ export default async function ProductDetailPage({
     resolveCurrentCustomer((await cookies()).get(CUSTOMER_SESSION_COOKIE)?.value),
   ]);
   const price = priceOf(product);
-  const availability = availabilityBook?.resolveProduct(product) ?? { status: "unknown" as const };
+  // Aggregate availability is only used on product cards.
   // Plan 2B-1: each size has its own stock. A variant that sells past zero is "unlimited"; one with
   // no inventory row at all is left out (unknown stock never blocks a sale on its own).
   const availabilityByVariant: Record<string, number | "unlimited"> = {};
@@ -114,6 +114,7 @@ export default async function ProductDetailPage({
       availabilityByVariant[variant.id] = "unlimited";
       continue;
     }
+    if (variant.sellableWhenOutOfStock !== false) continue;
     const stock = availabilityBook?.resolve(product.id, variant.id);
     if (stock?.status === "ok") availabilityByVariant[variant.id] = stock.available;
   }
@@ -152,10 +153,7 @@ export default async function ProductDetailPage({
               <p className="whitespace-pre-line text-sm">{product.description}</p>
             )}
 
-            <div className="flex items-center gap-3">
-              {price.status !== "ok" && <PriceLabel price={price} t={t} locale={locale} />}
-              <AvailabilityBadge availability={availability} t={t} locale={locale} />
-            </div>
+            {price.status !== "ok" && <PriceLabel price={price} t={t} locale={locale} />}
 
             {price.status === "ok" && (
               <VariantPicker

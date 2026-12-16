@@ -3,7 +3,7 @@ import type { IdGenerator } from "@platform/contracts";
 import { isDomainError, Money, ProductRef, UniqueEntityId } from "@platform/domain";
 import type { TransactionalUnitOfWork } from "@platform/repository";
 import { err, ok, type Result } from "@platform/types";
-import { type DomainError, NotFoundError } from "@platform/utils";
+import { ConcurrencyError, type DomainError, NotFoundError } from "@platform/utils";
 import type { CartRepository } from "../domain/cart-repository";
 import type { CartLineMerchandise } from "../domain/cart-item";
 import { lineLimitError } from "../domain/line-limit";
@@ -29,6 +29,13 @@ export interface AddItemInput {
    * after this add (existing + added) may not exceed it. Absent or null => no limit, as before.
    */
   readonly maxLineQuantity?: number | null;
+  /**
+   * SF-1 (A2): INTERNAL, never a public body field. The quantity the caller saw the line hold (absent
+   * line = 0) when it validated stock for `held + quantity`. Inside the write unit of work the line's
+   * actual quantity must still equal it; otherwise the add is refused (`ConcurrencyError`, nothing
+   * saved) because the stock check no longer covers the quantity this write would produce.
+   */
+  readonly expectedHeld?: number;
 }
 
 export interface AddItemOutput {
@@ -66,6 +73,9 @@ export class AddItem implements UseCase<AddItemInput, AddItemOutput, DomainError
 
       const lineKey = input.merchandise?.variantRef ?? productRef.value.value;
       const held = cart.items.find((line) => line.lineKey === lineKey)?.quantity.value ?? 0;
+      if (input.expectedHeld !== undefined && input.expectedHeld !== held) {
+        return err(new ConcurrencyError("Cart changed"));
+      }
       const overLimit = lineLimitError(input.maxLineQuantity, held + quantity.value.value);
       if (overLimit !== null) return err(overLimit);
 

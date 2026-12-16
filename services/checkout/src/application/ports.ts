@@ -1,3 +1,4 @@
+import type { StockShortLine } from "../domain/out-of-stock-error";
 import type { CheckoutAddress } from "../domain/value-objects/checkout-address";
 import type { CheckoutItem } from "../domain/value-objects/checkout-item";
 import type { CheckoutTotals } from "../domain/value-objects/checkout-totals";
@@ -20,9 +21,12 @@ export interface PricingValidationPort {
   ): Promise<PricingValidationResult>;
 }
 
+export type { StockShortLine } from "../domain/out-of-stock-error";
+
 export interface InventoryValidationResult {
   readonly valid: boolean;
   readonly reason?: string;
+  readonly lines?: readonly StockShortLine[];
 }
 
 /** Requests stock-availability validation — Checkout never reserves/modifies stock itself. ADR-0014 (WP-10, T10.3): `tenantId` is an explicit per-call parameter. */
@@ -61,6 +65,45 @@ export interface OrderPlacedPort {
     readonly orderRef: string;
     readonly customerRef: string | undefined;
   }): Promise<void>;
+}
+
+/**
+ * SF-1 (D1): once an order is placed and its checkout committed, the shopper's cart is consumed
+ * (moved to `checked_out`), like Shopify deleting the cart when checkout completes. Called AFTER the
+ * commit and AWAITED (the storefront reads the cart count right after /complete answers, so a
+ * fire-and-forget call would race it) but best effort: a throw is logged by the caller and never
+ * fails or rolls back the order. Never called for a draft/invoice session, for a session with no
+ * order, or for an order the checkout undid (no stock). ADR-0014: explicit `tenantId`.
+ */
+export interface CartConsumptionPort {
+  consume(input: {
+    readonly tenantId: string;
+    /** `session.cartRef`: the cart the checkout was started from. */
+    readonly cartRef: string;
+    readonly checkoutSessionId: string;
+    /** `session.sessionRef`: the adapter refuses a cart that belongs to another guest session. */
+    readonly sessionRef: string;
+  }): Promise<void>;
+}
+
+/** What a cart looks like to the checkout that was started from it (SF-1 A1/A5b). */
+export type CartSnapshotState = "match" | "missing" | "inactive" | "changed";
+
+/**
+ * SF-1 (A5b): before a guest order is placed, the cart the checkout was started from must still be
+ * the shopper's own ACTIVE cart and hold exactly the lines the checkout holds. `missing` covers an
+ * unknown, foreign-tenant and foreign-session cart alike (never revealed apart); `inactive` is an
+ * owned cart that is no longer active (already ordered); `changed` is an owned active cart whose
+ * lines (productId, variantId-or-null, quantity, as an unordered multiset) differ. An infrastructure
+ * failure throws, and the caller fails closed. ADR-0014: explicit `tenantId`.
+ */
+export interface CartSnapshotPort {
+  check(input: {
+    readonly tenantId: string;
+    readonly sessionRef: string;
+    readonly cartRef: string;
+    readonly items: readonly CheckoutItem[];
+  }): Promise<CartSnapshotState>;
 }
 
 /** Plan 3C: cancels an order Checkout just placed but could not reserve stock for. ADR-0014: explicit `tenantId`. */

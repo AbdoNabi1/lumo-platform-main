@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { readCartCount } from "@/lib/cart-count";
+import { formatNumber } from "@/lib/format";
 import { ar } from "@/messages/ar";
 import { en } from "@/messages/en";
 import type { CartActionResult } from "@/app/(store)/cart/actions";
@@ -70,6 +72,82 @@ function shirt(overrides: Partial<ProductSummary> = {}): ProductSummary {
 }
 
 describe("VariantPicker", () => {
+  it("shows only the selected variant stock, including a sold-out button and low-stock recovery", async () => {
+    render(
+      <VariantPicker
+        product={shirt()}
+        availabilityByVariant={{ "v-s": 0, "v-l": 3 }}
+        t={en}
+        locale="en"
+      />,
+    );
+    const soldOut = screen.getByRole("button", { name: "Sold out" });
+    expect(soldOut).toBeDisabled();
+    fireEvent.click(soldOut);
+    expect(addToCart).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText("Choose Size"), { target: { value: "L" } });
+    expect(screen.getByText("Low stock: 3 left")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: en.product.addToCart }));
+    await waitFor(() => expect(addToCart).toHaveBeenCalledWith("prod-shirt", 1, "v-l"));
+  });
+
+  it.each([
+    [1, "Low stock: 1 left"],
+    [10, "Low stock: 10 left"],
+    [11, null],
+  ] as const)("shows the threshold at %i", (count, text) => {
+    render(
+      <VariantPicker
+        product={shirt()}
+        availabilityByVariant={{ "v-s": count }}
+        t={en}
+        locale="en"
+      />,
+    );
+    if (text !== null) expect(screen.getByText(text)).toBeInTheDocument();
+    else expect(screen.queryByText(/Low stock/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: en.product.addToCart })).toBeEnabled();
+  });
+
+  it("formats low stock in Arabic", () => {
+    render(
+      <VariantPicker product={shirt()} availabilityByVariant={{ "v-s": 10 }} t={ar} locale="ar" />,
+    );
+    expect(screen.getByText(`المتبقي ${formatNumber("ar", 10)} بس`)).toBeInTheDocument();
+  });
+
+  it("does not show a late refusal after selection changes", async () => {
+    let resolve!: (result: CartActionResult) => void;
+    addToCart.mockReturnValue(
+      new Promise((r) => {
+        resolve = r;
+      }),
+    );
+    render(<VariantPicker product={shirt()} availabilityByVariant={{}} t={en} locale="en" />);
+    fireEvent.click(screen.getByRole("button", { name: en.product.addToCart }));
+    fireEvent.change(screen.getByLabelText("Choose Size"), { target: { value: "L" } });
+    resolve({ ok: false, reason: "limit", message: "Only 3 available", available: 3, inCart: 1 });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: en.product.addToCart })).toBeEnabled(),
+    );
+    expect(screen.queryByText(/You can only add/)).not.toBeInTheDocument();
+  });
+
+  it("keeps a successful add count even when the selection changes before it resolves", async () => {
+    document.cookie = "morbeh_cart_count=1; Path=/";
+    let resolve!: (result: CartActionResult) => void;
+    addToCart.mockReturnValue(
+      new Promise((r) => {
+        resolve = r;
+      }),
+    );
+    render(<VariantPicker product={shirt()} availabilityByVariant={{}} t={en} locale="en" />);
+    fireEvent.click(screen.getByRole("button", { name: en.product.addToCart }));
+    fireEvent.change(screen.getByLabelText("Choose Size"), { target: { value: "L" } });
+    resolve({ ok: true, cartCount: 7 });
+    await waitFor(() => expect(readCartCount(document.cookie)).toBe(7));
+  });
+
   it("starts on each option's first value, follows the choice for the price, and adds THAT variant", async () => {
     render(<VariantPicker product={shirt()} availabilityByVariant={{}} t={en} locale="en" />);
 
@@ -173,7 +251,7 @@ describe("VariantPicker", () => {
       />,
     );
 
-    expect(screen.getByRole("button", { name: en.product.addToCart })).toBeDisabled();
+    expect(screen.getByRole("button", { name: en.product.stock.soldOut })).toBeDisabled();
   });
 
   it("is out of stock for the chosen size only (Plan 2B-1)", () => {
@@ -187,8 +265,8 @@ describe("VariantPicker", () => {
     );
 
     // S (the first value) is chosen: sold out.
-    expect(screen.getByRole("button", { name: en.product.addToCart })).toBeDisabled();
-    expect(screen.getByText(en.product.outOfStock)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: en.product.stock.soldOut })).toBeDisabled();
+    expect(screen.getByRole("status")).toHaveTextContent(en.product.stock.soldOut);
 
     fireEvent.change(screen.getByLabelText("Choose Size"), { target: { value: "L" } });
 

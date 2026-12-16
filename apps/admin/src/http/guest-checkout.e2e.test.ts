@@ -230,6 +230,12 @@ describe("guest checkout through the real HTTP pipeline (WP-1, G-52)", () => {
     expect(body.contactEmail).toBe("guest@example.com");
     // The order is real: tenant A's staff can read it, attached to a customer.
     expect((await orderCustomerRef("tok-a", body.orderRef as string)).length).toBeGreaterThan(0);
+    // SF-1 (D1): the cart that was ordered is consumed: the shopper has no current cart any more.
+    const current = await get("/public/carts/current", {
+      ...storefront("tenant-a"),
+      "x-cart-session": "sess-1",
+    });
+    expect(current.json()).toEqual({ cart: null });
   });
 
   // Plan 3A, end to end over HTTP: the recipient typed at checkout is what staff read on the order.
@@ -324,10 +330,10 @@ describe("guest checkout through the real HTTP pipeline (WP-1, G-52)", () => {
       method === "GET" ? get(url, admin("tok-a")) : post(url, admin("tok-a"), payload ?? {}),
     );
     const scarce = await seedSingleVariantProduct(driver, "SCARCE", 1500);
-    await seedStock(stockDriverFor("tok-a"), {
+    const warehouseId = await seedStock(stockDriverFor("tok-a"), {
       productId: scarce.productId,
       variantId: scarce.variantId,
-      quantity: 2,
+      quantity: 5,
     });
 
     const checkout = await readyCheckout("tenant-a", "sess-gate", "guest@example.com", {
@@ -335,12 +341,30 @@ describe("guest checkout through the real HTTP pipeline (WP-1, G-52)", () => {
       variantId: scarce.variantId,
       quantity: 3,
     });
+    expect(
+      (
+        await post("/inventory/adjust", admin("tok-a"), {
+          productId: scarce.productId,
+          variantId: scarce.variantId,
+          warehouseId,
+          onHand: 2,
+        })
+      ).statusCode,
+    ).toBe(200);
     const done = await checkout.complete();
 
     expect(done.statusCode).toBe(409);
-    const body = done.json() as { code: string; message: string };
-    expect(body.code).toBe("BUSINESS_RULE");
+    const body = done.json() as { code: string; message: string; lines: unknown[] };
+    expect(body.code).toBe("OUT_OF_STOCK");
     expect(body.message.startsWith("OUT_OF_STOCK:")).toBe(true);
+    expect(body.lines).toEqual([
+      expect.objectContaining({
+        productId: scarce.productId,
+        variantId: scarce.variantId,
+        requested: 3,
+        available: 2,
+      }),
+    ]);
     const after = ok<{ status: string; orderRef: string | null }>(
       await get(
         `/public/checkouts/${checkout.checkoutId}`,

@@ -2,10 +2,12 @@ import { cookies } from "next/headers";
 import Link from "next/link";
 import { AlertTriangleIcon, ArrowLeftIcon, ShoppingCartIcon } from "lucide-react";
 import { CartCountSync } from "@/components/cart-count-sync";
+import { CartConflictNotice, CartConflictProvider } from "@/components/cart-conflict-notice";
 import { CartFreshness } from "@/components/cart-freshness";
 import { CartView } from "@/components/cart-view";
 import { StatePanel } from "@/components/state-panel";
 import { GUEST_SESSION_COOKIE, resolveCurrentCart } from "@/lib/cart";
+import { AvailabilityBook } from "@/lib/catalog";
 import { CART_WRITE_STAMP_COOKIE, parseCartWriteStamp } from "@/lib/cart-count";
 import { loadCheckoutSettings } from "@/lib/checkout-settings";
 import { DEFAULT_PUBLIC_CHECKOUT_SETTINGS } from "@/lib/checkout-settings-model";
@@ -58,6 +60,27 @@ export default async function CartPage() {
       ? DEFAULT_PUBLIC_CHECKOUT_SETTINGS
       : loadedSettings;
 
+  const stockCaps: Record<string, number> = {};
+  if (result.status === "ok") {
+    const limited = result.lines.filter(
+      (line) => line.sellableWhenOutOfStock === false && line.inventoryVariantId !== undefined,
+    );
+    if (result.cart.items.length > 0 && limited.length > 0) {
+      const book = await AvailabilityBook.load();
+      if (book !== null) {
+        for (const line of limited) {
+          const stock = book.resolve(
+            line.inventoryProductId ?? line.productId,
+            line.inventoryVariantId,
+          );
+          if (stock.status === "ok" && Number.isFinite(stock.available)) {
+            stockCaps[line.variantId ?? line.productId] = stock.available;
+          }
+        }
+      }
+    }
+  }
+
   // The header bubble's cookie follows what this page just read (a stale cookie self-heals); an
   // unreadable cart (`error`) says nothing, so the cookie is left alone.
   const total =
@@ -69,37 +92,41 @@ export default async function CartPage() {
 
   return (
     <main className="mx-auto flex max-w-2xl flex-col gap-6 p-8">
-      <CartFreshness renderedStamp={renderedStamp}>
-        {total === null ? null : <CartCountSync count={total} renderedStamp={renderedStamp} />}
-        <Link href="/" className="text-muted-foreground inline-flex items-center gap-1.5 text-sm">
-          <ArrowLeftIcon aria-hidden="true" className="size-4 rtl:rotate-180" />
-          {t.cart.backToShop}
-        </Link>
+      <CartConflictProvider>
+        <CartFreshness renderedStamp={renderedStamp}>
+          {total === null ? null : <CartCountSync count={total} renderedStamp={renderedStamp} />}
+          <CartConflictNotice t={t} />
+          <Link href="/" className="text-muted-foreground inline-flex items-center gap-1.5 text-sm">
+            <ArrowLeftIcon aria-hidden="true" className="size-4 rtl:rotate-180" />
+            {t.cart.backToShop}
+          </Link>
 
-        {result.status === "error" ? (
-          <StatePanel
-            icon={<AlertTriangleIcon className="size-6" />}
-            title={t.cart.errorTitle}
-            body={t.cart.errorBody}
-            action={{ href: "/", label: t.cart.backToShop }}
-          />
-        ) : result.status === "empty" || result.cart.items.length === 0 ? (
-          <StatePanel
-            icon={<ShoppingCartIcon className="size-6" />}
-            title={t.cart.emptyTitle}
-            body={t.cart.emptyBody}
-            action={{ href: "/", label: t.cart.backToShop }}
-          />
-        ) : (
-          <CartView
-            cart={result.cart}
-            lines={result.lines}
-            t={t}
-            locale={locale}
-            settings={settings}
-          />
-        )}
-      </CartFreshness>
+          {result.status === "error" ? (
+            <StatePanel
+              icon={<AlertTriangleIcon className="size-6" />}
+              title={t.cart.errorTitle}
+              body={t.cart.errorBody}
+              action={{ href: "/", label: t.cart.backToShop }}
+            />
+          ) : result.status === "empty" || result.cart.items.length === 0 ? (
+            <StatePanel
+              icon={<ShoppingCartIcon className="size-6" />}
+              title={t.cart.emptyTitle}
+              body={t.cart.emptyBody}
+              action={{ href: "/", label: t.cart.backToShop }}
+            />
+          ) : (
+            <CartView
+              cart={result.cart}
+              lines={result.lines}
+              t={t}
+              locale={locale}
+              settings={settings}
+              stockCaps={stockCaps}
+            />
+          )}
+        </CartFreshness>
+      </CartConflictProvider>
     </main>
   );
 }

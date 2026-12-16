@@ -1,11 +1,13 @@
 import { cookies } from "next/headers";
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { AlertTriangleIcon, ArrowLeftIcon, ShoppingCartIcon } from "lucide-react";
 import { CartCountNotify } from "@/components/cart-count-notify";
 import { CheckoutView } from "@/components/checkout-view";
 import { LoginRequiredNotice } from "@/components/login-required-notice";
 import { StatePanel } from "@/components/state-panel";
 import { CHECKOUT_SESSION_COOKIE, GUEST_SESSION_COOKIE, INVOICE_CHECKOUT_COOKIE } from "@/lib/cart";
+import { CART_WRITE_STAMP_COOKIE, parseCartWriteStamp } from "@/lib/cart-count";
 import { loadCheckoutSettings } from "@/lib/checkout-settings";
 import { CUSTOMER_SESSION_COOKIE, resolveCurrentCustomer } from "@/lib/customer-session";
 import { dictionaryFor } from "@/lib/i18n";
@@ -21,6 +23,14 @@ import { getCheckoutSession, getPaymentMethods, getShippableCountries } from "@/
  * "back to cart" state (Task 5's rule: an ownership failure is not an error page) — this is exactly
  * what an expired or cleared checkout looks like, and a shopper should just start again from
  * `/cart`.
+ *
+ * Back from the thank-you page restores the `/checkout` payload rendered BEFORE the order. The page
+ * echoes the cart write stamp it was rendered under to `CheckoutView` (`renderedStamp`, like
+ * `/cart`): placing the order raised the stamp, so the old payload refreshes into the placed state
+ * and is inert meanwhile. A placed cash-on-delivery order whose payment initiation succeeded
+ * (`paymentInitiated === true`, the owned GET's flag) has nothing left to do here and goes to its
+ * receipt; `false`/absent keeps the payment-only retry (the initiation may have failed), and so does
+ * every hosted payment.
  *
  * Mutation controls (the stepper) live in `CheckoutView`, a Client Component calling the Server
  * Actions in `app/(store)/checkout/actions.ts` directly.
@@ -72,6 +82,16 @@ export default async function CheckoutPage({
   ]);
   const found =
     session !== null && session.status >= 200 && session.status < 300 && session.body !== null;
+  if (
+    found &&
+    checkoutSessionId !== undefined &&
+    session.body.orderRef !== null &&
+    session.body.selectedPaymentMethod === "cod" &&
+    session.body.paymentInitiated === true
+  ) {
+    redirect(`/checkout/confirmation/${checkoutSessionId}`);
+  }
+  const renderedStamp = parseCartWriteStamp(jar.get(CART_WRITE_STAMP_COOKIE)?.value);
   // Part 4 (task 10 review M4): this browser's checkout came from an invoice link, so a lost one was
   // most likely opened by someone else since (the last opener owns it); the cart is not involved.
   const lostInvoice =
@@ -134,6 +154,7 @@ export default async function CheckoutPage({
           paymentMethods={paymentMethods}
           shippableCountries={shippableCountries}
           settings={settings}
+          renderedStamp={renderedStamp}
         />
       )}
     </main>

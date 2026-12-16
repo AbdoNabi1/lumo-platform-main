@@ -5,6 +5,7 @@ import type { RouteDefinition } from "@platform/http";
 import { wireAdmin, type WiredAdmin } from "../composition";
 import { cartRoutes } from "./cart-routes";
 import { publicCartRoutes, type PublicCartDto } from "./public-cart-routes";
+import { controllerStockDriver, seedStock } from "./testing/seed-stock";
 import {
   controllerDriver,
   seedCatalogProduct,
@@ -80,6 +81,15 @@ async function world(): Promise<World> {
   });
   // Product A: a single variant.
   const mug = await seedSingleVariantProduct(driver, "MUG", 5000);
+  for (const product of [shirt, mug]) {
+    for (const variant of product.variants) {
+      await seedStock(controllerStockDriver(admin.inventory, staff, T), {
+        productId: product.productId,
+        variantId: variant.id,
+        quantity: 100,
+      });
+    }
+  }
   const idOf = (sku: string): string => {
     const found = shirt.variants.find((v) => v.sku === sku);
     if (found === undefined) throw new Error(`variant ${sku} missing`);
@@ -339,6 +349,11 @@ describe("public cart — unlisted products are sellable, drafts are not (Plan 2
     const driver = controllerDriver(admin.publicReads.products, T);
 
     const unlisted = await seedSingleVariantProduct(driver, "UNLISTED", 7000);
+    await seedStock(controllerStockDriver(admin.inventory, staff, T), {
+      productId: unlisted.productId,
+      variantId: unlisted.variantId,
+      quantity: 100,
+    });
     unwrap(
       await admin.publicReads.products.unlist({ productId: unlisted.productId, tenantId: T }),
       "unlist",

@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useState } from "react";
 import { AddToCartButton } from "@/components/add-to-cart-button";
-import { formatCurrency } from "@/lib/format";
+import { formatCurrency, formatNumber } from "@/lib/format";
 import type { Locale } from "@/lib/i18n";
 import type { ProductSummary } from "@/lib/runtime-api";
 import type { Dictionary } from "@/messages/en";
@@ -18,6 +18,8 @@ import { useProductSelection } from "./product-selection";
  * of a price and leaves add-to-cart disabled. A product with no options (a single variant) renders
  * just its price and the button, wired to that one variant's id.
  */
+const LOW_STOCK_THRESHOLD = 10;
+
 export function VariantPicker({
   product,
   availabilityByVariant,
@@ -99,11 +101,20 @@ export function VariantPicker({
 
       {outOfStock && (
         <p role="status" className="text-destructive text-sm">
-          {t.product.outOfStock}
+          {t.product.stock.soldOut}
+        </p>
+      )}
+      {typeof stock === "number" && stock > 0 && stock <= LOW_STOCK_THRESHOLD && (
+        <p role="status" className="text-sm">
+          {t.product.stock.lowStock.replace("{count}", formatNumber(locale, stock))}
         </p>
       )}
 
       <AddToCartButton
+        key={variant?.id ?? "unavailable"}
+        productName={product.name}
+        locale={locale}
+        soldOut={outOfStock}
         productId={product.id}
         variantId={variant?.id}
         outOfStock={outOfStock || variant === undefined}

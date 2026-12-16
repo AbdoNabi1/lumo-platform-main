@@ -2,7 +2,7 @@ import type { UseCase } from "@platform/application";
 import { isDomainError, ProductRef } from "@platform/domain";
 import type { TransactionalUnitOfWork } from "@platform/repository";
 import { err, ok, type Result } from "@platform/types";
-import { type DomainError, NotFoundError } from "@platform/utils";
+import { ConcurrencyError, type DomainError, NotFoundError } from "@platform/utils";
 import type { CartRepository } from "../domain/cart-repository";
 import { lineLimitError } from "../domain/line-limit";
 import { Quantity } from "../domain/value-objects/quantity";
@@ -17,6 +17,13 @@ export interface ChangeItemQuantityInput {
   readonly quantity: number;
   /** Wave 2a: the shop's add-to-cart limit, passed by the caller; the new quantity may not exceed it. Absent or null => no limit. */
   readonly maxLineQuantity?: number | null;
+  /**
+   * SF-1 (A2): INTERNAL, never a public body field. The quantity the caller saw this line hold (absent
+   * line = 0) when it decided whether a stock check was needed (an apparent decrease skips it). Inside
+   * the write unit of work the line's actual quantity must still equal it; otherwise the change is
+   * refused (`ConcurrencyError`, nothing saved).
+   */
+  readonly expectedHeld?: number;
 }
 
 export interface ChangeItemQuantityOutput {
@@ -55,11 +62,16 @@ export class ChangeItemQuantity implements UseCase<
         return err(new NotFoundError("Cart not found"));
       }
 
+      const lineKey = input.variantId ?? productRef.value.value;
+      if (input.expectedHeld !== undefined) {
+        const held = cart.items.find((line) => line.lineKey === lineKey)?.quantity.value ?? 0;
+        if (held !== input.expectedHeld) return err(new ConcurrencyError("Cart changed"));
+      }
       const overLimit = lineLimitError(input.maxLineQuantity, quantity.value.value);
       if (overLimit !== null) return err(overLimit);
 
       try {
-        cart.changeItemQuantity(input.variantId ?? productRef.value.value, quantity.value);
+        cart.changeItemQuantity(lineKey, quantity.value);
       } catch (error) {
         if (isDomainError(error)) return err(error);
         throw error;

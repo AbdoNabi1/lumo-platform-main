@@ -68,6 +68,8 @@ import { InitiatePayment, ListPaymentMethods } from "./application/payment-initi
 import { StartCheckout } from "./application/start-checkout.use-case";
 import type { CheckoutSessionRepository } from "./domain/checkout-session-repository";
 import type {
+  CartConsumptionPort,
+  CartSnapshotPort,
   DiscountUsagePort,
   DraftOrderCompletionPort,
   InventoryValidationPort,
@@ -143,6 +145,10 @@ export interface CheckoutWiringDeps {
   readonly marketingConsent?: ShopperMarketingConsentPort;
   /** Wave 2b: announces a placed order (customer confirmation, staff new order). Absent => nobody is mailed. */
   readonly orderPlaced?: OrderPlacedPort;
+  /** SF-1 (D1): consumes the shopper's cart once an order is placed. Absent => the cart is left alone. */
+  readonly cartConsumption?: CartConsumptionPort;
+  /** SF-1 (A5b): proves the bound cart still matches the checkout for a guest completion. Absent => no guard wired. */
+  readonly cartSnapshot?: CartSnapshotPort;
   /**
    * WP-13: the two seams to Payments — which methods the merchant offers, and opening the payment
    * for the shopper's selected method. Same `deps.X ?? new InMemoryXAdapter()` convention; `wireAdmin`
@@ -229,6 +235,8 @@ function buildController(
       settings,
       ...(deps.marketingConsent === undefined ? {} : { marketingConsent: deps.marketingConsent }),
       ...(deps.orderPlaced === undefined ? {} : { orderPlaced: deps.orderPlaced }),
+      ...(deps.cartConsumption === undefined ? {} : { cartConsumption: deps.cartConsumption }),
+      ...(deps.cartSnapshot === undefined ? {} : { cartSnapshot: deps.cartSnapshot }),
     }),
     failCheckout: new FailCheckout({
       sessions,

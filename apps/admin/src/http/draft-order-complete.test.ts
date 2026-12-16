@@ -229,6 +229,7 @@ describe("POST /draft-orders/:draftId/complete (spec §4.6)", () => {
     const refused = await complete(world, draft.id, "collect_on_delivery");
     expect(refused.status).toBe(409);
     expect(codeOf(refused)).toBe("OUT_OF_STOCK");
+    expect(refused.body).toHaveProperty("lines");
     expect(await orderCount(world)).toBe(0);
     expect((await draftOf(world, draft.id)).status).toBe("open");
   });

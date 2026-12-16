@@ -3,6 +3,7 @@ import type { Clock, IdGenerator } from "@platform/contracts";
 import { UniqueEntityId } from "@platform/domain";
 import { BusinessRuleError } from "@platform/utils";
 import { CheckoutSession } from "../domain/checkout-session";
+import { OutOfStockError } from "../domain/out-of-stock-error";
 import type { CheckoutSessionRepository } from "../domain/checkout-session-repository";
 import { CheckoutAddress } from "../domain/value-objects/checkout-address";
 import { CheckoutItem } from "../domain/value-objects/checkout-item";
@@ -406,6 +407,23 @@ describe("CompleteCheckout — stock gate (Plan 2B-3)", () => {
   }
   const input = { tenantId: "tenant-a", checkoutSessionId: "cs-1", idempotencyKey: "idem-1" };
 
+  it("carries every reported shortage without creating an order", async () => {
+    const lines = [
+      { productId: "p1", variantId: null, title: null, requested: 2, available: 1 },
+      { productId: "p2", variantId: null, title: null, requested: 3, available: 0 },
+    ];
+    const { useCase, orderCreation } = build({
+      validate: () => Promise.resolve({ valid: false, reason: "first shortage", lines }),
+    });
+    const result = await useCase.execute(input);
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("expected refusal");
+    expect(result.error).toBeInstanceOf(OutOfStockError);
+    expect(result.error.message).toBe("OUT_OF_STOCK: first shortage");
+    expect(result.error).toMatchObject({ lines });
+    expect(orderCreation.callCount).toBe(0);
+  });
+
   it("refuses with an OUT_OF_STOCK business-rule error, creates no order and leaves the session open", async () => {
     const stock = new FakeInventoryValidation({
       valid: false,
@@ -420,6 +438,7 @@ describe("CompleteCheckout — stock gate (Plan 2B-3)", () => {
     expect(result.error).toBeInstanceOf(BusinessRuleError);
     expect(result.error.message.startsWith("OUT_OF_STOCK:")).toBe(true);
     expect(result.error.message).toContain("p1");
+    expect(result.error).toMatchObject({ lines: [] });
     expect(orderCreation.callCount).toBe(0);
     const persisted = await sessions.findById("cs-1");
     expect(persisted?.orderRef).toBeNull();
@@ -494,6 +513,7 @@ describe("CompleteCheckout — reserves the stock when the order is placed (Plan
   function build(options: {
     reservation?: OrderStockReservationPort;
     cancellation?: OrderCancellationPort;
+    inventoryValidation?: InventoryValidationPort;
   }) {
     const sessions = new FakeSessionRepository();
     sessions.seed(readySession());
@@ -506,6 +526,9 @@ describe("CompleteCheckout — reserves the stock when the order is placed (Plan
       orderCreation,
       ...(options.reservation === undefined ? {} : { stockReservation: options.reservation }),
       ...(options.cancellation === undefined ? {} : { orderCancellation: options.cancellation }),
+      ...(options.inventoryValidation === undefined
+        ? {}
+        : { inventoryValidation: options.inventoryValidation }),
     });
     return { sessions, orderCreation, useCase };
   }
@@ -525,6 +548,66 @@ describe("CompleteCheckout — reserves the stock when the order is placed (Plan
     expect((await sessions.findById("cs-1"))?.orderRef).toBe("order-abc");
   });
 
+  it("falls back to empty lines if the post-undo validation throws", async () => {
+    let checks = 0;
+    const reservation = new FakeReservation({ ok: false, reason: "insufficient stock" });
+    const { useCase } = build({
+      reservation,
+      inventoryValidation: {
+        validate: () => {
+          checks += 1;
+          return checks === 1
+            ? Promise.resolve({ valid: true })
+            : Promise.reject(new Error("offline"));
+        },
+      },
+    });
+    const result = await useCase.execute(input);
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("expected refusal");
+    expect(result.error).toMatchObject({ message: "OUT_OF_STOCK: insufficient stock", lines: [] });
+  });
+
+  it("revalidates after undoing a lost reservation and carries its lines", async () => {
+    const calls: string[] = [];
+    const lines = [
+      { productId: "p1", variantId: null, title: null, requested: 2, available: 0 },
+      { productId: "p2", variantId: null, title: null, requested: 3, available: 1 },
+    ];
+    let checks = 0;
+    const reservation: OrderStockReservationPort = {
+      reserve: () => {
+        calls.push("reserve");
+        return Promise.resolve({ ok: false, reason: "insufficient stock" });
+      },
+      release: () => {
+        calls.push("release");
+        return Promise.resolve();
+      },
+    };
+    const { useCase } = build({
+      reservation,
+      cancellation: {
+        cancel: () => {
+          calls.push("cancel");
+          return Promise.resolve();
+        },
+      },
+      inventoryValidation: {
+        validate: () => {
+          calls.push("validate");
+          checks += 1;
+          return Promise.resolve(checks === 1 ? { valid: true } : { valid: false, lines });
+        },
+      },
+    });
+    const result = await useCase.execute(input);
+    expect(result.ok).toBe(false);
+    if (result.ok) throw new Error("expected refusal");
+    expect(result.error).toMatchObject({ lines, message: "OUT_OF_STOCK: insufficient stock" });
+    expect(calls).toEqual(["validate", "reserve", "release", "cancel", "validate"]);
+  });
+
   it("the lost race: releases, cancels the order, refuses with OUT_OF_STOCK and leaves the session open to retry", async () => {
     const reservation = new FakeReservation({ ok: false, reason: "insufficient stock" });
     const cancellation = new FakeCancellation();
@@ -536,6 +619,7 @@ describe("CompleteCheckout — reserves the stock when the order is placed (Plan
     if (result.ok) throw new Error("expected err");
     expect(result.error).toBeInstanceOf(BusinessRuleError);
     expect(result.error.message).toBe("OUT_OF_STOCK: insufficient stock");
+    expect(result.error).toMatchObject({ lines: [] });
     expect(reservation.calls).toEqual(["reserve:order-abc:tenant-a", "release:order-abc:tenant-a"]);
     expect(cancellation.calls).toEqual(["cancel:order-abc:tenant-a"]);
     const persisted = await sessions.findById("cs-1");

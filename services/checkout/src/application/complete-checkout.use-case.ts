@@ -10,11 +10,15 @@ import {
   NotFoundError,
   ValidationError,
 } from "@platform/utils";
+import type { CheckoutSession } from "../domain/checkout-session";
+import { OutOfStockError } from "../domain/out-of-stock-error";
 import type { CheckoutSessionRepository } from "../domain/checkout-session-repository";
 import { addressRuleIssues, addressRulesFor } from "../domain/checkout-settings";
 import type { CheckoutSettingsRepository } from "../domain/checkout-settings-repository";
 import { refreshDiscountsAndTax } from "./discount-code.use-cases";
 import type {
+  CartConsumptionPort,
+  CartSnapshotPort,
   DiscountUsagePort,
   DraftOrderCompletionPort,
   ExistingOrderLookupPort,
@@ -36,6 +40,12 @@ export interface CompleteCheckoutInput {
   readonly idempotencyKey: string;
   /** Part 4: the staff member completing a draft (admin route only; never a public body). */
   readonly actorRef?: string;
+  /**
+   * SF-1 (A5b): set by the guest `/complete` route only (never read from a JSON body). A NEW order is
+   * then placed only when the cart the checkout was started from is still the shopper's own active
+   * cart and holds exactly the checkout's lines; a draft/invoice session is never held to a cart.
+   */
+  readonly requireCartSnapshot?: boolean;
 }
 
 export interface CompleteCheckoutOutput {
@@ -92,6 +102,13 @@ export interface CompleteCheckoutDeps {
    * order is placed (best effort: a failure is logged and never fails the order).
    */
   readonly marketingConsent?: ShopperMarketingConsentPort;
+  /**
+   * SF-1 (D1): consumes the shopper's cart once the order is placed (AWAITED, after the commit, best
+   * effort). Absent => the cart is left alone, as before.
+   */
+  readonly cartConsumption?: CartConsumptionPort;
+  /** SF-1 (A5b): proves the bound cart still matches the checkout, for `requireCartSnapshot` callers. */
+  readonly cartSnapshot?: CartSnapshotPort;
 }
 
 /**
@@ -125,6 +142,11 @@ export class CompleteCheckout implements UseCase<
       draftOrderRef?: string;
       marketing?: { readonly customerRef: string | undefined; readonly checkoutSessionId: string };
       placed?: { readonly orderRef: string; readonly customerRef: string | undefined };
+      cart?: {
+        readonly cartRef: string;
+        readonly checkoutSessionId: string;
+        readonly sessionRef: string;
+      };
     } = {};
     const result = await this.deps.unitOfWork.run<Result<CompleteCheckoutOutput, DomainError>>(
       async (tx) => {
@@ -188,6 +210,15 @@ export class CompleteCheckout implements UseCase<
           orderRef = existing.orderRef;
           orderCustomerRef = existing.customerRef;
         } else {
+          // SF-1 (A1/A5b): a guest order is placed only from the shopper's own ACTIVE cart, and only
+          // while that cart still holds what this checkout holds. After the existing-order lookup (an
+          // order that already exists is recovered, not re-guarded), before anything is validated or
+          // created. Fails closed: a failing check rejects and no order is placed.
+          if (input.requireCartSnapshot === true && session.draftTerms === undefined) {
+            const refusal = await this.refuseStaleCart(session, input.tenantId);
+            if (refusal !== null) return err(refusal);
+          }
+
           // Wave 2a: the shop may have changed what an address needs since the shopper typed theirs. A
           // draft order's checkout (the merchant's own terms) and a merchant completing it are not held
           // to it; a shopper's checkout is, with the same 422 fields the address step gives.
@@ -249,7 +280,7 @@ export class CompleteCheckout implements UseCase<
             );
             if (!stock.valid) {
               return err(
-                new BusinessRuleError(`OUT_OF_STOCK: ${stock.reason ?? "insufficient stock"}`),
+                new OutOfStockError(stock.reason ?? "insufficient stock", stock.lines ?? []),
               );
             }
           }
@@ -281,7 +312,17 @@ export class CompleteCheckout implements UseCase<
           const reserved = await this.reserveStock(orderRef, session.items, input.tenantId);
           if (!reserved.ok) {
             await this.undoOrder(orderRef, input.tenantId);
-            return err(new BusinessRuleError(`OUT_OF_STOCK: ${reserved.reason}`));
+            let lines: NonNullable<
+              Awaited<ReturnType<InventoryValidationPort["validate"]>>["lines"]
+            > = [];
+            try {
+              lines =
+                (await this.deps.inventoryValidation?.validate(session.items, input.tenantId))
+                  ?.lines ?? [];
+            } catch {
+              // Refusal remains authoritative if the advisory recheck fails.
+            }
+            return err(new OutOfStockError(reserved.reason, lines));
           }
         }
 
@@ -294,6 +335,19 @@ export class CompleteCheckout implements UseCase<
 
         await this.deps.sessions.save(session, input.tenantId, tx);
         after.placed = { orderRef, customerRef: draft.customerRef ?? orderCustomerRef };
+        // SF-1 (D1): a shopper's cart-based checkout consumes its cart; a draft/invoice session has none
+        // (its cartRef is the synthetic `draft:<ref>`), and a staff completion (actorRef) is a draft.
+        if (
+          session.draftTerms === undefined &&
+          input.actorRef === undefined &&
+          session.cartRef.trim() !== ""
+        ) {
+          after.cart = {
+            cartRef: session.cartRef,
+            checkoutSessionId: session.id.toString(),
+            sessionRef: session.sessionRef,
+          };
+        }
         if (session.marketingOptIn === true) {
           after.marketing = {
             customerRef: draft.customerRef ?? orderCustomerRef,
@@ -340,10 +394,64 @@ export class CompleteCheckout implements UseCase<
       // the trailing catch only guards the logger so no rejection can ever go unhandled.
       void this.announceOrderPlaced(after.placed, input.tenantId).catch(() => undefined);
     }
+    if (result.ok && after.cart !== undefined) {
+      // AWAITED on purpose (unlike announceOrderPlaced): the storefront asks for the cart count the
+      // moment this answers and must see 0. Best effort: consumeCart logs and swallows everything.
+      await this.consumeCart(after.cart, input.tenantId);
+    }
     if (result.ok && after.draftOrderRef !== undefined) {
       await this.reportDraftCompletion(after.draftOrderRef, result.value.orderRef, input);
     }
     return result;
+  }
+
+  /**
+   * SF-1 (A5b): null when the bound cart still matches the checkout; else the refusal. `missing` is the
+   * same not-found a stranger's checkout gets, so an unknown, foreign-tenant and foreign-session cart
+   * cannot be told apart. A port that is not wired fails closed (never an order from an unproven cart).
+   */
+  private async refuseStaleCart(
+    session: CheckoutSession,
+    tenantId: string,
+  ): Promise<DomainError | null> {
+    if (this.deps.cartSnapshot === undefined) {
+      throw new Error("CompleteCheckout: the cart snapshot port is required but not wired");
+    }
+    const state = await this.deps.cartSnapshot.check({
+      tenantId,
+      sessionRef: session.sessionRef,
+      cartRef: session.cartRef,
+      items: session.items,
+    });
+    if (state === "match") return null;
+    if (state === "missing") return new NotFoundError("Checkout session not found");
+    if (state === "inactive") return new BusinessRuleError("CART_NOT_ACTIVE: Cart is not active");
+    return new BusinessRuleError("CART_CHANGED: Cart changed");
+  }
+
+  /**
+   * SF-1 (D1): the order is placed and committed, so its cart is consumed. After the commit and best
+   * effort: the cart refusing (already checked out, empty, missing, not the shopper's) or throwing is
+   * logged and never undoes or fails the order. Ids only: never the exception text, never `sessionRef`.
+   */
+  private async consumeCart(
+    cart: {
+      readonly cartRef: string;
+      readonly checkoutSessionId: string;
+      readonly sessionRef: string;
+    },
+    tenantId: string,
+  ): Promise<void> {
+    if (this.deps.cartConsumption === undefined) return;
+    try {
+      await this.deps.cartConsumption.consume({ tenantId, ...cart });
+    } catch {
+      logger.warn("checkout.cart_consume_failed", {
+        tenantId,
+        cartRef: cart.cartRef,
+        checkoutSessionId: cart.checkoutSessionId,
+      });
+    }
   }
 
   /**

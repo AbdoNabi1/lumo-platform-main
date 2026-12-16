@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ar } from "@/messages/ar";
 import { en } from "@/messages/en";
 import type { ResolvedCartLine } from "@/lib/cart";
@@ -260,6 +260,27 @@ describe("CartView — mutations (Task 8)", () => {
 });
 
 describe("CartView — proceed to checkout (Phase 2)", () => {
+  it.each(["en", "ar"] as const)(
+    "offers a fresh cart navigation on conflict in %s",
+    async (locale) => {
+      const t = locale === "en" ? en : ar;
+      startCheckout.mockResolvedValue({ ok: false, reason: "cart-conflict" });
+      render(<CartView cart={cart()} lines={[line()]} t={t} locale={locale} />);
+      fireEvent.click(screen.getByRole("button", { name: t.cart.proceedToCheckout }));
+      const alert = await screen.findByRole("alert");
+      const link = within(alert).getByRole("link");
+      expect(link).toHaveAttribute("href", "/cart");
+      expect(link.tagName).toBe("A");
+      expect(push).not.toHaveBeenCalled();
+      startCheckout.mockResolvedValue({ ok: false, reason: "network" });
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: t.cart.proceedToCheckout })).not.toBeDisabled(),
+      );
+      fireEvent.click(screen.getByRole("button", { name: t.cart.proceedToCheckout }));
+      await screen.findByText(t.cart.checkoutErrorBody);
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    },
+  );
   it("disables the checkout button when the cart has no lines", () => {
     render(<CartView cart={cart()} lines={[]} t={en} locale="en" />);
 

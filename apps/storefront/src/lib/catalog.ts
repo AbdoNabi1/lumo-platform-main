@@ -1,7 +1,7 @@
 import {
   getCollectionBySlug,
   getCollectionProducts,
-  getInventory,
+  getInventoryAll,
   getProductBySlug,
   searchProducts,
   type CollectionSummary,
@@ -161,14 +161,12 @@ export type AvailabilityResolution =
 interface AvailabilityRow {
   readonly productId: string;
   readonly variantId: string | null;
+  readonly warehouseId: string;
+  readonly warehouseActive?: boolean;
   readonly available: number;
 }
 
-/**
- * A lookup table of every product's availability (summed across warehouses), per variant since
- * Plan 2B-1. Rows are summed across warehouses, so the legacy-row rule below is applied per
- * product, not per warehouse (the backend's `resolveStockRow` applies it per warehouse).
- */
+/** Stock is resolved per warehouse, then the best eligible location is used. */
 export class AvailabilityBook {
   private readonly byProduct = new Map<string, AvailabilityRow[]>();
 
@@ -181,33 +179,48 @@ export class AvailabilityBook {
   }
 
   static async load(): Promise<AvailabilityBook | null> {
-    const items = await getInventory();
+    const items = await getInventoryAll();
     if (items === null) return null;
     return new AvailabilityBook(items);
   }
 
-  /**
-   * Plan 2B-1: one variant's availability (same legacy rule as the backend's `resolveStockRow`):
-   * the variant's own rows; else the product's variant-less rows, but only when ALL of the
-   * product's rows are variant-less; else zero. Without a `variantId`, the product's total.
-   */
-  resolve(productId: string, variantId?: string): AvailabilityResolution {
-    const rows = this.byProduct.get(productId) ?? [];
-    if (rows.length === 0) return { status: "unknown" };
-    const sum = (list: readonly AvailabilityRow[]) =>
-      list.reduce((total, row) => total + row.available, 0);
-    if (variantId === undefined) return { status: "ok", available: sum(rows) };
-    const exact = rows.filter((row) => row.variantId === variantId);
-    if (exact.length > 0) return { status: "ok", available: sum(exact) };
-    const legacyOnly = rows.every((row) => row.variantId === null);
-    return { status: "ok", available: legacyOnly ? sum(rows) : 0 };
+  /** Match the inventory service's exact-or-sole rule at each active location. */
+  private bestRow(productId: string, variantId?: string): AvailabilityRow | undefined {
+    const warehouses = new Map<string, AvailabilityRow[]>();
+    for (const row of this.byProduct.get(productId) ?? []) {
+      if (row.warehouseActive === false) continue;
+      const rows = warehouses.get(row.warehouseId) ?? [];
+      rows.push(row);
+      warehouses.set(row.warehouseId, rows);
+    }
+    let best: AvailabilityRow | undefined;
+    for (const rows of warehouses.values()) {
+      const exact =
+        variantId === undefined ? undefined : rows.find((row) => row.variantId === variantId);
+      const only = rows.length === 1 ? rows[0] : undefined;
+      const selected =
+        exact ?? (variantId === undefined || only?.variantId === null ? only : undefined);
+      if (selected !== undefined && (best === undefined || selected.available > best.available))
+        best = selected;
+    }
+    return best;
   }
 
-  /** The product as a whole: unlimited if any variant sells past zero; else the sum of its variants. */
+  resolve(productId: string, variantId?: string): AvailabilityResolution {
+    if (!this.byProduct.has(productId)) return { status: "unknown" };
+    return { status: "ok", available: this.bestRow(productId, variantId)?.available ?? 0 };
+  }
+
+  /** Sum distinct variant contributions; a shared legacy row is counted once. */
   resolveProduct(product: Pick<ProductSummary, "id" | "variants">): AvailabilityResolution {
     if (product.variants.some((variant) => variant.sellableWhenOutOfStock)) {
       return { status: "ok", available: Number.POSITIVE_INFINITY };
     }
-    return this.resolve(product.id);
+    if (!this.byProduct.has(product.id)) return { status: "unknown" };
+    if (product.variants.length === 0) return this.resolve(product.id);
+    const rows = new Set(product.variants.map((variant) => this.bestRow(product.id, variant.id)));
+    let available = 0;
+    for (const row of rows) if (row !== undefined) available += row.available;
+    return { status: "ok", available };
   }
 }

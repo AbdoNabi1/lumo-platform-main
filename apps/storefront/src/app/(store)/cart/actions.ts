@@ -42,6 +42,8 @@ export type CartActionResult =
       readonly ok: false;
       /** Wave 2a: with `"limit"`, the server's own sentence ("You can add up to 3 of this item"). */
       readonly message?: string;
+      readonly available?: number;
+      readonly inCart?: number;
       /** `"limit"` (Wave 2a): the shop caps one cart line and this quantity is above it (422 field `quantity`).
        * `"unavailable"`: the product is not for sale (the server could not resolve a price). `"choose-variant"`
        * (Plan 2A): the product has several variants and none was named (API `VARIANT_REQUIRED`).
@@ -55,14 +57,31 @@ export type CartActionResult =
  * The server's refusal of a cart line above the shop's add-to-cart limit: a 422 whose field error
  * names `quantity` (`apps/admin/src/http/public-cart-routes.ts`). Returns its message, else `null`.
  */
-function limitMessage(body: unknown): string | null {
+function limitResult(body: unknown): Extract<CartActionResult, { ok: false }> | null {
   if (typeof body !== "object" || body === null) return null;
   const { fields } = body as { readonly fields?: unknown };
   if (!Array.isArray(fields)) return null;
   for (const entry of fields as readonly unknown[]) {
     if (typeof entry !== "object" || entry === null) continue;
-    const { field, message } = entry as { readonly field?: unknown; readonly message?: unknown };
-    if (field === "quantity" && typeof message === "string" && message !== "") return message;
+    const { field, message, code, available, inCart } = entry as Record<string, unknown>;
+    if (field !== "quantity") continue;
+    if (code === "INSUFFICIENT_STOCK") {
+      if (
+        typeof message === "string" &&
+        message !== "" &&
+        typeof available === "number" &&
+        Number.isSafeInteger(available) &&
+        available >= 0 &&
+        typeof inCart === "number" &&
+        Number.isSafeInteger(inCart) &&
+        inCart >= 0
+      ) {
+        return { ok: false, reason: "limit", message, available, inCart };
+      }
+      return { ok: false, reason: "limit" };
+    }
+    if (typeof message === "string" && message !== "")
+      return { ok: false, reason: "limit", message };
   }
   return null;
 }
@@ -161,8 +180,8 @@ export async function addToCart(
   }
   // Wave 2a: the shop's add-to-cart limit is a 422 naming `quantity`, which is not "unavailable".
   if (added.status === 422) {
-    const message = limitMessage(added.body);
-    if (message !== null) return { ok: false, reason: "limit", message };
+    const refusal = limitResult(added.body);
+    if (refusal !== null) return refusal;
   }
   // Any other 422 is the server refusing to sell this product (draft, archived, unknown variant).
   if (added.status === 422) return { ok: false, reason: "unavailable" };
@@ -184,8 +203,8 @@ export async function changeQuantity(
 
   const result = await changeCartItemQuantity(cartId, sessionRef, productId, quantity, variantId);
   if (result.status === 404) return { ok: false, reason: "ownership" };
-  const message = result.status === 422 ? limitMessage(result.body) : null;
-  if (message !== null) return { ok: false, reason: "limit", message };
+  const refusal = result.status === 422 ? limitResult(result.body) : null;
+  if (refusal !== null) return refusal;
   if (result.status < 200 || result.status >= 300) return { ok: false, reason: "network" };
 
   await syncCartCountFrom(result.body);

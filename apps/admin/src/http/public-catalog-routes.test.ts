@@ -678,11 +678,36 @@ describe("public stock per variant (Plan 2B-1)", () => {
       }),
       "receive legacy",
     );
+    unwrap(
+      await inventory.inventory.receive({
+        tenantId,
+        productId: "p3",
+        warehouseId: "wh-inactive",
+        quantity: 8,
+      }),
+      "receive inactive",
+    );
+    const requestedTenants: string[] = [];
     const admin = {
-      publicReads: { inventory: inventory.inventory },
+      publicReads: {
+        inventory: inventory.inventory,
+        activeWarehouseIds: (tenant: string) => {
+          requestedTenants.push(tenant);
+          return Promise.resolve(new Set(["wh-1"]));
+        },
+      },
     } as unknown as WiredAdmin;
 
     const response = await invoke(admin, "/public/inventory");
+    expect(requestedTenants).toEqual([tenantId]);
+    expect(
+      (response.body as { items: { warehouseId: string; warehouseActive: boolean }[] }).items,
+    ).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ warehouseId: "wh-1", warehouseActive: true }),
+        expect.objectContaining({ warehouseId: "wh-inactive", warehouseActive: false }),
+      ]),
+    );
 
     const rows = (response.body as { items: { productId: string; variantId: string | null }[] })
       .items;

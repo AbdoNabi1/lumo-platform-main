@@ -34,6 +34,7 @@ export function CheckoutDiscountCode({
   t,
   onError,
   onSuccess,
+  isCurrent,
   locked = false,
 }: {
   /**
@@ -41,6 +42,7 @@ export function CheckoutDiscountCode({
    * written now would change the checkout under it, so neither applying nor removing is possible.
    */
   readonly locked?: boolean;
+  readonly isCurrent: () => boolean;
   readonly checkoutSessionId: string;
   readonly codes: readonly CheckoutDiscountCodeSummary[];
   readonly t: Dictionary;
@@ -60,9 +62,11 @@ export function CheckoutDiscountCode({
 
   function onApply(): void {
     const trimmed = code.trim();
-    if (trimmed === "" || isPending) return;
+    if (trimmed === "" || isPending || !isCurrent()) return;
     startApply(async () => {
+      if (!isCurrent()) return;
       const result = await applyDiscountCode(checkoutSessionId, trimmed);
+      if (!isCurrent()) return;
       if (result.ok) {
         setCode("");
         setRejection(null);
@@ -76,9 +80,11 @@ export function CheckoutDiscountCode({
   }
 
   function onRemove(removed: string): void {
-    if (locked) return;
+    if (locked || !isCurrent()) return;
     startRemove(async () => {
+      if (!isCurrent()) return;
       const result = await removeDiscountCode(checkoutSessionId, removed);
+      if (!isCurrent()) return;
       if (result.ok) {
         onSuccess();
       } else {

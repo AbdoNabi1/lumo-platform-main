@@ -234,6 +234,7 @@ export interface PublicInventoryDto {
   /** Plan 2B-1: the variant this stock belongs to; null on a legacy product-level row. */
   readonly variantId: string | null;
   readonly warehouseId: string;
+  readonly warehouseActive: boolean;
   readonly onHand: number;
   readonly reserved: number;
   readonly available: number;
@@ -314,12 +315,16 @@ function toPriceDto(price: Price): PublicPriceDto {
  * Public inventory projection — availability only; the live `reservations` set is withheld, as it
  * would expose other customers' in-flight carts.
  */
-function toInventoryDto(item: InventoryItem): PublicInventoryDto {
+function toInventoryDto(
+  item: InventoryItem,
+  activeWarehouseIds: ReadonlySet<string>,
+): PublicInventoryDto {
   return {
     id: item.id.value,
     productId: item.product.value,
     variantId: item.variantRef,
     warehouseId: item.warehouseId.value,
+    warehouseActive: activeWarehouseIds.has(item.warehouseId.value),
     onHand: item.stockLevel.onHand,
     reserved: item.stockLevel.reserved,
     available: item.stockLevel.available,
@@ -554,11 +559,13 @@ export function publicCatalogRoutes(admin: WiredAdmin): readonly RouteDefinition
       public: true,
       summary: "Public: list inventory availability (cursor pagination)",
       schema: { querystring: pageQuery },
-      handle: async ({ query, context }) =>
-        mapPage(
+      handle: async ({ query, context }) => {
+        const activeWarehouseIds = await admin.publicReads.activeWarehouseIds(context.tenantId);
+        return mapPage(
           await admin.publicReads.inventory.list({ ...query, tenantId: context.tenantId }),
-          toInventoryDto,
-        ),
+          (item: InventoryItem) => toInventoryDto(item, activeWarehouseIds),
+        );
+      },
     }),
   ] as readonly RouteDefinition[];
 }

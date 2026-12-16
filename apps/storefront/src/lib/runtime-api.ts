@@ -107,6 +107,8 @@ export interface InventoryItemSummary {
   /** Plan 2B-1: the variant this stock belongs to; null on a legacy product-level row. */
   readonly variantId: string | null;
   readonly warehouseId: string;
+  /** Absent on older APIs, whose warehouses are treated as active. */
+  readonly warehouseActive?: boolean;
   readonly onHand: number;
   readonly reserved: number;
   readonly available: number;
@@ -582,6 +584,72 @@ export function getInventory(
   first: number = MAX_PAGE_SIZE,
 ): Promise<readonly InventoryItemSummary[] | null> {
   return fetchList<InventoryItemSummary>("/api/v1/public/inventory", { first });
+}
+
+/** Complete inventory or null: partial pages must never be used as stock caps. */
+export async function getInventoryAll(): Promise<readonly InventoryItemSummary[] | null> {
+  try {
+    const shopId = await currentShopId();
+    const items: InventoryItemSummary[] = [];
+    const seen = new Set<string>();
+    let after: string | undefined;
+    for (let page = 0; page < 10; page++) {
+      const query = new URLSearchParams({ first: String(MAX_PAGE_SIZE) });
+      if (after !== undefined) query.set("after", after);
+      const response = await fetch(`${RUNTIME_API_URL}/api/v1/public/inventory?${query}`, {
+        headers: { "x-tenant-id": shopId },
+        cache: "no-store",
+      });
+      if (!response.ok) return null;
+      const body: unknown = await response.json();
+      if (typeof body !== "object" || body === null) return null;
+      const data = body as { items?: unknown; pageInfo?: unknown };
+      if (!Array.isArray(data.items) || typeof data.pageInfo !== "object" || data.pageInfo === null)
+        return null;
+      if (
+        !data.items.every((item: unknown) => {
+          if (typeof item !== "object" || item === null) return false;
+          const row = item as Record<string, unknown>;
+          return (
+            typeof row.id === "string" &&
+            row.id.trim() !== "" &&
+            typeof row.productId === "string" &&
+            row.productId.trim() !== "" &&
+            typeof row.warehouseId === "string" &&
+            row.warehouseId.trim() !== "" &&
+            (row.variantId === null ||
+              (typeof row.variantId === "string" && row.variantId.trim() !== "")) &&
+            (row.warehouseActive === undefined || typeof row.warehouseActive === "boolean") &&
+            typeof row.onHand === "number" &&
+            Number.isSafeInteger(row.onHand) &&
+            row.onHand >= 0 &&
+            typeof row.reserved === "number" &&
+            Number.isSafeInteger(row.reserved) &&
+            row.reserved >= 0 &&
+            typeof row.available === "number" &&
+            Number.isSafeInteger(row.available) &&
+            row.available >= 0
+          );
+        })
+      )
+        return null;
+      const info = data.pageInfo as { hasNextPage?: unknown; endCursor?: unknown };
+      if (typeof info.hasNextPage !== "boolean") return null;
+      items.push(...(data.items as InventoryItemSummary[]));
+      if (!info.hasNextPage) return items;
+      if (
+        typeof info.endCursor !== "string" ||
+        info.endCursor.trim() === "" ||
+        seen.has(info.endCursor)
+      )
+        return null;
+      seen.add(info.endCursor);
+      after = info.endCursor;
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -1189,6 +1257,12 @@ export interface CheckoutSessionSummary {
   /** The payment method the shopper selected ("cod", "stripe"…), or null before they choose. */
   readonly selectedPaymentMethod: string | null;
   readonly orderRef: string | null;
+  /**
+   * A payment intent is attached to this checkout (owned GET only; never the reference itself). A
+   * placed cash-on-delivery order whose initiation succeeded has nothing left to do at `/checkout`:
+   * only `true` sends it to the receipt. `false` or absent (an older API) keeps the payment-only retry.
+   */
+  readonly paymentInitiated?: boolean;
   /** The placed order's number ("1001"), or null before an order exists (absent on an older API). */
   readonly orderNumber?: string | null;
   /** Part 4: this checkout pays a merchant's draft order — its discount and shipping are fixed. */

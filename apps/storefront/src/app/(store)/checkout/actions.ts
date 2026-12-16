@@ -49,6 +49,14 @@ export interface CheckoutFieldError {
   readonly message: string;
 }
 
+export interface StockIssue {
+  readonly productId: string;
+  readonly variantId: string | null;
+  readonly title: string | null;
+  readonly requested: number;
+  readonly available: number;
+}
+
 export type CheckoutActionResult =
   | {
       readonly ok: true;
@@ -62,6 +70,7 @@ export type CheckoutActionResult =
       readonly ok: false;
       /** Wave 2a: on `"validation"`, the fields the server named (name, phone, line2, quantity), when it did. */
       readonly fields?: readonly CheckoutFieldError[];
+      readonly lines?: readonly StockIssue[];
       /** `"ownership"`: no session cookie, or the Runtime API 404'd (stale/cross-session cookie).
        * `"validation"`: the Runtime API 422'd. `"unavailable"`: the Runtime API 409'd (the session
        * can no longer be modified). `"out-of-stock"` (Plan 2B-3): completion refused because a line
@@ -77,6 +86,7 @@ export type CheckoutActionResult =
         | "validation"
         | "unavailable"
         | "out-of-stock"
+        | "cart-conflict"
         | "draft-locked"
         | "discounts-changed"
         | "login-required"
@@ -210,6 +220,39 @@ function isOutOfStock(body: unknown): boolean {
   return (
     code === "OUT_OF_STOCK" || (typeof message === "string" && message.startsWith("OUT_OF_STOCK:"))
   );
+}
+
+function isCartConflict(response: { readonly status: number; readonly body: unknown }): boolean {
+  if (response.status !== 409 || typeof response.body !== "object" || response.body === null)
+    return false;
+  const { code } = response.body as { readonly code?: unknown };
+  return code === "CART_NOT_ACTIVE" || code === "CART_CHANGED";
+}
+
+function stockIssues(body: unknown): readonly StockIssue[] | undefined {
+  if (typeof body !== "object" || body === null) return undefined;
+  const { lines } = body as { readonly lines?: unknown };
+  if (!Array.isArray(lines) || lines.length === 0) return undefined;
+  const result: StockIssue[] = [];
+  for (const entry of lines as readonly unknown[]) {
+    if (typeof entry !== "object" || entry === null || Array.isArray(entry)) return undefined;
+    const { productId, variantId, title, requested, available } = entry as Record<string, unknown>;
+    if (
+      typeof productId !== "string" ||
+      productId.trim() === "" ||
+      !(variantId === null || (typeof variantId === "string" && variantId.trim() !== "")) ||
+      !(title === null || typeof title === "string") ||
+      typeof requested !== "number" ||
+      !Number.isSafeInteger(requested) ||
+      typeof available !== "number" ||
+      !Number.isSafeInteger(available) ||
+      available < 0 ||
+      available >= requested
+    )
+      return undefined;
+    result.push({ productId, variantId, title, requested, available });
+  }
+  return result;
 }
 
 /** A 409 with the code Checkout gives a refusal to change what the merchant fixed on a draft order. */
@@ -398,24 +441,44 @@ export async function startCheckout(cartId: string): Promise<CheckoutActionResul
     current.status < 200 ||
     current.status >= 300 ||
     current.body === null ||
-    current.body.cart === null
+    typeof current.body !== "object" ||
+    Array.isArray(current.body)
   ) {
     return { ok: false, reason: "network" };
   }
+  const cart: unknown = current.body.cart;
+  if (cart === null) return { ok: false, reason: "cart-conflict" };
+  if (typeof cart !== "object" || cart === null || Array.isArray(cart)) {
+    return { ok: false, reason: "network" };
+  }
+  const { id, currency } = cart as Record<string, unknown>;
+  if (
+    typeof id !== "string" ||
+    id.trim() === "" ||
+    typeof currency !== "string" ||
+    currency.trim() === ""
+  ) {
+    return { ok: false, reason: "network" };
+  }
+  if (id !== cartId) return { ok: false, reason: "cart-conflict" };
 
   // Wave 2a: a shop that requires sign-in wants the customer's session on create (and on complete).
   const customerSession = await customerSessionId();
   const started =
     customerSession === undefined
-      ? await startCheckoutApi(sessionRef, cartId, current.body.cart.currency)
-      : await startCheckoutApi(sessionRef, cartId, current.body.cart.currency, customerSession);
+      ? await startCheckoutApi(sessionRef, cartId, currency)
+      : await startCheckoutApi(sessionRef, cartId, currency, customerSession);
   if (started.status < 200 || started.status >= 300 || started.body === null) {
+    if (isCartConflict(started)) return { ok: false, reason: "cart-conflict" };
     return failure(started);
   }
   const checkoutSessionId = started.body.id;
 
   const withItems = await loadCheckoutItems(checkoutSessionId, sessionRef, cartId);
-  if (withItems.status < 200 || withItems.status >= 300) return failure(withItems);
+  if (withItems.status < 200 || withItems.status >= 300) {
+    if (isCartConflict(withItems)) return { ok: false, reason: "cart-conflict" };
+    return failure(withItems);
+  }
 
   const jar = await cookies();
   jar.set(CHECKOUT_SESSION_COOKIE, checkoutSessionId, CHECKOUT_SESSION_COOKIE_OPTIONS);
@@ -569,10 +632,14 @@ export async function completeCheckout(
   if (response.status < 200 || response.status >= 300) {
     // The first request with this key has not finished: wait for it, never start a second order.
     if (isIdempotencyInFlight(response)) return { ok: false, reason: "processing" };
+    if (isCartConflict(response)) return { ok: false, reason: "cart-conflict" };
     // Plan 2B-3: the API refuses a completion whose stock is not there with a 409 whose message
     // starts `OUT_OF_STOCK:` — a different outcome from "the session can no longer be modified".
     if (response.status === 409 && isOutOfStock(response.body)) {
-      return { ok: false, reason: "out-of-stock" };
+      const lines = stockIssues(response.body);
+      return lines === undefined
+        ? { ok: false, reason: "out-of-stock" }
+        : { ok: false, reason: "out-of-stock", lines };
     }
     // Discounts Part 3: the discounts no longer give the total the shopper reviewed. The session's
     // totals changed, so refresh them before the caller shows the notice.
