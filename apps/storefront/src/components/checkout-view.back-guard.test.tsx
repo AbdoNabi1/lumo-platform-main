@@ -356,9 +356,11 @@ describe("CheckoutView: discount freshness", () => {
     expect(remove).toBeInTheDocument();
     expect(remove).toBeEnabled();
     expect(remove.closest("[inert]")).toBeNull();
+    expect(removeDiscount).not.toHaveBeenCalled();
     await act(async () => {
       fireEvent.click(remove);
     });
+    expect(applyDiscount).toHaveBeenCalledTimes(1);
     expect(removeDiscount).toHaveBeenCalledTimes(1);
     expect(removeDiscount).toHaveBeenCalledWith("checkout-1", "SAVE");
     expect(remove).toBeEnabled();
