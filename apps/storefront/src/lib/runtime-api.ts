@@ -612,16 +612,23 @@ export async function getInventoryAll(): Promise<readonly InventoryItemSummary[]
           const row = item as Record<string, unknown>;
           return (
             typeof row.id === "string" &&
+            row.id.trim() !== "" &&
             typeof row.productId === "string" &&
+            row.productId.trim() !== "" &&
             typeof row.warehouseId === "string" &&
-            (row.variantId === null || typeof row.variantId === "string") &&
+            row.warehouseId.trim() !== "" &&
+            (row.variantId === null ||
+              (typeof row.variantId === "string" && row.variantId.trim() !== "")) &&
             (row.warehouseActive === undefined || typeof row.warehouseActive === "boolean") &&
             typeof row.onHand === "number" &&
-            Number.isFinite(row.onHand) &&
+            Number.isSafeInteger(row.onHand) &&
+            row.onHand >= 0 &&
             typeof row.reserved === "number" &&
-            Number.isFinite(row.reserved) &&
+            Number.isSafeInteger(row.reserved) &&
+            row.reserved >= 0 &&
             typeof row.available === "number" &&
-            Number.isFinite(row.available)
+            Number.isSafeInteger(row.available) &&
+            row.available >= 0
           );
         })
       )

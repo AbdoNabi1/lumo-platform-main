@@ -5,6 +5,7 @@ import { ar } from "@/messages/ar";
 import { formatNumber } from "@/lib/format";
 import { DEFAULT_PUBLIC_CHECKOUT_SETTINGS } from "@/lib/checkout-settings-model";
 import { readCartCount, readCartWriteStamp } from "@/lib/cart-count";
+import type { getInventoryAll as InventoryReader } from "@/lib/runtime-api";
 
 const api = vi.hoisted(() => ({
   getCurrentCart: vi.fn(),
@@ -25,6 +26,7 @@ vi.mock("@/lib/runtime-api", () => ({
   getInventoryAll: api.getInventoryAll,
 }));
 vi.mock("next/headers", () => ({
+  headers: async () => new Headers(),
   cookies: async () => ({
     get: (name: string) =>
       request.session && name === "morbeh-storefront-guest-session"
@@ -206,6 +208,61 @@ it("uses the sole catalog variant for an opaque legacy line without changing mut
   await waitFor(() => expect(api.remove).toHaveBeenCalledWith("cart", "small", undefined));
   expect(api.getProducts).toHaveBeenCalledTimes(1);
 });
+
+it.each([
+  { laterAvailable: -1, enabled: true },
+  { laterAvailable: 0, enabled: false },
+])(
+  "uses no partial stock cap when later availability is $laterAvailable",
+  async ({ laterAvailable, enabled }) => {
+    expect.hasAssertions();
+    api.getCurrentCart.mockResolvedValue(cart([line("small", 1)]));
+    const actual = await vi.importActual<{ getInventoryAll: typeof InventoryReader }>(
+      "@/lib/runtime-api",
+    );
+    api.getInventoryAll.mockImplementationOnce(actual.getInventoryAll);
+    const item = {
+      id: "i",
+      productId: "p",
+      variantId: "small",
+      warehouseId: "w",
+      onHand: 1,
+      reserved: 0,
+      available: 1,
+    };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ items: [item], pageInfo: { hasNextPage: true, endCursor: "next" } }),
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            items: [{ ...item, id: "j", productId: "other", available: laterAvailable }],
+            pageInfo: { hasNextPage: false, endCursor: null },
+          }),
+        ),
+      );
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      render(await CartPage());
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      const plus = screen.getByRole("button", { name: en.cart.increaseQuantity });
+      if (enabled) {
+        expect(plus).toBeEnabled();
+        fireEvent.click(plus);
+        await waitFor(() => expect(api.change).toHaveBeenCalledWith("cart", "p", 2, "small"));
+      } else {
+        expect(plus).toBeDisabled();
+        expect(api.change).not.toHaveBeenCalled();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);
 
 it.each(["null book", "unknown product"])("does not treat %s as zero", async (kind) => {
   api.getInventoryAll.mockResolvedValue(kind === "null book" ? null : []);

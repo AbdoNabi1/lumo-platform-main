@@ -174,6 +174,63 @@ describe("complete inventory reads", () => {
     }
   });
 
+  it.each(
+    (["onHand", "reserved", "available"] as const).flatMap((field) =>
+      [-1, 1.5, Number.MAX_SAFE_INTEGER + 1].map((value) => ({ field, value })),
+    ),
+  )(
+    "discards the complete book for invalid $field=$value on page two",
+    async ({ field, value }) => {
+      expect.hasAssertions();
+      fetchMock.mockReset();
+      fetchMock.mockResolvedValueOnce(
+        json({ items: [row(1)], pageInfo: { hasNextPage: true, endCursor: "next" } }),
+      );
+      fetchMock.mockResolvedValueOnce(
+        json({
+          items: [{ ...row(0), [field]: value }],
+          pageInfo: { hasNextPage: false, endCursor: null },
+        }),
+      );
+      expect(await api.getInventoryAll()).toBeNull();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each(
+    (["id", "productId", "warehouseId", "variantId"] as const).flatMap((field) =>
+      ["", " \t "].map((value) => ({ field, value })),
+    ),
+  )("discards the complete book for blank $field on page two", async ({ field, value }) => {
+    expect.hasAssertions();
+    fetchMock.mockReset();
+    fetchMock.mockResolvedValueOnce(
+      json({ items: [row(1)], pageInfo: { hasNextPage: true, endCursor: "next" } }),
+    );
+    fetchMock.mockResolvedValueOnce(
+      json({
+        items: [{ ...row(0), [field]: value }],
+        pageInfo: { hasNextPage: false, endCursor: null },
+      }),
+    );
+    expect(await api.getInventoryAll()).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("preserves opaque identifiers and valid zero including a null legacy variant and absent active flag", async () => {
+    expect.hasAssertions();
+    const legacy = { ...row(0), id: " row / ", productId: " p ? ", warehouseId: " w # " };
+    const variant = { ...legacy, id: "next", variantId: " v / " };
+    fetchMock.mockResolvedValueOnce(
+      json({ items: [legacy], pageInfo: { hasNextPage: true, endCursor: "next" } }),
+    );
+    fetchMock.mockResolvedValueOnce(
+      json({ items: [variant], pageInfo: { hasNextPage: false, endCursor: null } }),
+    );
+    expect(await api.getInventoryAll()).toEqual([legacy, variant]);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it("rejects invalid or cyclic continuation cursors", async () => {
     for (const cursor of [null, "", "  ", 3]) {
       fetchMock.mockReset();
