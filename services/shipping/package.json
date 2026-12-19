@@ -33,9 +33,9 @@
   "devDependencies": {
     "@platform/eslint-config": "workspace:*",
     "@platform/tsconfig": "workspace:*",
-    "@vitest/coverage-v8": "^2.1.4",
+    "@vitest/coverage-v8": "3.2.7",
     "eslint": "^9.13.0",
     "typescript": "^5.6.3",
-    "vitest": "^2.1.4"
+    "vitest": "3.2.7"
   }
 }

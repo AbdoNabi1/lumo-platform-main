@@ -14,6 +14,9 @@ packages:
 # overridden PER MAJOR (`@1`/`@2`/`@5` selectors), which is what the note further down said a
 # blanket override could not safely do — each consumer keeps the major it asked for.
 overrides:
+  # GHSA-p4f5-76q4-ffq7: use patched Vite for the Vitest runner and vite-node.
+  "vitest@3.2.7>vite": "6.4.6"
+  "vite-node@3.2.4>vite": "6.4.6"
   sharp: ">=0.35.5"
   find-my-way: ">=9.6.1"
   "@fastify/static": ">=10.1.2"
@@ -58,7 +61,6 @@ allowBuilds:
 # chains that never ship a reachable code path in the built runtime/collector/storefront images —
 # re-verify this classification (`pnpm why <package>`) before adding to this list, and prefer
 # fixing/overriding (see `overrides` above) over ignoring wherever the fix is safe and cheap.
-#   - GHSA-5xrq-8626-4rwp / GHSA-fx2h-pf6j-xcff — vitest/vite (test runner only)
 #   - GHSA-3jxr-9vmj-r5cp / GHSA-mh99-v99m-4gvg / GHSA-rgw5-rvv9-x895 — brace-expansion, via
 #     eslint's and typescript-eslint's own minimatch (two different major-version populations
 #     already coexisting; a blanket override risks breaking whichever consumer expects the other
@@ -101,8 +103,6 @@ allowBuilds:
 #     bumps deepmerge-ts itself.
 auditConfig:
   ignoreGhsas:
-    - GHSA-5xrq-8626-4rwp
-    - GHSA-fx2h-pf6j-xcff
     - GHSA-3jxr-9vmj-r5cp
     - GHSA-v2hh-gcrm-f6hx
     - GHSA-mh99-v99m-4gvg
@@ -110,18 +110,14 @@ auditConfig:
     - GHSA-rgw5-rvv9-x895
     - GHSA-4c8g-83qw-93j6
     - GHSA-ggr8-5vv4-36mx
-    # 2026-10-16: tinypool (vitest 2.x's worker pool; test runner only, absent from the --prod
-    # graph) — the fix is tinypool 2.x, which only vitest 3 uses. Revisit with the vitest 3 upgrade.
+    # tinypool remains in the test runner: vitest 3.2.7 requires ^1.1.1, while these fixes
+    # require tinypool 2.1.1 and 2.1.2 respectively. Revisit when the runner supports them.
     - GHSA-5gmw-xhrv-c9v3
     - GHSA-85c8-ppgw-ccpr
     # 2026-10-16: braces 3.0.3 — no patched version is published (latest is 3.0.3). Reached only
     # via micromatch <- fast-glob <- @next/eslint-plugin-next <- @platform/eslint-config: lint
     # tooling, no path into a built image. Revisit when braces publishes a fix.
     - GHSA-vfj7-8cjw-p6xm
-    # 2026-11-11: vite <=6.4.3 via launch-editor (Windows path check bypass). Reached only through
-    # vitest 2.x -> vite 5.4.x: the test runner, absent from the --prod graph and from every image.
-    # vite 5 has no patched release (fixes start at 6.4.4). Revisit with the vitest 3 upgrade.
-    - GHSA-587h-7wmj-h5pm
     # 2026-11-11: zod <4.6.6 builds one issue per failing array element, so an unbounded array
     # schema can use a lot of memory. Every patched release is zod 4; this repo is on zod 3, and
     # moving is a major upgrade across every service. JSON request bodies stay under Fastify's
