@@ -42,12 +42,16 @@ let keeperCookies: unknown[];
 let collectStatus: number;
 let hosts: Record<string, { shopId: string; shopStatus: string }>;
 let logged: string[];
+let pendingWaits: Promise<PromiseSettledResult<unknown>>[];
+let collectReleases: Array<() => void>;
 
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 beforeEach(() => {
   vi.resetModules();
+  pendingWaits = [];
+  collectReleases = [];
   collectCalls = [];
   otherCalls = [];
   keeperCookies = [];
@@ -103,11 +107,34 @@ beforeEach(() => {
   );
 });
 
-afterEach(() => {
+function retainWait(promise: Promise<unknown>) {
+  pendingWaits.push(
+    promise.then(
+      (value) => ({ status: "fulfilled" as const, value }),
+      (reason: unknown) => ({ status: "rejected" as const, reason }),
+    ),
+  );
+}
+
+function makeCollectGate() {
+  let resolve!: (response: Response) => void;
+  const promise = new Promise<Response>((done) => {
+    resolve = done;
+  });
+  const release = () => resolve(json({ eventId: "e", cookies: [] }, 202));
+  collectReleases.push(release);
+  return { promise, release };
+}
+
+afterEach(async () => {
+  for (const release of collectReleases) release();
+  const results = await Promise.all(pendingWaits);
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
+  const failures = results.filter((result) => result.status === "rejected");
+  if (failures.length > 0) throw new AggregateError(failures.map((failure) => failure.reason));
 });
 
 interface Visit {
@@ -130,7 +157,12 @@ async function visit(path: string, options: Visit = {}) {
     ...options.headers,
   });
   const waits: Promise<unknown>[] = [];
-  const event = { waitUntil: (promise: Promise<unknown>) => void waits.push(promise) };
+  const event = {
+    waitUntil: (promise: Promise<unknown>) => {
+      retainWait(promise);
+      waits.push(promise);
+    },
+  };
   const response = await middleware(
     new NextRequest(new URL(path, `https://${host}`), { method: options.method ?? "GET", headers }),
     event as never,
@@ -275,12 +307,12 @@ describe("the touch event (waitUntil, signed, never blocking)", () => {
   });
 
   it("the page does not wait for the send: the response is returned while the touch is still pending", async () => {
-    let release: (value: Response) => void = () => undefined;
+    const { promise: collectGate, release: releaseCollect } = makeCollectGate();
     const fetchMock = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
     const base = fetchMock.getMockImplementation()!;
     fetchMock.mockImplementation((input: string, init?: RequestInit) =>
       new URL(input).pathname.endsWith("/public/tracking/collect")
-        ? new Promise<Response>((resolve) => (release = resolve))
+        ? collectGate
         : base(input, init),
     );
     const { middleware } = await import("./middleware");
@@ -290,7 +322,12 @@ describe("the touch event (waitUntil, signed, never blocking)", () => {
       new NextRequest("https://a.example/", {
         headers: { accept: "text/html", host: "a.example", "user-agent": BROWSER_UA },
       }),
-      { waitUntil: (p: Promise<unknown>) => void waits.push(p) } as never,
+      {
+        waitUntil: (p: Promise<unknown>) => {
+          retainWait(p);
+          waits.push(p);
+        },
+      } as never,
     );
 
     expect(response.status).toBe(200);
@@ -301,7 +338,7 @@ describe("the touch event (waitUntil, signed, never blocking)", () => {
         true,
       );
     });
-    release(json({ eventId: "e", cookies: [] }, 202));
+    releaseCollect();
     await Promise.all(waits);
   });
 
@@ -763,7 +800,8 @@ describe("fail open: tracking can never break or delay a page", () => {
         headers: { accept: "text/html", host: "a.example", "user-agent": BROWSER_UA },
       }),
       {
-        waitUntil: () => {
+        waitUntil: (promise: Promise<unknown>) => {
+          retainWait(promise);
           throw new Error("waitUntil is gone");
         },
       } as never,
@@ -774,11 +812,12 @@ describe("fail open: tracking can never break or delay a page", () => {
   });
 
   it("a collect endpoint that never answers (and ignores the abort signal) does not hold the page", async () => {
+    const { promise: collectGate, release: releaseCollect } = makeCollectGate();
     const fetchMock = globalThis.fetch as unknown as ReturnType<typeof vi.fn>;
     const base = fetchMock.getMockImplementation()!;
     fetchMock.mockImplementation((input: string, init?: RequestInit) =>
       new URL(input).pathname.endsWith("/public/tracking/collect")
-        ? new Promise<Response>(() => undefined)
+        ? collectGate
         : base(input, init),
     );
     const { middleware } = await import("./middleware");
@@ -789,13 +828,25 @@ describe("fail open: tracking can never break or delay a page", () => {
       new NextRequest("https://a.example/", {
         headers: { accept: "text/html", host: "a.example", "user-agent": BROWSER_UA },
       }),
-      { waitUntil: (p: Promise<unknown>) => void waits.push(p) } as never,
+      {
+        waitUntil: (p: Promise<unknown>) => {
+          retainWait(p);
+          waits.push(p);
+        },
+      } as never,
     );
 
     expect(Date.now() - started).toBeLessThan(1_500);
     expect(response.status).toBe(200);
     expect(setCookieNames(response)).toContain("_mb_id"); // capture itself still worked
     expect(waits).toHaveLength(1); // the send is fire-and-forget through waitUntil
+    await vi.waitFor(() => {
+      expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/tracking/collect"))).toBe(
+        true,
+      );
+    });
+    releaseCollect();
+    await Promise.all(waits);
   });
 
   it("a collect endpoint that hangs is abandoned within 1.5 s and the background send then settles quietly", async () => {
@@ -817,7 +868,12 @@ describe("fail open: tracking can never break or delay a page", () => {
       new NextRequest("https://a.example/", {
         headers: { accept: "text/html", host: "a.example", "user-agent": BROWSER_UA },
       }),
-      { waitUntil: (p: Promise<unknown>) => void waits.push(p) } as never,
+      {
+        waitUntil: (p: Promise<unknown>) => {
+          retainWait(p);
+          waits.push(p);
+        },
+      } as never,
     );
     const returnedAfter = Date.now() - started;
     await Promise.all(waits); // never rejects: the send swallows its own failure
