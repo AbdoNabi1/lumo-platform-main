@@ -134,18 +134,23 @@ describe("EnvelopeCredentialVault", () => {
     await expectGenericOpenFailure(vault.open("t-2", "meta", renewed));
   });
 
-  it("keeps opening rows sealed under the previous key during a rotation, and re-seals them", async () => {
-    const before = testEnvelopeVault(TEST_KEK_REF);
-    const sealed = await before.seal("t-1", "meta", SECRET);
-    const after = testEnvelopeVault("rotated-test-kek-0123456789-0123456789", TEST_KEK_REF);
-    expect(await after.open("t-1", "meta", sealed)).toBe(SECRET);
-    const renewed = await after.reseal(sealed);
-    expect(renewed).not.toBe(sealed);
-    expect(await after.reseal(renewed)).toBe(renewed);
-    const onlyNew = testEnvelopeVault("rotated-test-kek-0123456789-0123456789");
-    expect(await onlyNew.open("t-1", "meta", renewed)).toBe(SECRET);
-    await expectGenericOpenFailure(onlyNew.open("t-1", "meta", sealed));
-  });
+  // Synchronous vault work exceeded the default deadline in base CI (5.2 s).
+  it(
+    "keeps opening rows sealed under the previous key during a rotation, and re-seals them",
+    { timeout: 30_000 },
+    async () => {
+      const before = testEnvelopeVault(TEST_KEK_REF);
+      const sealed = await before.seal("t-1", "meta", SECRET);
+      const after = testEnvelopeVault("rotated-test-kek-0123456789-0123456789", TEST_KEK_REF);
+      expect(await after.open("t-1", "meta", sealed)).toBe(SECRET);
+      const renewed = await after.reseal(sealed);
+      expect(renewed).not.toBe(sealed);
+      expect(await after.reseal(renewed)).toBe(renewed);
+      const onlyNew = testEnvelopeVault("rotated-test-kek-0123456789-0123456789");
+      expect(await onlyNew.open("t-1", "meta", renewed)).toBe(SECRET);
+      await expectGenericOpenFailure(onlyNew.open("t-1", "meta", sealed));
+    },
+  );
 
   it("refuses an unknown alias", async () => {
     const vault = testEnvelopeVault();

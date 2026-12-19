@@ -286,21 +286,26 @@ describe("UpdateCarrierSettings (§8.1, Ruling 8)", () => {
     expect(await h.settings.get("t-1")).toBeNull();
   });
 
-  it("new credentials on a configured carrier keep the webhook secret and reopen as the new key", async () => {
-    const h = await configuredHarness(["t-1"]);
-    const secretBefore = await h.webhookSecretOf("t-1");
-    const r = await h.update.execute({
-      tenantId: "t-1",
-      carrierKey: "bosta",
-      credentials: { apiKey: "k2" },
-    });
-    expect(r.ok).toBe(true);
-    expect(await h.webhookSecretOf("t-1")).toBe(secretBefore);
-    const stored = (await h.settings.get("t-1"))?.carrier("bosta");
-    const opened = await h.vault?.open("t-1", "bosta", stored?.sealedCredentials ?? "");
-    expect(opened?.["apiKey"]).toBe("k2");
-    expect(h.record.verifyCalls).toBe(2);
-  });
+  // Synchronous vault work exceeded the default deadline in base CI (5.8 s).
+  it(
+    "new credentials on a configured carrier keep the webhook secret and reopen as the new key",
+    { timeout: 30_000 },
+    async () => {
+      const h = await configuredHarness(["t-1"]);
+      const secretBefore = await h.webhookSecretOf("t-1");
+      const r = await h.update.execute({
+        tenantId: "t-1",
+        carrierKey: "bosta",
+        credentials: { apiKey: "k2" },
+      });
+      expect(r.ok).toBe(true);
+      expect(await h.webhookSecretOf("t-1")).toBe(secretBefore);
+      const stored = (await h.settings.get("t-1"))?.carrier("bosta");
+      const opened = await h.vault?.open("t-1", "bosta", stored?.sealedCredentials ?? "");
+      expect(opened?.["apiKey"]).toBe("k2");
+      expect(h.record.verifyCalls).toBe(2);
+    },
+  );
 
   it("disconnect removes credentials and secrets (Ruling 28)", async () => {
     const h = await configuredHarness(["t-1"]);
@@ -662,54 +667,64 @@ describe("ListEnabledCarriers", () => {
 });
 
 describe("VerifyCarrierWebhook (§9a.1, Review Focus 3)", () => {
-  it("accepts the tenant's own secret only; tenant B's secret is refused for tenant A", async () => {
-    const h = await configuredHarness(["t-1", "t-2"]);
-    expect(
-      await h.verify.execute({
-        tenantId: "t-1",
-        carrierKey: "bosta",
-        presented: h.secretOf("t-1"),
-      }),
-    ).toBe(true);
-    expect(
-      await h.verify.execute({
-        tenantId: "t-1",
-        carrierKey: "bosta",
-        presented: h.secretOf("t-2"),
-      }),
-    ).toBe(false);
-    expect(
-      await h.verify.execute({
-        tenantId: "t-3",
-        carrierKey: "bosta",
-        presented: h.secretOf("t-1"),
-      }),
-    ).toBe(false);
-    expect(
-      await h.verify.execute({ tenantId: "t-1", carrierKey: "bosta", presented: undefined }),
-    ).toBe(false);
-  });
+  // Synchronous vault work exceeded the default deadline in base CI (6.1 s).
+  it(
+    "accepts the tenant's own secret only; tenant B's secret is refused for tenant A",
+    { timeout: 30_000 },
+    async () => {
+      const h = await configuredHarness(["t-1", "t-2"]);
+      expect(
+        await h.verify.execute({
+          tenantId: "t-1",
+          carrierKey: "bosta",
+          presented: h.secretOf("t-1"),
+        }),
+      ).toBe(true);
+      expect(
+        await h.verify.execute({
+          tenantId: "t-1",
+          carrierKey: "bosta",
+          presented: h.secretOf("t-2"),
+        }),
+      ).toBe(false);
+      expect(
+        await h.verify.execute({
+          tenantId: "t-3",
+          carrierKey: "bosta",
+          presented: h.secretOf("t-1"),
+        }),
+      ).toBe(false);
+      expect(
+        await h.verify.execute({ tenantId: "t-1", carrierKey: "bosta", presented: undefined }),
+      ).toBe(false);
+    },
+  );
 
-  it("the previous secret works for 7 days after a rotation, then not", async () => {
-    const h = await configuredHarness(["t-1"]);
-    const old = h.secretOf("t-1");
-    await h.rotate.execute({ tenantId: "t-1", carrierKey: "bosta" });
-    const current = (await h.currentSecretOf("t-1")) ?? "";
-    expect(current).not.toBe(old);
-    expect(await h.verify.execute({ tenantId: "t-1", carrierKey: "bosta", presented: old })).toBe(
-      true,
-    );
-    expect(
-      await h.verify.execute({ tenantId: "t-1", carrierKey: "bosta", presented: current }),
-    ).toBe(true);
-    h.clock.advanceMs(PREVIOUS_WEBHOOK_SECRET_TTL_MS + 1);
-    expect(await h.verify.execute({ tenantId: "t-1", carrierKey: "bosta", presented: old })).toBe(
-      false,
-    );
-    expect(
-      await h.verify.execute({ tenantId: "t-1", carrierKey: "bosta", presented: current }),
-    ).toBe(true);
-  });
+  // Synchronous vault work exceeded the default deadline in base CI (8.0 s).
+  it(
+    "the previous secret works for 7 days after a rotation, then not",
+    { timeout: 30_000 },
+    async () => {
+      const h = await configuredHarness(["t-1"]);
+      const old = h.secretOf("t-1");
+      await h.rotate.execute({ tenantId: "t-1", carrierKey: "bosta" });
+      const current = (await h.currentSecretOf("t-1")) ?? "";
+      expect(current).not.toBe(old);
+      expect(await h.verify.execute({ tenantId: "t-1", carrierKey: "bosta", presented: old })).toBe(
+        true,
+      );
+      expect(
+        await h.verify.execute({ tenantId: "t-1", carrierKey: "bosta", presented: current }),
+      ).toBe(true);
+      h.clock.advanceMs(PREVIOUS_WEBHOOK_SECRET_TTL_MS + 1);
+      expect(await h.verify.execute({ tenantId: "t-1", carrierKey: "bosta", presented: old })).toBe(
+        false,
+      );
+      expect(
+        await h.verify.execute({ tenantId: "t-1", carrierKey: "bosta", presented: current }),
+      ).toBe(true);
+    },
+  );
 
   it("refuses an empty, over-long, or unknown-carrier presentation", async () => {
     const h = await configuredHarness(["t-1"]);

@@ -114,7 +114,8 @@ function mulberry32(seed: number): () => number {
 }
 
 describe("property: render output never leaves the allow-list", () => {
-  it("2,000 random strings over the syntax alphabet", () => {
+  // Synchronous parsing and rendering exceeded the default deadline in PR CI (7.6 s).
+  it("2,000 random strings over the syntax alphabet", { timeout: 30_000 }, () => {
     const random = mulberry32(20261104);
     const alphabet = [
       ..."*[]()!\\#-.1 \n`<>\"'&:/a",

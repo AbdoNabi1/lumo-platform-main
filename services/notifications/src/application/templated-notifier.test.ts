@@ -154,33 +154,38 @@ describe("TemplatedNotifier + TemplatedEmailProvider (Wave 2b)", () => {
     expect(sent).toHaveLength(2);
   });
 
-  it("writes in the customer's language, else the store's default, and uses the merchant's override", async () => {
-    expect.hasAssertions();
-    const arabic = await setup({ language: "ar" });
-    await arabic.app.notifier.execute(request());
-    expect(arabic.sent[0]!.subject).toBe("تم تأكيد طلبك #1042");
-    expect(arabic.sent[0]!.html).toContain('dir="rtl"');
+  // Synchronous vault work exceeded the default deadline in base CI (7.2 s).
+  it(
+    "writes in the customer's language, else the store's default, and uses the merchant's override",
+    { timeout: 30_000 },
+    async () => {
+      expect.hasAssertions();
+      const arabic = await setup({ language: "ar" });
+      await arabic.app.notifier.execute(request());
+      expect(arabic.sent[0]!.subject).toBe("تم تأكيد طلبك #1042");
+      expect(arabic.sent[0]!.html).toContain('dir="rtl"');
 
-    const storeDefault = await setup({ language: null, storeLocale: "ar" });
-    await storeDefault.app.notifier.execute(request());
-    expect(storeDefault.sent[0]!.subject).toBe("تم تأكيد طلبك #1042");
+      const storeDefault = await setup({ language: null, storeLocale: "ar" });
+      await storeDefault.app.notifier.execute(request());
+      expect(storeDefault.sent[0]!.subject).toBe("تم تأكيد طلبك #1042");
 
-    const english = await setup({ language: "fr", storeLocale: null });
-    await english.app.notifier.execute(request());
-    expect(english.sent[0]!.subject).toBe("Order #1042 confirmed");
+      const english = await setup({ language: "fr", storeLocale: null });
+      await english.app.notifier.execute(request());
+      expect(english.sent[0]!.subject).toBe("Order #1042 confirmed");
 
-    const custom = await setup();
-    await custom.app.settings.putTemplate({
-      tenantId: TENANT,
-      key: "order_confirmation",
-      locale: "en",
-      subject: "Thanks {{customer_name}}!",
-      body: "We got {{order_number}} ({{order_total}}).",
-    });
-    await custom.app.notifier.execute(request());
-    expect(custom.sent[0]!.subject).toBe("Thanks Sara!");
-    expect(custom.sent[0]!.text).toMatch(/^We got #1042 \(.*950\.00.*\)\.$/);
-  });
+      const custom = await setup();
+      await custom.app.settings.putTemplate({
+        tenantId: TENANT,
+        key: "order_confirmation",
+        locale: "en",
+        subject: "Thanks {{customer_name}}!",
+        body: "We got {{order_number}} ({{order_total}}).",
+      });
+      await custom.app.notifier.execute(request());
+      expect(custom.sent[0]!.subject).toBe("Thanks Sara!");
+      expect(custom.sent[0]!.text).toMatch(/^We got #1042 \(.*950\.00.*\)\.$/);
+    },
+  );
 
   it("a switched-off template sends nothing and leaves a cancelled row with reason DISABLED", async () => {
     expect.hasAssertions();

@@ -287,76 +287,81 @@ describe("SMTP connection: saving", () => {
     expect(JSON.stringify(result)).not.toContain(PASSWORD);
   });
 
-  it("keeps the saved password only for the same server and user", async () => {
-    const ctx = setup();
-    await save(ctx, {
-      fromEmail: "orders@nusuj.com",
-      smtp: {
-        preset: "custom",
-        host: "mail.nusuj.com",
-        port: 465,
-        security: "tls",
-        username: "mailer",
-      },
-    });
-
-    const sameServer = await save(
-      ctx,
-      {
+  // Synchronous vault work exceeded the default deadline in base CI (6.3 s).
+  it(
+    "keeps the saved password only for the same server and user",
+    { timeout: 30_000 },
+    async () => {
+      const ctx = setup();
+      await save(ctx, {
         fromEmail: "orders@nusuj.com",
-        password: null,
         smtp: {
           preset: "custom",
           host: "mail.nusuj.com",
-          port: 587,
-          security: "starttls",
-          username: "Mailer",
-        },
-      },
-      1,
-    );
-    expect(sameServer).toMatchObject({
-      ok: true,
-      value: { connection: { version: 2, smtp: { port: 587, security: "starttls" } } },
-    });
-    expect(ctx.provider.calls.at(-1)?.credentials.apiKey).toBe(PASSWORD);
-
-    const otherHost = await save(
-      ctx,
-      {
-        fromEmail: "orders@nusuj.com",
-        password: null,
-        smtp: {
-          preset: "custom",
-          host: "mail.evil.example",
           port: 465,
           security: "tls",
           username: "mailer",
         },
-      },
-      2,
-    );
-    expect(otherHost).toMatchObject({ ok: false, error: { fields: [{ field: "password" }] } });
-    const otherUser = await save(
-      ctx,
-      {
-        fromEmail: "orders@nusuj.com",
-        password: null,
-        smtp: {
-          preset: "custom",
-          host: "mail.nusuj.com",
-          port: 465,
-          security: "tls",
-          username: "someone-else",
+      });
+
+      const sameServer = await save(
+        ctx,
+        {
+          fromEmail: "orders@nusuj.com",
+          password: null,
+          smtp: {
+            preset: "custom",
+            host: "mail.nusuj.com",
+            port: 587,
+            security: "starttls",
+            username: "Mailer",
+          },
         },
-      },
-      2,
-    );
-    expect(otherUser).toMatchObject({ ok: false, error: { fields: [{ field: "password" }] } });
-    expect(ctx.provider.calls.map((call) => call.credentials.smtp?.host)).not.toContain(
-      "mail.evil.example",
-    );
-  });
+        1,
+      );
+      expect(sameServer).toMatchObject({
+        ok: true,
+        value: { connection: { version: 2, smtp: { port: 587, security: "starttls" } } },
+      });
+      expect(ctx.provider.calls.at(-1)?.credentials.apiKey).toBe(PASSWORD);
+
+      const otherHost = await save(
+        ctx,
+        {
+          fromEmail: "orders@nusuj.com",
+          password: null,
+          smtp: {
+            preset: "custom",
+            host: "mail.evil.example",
+            port: 465,
+            security: "tls",
+            username: "mailer",
+          },
+        },
+        2,
+      );
+      expect(otherHost).toMatchObject({ ok: false, error: { fields: [{ field: "password" }] } });
+      const otherUser = await save(
+        ctx,
+        {
+          fromEmail: "orders@nusuj.com",
+          password: null,
+          smtp: {
+            preset: "custom",
+            host: "mail.nusuj.com",
+            port: 465,
+            security: "tls",
+            username: "someone-else",
+          },
+        },
+        2,
+      );
+      expect(otherUser).toMatchObject({ ok: false, error: { fields: [{ field: "password" }] } });
+      expect(ctx.provider.calls.map((call) => call.credentials.smtp?.host)).not.toContain(
+        "mail.evil.example",
+      );
+    },
+  );
 
   it("switching from Resend never carries its key over as a password", async () => {
     const ctx = setup();

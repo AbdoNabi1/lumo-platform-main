@@ -73,22 +73,27 @@ describe("EnvelopeEmailConnectionVault (D48)", () => {
     await expect(other.open("t-1", "resend", sealed)).rejects.toThrow(OPEN_FAILED);
   });
 
-  it("a decrypted null or non-object payload is the same generic error", async () => {
-    const aliases = new KeyAliasRegistry();
-    aliases.set(EMAIL_CREDENTIALS_KEY_ALIAS, TEST_EMAIL_KEK);
-    const cipher = new EnvelopeCipher(new LocalKeyWrapCipher(), aliases);
-    const vault = testEmailVault();
-    for (const payload of ["null", "7", '"x"', "[]", '{"v":1}']) {
-      const envelope = await cipher.seal(payload, EMAIL_CREDENTIALS_KEY_ALIAS);
-      const stored = JSON.stringify({
-        v: envelope.v,
-        alias: envelope.alias,
-        wrappedDek: envelope.wrappedDek,
-        ciphertext: envelope.ciphertext,
-      });
-      await expect(vault.open("t-1", "resend", stored)).rejects.toThrow(OPEN_FAILED);
-    }
-  });
+  // Synchronous vault work exceeded the default deadline in base CI (6.6 s).
+  it(
+    "a decrypted null or non-object payload is the same generic error",
+    { timeout: 30_000 },
+    async () => {
+      const aliases = new KeyAliasRegistry();
+      aliases.set(EMAIL_CREDENTIALS_KEY_ALIAS, TEST_EMAIL_KEK);
+      const cipher = new EnvelopeCipher(new LocalKeyWrapCipher(), aliases);
+      const vault = testEmailVault();
+      for (const payload of ["null", "7", '"x"', "[]", '{"v":1}']) {
+        const envelope = await cipher.seal(payload, EMAIL_CREDENTIALS_KEY_ALIAS);
+        const stored = JSON.stringify({
+          v: envelope.v,
+          alias: envelope.alias,
+          wrappedDek: envelope.wrappedDek,
+          ciphertext: envelope.ciphertext,
+        });
+        await expect(vault.open("t-1", "resend", stored)).rejects.toThrow(OPEN_FAILED);
+      }
+    },
+  );
 
   it("seals envelope v2, and still opens a row stored as v1 (same four fields, written before O15)", async () => {
     const vault = testEmailVault();

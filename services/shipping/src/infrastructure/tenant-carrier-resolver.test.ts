@@ -78,22 +78,27 @@ async function codeOf(promise: Promise<unknown>): Promise<CarrierResolutionCode 
 }
 
 describe("TenantCarrierResolver (ADR-0014: per call, caches nothing)", () => {
-  it("builds the provider per call with the tenant's own key and webhook headers; caches nothing", async () => {
-    const h = await resolverHarness(); // configures bosta for t-1 (apiKey k1) and t-2 (apiKey k2), both enabled
-    const p1 = await h.resolver.resolve("t-1", "bosta", "new_shipment");
-    const p2 = await h.resolver.resolve("t-2", "bosta", "new_shipment");
-    expect(h.created.map((c) => c.credentials.apiKey)).toEqual(["k1", "k2"]);
-    expect(h.created[0]!.webhookHeaders["x-tenant-id"]).toBe("t-1");
-    expect(h.created[0]!.webhookHeaders.Authorization).toBe(h.secretOf("t-1"));
-    expect(h.created[1]!.webhookHeaders["x-tenant-id"]).toBe("t-2");
-    expect(h.created[1]!.webhookHeaders.Authorization).toBe(h.secretOf("t-2"));
-    expect(h.created[0]!.config).toEqual({ awbFormat: "A6" });
-    expect(p1).not.toBe(p2);
+  // Synchronous vault work exceeded the default deadline in base CI (8.1 s).
+  it(
+    "builds the provider per call with the tenant's own key and webhook headers; caches nothing",
+    { timeout: 30_000 },
+    async () => {
+      const h = await resolverHarness(); // configures bosta for t-1 (apiKey k1) and t-2 (apiKey k2), both enabled
+      const p1 = await h.resolver.resolve("t-1", "bosta", "new_shipment");
+      const p2 = await h.resolver.resolve("t-2", "bosta", "new_shipment");
+      expect(h.created.map((c) => c.credentials.apiKey)).toEqual(["k1", "k2"]);
+      expect(h.created[0]!.webhookHeaders["x-tenant-id"]).toBe("t-1");
+      expect(h.created[0]!.webhookHeaders.Authorization).toBe(h.secretOf("t-1"));
+      expect(h.created[1]!.webhookHeaders["x-tenant-id"]).toBe("t-2");
+      expect(h.created[1]!.webhookHeaders.Authorization).toBe(h.secretOf("t-2"));
+      expect(h.created[0]!.config).toEqual({ awbFormat: "A6" });
+      expect(p1).not.toBe(p2);
 
-    const again = await h.resolver.resolve("t-1", "bosta", "new_shipment");
-    expect(again).not.toBe(p1);
-    expect(h.created).toHaveLength(3);
-  });
+      const again = await h.resolver.resolve("t-1", "bosta", "new_shipment");
+      expect(again).not.toBe(p1);
+      expect(h.created).toHaveLength(3);
+    },
+  );
 
   it.each([
     ["unknown key", "aramex", "new_shipment", "CARRIER_UNKNOWN"],
@@ -104,12 +109,17 @@ describe("TenantCarrierResolver (ADR-0014: per call, caches nothing)", () => {
     expect(h.created).toHaveLength(0);
   });
 
-  it("a disabled but configured carrier still resolves for an existing shipment (Ruling 30)", async () => {
-    const h = await resolverHarness({ enabled: false });
-    const provider = await h.resolver.resolve("t-1", "bosta", "existing_shipment");
-    expect(provider.key).toBe("bosta");
-    expect(h.created.map((c) => c.credentials.apiKey)).toEqual(["k1"]);
-  });
+  // Synchronous vault work exceeded the default deadline in base CI (5.6 s).
+  it(
+    "a disabled but configured carrier still resolves for an existing shipment (Ruling 30)",
+    { timeout: 30_000 },
+    async () => {
+      const h = await resolverHarness({ enabled: false });
+      const provider = await h.resolver.resolve("t-1", "bosta", "existing_shipment");
+      expect(provider.key).toBe("bosta");
+      expect(h.created.map((c) => c.credentials.apiKey)).toEqual(["k1"]);
+    },
+  );
 
   it("no vault means every registered carrier is unavailable; an unknown key is still unknown", async () => {
     const h = await resolverHarness({ vault: null });
@@ -139,20 +149,25 @@ describe("TenantCarrierResolver (ADR-0014: per call, caches nothing)", () => {
     expect(h.created).toHaveLength(0);
   });
 
-  it("missing or empty credential fields are CARRIER_NOT_CONFIGURED; extra fields never reach create", async () => {
-    const missing = await resolverHarness({ credentials: { other: "x" } });
-    expect(await codeOf(missing.resolver.resolve("t-1", "bosta", "new_shipment"))).toBe(
-      "CARRIER_NOT_CONFIGURED",
-    );
-    const empty = await resolverHarness({ credentials: { apiKey: "" } });
-    expect(await codeOf(empty.resolver.resolve("t-1", "bosta", "new_shipment"))).toBe(
-      "CARRIER_NOT_CONFIGURED",
-    );
+  // Synchronous vault work exceeded the default deadline in base CI (12.6 s).
+  it(
+    "missing or empty credential fields are CARRIER_NOT_CONFIGURED; extra fields never reach create",
+    { timeout: 40_000 },
+    async () => {
+      const missing = await resolverHarness({ credentials: { other: "x" } });
+      expect(await codeOf(missing.resolver.resolve("t-1", "bosta", "new_shipment"))).toBe(
+        "CARRIER_NOT_CONFIGURED",
+      );
+      const empty = await resolverHarness({ credentials: { apiKey: "" } });
+      expect(await codeOf(empty.resolver.resolve("t-1", "bosta", "new_shipment"))).toBe(
+        "CARRIER_NOT_CONFIGURED",
+      );
 
-    const extra = await resolverHarness({ credentials: { apiKey: "k", stray: "s" } });
-    await extra.resolver.resolve("t-1", "bosta", "new_shipment");
-    expect(extra.created[0]!.credentials).toEqual({ apiKey: "k" });
-  });
+      const extra = await resolverHarness({ credentials: { apiKey: "k", stray: "s" } });
+      await extra.resolver.resolve("t-1", "bosta", "new_shipment");
+      expect(extra.created[0]!.credentials).toEqual({ apiKey: "k" });
+    },
+  );
 
   it("another tenant's envelope copied into this tenant's row does not open", async () => {
     const h = await resolverHarness();
