@@ -2,6 +2,12 @@ import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from "node:
 import { EnvelopeCipher, KeyAliasRegistry, type KeyWrapCipher } from "@platform/secrets";
 import { EnvelopeCredentialVault } from "../infrastructure/envelope-credential-vault";
 
+// Test-only cache: running scrypt for every operation made these suites CPU-bound, and Vitest 3
+// enforces wall-time deadlines. The key for a given ref is always identical. Bounded because random
+// data keys also pass through this helper, not just KEK refs.
+const MAX_CACHED_KEYS = 256;
+const derivedKeys = new Map<string, Buffer>();
+
 /**
  * TEST DOUBLE ONLY. A real AES-256-GCM `KeyWrapCipher` (so tests exercise genuine encryption, not a base64
  * stand-in) whose KEK is derived from the key ref, like the runtime's `NodeCrypto`. Production composes
@@ -10,7 +16,15 @@ import { EnvelopeCredentialVault } from "../infrastructure/envelope-credential-v
  */
 class LocalKeyWrapCipher implements KeyWrapCipher {
   private key(ref: string): Buffer {
-    return scryptSync(ref, "ad-platforms-test", 32);
+    const cached = derivedKeys.get(ref);
+    if (cached !== undefined) return cached;
+    const derived = scryptSync(ref, "ad-platforms-test", 32);
+    if (derivedKeys.size >= MAX_CACHED_KEYS) {
+      const oldest = derivedKeys.keys().next().value;
+      if (oldest !== undefined) derivedKeys.delete(oldest);
+    }
+    derivedKeys.set(ref, derived);
+    return derived;
   }
 
   encrypt(plaintext: string, keyRef: string): Promise<string> {

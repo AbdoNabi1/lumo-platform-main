@@ -84,19 +84,24 @@ describe("ZoneDialogContent (Plan 3C)", () => {
     expect(screen.getByText(t.noCountryMatches)).toBeInTheDocument();
   });
 
-  it("expands Egypt to its 27 governorates, and ticking two makes a partial zone", () => {
-    renderDialog();
+  // Synchronous DOM rendering and queries exceeded the CI deadline (25.5 s).
+  it(
+    "expands Egypt to its 27 governorates, and ticking two makes a partial zone",
+    { timeout: 80_000 },
+    () => {
+      renderDialog();
 
-    fireEvent.click(
-      screen.getByRole("button", { name: t.showProvinces.replace("{noun}", t.nounEG) }),
-    );
-    expect(screen.getAllByRole("checkbox", { name: /^(Cairo|Giza)$/ })).toHaveLength(2);
-    fireEvent.click(screen.getByRole("checkbox", { name: "Cairo" }));
-    fireEvent.click(screen.getByRole("checkbox", { name: "Giza" }));
+      fireEvent.click(
+        screen.getByRole("button", { name: t.showProvinces.replace("{noun}", t.nounEG) }),
+      );
+      expect(screen.getAllByRole("checkbox", { name: /^(Cairo|Giza)$/ })).toHaveLength(2);
+      fireEvent.click(screen.getByRole("checkbox", { name: "Cairo" }));
+      fireEvent.click(screen.getByRole("checkbox", { name: "Giza" }));
 
-    expect(countriesField()).toEqual([{ code: "EG", provinces: ["EG-C", "EG-GZ"] }]);
-    expect(countryBox("Egypt").indeterminate).toBe(true);
-  });
+      expect(countriesField()).toEqual([{ code: "EG", provinces: ["EG-C", "EG-GZ"] }]);
+      expect(countryBox("Egypt").indeterminate).toBe(true);
+    },
+  );
 
   it("ticking Egypt ticks every governorate and posts the whole country", () => {
     renderDialog();

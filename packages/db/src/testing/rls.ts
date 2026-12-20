@@ -17,26 +17,46 @@ import type { TransactionClient } from "../transaction";
  */
 const PROBE_ROLE = "rls_probe";
 
-/** Creates the throwaway probe role (idempotent) and grants it DML on `tables`. Test databases only. */
+/**
+ * Key of the transaction-scoped advisory lock that serializes `ensureRlsProbeRole`. A plain decimal outside the
+ * int4 range (> 2147483647), so it cannot equal any `hashtext(...)` key used elsewhere in the repo.
+ */
+const RLS_PROBE_GRANT_LOCK = 7_340_032_001;
+
+/**
+ * Creates the throwaway probe role (idempotent) and grants it DML on `tables`. Test databases only.
+ *
+ * Everything runs in one transaction behind `pg_advisory_xact_lock`: parallel `GRANT`s on the same schema/table update
+ * the same catalog ACL tuple and one of them fails with `ERROR: tuple concurrently updated` (XX000). An advisory lock
+ * is per database, so this serializes every suite that shares one database, not suites in separate databases (their
+ * ACL rows are separate); the duplicate-role handler below stays for the cluster-wide role. The lock is released at
+ * commit.
+ */
 export async function ensureRlsProbeRole(
   prisma: Database,
   tables: readonly { readonly schema: string; readonly table: string }[],
 ): Promise<void> {
-  // Idempotent and safe to race with a parallel suite: a lost CREATE is a duplicate, which is fine.
-  await prisma.$executeRawUnsafe(
-    `DO $$ BEGIN
+  await prisma.$transaction(
+    async (tx) => {
+      await tx.$executeRawUnsafe(`SELECT pg_advisory_xact_lock(${RLS_PROBE_GRANT_LOCK}::bigint)`);
+      // Idempotent and safe to race with a parallel suite: a lost CREATE is a duplicate, which is fine.
+      await tx.$executeRawUnsafe(
+        `DO $$ BEGIN
        IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${PROBE_ROLE}') THEN
          CREATE ROLE ${PROBE_ROLE} NOLOGIN NOBYPASSRLS;
        END IF;
      EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL;
      END $$`,
+      );
+      for (const { schema, table } of tables) {
+        await tx.$executeRawUnsafe(`GRANT USAGE ON SCHEMA "${schema}" TO ${PROBE_ROLE}`);
+        await tx.$executeRawUnsafe(
+          `GRANT SELECT, INSERT, UPDATE, DELETE ON "${schema}"."${table}" TO ${PROBE_ROLE}`,
+        );
+      }
+    },
+    { timeout: 30_000, maxWait: 30_000 },
   );
-  for (const { schema, table } of tables) {
-    await prisma.$executeRawUnsafe(`GRANT USAGE ON SCHEMA "${schema}" TO ${PROBE_ROLE}`);
-    await prisma.$executeRawUnsafe(
-      `GRANT SELECT, INSERT, UPDATE, DELETE ON "${schema}"."${table}" TO ${PROBE_ROLE}`,
-    );
-  }
 }
 
 /** `SET LOCAL ROLE` to the probe role on an open transaction (ends with the transaction). */

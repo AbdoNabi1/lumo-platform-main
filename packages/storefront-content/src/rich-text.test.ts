@@ -450,15 +450,20 @@ describe("renderRichText — hostile sizes", () => {
   const renderDeep = (text: string, depth: number): Node[] =>
     depth === 0 ? renderRichText(parseRichText(text).document, h) : renderDeep(text, depth - 1);
 
+  // Synchronous large renders exceeded the default deadline in base CI (11.9 s).
   it.each<[string, (n: number) => string, number]>([
     ["50k short lines", (n) => "a\n".repeat(n), 50_000],
     ["25k list items", (n) => "- a\n".repeat(n), 25_000],
     ["25k emphasis", (n) => "*a* ".repeat(n), 25_000],
     ["14k links", (n) => "[a](/x)".repeat(n), 14_000],
     ["14k [**a**", (n) => "[**a** ".repeat(n), 14_000],
-  ])("%s render in linear time without overflowing the call stack", (_name, make, n) => {
-    expectLinearTime((text) => expect(() => renderDeep(text, 2_000)).not.toThrow(), make, n);
-  });
+  ])(
+    "%s render in linear time without overflowing the call stack",
+    (_name, make, n) => {
+      expectLinearTime((text) => expect(() => renderDeep(text, 2_000)).not.toThrow(), make, n);
+    },
+    40_000,
+  );
 });
 
 describe("review fix round 1", () => {

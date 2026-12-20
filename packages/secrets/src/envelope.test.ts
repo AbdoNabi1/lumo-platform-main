@@ -7,13 +7,29 @@ import {
   type SealedEnvelope,
 } from "./envelope";
 
+// Test-only cache: running scrypt for every operation made these suites CPU-bound, and Vitest 3
+// enforces wall-time deadlines. The key for a given ref is always identical. Bounded because random
+// data keys also pass through this helper, not just KEK refs.
+const MAX_CACHED_KEYS = 256;
+const derivedKeys = new Map<string, Buffer>();
+
 /**
  * A faithful in-test {@link KeyWrapCipher} (AES-256-GCM via node:crypto) — not a stub: it really wraps
  * data keys under a KEK ref and encrypts payloads under a data key, so the envelope round-trip is exercised
  * end to end. In production this seam is a KMS/Vault/HSM-backed `CryptoPort`.
  */
 function testCipher(): KeyWrapCipher {
-  const key = (ref: string): Buffer => scryptSync(ref, "envelope-test", 32);
+  const key = (ref: string): Buffer => {
+    const cached = derivedKeys.get(ref);
+    if (cached !== undefined) return cached;
+    const derived = scryptSync(ref, "envelope-test", 32);
+    if (derivedKeys.size >= MAX_CACHED_KEYS) {
+      const oldest = derivedKeys.keys().next().value;
+      if (oldest !== undefined) derivedKeys.delete(oldest);
+    }
+    derivedKeys.set(ref, derived);
+    return derived;
+  };
   const seal = (plaintext: string, ref: string): string => {
     const iv = randomBytes(12);
     const c = createCipheriv("aes-256-gcm", key(ref), iv);

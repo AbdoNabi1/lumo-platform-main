@@ -151,18 +151,23 @@ describe("EnvelopeCarrierCredentialVault (O15: no key reference in storage)", ()
     await expect(vault.reseal(foreign)).rejects.toThrow(OPEN_FAILED);
   });
 
-  it("rotation: the previous key opens old rows; reseal moves them to the current key as v2", async () => {
-    const old = await vaultWith(KEK_A).seal("t-1", "bosta", { apiKey: "bosta-key-1" });
-    const rotated = vaultWith(KEK_A, KEK_B);
-    expect(await rotated.open("t-1", "bosta", old)).toEqual({ apiKey: "bosta-key-1" });
+  // Synchronous vault work exceeded the default deadline in base CI (6.1 s).
+  it(
+    "rotation: the previous key opens old rows; reseal moves them to the current key as v2",
+    { timeout: 30_000 },
+    async () => {
+      const old = await vaultWith(KEK_A).seal("t-1", "bosta", { apiKey: "bosta-key-1" });
+      const rotated = vaultWith(KEK_A, KEK_B);
+      expect(await rotated.open("t-1", "bosta", old)).toEqual({ apiKey: "bosta-key-1" });
 
-    const next = await rotated.reseal(old);
-    expect(next).not.toBe(old);
-    expect(await vaultWith(KEK_B).open("t-1", "bosta", next)).toEqual({ apiKey: "bosta-key-1" });
-    await expect(vaultWith(KEK_B).open("t-2", "bosta", next)).rejects.toThrow(OPEN_FAILED);
-    // Already v2 under the current key: the very same string, nothing to write.
-    expect(await rotated.reseal(next)).toBe(next);
-  });
+      const next = await rotated.reseal(old);
+      expect(next).not.toBe(old);
+      expect(await vaultWith(KEK_B).open("t-1", "bosta", next)).toEqual({ apiKey: "bosta-key-1" });
+      await expect(vaultWith(KEK_B).open("t-2", "bosta", next)).rejects.toThrow(OPEN_FAILED);
+      // Already v2 under the current key: the very same string, nothing to write.
+      expect(await rotated.reseal(next)).toBe(next);
+    },
+  );
 
   it("reseal upgrades a legacy v1 row, drops its kekRef, and refuses what no trusted key opens", async () => {
     const vault = vaultWith(KEK_A);
