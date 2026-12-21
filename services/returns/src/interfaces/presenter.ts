@@ -1,5 +1,6 @@
 import type { Result } from "@platform/types";
 import { type DomainError, toErrorEnvelope } from "@platform/utils";
+import { ReturnRefusalError } from "../domain/errors";
 
 export interface ControllerResponse {
   readonly status: number;
@@ -23,6 +24,18 @@ export function present<T>(
 ): ControllerResponse {
   if (result.ok) {
     return { status: successStatus, body: result.value };
+  }
+  // A refusal with its own code carries its status and the additive `details` key (the envelope has no place for context).
+  if (result.error instanceof ReturnRefusalError) {
+    const error = result.error;
+    return {
+      status: error.httpStatus,
+      body: {
+        ...toErrorEnvelope(error),
+        fields: [...error.fields],
+        ...(error.details === undefined ? {} : { details: error.details }),
+      },
+    };
   }
   return { status: STATUS_BY_CODE[result.error.code] ?? 422, body: toErrorEnvelope(result.error) };
 }

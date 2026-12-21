@@ -8,6 +8,7 @@ import { adminRoutes } from "./admin-routes";
 import { cartRoutes } from "./cart-routes";
 import { checkoutRoutes } from "./checkout-routes";
 import { paymentsRoutes } from "./payments-routes";
+import { placeTestOrderWithLines } from "./testing/orders-harness";
 import {
   controllerDriver,
   seedSingleVariantProduct,
@@ -32,7 +33,10 @@ const clock: Clock = { now: () => new Date("2026-08-10T00:00:00.000Z") };
 
 function buildAdmin(extra?: Partial<AdminWiringDeps>): WiredAdmin {
   let n = 0;
-  const idGenerator: IdGenerator = { generate: () => `id-${(n += 1)}` };
+  // UUIDs: Returns trusts only an order it can read, and an order id must be a UUID
+  const idGenerator: IdGenerator = {
+    generate: () => `00000000-0000-4000-8000-${String((n += 1)).padStart(12, "0")}`,
+  };
   return wireAdmin({ serializer: new InMemoryEventSerializer(), idGenerator, clock, ...extra });
 }
 
@@ -496,13 +500,20 @@ describe("Phase A.1 — F-03: payment-intent amount is always re-derived from th
 
 describe("Phase A.1 — F-04: Returns refund amount is bounded when a refundable-ceiling check is wired", () => {
   async function buildAcceptedReturn(admin: WiredAdmin): Promise<string> {
+    // Returns trusts only what the ORDER says: place a real order and return its line
+    const { orderId, lineRefs } = await placeTestOrderWithLines(
+      admin,
+      [{ productId: "product-1", quantity: 1 }],
+      "tenant-local",
+    );
+    const lineRef = lineRefs[0] ?? "";
     const created = unwrap<{ returnId: string }>(
       await admin.returns.create(staff, {
         tenantId: "tenant-local",
-        orderRef: "order-1",
+        orderRef: orderId,
         items: [
           {
-            orderItemRef: "order-item-1",
+            orderItemRef: lineRef,
             productRef: "product-1",
             quantity: 1,
             reasonCode: "defective",
@@ -533,7 +544,7 @@ describe("Phase A.1 — F-04: Returns refund amount is bounded when a refundable
       await admin.returns.inspection(staff, {
         tenantId: "tenant-local",
         returnId,
-        itemRef: "order-item-1",
+        itemRef: lineRef,
         passed: true,
       }),
       "inspection",
@@ -550,7 +561,7 @@ describe("Phase A.1 — F-04: Returns refund amount is bounded when a refundable
       await admin.returns.accept(staff, {
         tenantId: "tenant-local",
         returnId,
-        items: [{ orderItemRef: "order-item-1", disposition: "restock" }],
+        items: [{ orderItemRef: lineRef, disposition: "restock" }],
       }),
       "accept",
     );

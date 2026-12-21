@@ -295,6 +295,11 @@ import { PromotionsAdminController } from "./interfaces/promotions.admin-control
 import { DiscountsAdminController } from "./interfaces/discounts/discounts.admin-controller";
 import { RecommendationsAdminController } from "./interfaces/recommendations.admin-controller";
 import { ReportingAdminController } from "./interfaces/reporting.admin-controller";
+import {
+  CanonicalOnlyAliasReader,
+  PrismaOrderRefAliasReader,
+  ReturnOrderFactsAdapter,
+} from "./infrastructure/cross-context/returns-order-facts.adapter";
 import { ReturnsAdminController } from "./interfaces/returns.admin-controller";
 import { ReviewsAdminController } from "./interfaces/reviews.admin-controller";
 import { SearchAdminController } from "./interfaces/search.admin-controller";
@@ -1584,7 +1589,22 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
       : deps.wrapStockCleanupRunner(realStockCleanupRunner);
   const recommendations = wireRecommendations(deps);
   const reporting = wireReporting(deps);
-  const returns = wireReturns(deps);
+  // Wave 3b-1b-3: Returns reads the order's lines, history, aliases and shipment evidence itself, INSIDE the tenant
+  // transaction that holds the order lock (one transaction machinery: Inventory's tenant unit of work).
+  const returns = wireReturns({
+    ...deps,
+    orders: new ReturnOrderFactsAdapter({
+      lockOrder,
+      orders: orders.orderRepository,
+      fulfilments: fulfillment.fulfillmentOrders,
+      ledger: inventory.adjustmentLog,
+      aliases:
+        deps.prisma !== undefined
+          ? new PrismaOrderRefAliasReader()
+          : new CanonicalOnlyAliasReader(),
+    }),
+    tenantUnitOfWork: inventory.tenantUnitOfWork,
+  });
   const reviews = wireReviews(deps);
   const search = wireSearch(deps);
   const security = wireSecurity(deps);

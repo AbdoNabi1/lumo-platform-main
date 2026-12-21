@@ -8,7 +8,7 @@ import type { ReturnListing, ReturnRequestRepository } from "../domain/return-re
 import { AcceptItems, DecideResolution, InspectItems } from "./return-lifecycle.use-cases";
 import type { PaymentsPort, RefundVerificationPort } from "./ports";
 import { InMemoryInventoryAdapter } from "../infrastructure/in-memory-port-adapters";
-import { InMemoryUnitOfWork } from "../infrastructure/in-memory-unit-of-work";
+import { InMemoryTenantScopedUnitOfWork } from "../infrastructure/in-memory-unit-of-work";
 
 /**
  * Phase A.2 — Task 4 exploit proof + Task 6 regression: exercises `DecideResolution` directly
@@ -98,7 +98,7 @@ async function buildAcceptedReturn(returns: ReturnRequestRepository): Promise<st
   const returnId = returnRequest.id.toString();
   await returns.save(returnRequest, "tenant-a");
 
-  const uow = new InMemoryUnitOfWork();
+  const uow = new InMemoryTenantScopedUnitOfWork();
   const deps = { returns, unitOfWork: uow, idGenerator: ids, clock };
 
   const approve = returnRequest;
@@ -150,7 +150,7 @@ describe("DecideResolution — F-04 refund amount", () => {
     const returns = new FakeReturnRequestRepository();
     const returnId = await buildAcceptedReturn(returns);
     const paymentsPort = new SpyPaymentsPort();
-    const uow = new InMemoryUnitOfWork();
+    const uow = new InMemoryTenantScopedUnitOfWork();
     const decideResolution = new DecideResolution({
       returns,
       unitOfWork: uow,
@@ -179,7 +179,7 @@ describe("DecideResolution — F-04 refund amount", () => {
     const returns = new FakeReturnRequestRepository();
     const returnId = await buildAcceptedReturn(returns);
     const paymentsPort = new SpyPaymentsPort();
-    const uow = new InMemoryUnitOfWork();
+    const uow = new InMemoryTenantScopedUnitOfWork();
     const decideResolution = new DecideResolution({
       returns,
       unitOfWork: uow,
@@ -207,7 +207,7 @@ describe("DecideResolution — F-04 refund amount", () => {
     const returns = new FakeReturnRequestRepository();
     const returnId = await buildAcceptedReturn(returns);
     const paymentsPort = new SpyPaymentsPort();
-    const uow = new InMemoryUnitOfWork();
+    const uow = new InMemoryTenantScopedUnitOfWork();
     const decideResolution = new DecideResolution({
       returns,
       unitOfWork: uow,
@@ -234,7 +234,7 @@ describe("DecideResolution — F-04 refund amount", () => {
     const returns = new FakeReturnRequestRepository();
     const returnId = await buildAcceptedReturn(returns);
     const paymentsPort = new SpyPaymentsPort();
-    const uow = new InMemoryUnitOfWork();
+    const uow = new InMemoryTenantScopedUnitOfWork();
     const decideResolution = new DecideResolution({
       returns,
       unitOfWork: uow,
@@ -260,7 +260,7 @@ describe("DecideResolution — F-04 refund amount", () => {
     const returns = new FakeReturnRequestRepository();
     const returnId = await buildAcceptedReturn(returns);
     const paymentsPort = new SpyPaymentsPort();
-    const uow = new InMemoryUnitOfWork();
+    const uow = new InMemoryTenantScopedUnitOfWork();
     const decideResolution = new DecideResolution({
       returns,
       unitOfWork: uow,

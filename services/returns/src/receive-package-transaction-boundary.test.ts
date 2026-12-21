@@ -1,14 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { Clock, IdGenerator } from "@platform/contracts";
 import { ProductRef, UniqueEntityId } from "@platform/domain";
-import type { TransactionalUnitOfWork } from "@platform/repository";
 import { ConcurrencyError } from "@platform/utils";
 import { ReturnRequest } from "./domain/return-request";
 import type { ReturnListing, ReturnRequestRepository } from "./domain/return-request-repository";
 import { ReturnItem } from "./domain/value-objects/return-item";
 import { ReturnReason } from "./domain/value-objects/return-reason";
 import { ReceivePackage, type ReceivePackageDeps } from "./application/return-lifecycle.use-cases";
-import type { ShippingPort } from "./application/ports";
+import type { ShippingPort, TenantScopedUnitOfWork } from "./application/ports";
 import {
   ReturnRequestMapper,
   type ReturnRequestRow,
@@ -112,9 +111,9 @@ class PostgresLikeReturnRequestRepository implements ReturnRequestRepository {
   }
 }
 
-class TrackingUnitOfWork implements TransactionalUnitOfWork<unknown> {
+class TrackingUnitOfWork implements TenantScopedUnitOfWork {
   openCount = 0;
-  async run<T>(work: (context: unknown) => Promise<T>): Promise<T> {
+  async run<T>(_tenantId: string, work: (context: unknown) => Promise<T>): Promise<T> {
     this.openCount += 1;
     try {
       return await work(undefined);
@@ -125,12 +124,12 @@ class TrackingUnitOfWork implements TransactionalUnitOfWork<unknown> {
 }
 
 /** Same crash-simulation shape as Automation's equivalent test — see that file's doc comment. */
-class FlakyCommitUnitOfWork implements TransactionalUnitOfWork<unknown> {
+class FlakyCommitUnitOfWork implements TenantScopedUnitOfWork {
   constructor(
     private readonly repo: PostgresLikeReturnRequestRepository,
     private readonly failCommit: () => boolean,
   ) {}
-  async run<T>(work: (context: unknown) => Promise<T>): Promise<T> {
+  async run<T>(_tenantId: string, work: (context: unknown) => Promise<T>): Promise<T> {
     const snapshot = this.repo.snapshot();
     const result = await work(undefined);
     if (this.failCommit()) {
@@ -187,7 +186,7 @@ function seedRmaGeneratedReturn(
 
 function buildDeps(
   repo: PostgresLikeReturnRequestRepository,
-  uow: TransactionalUnitOfWork<unknown>,
+  uow: TenantScopedUnitOfWork,
   ids: IdGenerator,
   shippingPort: ShippingPort,
 ): ReceivePackageDeps {

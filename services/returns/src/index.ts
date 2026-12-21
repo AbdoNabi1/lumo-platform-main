@@ -31,3 +31,18 @@ export {
   type PrismaReturnRequestRepositoryDeps,
 } from "./infrastructure/prisma-return-request-repository";
 export { RETURNS_PUBLISHED_EVENTS } from "./infrastructure/returns-event-translator";
+export { RETURN_REFUSAL_STATUS, ReturnRefusalError } from "./domain/errors";
+export type { ReturnRefusalCode } from "./domain/errors";
+export { ListReturnsByOrder } from "./application/list-returns-by-order.use-case";
+export type {
+  ListReturnsByOrderInput,
+  ReturnListResult,
+} from "./application/list-returns-by-order.use-case";
+export { computeSubmissionDigest } from "./application/create-return-request.use-case";
+export { isRetryableTransactionError } from "./application/transaction-retry";
+export { InMemoryReturnOrders } from "./infrastructure/in-memory-return-orders";
+export { InMemoryTenantScopedUnitOfWork } from "./infrastructure/in-memory-unit-of-work";
+export {
+  PrismaTenantUnitOfWork,
+  RETURNS_TRANSACTION_OPTIONS,
+} from "./infrastructure/prisma-tenant-unit-of-work";

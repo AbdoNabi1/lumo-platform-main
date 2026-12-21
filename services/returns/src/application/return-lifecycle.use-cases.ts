@@ -1,7 +1,6 @@
 import type { UseCase } from "@platform/application";
 import type { Clock, IdGenerator } from "@platform/contracts";
 import { Guard, isDomainError } from "@platform/domain";
-import type { TransactionalUnitOfWork } from "@platform/repository";
 import { err, ok, type Result } from "@platform/types";
 import {
   ConcurrencyError,
@@ -22,6 +21,7 @@ import type {
   PaymentsPort,
   RefundVerificationPort,
   ShippingPort,
+  TenantScopedUnitOfWork,
 } from "./ports";
 
 /**
@@ -67,7 +67,7 @@ export interface GenerateRmaInput extends ReturnIdInput {
 
 export interface ReturnLifecycleDeps {
   readonly returns: ReturnRequestRepository;
-  readonly unitOfWork: TransactionalUnitOfWork<unknown>;
+  readonly unitOfWork: TenantScopedUnitOfWork;
   readonly idGenerator: IdGenerator;
   readonly clock: Clock;
   readonly ordersPort?: OrdersPort;
@@ -100,27 +100,30 @@ export class AdvanceReturn implements UseCase<AdvanceReturnInput, ReturnStatusOu
   }
 
   async execute(input: AdvanceReturnInput): Promise<Result<ReturnStatusOutput, DomainError>> {
-    return this.deps.unitOfWork.run<Result<ReturnStatusOutput, DomainError>>(async (tx) => {
-      const returnRequest = await this.deps.returns.findById(input.returnId, input.tenantId, tx);
-      if (returnRequest === null) {
-        return err(new NotFoundError("Return request not found"));
-      }
+    return this.deps.unitOfWork.run<Result<ReturnStatusOutput, DomainError>>(
+      input.tenantId,
+      async (tx) => {
+        const returnRequest = await this.deps.returns.findById(input.returnId, input.tenantId, tx);
+        if (returnRequest === null) {
+          return err(new NotFoundError("Return request not found"));
+        }
 
-      try {
-        returnRequest.transition(
-          input.toStatus,
-          this.deps.idGenerator.generate(),
-          this.deps.clock.now(),
-        );
-      } catch (error) {
-        if (isDomainError(error)) return err(error);
-        throw error;
-      }
+        try {
+          returnRequest.transition(
+            input.toStatus,
+            this.deps.idGenerator.generate(),
+            this.deps.clock.now(),
+          );
+        } catch (error) {
+          if (isDomainError(error)) return err(error);
+          throw error;
+        }
 
-      await this.deps.returns.save(returnRequest, input.tenantId, tx);
-      await notifyBestEffort(this.deps, returnRequest, input.tenantId);
-      return ok({ returnId: returnRequest.id.toString(), status: returnRequest.status.value });
-    });
+        await this.deps.returns.save(returnRequest, input.tenantId, tx);
+        await notifyBestEffort(this.deps, returnRequest, input.tenantId);
+        return ok({ returnId: returnRequest.id.toString(), status: returnRequest.status.value });
+      },
+    );
   }
 }
 
@@ -137,31 +140,38 @@ export class DecideApproval implements UseCase<
   }
 
   async execute(input: DecideApprovalInput): Promise<Result<ReturnStatusOutput, DomainError>> {
-    return this.deps.unitOfWork.run<Result<ReturnStatusOutput, DomainError>>(async (tx) => {
-      const returnRequest = await this.deps.returns.findById(input.returnId, input.tenantId, tx);
-      if (returnRequest === null) {
-        return err(new NotFoundError("Return request not found"));
-      }
-
-      try {
-        if (input.approved) {
-          returnRequest.approve(
-            this.deps.idGenerator.generate(),
-            this.deps.clock.now(),
-            input.note,
-          );
-        } else {
-          returnRequest.reject(this.deps.idGenerator.generate(), this.deps.clock.now(), input.note);
+    return this.deps.unitOfWork.run<Result<ReturnStatusOutput, DomainError>>(
+      input.tenantId,
+      async (tx) => {
+        const returnRequest = await this.deps.returns.findById(input.returnId, input.tenantId, tx);
+        if (returnRequest === null) {
+          return err(new NotFoundError("Return request not found"));
         }
-      } catch (error) {
-        if (isDomainError(error)) return err(error);
-        throw error;
-      }
 
-      await this.deps.returns.save(returnRequest, input.tenantId, tx);
-      await notifyBestEffort(this.deps, returnRequest, input.tenantId);
-      return ok({ returnId: returnRequest.id.toString(), status: returnRequest.status.value });
-    });
+        try {
+          if (input.approved) {
+            returnRequest.approve(
+              this.deps.idGenerator.generate(),
+              this.deps.clock.now(),
+              input.note,
+            );
+          } else {
+            returnRequest.reject(
+              this.deps.idGenerator.generate(),
+              this.deps.clock.now(),
+              input.note,
+            );
+          }
+        } catch (error) {
+          if (isDomainError(error)) return err(error);
+          throw error;
+        }
+
+        await this.deps.returns.save(returnRequest, input.tenantId, tx);
+        await notifyBestEffort(this.deps, returnRequest, input.tenantId);
+        return ok({ returnId: returnRequest.id.toString(), status: returnRequest.status.value });
+      },
+    );
   }
 }
 
@@ -177,27 +187,30 @@ export class GenerateRma implements UseCase<GenerateRmaInput, ReturnStatusOutput
     const rmaNumber = Guard.againstEmpty(input.rmaNumber, "rmaNumber");
     if (!rmaNumber.ok) return err(rmaNumber.error);
 
-    return this.deps.unitOfWork.run<Result<ReturnStatusOutput, DomainError>>(async (tx) => {
-      const returnRequest = await this.deps.returns.findById(input.returnId, input.tenantId, tx);
-      if (returnRequest === null) {
-        return err(new NotFoundError("Return request not found"));
-      }
+    return this.deps.unitOfWork.run<Result<ReturnStatusOutput, DomainError>>(
+      input.tenantId,
+      async (tx) => {
+        const returnRequest = await this.deps.returns.findById(input.returnId, input.tenantId, tx);
+        if (returnRequest === null) {
+          return err(new NotFoundError("Return request not found"));
+        }
 
-      try {
-        returnRequest.generateRma(
-          input.rmaNumber,
-          this.deps.idGenerator.generate(),
-          this.deps.clock.now(),
-        );
-      } catch (error) {
-        if (isDomainError(error)) return err(error);
-        throw error;
-      }
+        try {
+          returnRequest.generateRma(
+            input.rmaNumber,
+            this.deps.idGenerator.generate(),
+            this.deps.clock.now(),
+          );
+        } catch (error) {
+          if (isDomainError(error)) return err(error);
+          throw error;
+        }
 
-      await this.deps.returns.save(returnRequest, input.tenantId, tx);
-      await notifyBestEffort(this.deps, returnRequest, input.tenantId);
-      return ok({ returnId: returnRequest.id.toString(), status: returnRequest.status.value });
-    });
+        await this.deps.returns.save(returnRequest, input.tenantId, tx);
+        await notifyBestEffort(this.deps, returnRequest, input.tenantId);
+        return ok({ returnId: returnRequest.id.toString(), status: returnRequest.status.value });
+      },
+    );
   }
 }
 
@@ -257,50 +270,57 @@ export class ReceivePackage implements UseCase<
     const callbackReference = `${input.source}:${input.callbackId}`;
 
     return withConcurrencyRetry(ReceivePackage.MAX_CONCURRENCY_RETRIES, () =>
-      this.deps.unitOfWork.run<Result<ReceivePackageOutput, DomainError>>(async (tx) => {
-        const returnRequest = await this.deps.returns.findById(input.returnId, input.tenantId, tx);
-        if (returnRequest === null) {
-          return err(new NotFoundError("Return request not found"));
-        }
+      this.deps.unitOfWork.run<Result<ReceivePackageOutput, DomainError>>(
+        input.tenantId,
+        async (tx) => {
+          const returnRequest = await this.deps.returns.findById(
+            input.returnId,
+            input.tenantId,
+            tx,
+          );
+          if (returnRequest === null) {
+            return err(new NotFoundError("Return request not found"));
+          }
 
-        const alreadyProcessed = returnRequest.attempts.some(
-          (a) =>
-            a.kind === "warehouse_callback" &&
-            a.outcome === "succeeded" &&
-            a.reference === callbackReference,
-        );
-        if (alreadyProcessed) {
+          const alreadyProcessed = returnRequest.attempts.some(
+            (a) =>
+              a.kind === "warehouse_callback" &&
+              a.outcome === "succeeded" &&
+              a.reference === callbackReference,
+          );
+          if (alreadyProcessed) {
+            return ok({
+              returnId: returnRequest.id.toString(),
+              status: returnRequest.status.value,
+              duplicate: true,
+            });
+          }
+
+          const verified = await this.deps.shippingPort.verifyReturnShipment(
+            returnRequest.orderRef,
+            input.tenantId,
+          );
+          if (!verified) {
+            return err(new ValidationError("Return shipment could not be verified", []));
+          }
+
+          try {
+            returnRequest.recordWarehouseCallback(this.deps.clock.now(), callbackReference);
+            returnRequest.receivePackage(this.deps.idGenerator.generate(), this.deps.clock.now());
+          } catch (error) {
+            if (isDomainError(error)) return err(error);
+            throw error;
+          }
+
+          await this.deps.returns.save(returnRequest, input.tenantId, tx);
+          await notifyBestEffort(this.deps, returnRequest, input.tenantId);
           return ok({
             returnId: returnRequest.id.toString(),
             status: returnRequest.status.value,
-            duplicate: true,
+            duplicate: false,
           });
-        }
-
-        const verified = await this.deps.shippingPort.verifyReturnShipment(
-          returnRequest.orderRef,
-          input.tenantId,
-        );
-        if (!verified) {
-          return err(new ValidationError("Return shipment could not be verified", []));
-        }
-
-        try {
-          returnRequest.recordWarehouseCallback(this.deps.clock.now(), callbackReference);
-          returnRequest.receivePackage(this.deps.idGenerator.generate(), this.deps.clock.now());
-        } catch (error) {
-          if (isDomainError(error)) return err(error);
-          throw error;
-        }
-
-        await this.deps.returns.save(returnRequest, input.tenantId, tx);
-        await notifyBestEffort(this.deps, returnRequest, input.tenantId);
-        return ok({
-          returnId: returnRequest.id.toString(),
-          status: returnRequest.status.value,
-          duplicate: false,
-        });
-      }),
+        },
+      ),
     );
   }
 }
@@ -323,25 +343,28 @@ export class InspectItems implements UseCase<InspectItemsInput, ReturnStatusOutp
     const itemRef = Guard.againstEmpty(input.itemRef, "itemRef");
     if (!itemRef.ok) return err(itemRef.error);
 
-    return this.deps.unitOfWork.run<Result<ReturnStatusOutput, DomainError>>(async (tx) => {
-      const returnRequest = await this.deps.returns.findById(input.returnId, input.tenantId, tx);
-      if (returnRequest === null) {
-        return err(new NotFoundError("Return request not found"));
-      }
-      if (returnRequest.status.value === "inspection_completed") {
+    return this.deps.unitOfWork.run<Result<ReturnStatusOutput, DomainError>>(
+      input.tenantId,
+      async (tx) => {
+        const returnRequest = await this.deps.returns.findById(input.returnId, input.tenantId, tx);
+        if (returnRequest === null) {
+          return err(new NotFoundError("Return request not found"));
+        }
+        if (returnRequest.status.value === "inspection_completed") {
+          return ok({ returnId: returnRequest.id.toString(), status: returnRequest.status.value });
+        }
+
+        try {
+          returnRequest.inspectItem(input.itemRef, input.passed, this.deps.clock.now(), input.note);
+        } catch (error) {
+          if (isDomainError(error)) return err(error);
+          throw error;
+        }
+
+        await this.deps.returns.save(returnRequest, input.tenantId, tx);
         return ok({ returnId: returnRequest.id.toString(), status: returnRequest.status.value });
-      }
-
-      try {
-        returnRequest.inspectItem(input.itemRef, input.passed, this.deps.clock.now(), input.note);
-      } catch (error) {
-        if (isDomainError(error)) return err(error);
-        throw error;
-      }
-
-      await this.deps.returns.save(returnRequest, input.tenantId, tx);
-      return ok({ returnId: returnRequest.id.toString(), status: returnRequest.status.value });
-    });
+      },
+    );
   }
 }
 
@@ -374,43 +397,46 @@ export class AcceptItems implements UseCase<AcceptItemsInput, ReturnStatusOutput
       dispositions.push({ orderItemRef: itemInput.orderItemRef, disposition: disposition.value });
     }
 
-    return this.deps.unitOfWork.run<Result<ReturnStatusOutput, DomainError>>(async (tx) => {
-      const returnRequest = await this.deps.returns.findById(input.returnId, input.tenantId, tx);
-      if (returnRequest === null) {
-        return err(new NotFoundError("Return request not found"));
-      }
-
-      try {
-        returnRequest.acceptItems(
-          dispositions,
-          this.deps.idGenerator.generate(),
-          this.deps.clock.now(),
-        );
-      } catch (error) {
-        if (isDomainError(error)) return err(error);
-        throw error;
-      }
-
-      await this.deps.returns.save(returnRequest, input.tenantId, tx);
-
-      const restockItems = returnRequest.items
-        .filter((item) => item.disposition?.value === "restock")
-        .map((item) => ({ productRef: item.productRef.value, quantity: item.quantity }));
-      if (restockItems.length > 0) {
-        try {
-          await this.deps.inventoryPort.restock(
-            returnRequest.orderRef,
-            restockItems,
-            input.tenantId,
-          );
-        } catch {
-          // Best-effort: a reference-only restock failure never fails the acceptance's own result.
+    return this.deps.unitOfWork.run<Result<ReturnStatusOutput, DomainError>>(
+      input.tenantId,
+      async (tx) => {
+        const returnRequest = await this.deps.returns.findById(input.returnId, input.tenantId, tx);
+        if (returnRequest === null) {
+          return err(new NotFoundError("Return request not found"));
         }
-      }
 
-      await notifyBestEffort(this.deps, returnRequest, input.tenantId);
-      return ok({ returnId: returnRequest.id.toString(), status: returnRequest.status.value });
-    });
+        try {
+          returnRequest.acceptItems(
+            dispositions,
+            this.deps.idGenerator.generate(),
+            this.deps.clock.now(),
+          );
+        } catch (error) {
+          if (isDomainError(error)) return err(error);
+          throw error;
+        }
+
+        await this.deps.returns.save(returnRequest, input.tenantId, tx);
+
+        const restockItems = returnRequest.items
+          .filter((item) => item.disposition?.value === "restock")
+          .map((item) => ({ productRef: item.productRef.value, quantity: item.quantity }));
+        if (restockItems.length > 0) {
+          try {
+            await this.deps.inventoryPort.restock(
+              returnRequest.orderRef,
+              restockItems,
+              input.tenantId,
+            );
+          } catch {
+            // Best-effort: a reference-only restock failure never fails the acceptance's own result.
+          }
+        }
+
+        await notifyBestEffort(this.deps, returnRequest, input.tenantId);
+        return ok({ returnId: returnRequest.id.toString(), status: returnRequest.status.value });
+      },
+    );
   }
 }
 
@@ -471,6 +497,7 @@ export class DecideResolution implements UseCase<
         : undefined;
 
     const committed = await this.deps.unitOfWork.run<Result<ReturnRequest, DomainError>>(
+      input.tenantId,
       async (tx) => {
         const returnRequest = await this.deps.returns.findById(input.returnId, input.tenantId, tx);
         if (returnRequest === null) {

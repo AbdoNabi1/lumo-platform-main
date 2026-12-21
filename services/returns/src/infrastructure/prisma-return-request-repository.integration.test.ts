@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Clock, IdGenerator } from "@platform/contracts";
-import { PrismaOutboxStore, PrismaUnitOfWork, type Prisma } from "@platform/db";
+import { PrismaOutboxStore, type Prisma, type TransactionClient } from "@platform/db";
 import { createTestPrismaClient } from "@platform/db/testing";
 import { ProductRef, UniqueEntityId } from "@platform/domain";
 import { InMemoryEventSerializer } from "@platform/domain-events/testing";
@@ -12,6 +12,7 @@ import { ReturnItem } from "../domain/value-objects/return-item";
 import { ReturnReason } from "../domain/value-objects/return-reason";
 import { ReturnDisposition } from "../domain/value-objects/return-disposition";
 import { ReturnSubmission } from "../domain/value-objects/return-submission";
+import { PrismaTenantUnitOfWork } from "./prisma-tenant-unit-of-work";
 import { ReturnsEventTranslator } from "./returns-event-translator";
 import {
   isSubmissionKeyCollision,
@@ -52,7 +53,13 @@ describe.runIf(Boolean(databaseUrl))("PrismaReturnRequestRepository (integration
     });
     const context = rootEventContext(ids);
     const repository = new PrismaReturnRequestRepository({ prisma, outbox, context });
-    return { prisma, repository, unitOfWork: new PrismaUnitOfWork(prisma), outboxStore };
+    // the production unit of work: the tenant scope is applied before any statement of `work`
+    const scoped = new PrismaTenantUnitOfWork(prisma);
+    const unitOfWork = {
+      run: <T>(work: (tx: TransactionClient) => Promise<T>) =>
+        scoped.run(tenantId, (tx) => work(tx as TransactionClient)),
+    };
+    return { prisma, repository, unitOfWork, outboxStore };
   }
 
   function returnItem(orderItemRef: string): ReturnItem {

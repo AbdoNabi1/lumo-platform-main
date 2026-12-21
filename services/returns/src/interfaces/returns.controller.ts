@@ -7,6 +7,10 @@ import type {
   GetReturnByOrderInput,
 } from "../application/get-return-by-order.use-case";
 import type {
+  ListReturnsByOrder,
+  ListReturnsByOrderInput,
+} from "../application/list-returns-by-order.use-case";
+import type {
   AcceptItems,
   AcceptItemsInput,
   AdvanceReturn,
@@ -34,6 +38,7 @@ export interface ReturnsControllerDeps {
   readonly advanceReturn: AdvanceReturn;
   readonly decideResolution: DecideResolution;
   readonly getReturnByOrder: GetReturnByOrder;
+  readonly listReturnsByOrder: ListReturnsByOrder;
 }
 
 /** Framework-agnostic interface boundary for returns use-cases (no HTTP server). */
@@ -44,8 +49,10 @@ export class ReturnsController {
     this.deps = deps;
   }
 
+  /** 201 for a fresh request, 200 for a replay of an identical keyed create (`present` cannot express it). */
   async create(input: CreateReturnRequestInput): Promise<ControllerResponse> {
-    return present(await this.deps.createReturnRequest.execute(input), 201);
+    const result = await this.deps.createReturnRequest.execute(input);
+    return present(result, result.ok && result.value.replay ? 200 : 201);
   }
 
   async decision(input: DecideApprovalInput): Promise<ControllerResponse> {
@@ -78,5 +85,9 @@ export class ReturnsController {
 
   async getByOrder(input: GetReturnByOrderInput): Promise<ControllerResponse> {
     return present(await this.deps.getReturnByOrder.execute(input), 200);
+  }
+
+  async listByOrder(input: ListReturnsByOrderInput): Promise<ControllerResponse> {
+    return present(await this.deps.listReturnsByOrder.execute(input), 200);
   }
 }

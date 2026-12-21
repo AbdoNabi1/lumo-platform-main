@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Clock, IdGenerator } from "@platform/contracts";
 import { ProductRef, UniqueEntityId } from "@platform/domain";
-import type { TransactionalUnitOfWork } from "@platform/repository";
+import type { TenantScopedUnitOfWork } from "./ports";
 import { ReturnRequest } from "../domain/return-request";
 import { ReturnItem } from "../domain/value-objects/return-item";
 import { ReturnReason } from "../domain/value-objects/return-reason";
@@ -22,10 +22,10 @@ import { InMemoryInventoryAdapter } from "../infrastructure/in-memory-port-adapt
  * pre-fix implementation (the call inside `unitOfWork.run(...)`), the "EXPLOIT" test below fails:
  * `openCountAtCall` is `1`, not `0`. This file is evidence that it now passes.
  */
-class TrackingUnitOfWork implements TransactionalUnitOfWork<unknown> {
+class TrackingUnitOfWork implements TenantScopedUnitOfWork {
   openCount = 0;
   maxObservedOpenCount = 0;
-  async run<T>(work: (context: unknown) => Promise<T>): Promise<T> {
+  async run<T>(_tenantId: string, work: (context: unknown) => Promise<T>): Promise<T> {
     this.openCount += 1;
     this.maxObservedOpenCount = Math.max(this.maxObservedOpenCount, this.openCount);
     try {
@@ -127,7 +127,7 @@ function idGenerator(): IdGenerator {
 /** Builds a return request already at `items_accepted` — the only status `decideResolution` accepts from. */
 async function buildAcceptedReturn(
   returns: ReturnRequestRepository,
-  unitOfWork: TransactionalUnitOfWork<unknown>,
+  unitOfWork: TenantScopedUnitOfWork,
 ): Promise<string> {
   const ids = idGenerator();
   const reason = ReturnReason.create("defective");
@@ -247,8 +247,8 @@ describe("Task 2/12 — exploit + fix proof: PaymentsPort.requestRefund must run
     const uow = new TrackingUnitOfWork();
     const returnId = await buildAcceptedReturn(returns, uow);
     const trace: string[] = [];
-    const tracingUow: TransactionalUnitOfWork<unknown> = {
-      run: async (work) => {
+    const tracingUow: TenantScopedUnitOfWork = {
+      run: async (_tenantId, work) => {
         trace.push("BEGIN");
         try {
           return await work(undefined);
