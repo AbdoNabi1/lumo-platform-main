@@ -650,6 +650,22 @@ function createKit(
     };
   }
 
+  /**
+   * On-hand / reserved of one seeded line, read from the tenant- and item-scoped inventory item ONLY, with an explicit
+   * projection. Unlike `stockOf` it never touches `inventory_adjustments`: the schema-gating variants that DROP
+   * `return_request_id` must not run a generated-model read of that table (the client selects every column, which would
+   * fail on the very column the variant removed).
+   */
+  async function stockLevelOf(order: SeededOrder, line = 0) {
+    const seeded = order.lines[line];
+    if (seeded === undefined) throw new Error("fixture: no such line");
+    const item = await prisma.inventoryItem.findFirst({
+      where: { id: seeded.itemId, tenantId: order.tenantId },
+      select: { onHand: true, reserved: true },
+    });
+    return { onHand: item?.onHand ?? -1, reserved: item?.reserved ?? -1 };
+  }
+
   const ledgerOf = (tenantId: string, fulfillmentOrderId: string) =>
     prisma.inventoryAdjustment.findMany({
       where: { tenantId, kind: "order_shipment", fulfillmentOrderId },
@@ -680,6 +696,7 @@ function createKit(
     dispatchOutboxRow,
     queueCancellation,
     stockOf,
+    stockLevelOf,
     ledgerOf,
     markers,
   };
@@ -2319,7 +2336,7 @@ describe.runIf(Boolean(databaseUrl))(
         expect(await kit.stockOf(orderOther)).toMatchObject({ onHand: 10, reserved: 2 });
       });
 
-      it("(23h) EXPLAIN evidence on a sized fixture: the candidate query uses fulfillment_orders_dispatched_idx and the anti-join uses inventory_adjustments_order_shipment_once_idx", async () => {
+      it("(23h) EXPLAIN evidence on a sized fixture: the candidate query uses fulfillment_orders_dispatched_idx and the anti-join reaches inventory_adjustments through an index (the once index or the order-ledger index), never a sequential scan", async () => {
         const prefix = `t3c-explain-${crypto.randomUUID().slice(0, 8)}`;
         const explainTenant = `${prefix}-0`;
         tracked.tenants.add(explainTenant);
@@ -2368,7 +2385,24 @@ describe.runIf(Boolean(databaseUrl))(
         const text = JSON.stringify(plan);
         process.stdout.write(`inventory.shipment_commit.explain ${text}\n`);
         expect(text).toContain("fulfillment_orders_dispatched_idx");
-        expect(text).toContain("inventory_adjustments_order_shipment_once_idx");
+        // Both inventory_adjustments_order_shipment_once_idx and the order-ledger partial index
+        // (inventory_adjustments_order_ledger_idx, 3b-1b-3) give tenant-bounded index access to order_shipment rows, so the
+        // planner may legitimately pick either for the anti-join. What must hold: an index on that table, no seq scan of it.
+        const nodes = planNodes(plan);
+        const allowed = [
+          "inventory_adjustments_order_shipment_once_idx",
+          "inventory_adjustments_order_ledger_idx",
+        ];
+        const indexNames = nodes
+          .map((node) => node["Index Name"])
+          .filter((name): name is string => typeof name === "string");
+        expect(indexNames.some((name) => allowed.includes(name))).toBe(true);
+        expect(
+          nodes.filter(
+            (node) =>
+              node["Node Type"] === "Seq Scan" && node["Relation Name"] === "inventory_adjustments",
+          ),
+        ).toEqual([]);
 
         await prisma.inventoryAdjustment.deleteMany({
           where: { tenantId: { startsWith: `${prefix}-` } },
@@ -2751,6 +2785,7 @@ describe.runIf(Boolean(databaseUrl))(
         }),
       ).toBe(0);
       expect(await db.deadLetter.count({ where: { consumerGroup: { in: groups } } })).toBe(0);
+      // a tenant-scoped COUNT(*): it selects no column, so it is safe while return_request_id is absent (variant 25i)
       expect(
         await db.inventoryAdjustment.count({
           where: { tenantId: world.order.tenantId, kind: "order_shipment" },
@@ -2834,7 +2869,8 @@ describe.runIf(Boolean(databaseUrl))(
             ]),
           );
           await noEffectYet(world);
-          expect(await kit.stockOf(world.order)).toMatchObject({ onHand: 10, reserved: 5 });
+          // projected read: `stockOf` would select inventory_adjustments.return_request_id, absent in variant (25i)
+          expect(await kit.stockLevelOf(world.order)).toEqual({ onHand: 10, reserved: 5 });
 
           await worker.stop();
         } finally {
@@ -3219,6 +3255,34 @@ describe.runIf(Boolean(databaseUrl))(
     }, 120_000);
   },
 );
+
+type PlanNode = Record<string, unknown>;
+
+/**
+ * Every node of an `EXPLAIN (FORMAT JSON)` result, found by walking the `Plan` / `Plans` tree (never by substring).
+ * Accepts the raw `$queryRawUnsafe` rows: the `QUERY PLAN` cell is either the parsed JSON array or its text.
+ */
+function planNodes(rows: readonly { "QUERY PLAN": unknown }[]): PlanNode[] {
+  const found: PlanNode[] = [];
+  const visit = (node: unknown): void => {
+    if (typeof node !== "object" || node === null) return;
+    const current = node as PlanNode;
+    found.push(current);
+    const children = current["Plans"];
+    if (Array.isArray(children)) children.forEach(visit);
+  };
+  for (const row of rows) {
+    const cell: unknown =
+      typeof row["QUERY PLAN"] === "string"
+        ? (JSON.parse(row["QUERY PLAN"]) as unknown)
+        : row["QUERY PLAN"];
+    const roots = Array.isArray(cell) ? cell : [cell];
+    for (const root of roots) {
+      if (typeof root === "object" && root !== null) visit((root as PlanNode)["Plan"]);
+    }
+  }
+  return found;
+}
 
 /** The reconciler's candidate statement, first page (no cursor), with the tenant and slice inlined for EXPLAIN. */
 function candidateSql(tenantId: string, slice: number): string {
