@@ -30,8 +30,8 @@ function append(
   };
 }
 
-/** The SQL-level exclusion every default / old-client history read carries (R9). */
-const SHIPMENT_EXCLUDED = { not: "order_shipment" } as const;
+/** The SQL-level exclusion every default / old-client history read carries (R9): BOTH system kinds. */
+const SHIPMENT_EXCLUDED = { notIn: ["order_shipment", "order_return"] } as const;
 
 function row(n: number) {
   return { ...append(n), createdAt: FIXED_NOW };
@@ -136,11 +136,18 @@ describe("PrismaInventoryAdjustmentLog.list", () => {
     });
   });
 
-  it("includeOrderShipments=true drops the kind exclusion; absent and false both keep it, in the same top-level where as take", async () => {
+  it("the two opt-in flags are independent: each drops only ITS kind from the exclusion, in the same top-level where as take", async () => {
+    const both = ["order_shipment", "order_return"];
     for (const [query, excluded] of [
-      [{ first: 10 }, true],
-      [{ first: 10, includeOrderShipments: false }, true],
-      [{ first: 10, includeOrderShipments: true }, false],
+      [{ first: 10 }, both],
+      [{ first: 10, includeOrderShipments: false }, both],
+      [{ first: 10, includeOrderReturns: false }, both],
+      [{ first: 10, includeOrderShipments: false, includeOrderReturns: false }, both],
+      [{ first: 10, includeOrderShipments: true }, ["order_return"]],
+      [{ first: 10, includeOrderShipments: true, includeOrderReturns: false }, ["order_return"]],
+      [{ first: 10, includeOrderReturns: true }, ["order_shipment"]],
+      [{ first: 10, includeOrderShipments: false, includeOrderReturns: true }, ["order_shipment"]],
+      [{ first: 10, includeOrderShipments: true, includeOrderReturns: true }, []],
     ] as const) {
       const recorder = createRecordingPrisma();
       await new PrismaInventoryAdjustmentLog({ prisma: recorder.prisma }).list(
@@ -150,7 +157,9 @@ describe("PrismaInventoryAdjustmentLog.list", () => {
       );
       const args = findManyArgs(recorder);
       expect(args.where).toEqual(
-        excluded ? { tenantId: TENANT_A, kind: SHIPMENT_EXCLUDED } : { tenantId: TENANT_A },
+        excluded.length === 0
+          ? { tenantId: TENANT_A }
+          : { tenantId: TENANT_A, kind: { notIn: excluded } },
       );
       expect(args.take).toBe(11);
     }
@@ -386,5 +395,199 @@ describe("PrismaInventoryAdjustmentLog order_shipment", () => {
     const [entry] = await log.list({ first: 10 }, TENANT_A, recorder.prisma);
     expect(entry).toEqual(row(1));
     expect(Object.keys(entry ?? {})).not.toContain("orderRef");
+    // the mock row has no returnRequestId at all (an old row shape): no `undefined` key may appear
+    expect(Object.keys(entry ?? {})).not.toContain("returnRequestId");
+  });
+});
+
+describe("PrismaInventoryAdjustmentLog order_return", () => {
+  const RETURN_ID = fid(0x601);
+  const ORDER = fid(0x4ab); // letters, so the upper-case alias is a different string
+  const orderReturn = (overrides: Partial<InventoryAdjustmentAppend> = {}) =>
+    append(1, {
+      kind: "order_return",
+      reason: "return_restock",
+      delta: 2,
+      onHandAfter: 9,
+      actorId: "staff-1",
+      note: null,
+      orderRef: ORDER,
+      returnRequestId: RETURN_ID,
+      ...overrides,
+    });
+
+  it("record forwards returnRequestId only when present", async () => {
+    const recorder = createRecordingPrisma();
+    const log = new PrismaInventoryAdjustmentLog({ prisma: recorder.prisma });
+    await log.record([append(1), orderReturn({ id: fid(0x399) })], TENANT_A, recorder.prisma);
+    const data = (recorder.delegateCalls()[0]?.args as { data: Record<string, unknown>[] }).data;
+    expect(Object.keys(data[0] ?? {})).not.toContain("returnRequestId");
+    expect(data[1]).toMatchObject({
+      kind: "order_return",
+      orderRef: ORDER,
+      returnRequestId: RETURN_ID,
+      reason: "return_restock",
+    });
+  });
+
+  it("claimOrderReturn issues ONE parameterised INSERT … ON CONFLICT (return key) WHERE kind = 'order_return' DO NOTHING RETURNING id", async () => {
+    const recorder = createRecordingPrisma({ $queryRaw: [{ id: fid(0x301) }] });
+    const log = new PrismaInventoryAdjustmentLog({ prisma: recorder.prisma });
+    expect(await log.claimOrderReturn(orderReturn(), TENANT_A, recorder.prisma)).toBe(true);
+    expect(recorder.delegateCalls()).toEqual([]);
+    expect(recorder.calls).toHaveLength(1);
+    const call = recorder.calls[0];
+    expect(call?.kind).toBe("raw");
+    if (call?.kind !== "raw") return;
+    expect(call.sql).toContain('INSERT INTO "inventory"."inventory_adjustments"');
+    expect(call.sql).toContain(`'order_return'`);
+    expect(call.sql).toContain(
+      `ON CONFLICT ("tenant_id", "return_request_id", "item_id") WHERE "kind" = 'order_return'`,
+    );
+    expect(call.sql).toContain("DO NOTHING");
+    expect(call.sql).toContain('RETURNING "id"');
+    expect(call.sql).toContain('"return_request_id"');
+    expect(call.sql).toContain("?::uuid)");
+    // every value is a bound parameter, never part of the SQL text
+    for (const value of [fid(0x301), TENANT_A, fid(0x201), ORDER, RETURN_ID, "staff-1"]) {
+      expect(call.sql).not.toContain(value);
+      expect(call.values).toContain(value);
+    }
+    expect(call.values).toContain(2);
+  });
+
+  it("claimOrderReturn returns false only when the conflict returned no row", async () => {
+    const recorder = createRecordingPrisma({ $queryRaw: [] });
+    const log = new PrismaInventoryAdjustmentLog({ prisma: recorder.prisma });
+    expect(await log.claimOrderReturn(orderReturn(), TENANT_A, recorder.prisma)).toBe(false);
+  });
+
+  it("claimOrderReturn lets every database failure propagate (PK, CHECK, RLS are never 'already claimed')", async () => {
+    for (const message of [
+      'duplicate key value violates unique constraint "inventory_adjustments_pkey"',
+      'new row violates check constraint "inventory_adjustments_order_return_check"',
+      'new row violates row-level security policy for table "inventory_adjustments"',
+    ]) {
+      const recorder = createRecordingPrisma({
+        $queryRaw: () => {
+          throw new Error(message);
+        },
+      });
+      const log = new PrismaInventoryAdjustmentLog({ prisma: recorder.prisma });
+      await expect(log.claimOrderReturn(orderReturn(), TENANT_A, recorder.prisma)).rejects.toThrow(
+        message,
+      );
+    }
+  });
+
+  it("claimOrderReturn requires the tx and a valid order_return entry, before any statement", async () => {
+    const recorder = createRecordingPrisma();
+    const log = new PrismaInventoryAdjustmentLog({ prisma: recorder.prisma });
+    await expect(log.claimOrderReturn(orderReturn(), TENANT_A, undefined)).rejects.toThrow(
+      /transaction/,
+    );
+    await expect(log.claimOrderReturn(orderReturn(), TENANT_A, null)).rejects.toThrow(
+      /transaction/,
+    );
+    await expect(log.claimOrderReturn(orderReturn(), TENANT_B, recorder.prisma)).rejects.toThrow();
+    // a non order_return kind is refused (even a valid staff row)
+    await expect(log.claimOrderReturn(append(1), TENANT_A, recorder.prisma)).rejects.toThrow(
+      /order_return/,
+    );
+    // CHECK-equivalent domain refusals: blank/tab actor, blank order, no return id, negative delta
+    await expect(
+      log.claimOrderReturn(orderReturn({ actorId: "\t" }), TENANT_A, recorder.prisma),
+    ).rejects.toThrow();
+    await expect(
+      log.claimOrderReturn(orderReturn({ orderRef: "\n" }), TENANT_A, recorder.prisma),
+    ).rejects.toThrow();
+    await expect(
+      log.claimOrderReturn(orderReturn({ returnRequestId: null }), TENANT_A, recorder.prisma),
+    ).rejects.toThrow();
+    await expect(
+      log.claimOrderReturn(orderReturn({ delta: -1 }), TENANT_A, recorder.prisma),
+    ).rejects.toThrow();
+    expect(recorder.calls).toEqual([]);
+  });
+
+  it("findOrderLedger pins the SQL: tenant predicate, ANY(text[]), the literal kind list the partial index serves, oldest first", async () => {
+    const rows = [{ ...orderReturn(), createdAt: FIXED_NOW }];
+    const recorder = createRecordingPrisma({ $queryRaw: rows });
+    const log = new PrismaInventoryAdjustmentLog({ prisma: recorder.prisma });
+    const entries = await log.findOrderLedger(
+      TENANT_A,
+      [ORDER, ORDER.toUpperCase()],
+      recorder.prisma,
+    );
+    expect(recorder.delegateCalls()).toEqual([]);
+    expect(recorder.calls.some((call) => call.kind === "transaction")).toBe(false);
+    const call = recorder.calls[0];
+    expect(call?.kind).toBe("raw");
+    if (call?.kind !== "raw") return;
+    expect(call.sql).toContain('FROM "inventory"."inventory_adjustments"');
+    expect(call.sql).toContain('"tenant_id" = ?');
+    expect(call.sql).toContain('"order_ref" = ANY(?::text[])');
+    expect(call.sql).toContain(`"kind" IN ('order_shipment', 'order_return')`);
+    expect(call.sql).toContain('ORDER BY "created_at" ASC, "id" ASC');
+    expect(call.sql).toContain('"return_request_id" AS "returnRequestId"');
+    expect(call.values).toEqual([TENANT_A, [ORDER, ORDER.toUpperCase()]]);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({
+      kind: "order_return",
+      orderRef: ORDER,
+      returnRequestId: RETURN_ID,
+    });
+  });
+
+  it("findOrderLedger matches the EXACT strings given: it de-duplicates and drops blank refs, never lower-cases", async () => {
+    const recorder = createRecordingPrisma({ $queryRaw: [] });
+    const log = new PrismaInventoryAdjustmentLog({ prisma: recorder.prisma });
+    await log.findOrderLedger(
+      TENANT_A,
+      [ORDER, ORDER, "", "  ", "\t", ORDER.toUpperCase()],
+      recorder.prisma,
+    );
+    const call = recorder.calls[0];
+    expect(call?.kind === "raw" && call.values).toEqual([TENANT_A, [ORDER, ORDER.toUpperCase()]]);
+  });
+
+  it("findOrderLedger with no usable ref returns [] without a query", async () => {
+    const recorder = createRecordingPrisma();
+    const log = new PrismaInventoryAdjustmentLog({ prisma: recorder.prisma });
+    expect(await log.findOrderLedger(TENANT_A, [], recorder.prisma)).toEqual([]);
+    expect(await log.findOrderLedger(TENANT_A, ["", " "], recorder.prisma)).toEqual([]);
+    expect(recorder.calls).toEqual([]);
+  });
+
+  it("findOrderLedger requires the tx", async () => {
+    const recorder = createRecordingPrisma();
+    const log = new PrismaInventoryAdjustmentLog({ prisma: recorder.prisma });
+    await expect(log.findOrderLedger(TENANT_A, [ORDER], undefined)).rejects.toThrow(/transaction/);
+    await expect(log.findOrderLedger(TENANT_A, [ORDER], null)).rejects.toThrow(/transaction/);
+    expect(recorder.calls).toEqual([]);
+  });
+
+  it("toEntry carries returnRequestId for order_return rows and omits the null key", async () => {
+    const recorder = createRecordingPrisma({
+      "inventoryAdjustment.findMany": [
+        {
+          ...row(1),
+          kind: "order_return",
+          orderRef: ORDER,
+          fulfillmentOrderId: null,
+          returnRequestId: RETURN_ID,
+        },
+        { ...row(2), orderRef: null, fulfillmentOrderId: null, returnRequestId: null },
+      ],
+    });
+    const log = new PrismaInventoryAdjustmentLog({ prisma: recorder.prisma });
+    const [returned, staff] = await log.list(
+      { first: 10, includeOrderReturns: true },
+      TENANT_A,
+      recorder.prisma,
+    );
+    expect(returned).toMatchObject({ kind: "order_return", returnRequestId: RETURN_ID });
+    expect(Object.keys(returned ?? {})).not.toContain("fulfillmentOrderId");
+    expect(Object.keys(staff ?? {})).not.toContain("returnRequestId");
   });
 });

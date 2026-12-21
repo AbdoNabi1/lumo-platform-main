@@ -69,6 +69,10 @@ export function buildCommitApp(
       if (forced !== undefined) return forced;
       return app.adjustments.claimOrderShipment(entry, tenantId, tx);
     },
+    claimOrderReturn: (entry, tenantId, tx) =>
+      app.adjustments.claimOrderReturn(entry, tenantId, tx),
+    findOrderLedger: (tenantId, orderRefs, tx) =>
+      app.adjustments.findOrderLedger(tenantId, orderRefs, tx),
   };
 
   const runs = { count: 0 };

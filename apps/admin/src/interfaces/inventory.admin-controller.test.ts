@@ -141,6 +141,32 @@ describe("InventoryAdminController reads (T3-C)", () => {
     expect(h.listAdjustments.mock.calls[1]?.[0]).toEqual({ tenantId: TENANT, soleVariantId: null });
   });
 
+  it("includeOrderReturns passes through untouched and independently of includeOrderShipments; absent stays absent", async () => {
+    const h = build({ allowed: ["inventory:read"] });
+    await h.controller.listAdjustments(principal(["a"]), {
+      tenantId: TENANT,
+      includeOrderReturns: true,
+    });
+    await h.controller.listAdjustments(principal(["a"]), {
+      tenantId: TENANT,
+      includeOrderShipments: true,
+      includeOrderReturns: false,
+    });
+    await h.controller.listAdjustments(principal(["a"]), { tenantId: TENANT });
+    expect(h.listAdjustments.mock.calls[0]?.[0]).toEqual({
+      tenantId: TENANT,
+      includeOrderReturns: true,
+      soleVariantId: null,
+    });
+    expect(h.listAdjustments.mock.calls[1]?.[0]).toEqual({
+      tenantId: TENANT,
+      includeOrderShipments: true,
+      includeOrderReturns: false,
+      soleVariantId: null,
+    });
+    expect(h.listAdjustments.mock.calls[2]?.[0]).toEqual({ tenantId: TENANT, soleVariantId: null });
+  });
+
   it("a search/page that would otherwise hide siblings: the hint comes from the FULL set, not the page", async () => {
     // the catalog says the product has TWO variants although a request names only V1
     const h = build({

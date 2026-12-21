@@ -216,6 +216,11 @@ export const inventoryAdjustmentsQuery = z
     after: z.string().min(1).max(200).optional(),
     /** Opt-in to the system `order_shipment` rows (wave 3b-1b); absent ≡ `false`, i.e. what older clients get. */
     includeOrderShipments: z.enum(["true", "false"]).optional(),
+    /**
+     * Opt-in to the system `order_return` rows (wave 3b-1b-3), INDEPENDENT of `includeOrderShipments`; absent ≡ `false`.
+     * An older API strips this unknown key (zod objects strip), so a newer web against it simply gets no return rows.
+     */
+    includeOrderReturns: z.enum(["true", "false"]).optional(),
   })
   .superRefine((query, ctx) => {
     if (query.variantId !== undefined && query.productId === undefined) {
@@ -295,6 +300,12 @@ export interface InventoryAdjustmentDto {
    */
   readonly orderRef?: string;
   readonly fulfillmentOrderId?: string;
+  /**
+   * `order_return` rows only (wave 3b-1b-3): the order whose return was restocked (`orderRef`, `orderNumber` as above)
+   * and the return request that put the units back. OMITTED (never null) on every other kind. The actor is the staff
+   * member who accepted the return (`actorLabel`).
+   */
+  readonly returnRequestId?: string;
   readonly orderNumber?: string;
 }
 export interface InventoryAdjustmentsResponseDto {
@@ -359,6 +370,7 @@ export function toAdjustmentDto(
     actorLabel: entry.actorId === null ? null : (labels.get(entry.actorId) ?? null),
     ...(entry.orderRef != null ? { orderRef: entry.orderRef } : {}),
     ...(entry.fulfillmentOrderId != null ? { fulfillmentOrderId: entry.fulfillmentOrderId } : {}),
+    ...(entry.returnRequestId != null ? { returnRequestId: entry.returnRequestId } : {}),
     ...(orderNumber !== undefined ? { orderNumber } : {}),
   };
 }
@@ -416,7 +428,9 @@ async function resolveOrderNumbers(
   const ids = [
     ...new Set(
       entries.flatMap((entry) =>
-        entry.kind === "order_shipment" && entry.orderRef != null ? [entry.orderRef] : [],
+        (entry.kind === "order_shipment" || entry.kind === "order_return") && entry.orderRef != null
+          ? [entry.orderRef]
+          : [],
       ),
     ),
   ];
@@ -491,6 +505,9 @@ export function inventoryReadRoutes(admin: WiredAdmin): readonly RouteDefinition
           ...(query.after !== undefined ? { after: query.after } : {}),
           ...(query.includeOrderShipments !== undefined
             ? { includeOrderShipments: query.includeOrderShipments === "true" }
+            : {}),
+          ...(query.includeOrderReturns !== undefined
+            ? { includeOrderReturns: query.includeOrderReturns === "true" }
             : {}),
         });
         if (response.status !== 200) return response;

@@ -98,6 +98,75 @@ export class InMemoryInventoryAdjustmentLog implements InventoryAdjustmentLog {
     });
   }
 
+  /**
+   * Hand-written twin of the Prisma `claimOrderReturn`: a row for the same (tenant, return, item) `order_return` key
+   * already exists → `false` and nothing is touched; else the row is appended (undone on rollback) → `true`. A reused
+   * history-row id is a failure (throws), never "already claimed".
+   */
+  claimOrderReturn(
+    entry: InventoryAdjustmentAppend,
+    tenantId: string,
+    tx: unknown,
+  ): Promise<boolean> {
+    return new Promise((resolve) => {
+      assertAdjustmentAppend(entry, tenantId);
+      if (entry.kind !== "order_return") {
+        throw new Error("claimOrderReturn only claims kind 'order_return' rows");
+      }
+      const exists = this.rows.some(
+        (row) =>
+          row.kind === "order_return" &&
+          row.tenantId === tenantId &&
+          row.returnRequestId === entry.returnRequestId &&
+          row.itemId === entry.itemId,
+      );
+      if (exists) {
+        resolve(false);
+        return;
+      }
+      if (this.rows.some((row) => row.id === entry.id)) {
+        throw new Error("inventory adjustment id already exists");
+      }
+      const appended = { ...entry, createdAt: new Date(this.clock.now().getTime()) };
+      this.rows.push(appended);
+      journalWrite(tx, () => {
+        const index = this.rows.indexOf(appended);
+        if (index !== -1) this.rows.splice(index, 1);
+      });
+      resolve(true);
+    });
+  }
+
+  /**
+   * Twin of the Prisma `findOrderLedger`: both system kinds of the order under EXACTLY the given order_ref strings
+   * (case sensitive, like `= ANY(text[])`), oldest first then by id, returned as copies. `tx` is accepted for port
+   * parity; the in-memory store has no transaction-scoped read.
+   */
+  findOrderLedger(
+    tenantId: string,
+    orderRefs: readonly string[],
+    _tx: unknown,
+  ): Promise<readonly InventoryAdjustmentEntry[]> {
+    const refs = new Set(orderRefs.filter((ref) => ref.trim().length > 0));
+    if (refs.size === 0) return Promise.resolve([]);
+    return Promise.resolve(
+      this.rows
+        .filter(
+          (row) =>
+            row.tenantId === tenantId &&
+            (row.kind === "order_shipment" || row.kind === "order_return") &&
+            row.orderRef != null &&
+            refs.has(row.orderRef),
+        )
+        .sort((a, b) => {
+          const byTime = a.createdAt.getTime() - b.createdAt.getTime();
+          if (byTime !== 0) return byTime;
+          return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+        })
+        .map((row) => ({ ...row, createdAt: new Date(row.createdAt.getTime()) })),
+    );
+  }
+
   findOrderShipments(
     fulfillmentOrderId: string,
     tenantId: string,
@@ -126,31 +195,35 @@ export class InMemoryInventoryAdjustmentLog implements InventoryAdjustmentLog {
   ): readonly InventoryAdjustmentEntry[] {
     const after = query.after;
     const afterTime = after === undefined ? 0 : new Date(after.createdAt).getTime();
-    return this.rows
-      .filter((row) => row.tenantId === tenantId)
-      .filter((row) => query.includeOrderShipments === true || row.kind !== "order_shipment")
-      .filter((row) => query.productId === undefined || row.productRef === query.productId)
-      .filter((row) => {
-        if (query.variantId === undefined) return true;
-        if (row.variantRef === query.variantId) return true;
-        return (
-          query.legacyItemIds !== undefined &&
-          row.variantRef === null &&
-          query.legacyItemIds.includes(row.itemId)
-        );
-      })
-      .filter((row) => query.warehouseId === undefined || row.warehouseId === query.warehouseId)
-      .filter((row) => {
-        if (after === undefined) return true;
-        const time = row.createdAt.getTime();
-        return time < afterTime || (time === afterTime && row.id < after.id);
-      })
-      .sort((a, b) => {
-        const byTime = b.createdAt.getTime() - a.createdAt.getTime();
-        if (byTime !== 0) return byTime;
-        return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
-      })
-      .slice(0, query.first + 1)
-      .map((row) => ({ ...row, createdAt: new Date(row.createdAt.getTime()) }));
+    return (
+      this.rows
+        .filter((row) => row.tenantId === tenantId)
+        // independent opt-ins, applied BEFORE the slice so a page is always `first` visible rows
+        .filter((row) => row.kind !== "order_shipment" || query.includeOrderShipments === true)
+        .filter((row) => row.kind !== "order_return" || query.includeOrderReturns === true)
+        .filter((row) => query.productId === undefined || row.productRef === query.productId)
+        .filter((row) => {
+          if (query.variantId === undefined) return true;
+          if (row.variantRef === query.variantId) return true;
+          return (
+            query.legacyItemIds !== undefined &&
+            row.variantRef === null &&
+            query.legacyItemIds.includes(row.itemId)
+          );
+        })
+        .filter((row) => query.warehouseId === undefined || row.warehouseId === query.warehouseId)
+        .filter((row) => {
+          if (after === undefined) return true;
+          const time = row.createdAt.getTime();
+          return time < afterTime || (time === afterTime && row.id < after.id);
+        })
+        .sort((a, b) => {
+          const byTime = b.createdAt.getTime() - a.createdAt.getTime();
+          if (byTime !== 0) return byTime;
+          return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
+        })
+        .slice(0, query.first + 1)
+        .map((row) => ({ ...row, createdAt: new Date(row.createdAt.getTime()) }))
+    );
   }
 }

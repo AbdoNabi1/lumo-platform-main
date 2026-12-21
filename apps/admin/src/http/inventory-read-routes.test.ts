@@ -977,3 +977,306 @@ describe("GET /inventory/adjustments — order_shipment rows (wave 3b-1b)", () =
     ).toBe(401);
   });
 });
+
+/**
+ * Wave 3b-1b-3 T1b — system `order_return` rows in the history: the `includeOrderReturns` opt-in is INDEPENDENT of
+ * `includeOrderShipments`, the DTO carries `returnRequestId`/`orderRef`/`orderNumber` and the real staff actor, and the
+ * order numbers of BOTH system kinds resolve through ONE batched, tenant-scoped read per page.
+ */
+describe("GET /inventory/adjustments — order_return rows (wave 3b-1b-3)", () => {
+  let seq = 0;
+  const newId = (): string =>
+    `00000000-0000-4000-8000-${(0xc00000 + (seq += 1)).toString(16).padStart(12, "0")}`;
+
+  async function stocked(tenant: string) {
+    const fixture = await h.createProduct(tenant);
+    const warehouseId = await h.registerLocation(tenant);
+    return { productId: fixture.productId, variantId: fixture.variantIds[0]!, warehouseId };
+  }
+  type Stocked = Awaited<ReturnType<typeof stocked>>;
+
+  async function staffRow(tenant: string, s: Stocked): Promise<void> {
+    advance();
+    const res = await h.post(
+      "/inventory/receive",
+      { productId: s.productId, variantId: s.variantId, warehouseId: s.warehouseId, quantity: 5 },
+      tenant,
+    );
+    expect(res.statusCode).toBe(200);
+  }
+
+  async function shipmentRow(tenant: string, s: Stocked, orderRef: string): Promise<string> {
+    advance();
+    const id = newId();
+    const claimed = await wiring.inventory.adjustmentLog.claimOrderShipment(
+      {
+        id,
+        tenantId: tenant,
+        itemId: newId(),
+        productRef: s.productId,
+        variantRef: s.variantId,
+        warehouseId: s.warehouseId,
+        kind: "order_shipment",
+        reason: "correction",
+        delta: -2,
+        onHandAfter: 3,
+        reservedAfter: 0,
+        actorId: null,
+        note: null,
+        orderRef,
+        fulfillmentOrderId: newId(),
+      },
+      tenant,
+      {},
+    );
+    expect(claimed).toBe(true);
+    return id;
+  }
+
+  /** What an accepted return's restock writes: a system row carrying the staff actor and the return id. */
+  async function returnRow(
+    tenant: string,
+    s: Stocked,
+    orderRef: string,
+    returnRequestId: string = newId(),
+  ): Promise<{ id: string; returnRequestId: string }> {
+    advance();
+    const id = newId();
+    const claimed = await wiring.inventory.adjustmentLog.claimOrderReturn(
+      {
+        id,
+        tenantId: tenant,
+        itemId: newId(),
+        productRef: s.productId,
+        variantRef: s.variantId,
+        warehouseId: s.warehouseId,
+        kind: "order_return",
+        reason: "return_restock",
+        delta: 2,
+        onHandAfter: 7,
+        reservedAfter: 0,
+        actorId: STAFF_IDS.operator,
+        note: null,
+        orderRef,
+        returnRequestId,
+      },
+      tenant,
+      {},
+    );
+    expect(claimed).toBe(true);
+    return { id, returnRequestId };
+  }
+
+  const kinds = (body: { items: Record<string, unknown>[] }) =>
+    body.items.map((item) => item["kind"]);
+
+  it("a shipments-only client (includeOrderShipments=true alone) NEVER receives an order_return row, and neither does an old client", async () => {
+    const tenant = nextTenant();
+    const s = await stocked(tenant);
+    const orderRef = newId();
+    ORDERS[tenant] = { [orderRef]: "#2001" };
+    await staffRow(tenant, s);
+    await shipmentRow(tenant, s, orderRef);
+    const restocked = await returnRow(tenant, s, orderRef);
+    const shipmentsOnly = await history(tenant, "?includeOrderShipments=true");
+    expect(kinds(shipmentsOnly.body)).toEqual(["order_shipment", "receive"]);
+    expect(shipmentsOnly.res.body).not.toMatch(/order_return|returnRequestId/);
+    expect(shipmentsOnly.res.body).not.toContain(restocked.id);
+    const old = await history(tenant);
+    expect(kinds(old.body)).toEqual(["receive"]);
+    expect(old.res.body).not.toMatch(/order_return|returnRequestId|orderRef/);
+  });
+
+  it("includeOrderReturns=false behaves exactly like the parameter being absent; a non-boolean value is a 422", async () => {
+    const tenant = nextTenant();
+    const s = await stocked(tenant);
+    await staffRow(tenant, s);
+    await returnRow(tenant, s, newId());
+    const absent = await history(tenant);
+    const off = await history(tenant, "?includeOrderReturns=false");
+    expect(off.body).toEqual(absent.body);
+    expect(off.body.items).toHaveLength(1);
+    for (const bad of ["maybe", "1", "TRUE", ""]) {
+      expect(
+        (await h.get(`/inventory/adjustments?includeOrderReturns=${bad}`, tenant)).statusCode,
+        bad,
+      ).toBe(422);
+    }
+  });
+
+  it("the four flag combinations over a mixed page reach the facade independently", async () => {
+    const tenant = nextTenant();
+    const s = await stocked(tenant);
+    const orderRef = newId();
+    await staffRow(tenant, s);
+    await shipmentRow(tenant, s, orderRef);
+    await returnRow(tenant, s, orderRef);
+    const run = async (query: string) => kinds((await history(tenant, query)).body);
+    expect(await run("")).toEqual(["receive"]);
+    expect(await run("?includeOrderShipments=true")).toEqual(["order_shipment", "receive"]);
+    expect(await run("?includeOrderReturns=true")).toEqual(["order_return", "receive"]);
+    expect(await run("?includeOrderShipments=true&includeOrderReturns=true")).toEqual([
+      "order_return",
+      "order_shipment",
+      "receive",
+    ]);
+    expect(await run("?includeOrderShipments=false&includeOrderReturns=false")).toEqual([
+      "receive",
+    ]);
+  });
+
+  it("opt-in: the return row carries returnRequestId, orderRef, orderNumber and the REAL actor label (never an id or email)", async () => {
+    const tenant = nextTenant();
+    const s = await stocked(tenant);
+    const orderRef = newId();
+    ORDERS[tenant] = { [orderRef]: "#2042" };
+    await staffRow(tenant, s);
+    const restocked = await returnRow(tenant, s, orderRef);
+    const { res, body } = await history(
+      tenant,
+      `?productId=${s.productId}&includeOrderReturns=true`,
+      "viewer-token",
+    );
+    expect(res.statusCode).toBe(200);
+    expect(body.items[0]).toMatchObject({
+      id: restocked.id,
+      kind: "order_return",
+      reason: "return_restock",
+      delta: 2,
+      onHandAfter: 7,
+      reservedAfter: 0,
+      note: null,
+      actorLabel: "Omar",
+      orderRef,
+      returnRequestId: restocked.returnRequestId,
+      orderNumber: "#2042",
+    });
+    expect(Object.keys(body.items[0]!)).not.toContain("fulfillmentOrderId");
+    expect(Object.keys(body.items[1]!)).not.toContain("returnRequestId");
+    expect(res.body).not.toMatch(/actorId|actorEmail|"tenantId"|"itemId"|productRef|variantRef/);
+    expect(Object.keys(body.items[0]!).sort()).toEqual(
+      [
+        "actorLabel",
+        "createdAt",
+        "delta",
+        "id",
+        "kind",
+        "note",
+        "onHandAfter",
+        "orderNumber",
+        "orderRef",
+        "productId",
+        "reason",
+        "reservedAfter",
+        "returnRequestId",
+        "variantId",
+        "warehouseId",
+      ].sort(),
+    );
+  });
+
+  it("ONE batched tenant-scoped order-number read per page covers BOTH kinds' distinct order refs", async () => {
+    const tenant = nextTenant();
+    const s = await stocked(tenant);
+    const [o1, o2, o3] = [newId(), newId(), newId()];
+    ORDERS[tenant] = { [o1]: "#1", [o2]: "#2", [o3]: "#3" };
+    await staffRow(tenant, s);
+    await shipmentRow(tenant, s, o1);
+    await returnRow(tenant, s, o1);
+    await returnRow(tenant, s, o2);
+    await shipmentRow(tenant, s, o3);
+    const { body } = await history(tenant, "?includeOrderShipments=true&includeOrderReturns=true");
+    expect(orderCalls).toHaveLength(1);
+    expect(orderCalls[0]!.tenantId).toBe(tenant);
+    expect([...orderCalls[0]!.ids].sort()).toEqual([o1, o2, o3].sort());
+    expect(body.items.map((item) => item["orderNumber"])).toEqual([
+      "#3",
+      "#2",
+      "#1",
+      "#1",
+      undefined,
+    ]);
+  });
+
+  it("returns-only opt-in with staff rows only never calls the order reader; an order-less page of returns is still one call", async () => {
+    const tenant = nextTenant();
+    const s = await stocked(tenant);
+    await staffRow(tenant, s);
+    await history(tenant, "?includeOrderReturns=true");
+    expect(orderCalls).toEqual([]);
+    await returnRow(tenant, s, newId());
+    await history(tenant, "?includeOrderReturns=true");
+    expect(orderCalls).toHaveLength(1);
+  });
+
+  it("an alias-cased order_ref resolves to NO number (the reader keys by canonical lower-case id): the entry stays, orderNumber omitted", async () => {
+    const tenant = nextTenant();
+    const s = await stocked(tenant);
+    const canonical = `00000000-0000-4000-8000-${(0xc0ffee).toString(16).padStart(12, "0")}`;
+    ORDERS[tenant] = { [canonical]: "#77" };
+    await returnRow(tenant, s, canonical.toUpperCase());
+    const { body } = await history(tenant, "?includeOrderReturns=true");
+    expect(body.items[0]).toMatchObject({
+      kind: "order_return",
+      orderRef: canonical.toUpperCase(),
+    });
+    expect(Object.keys(body.items[0]!)).not.toContain("orderNumber");
+  });
+
+  it("mixed cursors: pages of 2 walk shipments, returns and staff rows once each, every flag combination", async () => {
+    const tenant = nextTenant();
+    const s = await stocked(tenant);
+    const orderRef = newId();
+    for (let i = 0; i < 2; i += 1) {
+      await staffRow(tenant, s);
+      await shipmentRow(tenant, s, orderRef);
+      await returnRow(tenant, s, orderRef);
+    }
+    const walk = async (flags: string) => {
+      const all: string[] = [];
+      let cursor: string | null = null;
+      for (let guard = 0; guard < 10; guard += 1) {
+        const page = await history(
+          tenant,
+          `?first=2${flags}${cursor === null ? "" : `&after=${cursor}`}`,
+        );
+        all.push(...page.body.items.map((item) => item["id"] as string));
+        if (!page.body.pageInfo.hasNextPage) break;
+        cursor = page.body.pageInfo.endCursor;
+      }
+      return all;
+    };
+    expect(await walk("")).toHaveLength(2);
+    expect(await walk("&includeOrderShipments=true")).toHaveLength(4);
+    expect(await walk("&includeOrderReturns=true")).toHaveLength(4);
+    const everything = await walk("&includeOrderShipments=true&includeOrderReturns=true");
+    expect(everything).toHaveLength(6);
+    expect(new Set(everything).size).toBe(6);
+  });
+
+  it("another tenant never sees this tenant's return rows, even with both opt-ins", async () => {
+    const [mine, theirs] = [nextTenant(), nextTenant()];
+    const s = await stocked(mine);
+    await returnRow(mine, s, newId());
+    expect(
+      (await history(theirs, "?includeOrderShipments=true&includeOrderReturns=true")).body.items,
+    ).toEqual([]);
+  });
+
+  it("inventory:read is the only permission for the new opt-in; unknown role 403, expired token 401", async () => {
+    const tenant = nextTenant();
+    for (const token of ["viewer-token", "operator-token", "admin-token"]) {
+      expect(
+        (await h.get("/inventory/adjustments?includeOrderReturns=true", tenant, token)).statusCode,
+      ).toBe(200);
+    }
+    expect(
+      (await h.get("/inventory/adjustments?includeOrderReturns=true", tenant, "unknown-role-token"))
+        .statusCode,
+    ).toBe(403);
+    expect(
+      (await h.get("/inventory/adjustments?includeOrderReturns=true", tenant, "expired-token"))
+        .statusCode,
+    ).toBe(401);
+  });
+});
