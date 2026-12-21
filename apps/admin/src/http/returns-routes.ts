@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { defineRoute, type RouteDefinition } from "@platform/http";
-import type { ReturnRequest } from "@platform/returns";
+import type { ReturnListResult, ReturnRequest } from "@platform/returns";
 import type { WiredAdmin } from "../composition";
 import type { AdminResponse } from "../interfaces/admin-response";
 
@@ -10,13 +10,15 @@ const createReturnRequestBody = z.object({
     .array(
       z.object({
         orderItemRef: z.string().min(1),
-        productRef: z.string().min(1),
-        quantity: z.number().int().positive(),
+        // optional: the order's own product is what is stored; a supplied one must match (422 otherwise)
+        productRef: z.string().min(1).optional(),
+        quantity: z.number().int().safe().positive(),
         reasonCode: z.string().min(1),
         reasonNote: z.string().min(1).optional(),
       }),
     )
-    .min(1),
+    .min(1)
+    .max(100),
 });
 const returnIdParams = z.object({ returnId: z.string().min(1) });
 const decisionBody = z.object({ approved: z.boolean(), note: z.string().min(1).optional() });
@@ -45,9 +47,14 @@ export interface ReturnDetailDto {
   readonly id: string;
   readonly orderRef: string;
   readonly status: string;
+  /** Additive (wave 3b-1b-3): optimistic-lock version and creation time, so a client can detect a stale view. */
+  readonly version: number;
+  readonly createdAt: string | null;
   readonly items: readonly {
     readonly orderItemRef: string;
     readonly productRef: string;
+    /** Additive: the order line's variant snapshot (null for an order placed before variants were tracked). */
+    readonly variantRef: string | null;
     readonly quantity: number;
     readonly reasonCode: string;
     readonly reasonNote: string | null;
@@ -66,9 +73,12 @@ function toReturnDetailDto(returnRequest: ReturnRequest): ReturnDetailDto {
     id: returnRequest.id.toString(),
     orderRef: returnRequest.orderRef,
     status: returnRequest.status.value,
+    version: returnRequest.version,
+    createdAt: returnRequest.createdAt?.toISOString() ?? null,
     items: returnRequest.items.map((item) => ({
       orderItemRef: item.orderItemRef,
       productRef: item.productRef.value,
+      variantRef: item.variantRef ?? null,
       quantity: item.quantity,
       reasonCode: item.reason.code,
       reasonNote: item.reason.note ?? null,
@@ -81,6 +91,56 @@ function toReturnDetailDto(returnRequest: ReturnRequest): ReturnDetailDto {
     refundAmountMinor: returnRequest.refundDecision?.amountMinor ?? null,
     refundCurrency: returnRequest.refundDecision?.currency ?? null,
   };
+}
+
+/**
+ * The plural read: every return of an order (ascending creation) and the server-side answer to "what can still be
+ * returned". `blocked` is the order-level manual-review block (the read itself stays 200); `unreadable` names stored
+ * rows that could not be read; `createRefusal` is set when a NEW create would be refused for the order's own state.
+ */
+export interface ReturnListDto {
+  readonly returnsUiVersion: "w3b1b3";
+  readonly orderRef: string;
+  readonly items: readonly ReturnDetailDto[];
+  readonly returnable: readonly {
+    readonly orderItemRef: string;
+    readonly productRef: string;
+    readonly variantRef: string | null;
+    readonly ordered: number;
+    readonly committed: number;
+    readonly available: number;
+    readonly blocked: boolean;
+  }[];
+  readonly blocked: ReturnListResult["blocked"];
+  readonly unreadable: ReturnListResult["unreadable"];
+  readonly createRefusal: ReturnListResult["createRefusal"];
+}
+
+function toReturnListDto(result: ReturnListResult): ReturnListDto {
+  return {
+    returnsUiVersion: "w3b1b3",
+    orderRef: result.orderRef,
+    items: result.returns.map(toReturnDetailDto),
+    returnable: result.returnable.map((line) => ({
+      orderItemRef: line.orderItemRef,
+      productRef: line.productRef,
+      variantRef: line.variantRef,
+      ordered: line.ordered,
+      committed: line.committed,
+      available: line.available,
+      blocked: line.blocked,
+    })),
+    blocked: result.blocked,
+    unreadable: result.unreadable,
+    createRefusal: result.createRefusal,
+  };
+}
+
+/** Same convention as `payments-routes.ts`'s own `firstHeader` — self-contained per file, not exported. */
+function firstHeader(value: string | readonly string[] | undefined): string | undefined {
+  if (typeof value === "string") return value;
+  if (value === undefined) return undefined;
+  return value[0];
 }
 
 /**
@@ -97,11 +157,21 @@ export function returnsRoutes(admin: WiredAdmin): readonly RouteDefinition[] {
       path: "/returns",
       version: 1,
       permission: "returns:create",
-      idempotent: true,
-      summary: "Open a return request (RMA) for an order's items",
+      // Deliberately NOT `idempotent: true` (the transport response cache): that cache keys on tenant + key only and
+      // pins EVERY response, so a refused 409 (capacity, review) would stay attached to the key forever and a reused key
+      // with a changed body would replay a stale 201. The domain owns replay instead: the `Idempotency-Key` header is
+      // stored with a digest of the request and decided under the order lock (same digest => 200 same return,
+      // another digest => 409 RETURN_SUBMISSION_CONFLICT). No header = the documented legacy unkeyed create.
+      summary: "Open a return request (RMA) for an order's items (optional Idempotency-Key header)",
       schema: { body: createReturnRequestBody },
-      handle: ({ body, context }) =>
-        admin.returns.create(context.principal, { ...body, tenantId: context.tenantId }),
+      handle: ({ body, context }) => {
+        const key = firstHeader(context.headers?.["idempotency-key"]);
+        return admin.returns.create(context.principal, {
+          ...body,
+          tenantId: context.tenantId,
+          ...(key === undefined || key.length === 0 ? {} : { submissionKey: key }),
+        });
+      },
     }),
     defineRoute({
       method: "POST",
@@ -208,6 +278,24 @@ export function returnsRoutes(admin: WiredAdmin): readonly RouteDefinition[] {
           return response;
         }
         return { status: 200, body: toReturnDetailDto(response.body as ReturnRequest) };
+      },
+    }),
+    defineRoute({
+      method: "GET",
+      path: "/orders/:orderId/returns",
+      version: 1,
+      permission: "returns:read",
+      summary: "List every return request opened for an order, and what is still returnable",
+      schema: { params: returnByOrderParams },
+      handle: async ({ params, context }): Promise<AdminResponse> => {
+        const response = await admin.returns.listByOrder(context.principal, {
+          tenantId: context.tenantId,
+          orderRef: params.orderId,
+        });
+        if (response.status !== 200) {
+          return response;
+        }
+        return { status: 200, body: toReturnListDto(response.body as ReturnListResult) };
       },
     }),
     defineRoute({

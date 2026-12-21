@@ -187,7 +187,13 @@ export async function callRoute(
   routes: readonly RouteDefinition[],
   method: RouteDefinition["method"],
   path: string,
-  input: { readonly params?: unknown; readonly query?: unknown; readonly body?: unknown },
+  input: {
+    readonly params?: unknown;
+    readonly query?: unknown;
+    readonly body?: unknown;
+    /** Request headers as the transport delivers them (lowercase names); absent = none, as before. */
+    readonly headers?: Readonly<Record<string, string | string[] | undefined>>;
+  },
   principal: Principal = adminStaff,
 ): Promise<{ readonly status: number; readonly body: unknown }> {
   const route = routes.find((candidate) => candidate.method === method && candidate.path === path);
@@ -201,6 +207,7 @@ export async function callRoute(
       principal,
       requestId: "req-1",
       correlationId: "corr-1",
+      ...(input.headers === undefined ? {} : { headers: input.headers }),
     },
   });
 }

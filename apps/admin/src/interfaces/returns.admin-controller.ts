@@ -96,6 +96,16 @@ export class ReturnsAdminController {
     return this.returns.getByOrder(input);
   }
 
+  /** Every return of one order plus what is still returnable (the complete answer; `getByOrder` is the newest only). */
+  async listByOrder(
+    principal: Principal,
+    input: Parameters<ReturnsController["listByOrder"]>[0],
+  ): Promise<AdminResponse> {
+    const denied = await this.guard.ensure(principal, "returns:read");
+    if (denied) return denied;
+    return this.returns.listByOrder(input);
+  }
+
   async resolution(
     principal: Principal,
     input: Parameters<ReturnsController["resolution"]>[0],
