@@ -23,13 +23,17 @@ export function isStockAdjustmentReason(value: unknown): value is StockAdjustmen
   );
 }
 
+const UUID_ANY_CASE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export const STOCK_NOTE_MAX_LENGTH = 200;
 /** Postgres INTEGER ceiling: reject at the boundary instead of a 500 from the database. */
 export const STOCK_QUANTITY_MAX = 2_147_483_647;
 
 /**
- * The movement a ledger row records: the four staff movements, or `order_shipment` — stock that left On hand because
- * a fulfilment was dispatched (system-written, no actor; hidden from the history read unless asked for).
+ * The movement a ledger row records: the four staff movements, `order_shipment` — stock that left On hand because
+ * a fulfilment was dispatched (system-written, no actor; hidden from the history read unless asked for) — or
+ * `order_return` — stock a staff member put back on hand by accepting a return with a restock (carries the staff actor;
+ * hidden from the history read unless asked for with `includeOrderReturns`).
  */
 export const STOCK_ADJUSTMENT_KINDS = [
   "receive",
@@ -37,6 +41,7 @@ export const STOCK_ADJUSTMENT_KINDS = [
   "transfer_out",
   "transfer_in",
   "order_shipment",
+  "order_return",
 ] as const;
 export type StockAdjustmentKind = (typeof STOCK_ADJUSTMENT_KINDS)[number];
 
@@ -52,6 +57,8 @@ export const DEFAULT_REASON_BY_KIND: Readonly<Record<StockAdjustmentKind, StockA
     transfer_in: "correction",
     // storage-compat value only (the reason CHECK has no shipment reason); never offered in the staff reason picker
     order_shipment: "correction",
+    // the order_return CHECK requires exactly this reason (a restock put units back on hand)
+    order_return: "return_restock",
   };
 
 /**
@@ -82,6 +89,11 @@ export interface InventoryAdjustmentAppend {
   readonly orderRef?: string | null;
   /** `order_shipment` rows only: the fulfilment that was dispatched. Absent/null on every other kind. */
   readonly fulfillmentOrderId?: string | null;
+  /**
+   * `order_return` rows only: the return request whose acceptance put the units back on hand (a bare id, never an FK).
+   * `orderRef` is also set on those rows (the canonical order id). Absent/null on every other kind.
+   */
+  readonly returnRequestId?: string | null;
 }
 
 /** What a read returns (the persisted row). */
@@ -115,6 +127,7 @@ export function assertAdjustmentAppend(entry: InventoryAdjustmentAppend, tenantI
   }
   const orderRef = entry.orderRef ?? null;
   const fulfillmentOrderId = entry.fulfillmentOrderId ?? null;
+  const returnRequestId = entry.returnRequestId ?? null;
   if (entry.kind === "order_shipment") {
     if (orderRef === null || orderRef.length === 0) {
       throw new Error("inventory adjustment order_shipment requires a non-empty orderRef");
@@ -128,7 +141,31 @@ export function assertAdjustmentAppend(entry: InventoryAdjustmentAppend, tenantI
     if (entry.reason !== "correction") {
       throw new Error("inventory adjustment order_shipment reason must be 'correction'");
     }
-  } else if (orderRef !== null || fulfillmentOrderId !== null) {
-    throw new Error("inventory adjustment orderRef/fulfillmentOrderId are order_shipment only");
+    if (returnRequestId !== null) {
+      throw new Error("inventory adjustment returnRequestId is order_return only");
+    }
+  } else if (entry.kind === "order_return") {
+    // "non-blank" = at least one non-whitespace character: a tab or newline is not content (mirrors the CHECK's
+    // `~ '[^[:space:]]'`)
+    if (orderRef === null || orderRef.trim().length === 0) {
+      throw new Error("inventory adjustment order_return requires a non-blank orderRef");
+    }
+    if (returnRequestId === null || !UUID_ANY_CASE.test(returnRequestId)) {
+      throw new Error("inventory adjustment order_return requires a UUID returnRequestId");
+    }
+    if (fulfillmentOrderId !== null) {
+      throw new Error("inventory adjustment order_return must not carry a fulfillmentOrderId");
+    }
+    if (entry.delta <= 0) throw new Error("inventory adjustment order_return delta must be > 0");
+    if (entry.reason !== "return_restock") {
+      throw new Error("inventory adjustment order_return reason must be 'return_restock'");
+    }
+    if (entry.actorId === null || entry.actorId.trim().length === 0) {
+      throw new Error("inventory adjustment order_return requires a non-blank actorId");
+    }
+  } else if (orderRef !== null || fulfillmentOrderId !== null || returnRequestId !== null) {
+    throw new Error(
+      "inventory adjustment orderRef/fulfillmentOrderId/returnRequestId are order_shipment/order_return only",
+    );
   }
 }

@@ -75,7 +75,7 @@ model InventoryAdjustment {
   productRef    String   @map("product_ref")
   variantRef    String?  @map("variant_ref")
   warehouseId   String   @map("warehouse_id")
-  kind          String // receive | adjust | transfer_out | transfer_in | order_shipment (CHECK in the migration)
+  kind          String // receive | adjust | transfer_out | transfer_in | order_shipment | order_return (CHECK in the migration)
   reason        String   @default("correction") // the 7 StockAdjustmentReason values (CHECK in the migration)
   delta         Int
   onHandAfter   Int      @map("on_hand_after")
@@ -87,6 +87,10 @@ model InventoryAdjustment {
   /// (Prisma cannot express a partial index; same precedent as licensing.prisma).
   orderRef            String?  @map("order_ref")
   fulfillmentOrderId  String?  @map("fulfillment_order_id") @db.Uuid // order_shipment rows only; bare id (never an FK)
+  /// order_return rows only: the return request whose acceptance put the units back on hand (bare id, never an FK).
+  /// The partial unique index `(tenant_id, return_request_id, item_id) WHERE kind = 'order_return'` and the ledger read
+  /// index `inventory_adjustments_order_ledger_idx` exist only in the migration (Prisma cannot express partial indexes).
+  returnRequestId     String?  @map("return_request_id") @db.Uuid
   createdAt     DateTime @default(now()) @map("created_at")
 
   @@index([tenantId, createdAt(sort: Desc), id(sort: Desc)], map: "inventory_adjustments_tenant_created_idx")

@@ -2099,6 +2099,11 @@ describe("inventory.inventory_adjustments — migration matches the Prisma model
     join(migrationsDir, followUpName, "migration.sql"),
     "utf-8",
   ).replace(/\r\n/g, "\n");
+  const returnsRestockName = "20261214000000_returns_restock";
+  const returnsRestockSql = readFileSync(
+    join(migrationsDir, returnsRestockName, "migration.sql"),
+    "utf-8",
+  ).replace(/\r\n/g, "\n");
   const schema = readFileSync(
     join(import.meta.dirname, "..", "prisma", "schema", "inventory.prisma"),
     "utf-8",
@@ -2169,11 +2174,11 @@ describe("inventory.inventory_adjustments — migration matches the Prisma model
 
   it("every column the model declares is created by the migration", () => {
     expect.hasAssertions();
-    // the 3a-2 table PLUS the follow-up migration's additive columns (order_ref, fulfillment_order_id)
+    // the 3a-2 table PLUS the follow-up migrations' additive columns (order_ref, fulfillment_order_id, return_request_id)
     const actual = columnsEverAddedTo(
       "inventory",
       "inventory_adjustments",
-      `${sql}\n${followUpSql}`,
+      `${sql}\n${followUpSql}\n${returnsRestockSql}`,
     );
     for (const column of modelColumns()) {
       expect(actual.has(column), `expected "inventory"."inventory_adjustments"."${column}"`).toBe(
@@ -2567,5 +2572,154 @@ describe("orders.order_refunds — migration matches the Prisma model", () => {
     expect(dirs.indexOf(name)).toBeGreaterThan(
       dirs.indexOf("20261211000000_inventory_adjustments"),
     );
+  });
+});
+
+/**
+ * Wave 3b-1b-3 (T1b): the inventory half of `20261214000000_returns_restock` — the `order_return` ledger kind, its
+ * return id, the claim index and the order-ledger read index. T2a appends the returns half (section 4) to the same
+ * file; every assertion here is scoped to the inventory statements.
+ */
+describe("inventory.inventory_adjustments — returns-restock inventory half matches the Prisma model", () => {
+  const name = "20261214000000_returns_restock";
+  const dirs = readdirSync(migrationsDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort();
+  const sql = readFileSync(join(migrationsDir, name, "migration.sql"), "utf-8").replace(
+    /\r\n/g,
+    "\n",
+  );
+  const statements = sql
+    .split("\n")
+    .filter((line) => !line.startsWith("--"))
+    .join("\n")
+    .trim();
+  const inventorySchema = readFileSync(
+    join(import.meta.dirname, "..", "prisma", "schema", "inventory.prisma"),
+    "utf-8",
+  ).replace(/\r\n/g, "\n");
+  const adjustmentModel =
+    /model InventoryAdjustment \{([\s\S]*?)\n\}/.exec(inventorySchema)?.[1] ?? "";
+
+  const orderReturnCheck = `ADD CONSTRAINT "inventory_adjustments_order_return_check"
+  CHECK (
+    ("kind" = 'order_return'
+      AND "order_ref" IS NOT NULL AND "order_ref" ~ '[^[:space:]]'
+      AND "return_request_id" IS NOT NULL
+      AND "fulfillment_order_id" IS NULL
+      AND "delta" > 0
+      AND "reason" = 'return_restock'
+      AND "actor_id" IS NOT NULL AND "actor_id" ~ '[^[:space:]]')
+    OR ("kind" <> 'order_return' AND "return_request_id" IS NULL)
+  );`;
+
+  it("exists, is the only migration at 20261214000000 and sorts after the order-shipment migration", () => {
+    expect.hasAssertions();
+    expect(dirs.filter((dir) => dir.startsWith("20261214000000"))).toEqual([name]);
+    expect(dirs.indexOf(name)).toBeGreaterThan(
+      dirs.indexOf("20261213000000_inventory_order_shipment"),
+    );
+  });
+
+  it("adds exactly the one nullable column return_request_id and models it as an optional bare uuid", () => {
+    expect.hasAssertions();
+    expect(columnsEverAddedTo("inventory", "inventory_adjustments", sql)).toEqual(
+      new Set(["return_request_id"]),
+    );
+    expect(sql).toContain('ADD COLUMN "return_request_id" UUID;');
+    expect(adjustmentModel).toMatch(
+      /returnRequestId\s+String\?\s+@map\("return_request_id"\)\s+@db\.Uuid/,
+    );
+    expect(adjustmentModel).not.toContain("@relation");
+  });
+
+  it("widens the kind CHECK to the six values in migration order", () => {
+    expect.hasAssertions();
+    expect(sql).toContain(
+      'ALTER TABLE "inventory"."inventory_adjustments" DROP CONSTRAINT "inventory_adjustments_kind_check";',
+    );
+    expect(sql).toContain(
+      `ADD CONSTRAINT "inventory_adjustments_kind_check"\n  CHECK ("kind" IN ('receive', 'adjust', 'transfer_out', 'transfer_in', 'order_shipment', 'order_return'));`,
+    );
+    expect(adjustmentModel).toContain(
+      "receive | adjust | transfer_out | transfer_in | order_shipment | order_return",
+    );
+  });
+
+  it("leaves the shipment CHECK and the shipment claim index untouched", () => {
+    expect.hasAssertions();
+    expect(statements).not.toContain("inventory_adjustments_order_shipment_check");
+    expect(statements).not.toContain("inventory_adjustments_order_shipment_once_idx");
+  });
+
+  it("the order_return CHECK carries every B2 rule with a non-whitespace test for order_ref and actor_id", () => {
+    expect.hasAssertions();
+    expect(sql).toContain(orderReturnCheck);
+    for (const fragment of [
+      `"order_ref" IS NOT NULL AND "order_ref" ~ '[^[:space:]]'`,
+      `"return_request_id" IS NOT NULL`,
+      `"fulfillment_order_id" IS NULL`,
+      `"delta" > 0`,
+      `"reason" = 'return_restock'`,
+      `"actor_id" IS NOT NULL AND "actor_id" ~ '[^[:space:]]'`,
+      `OR ("kind" <> 'order_return' AND "return_request_id" IS NULL)`,
+    ]) {
+      expect(statements, fragment).toContain(fragment);
+    }
+    // a btrim() test would let a tab/newline-only value through (btrim strips spaces only)
+    expect(statements).not.toMatch(/btrim\(/);
+    expect(sql.match(/ADD CONSTRAINT/g)).toHaveLength(2);
+  });
+
+  it("the claim index is partial on kind = 'order_return' with the exact key columns", () => {
+    expect.hasAssertions();
+    expect(sql).toContain(
+      `CREATE UNIQUE INDEX "inventory_adjustments_order_return_once_idx"\n  ON "inventory"."inventory_adjustments" ("tenant_id", "return_request_id", "item_id")\n  WHERE "kind" = 'order_return';`,
+    );
+    expect(adjustmentModel).not.toContain("order_return_once_idx");
+    expect(adjustmentModel).not.toMatch(/@@unique/);
+  });
+
+  it("the ledger read index is tenant-first and partial on the two system kinds", () => {
+    expect.hasAssertions();
+    expect(sql).toContain(
+      `CREATE INDEX "inventory_adjustments_order_ledger_idx"\n  ON "inventory"."inventory_adjustments" ("tenant_id", "order_ref", "item_id")\n  WHERE "kind" IN ('order_shipment', 'order_return');`,
+    );
+    expect(statements.match(/CREATE (UNIQUE )?INDEX/g)).toHaveLength(2);
+    expect(adjustmentModel).not.toMatch(/@@unique/);
+    // the two indexes are named only inside doc comments, never declared
+    expect(adjustmentModel).not.toMatch(/map:\s*"inventory_adjustments_order_ledger_idx"/);
+  });
+
+  it("touches no RLS: no policy, row-level-security or grant statement", () => {
+    expect.hasAssertions();
+    expect(statements).not.toMatch(/\b(CREATE|ALTER|DROP)\s+POLICY\b/i);
+    expect(statements).not.toMatch(/ROW LEVEL SECURITY/i);
+    expect(statements).not.toMatch(/\bGRANT\b/i);
+  });
+
+  it("is bracketed by SET row_security = off / RESET row_security and keeps the T2a section-4 placeholder before RESET", () => {
+    expect.hasAssertions();
+    expect(statements.startsWith("SET row_security = off;")).toBe(true);
+    expect(statements.endsWith("RESET row_security;")).toBe(true);
+    const placeholder = sql.indexOf("-- 4. returns.return_requests (T2a)");
+    expect(placeholder).toBeGreaterThan(sql.indexOf("CREATE INDEX"));
+    expect(placeholder).toBeLessThan(sql.lastIndexOf("RESET row_security;"));
+    // inventory half only: nothing but the ledger table is altered
+    expect(statements).not.toMatch(/ALTER TABLE "(?!inventory"\."inventory_adjustments")/);
+  });
+
+  it("is purely additive for the ledger: no DROP besides the one kind CHECK, no data statements, no new table", () => {
+    expect.hasAssertions();
+    expect(statements).not.toMatch(/\bDROP (TABLE|COLUMN|INDEX|SCHEMA)\b/i);
+    expect(statements).not.toMatch(/\b(UPDATE|DELETE|TRUNCATE|INSERT)\b/i);
+    expect(statements).not.toMatch(/\bCREATE TABLE\b/i);
+    expect(statements.match(/DROP CONSTRAINT/g)).toHaveLength(1);
+  });
+
+  it("has no foreign key (bare ids)", () => {
+    expect.hasAssertions();
+    expect(statements).not.toMatch(/FOREIGN KEY|REFERENCES/i);
   });
 });

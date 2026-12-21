@@ -38,6 +38,7 @@ describe("stock adjustment vocabulary", () => {
       transfer_out: "correction",
       transfer_in: "correction",
       order_shipment: "correction",
+      order_return: "return_restock",
     });
     expect(Object.keys(DEFAULT_REASON_BY_KIND).sort()).toEqual([...STOCK_ADJUSTMENT_KINDS].sort());
   });
@@ -59,8 +60,10 @@ describe("stock adjustment vocabulary", () => {
       "transfer_out",
       "transfer_in",
       "order_shipment",
+      "order_return",
     ]);
     expect(isStockAdjustmentKind("order_shipment")).toBe(true);
+    expect(isStockAdjustmentKind("order_return")).toBe(true);
     expect(isStockAdjustmentReason("order_shipment")).toBe(false);
     expect(STOCK_ADJUSTMENT_REASONS).not.toContain("order_shipment");
   });
@@ -148,6 +151,87 @@ describe("assertAdjustmentAppend", () => {
     ).toThrow();
     expect(() =>
       assertAdjustmentAppend({ ...valid, orderRef: null, fulfillmentOrderId: null }, TENANT_A),
+    ).not.toThrow();
+  });
+
+  const orderReturn: InventoryAdjustmentAppend = {
+    ...valid,
+    kind: "order_return",
+    reason: "return_restock",
+    delta: 2,
+    onHandAfter: 10,
+    reservedAfter: 3,
+    actorId: "staff-1",
+    orderRef: fid(0x401),
+    returnRequestId: fid(0x601),
+  };
+
+  it("order_return accepts the exact positive shape (and an upper-case UUID return id)", () => {
+    expect(() => assertAdjustmentAppend(orderReturn, TENANT_A)).not.toThrow();
+    expect(() =>
+      assertAdjustmentAppend(
+        { ...orderReturn, returnRequestId: fid(0x601).toUpperCase() },
+        TENANT_A,
+      ),
+    ).not.toThrow();
+    expect(() =>
+      assertAdjustmentAppend({ ...orderReturn, fulfillmentOrderId: null }, TENANT_A),
+    ).not.toThrow();
+  });
+
+  it.each([
+    ["null orderRef", { orderRef: null }],
+    ["empty orderRef", { orderRef: "" }],
+    ["space-only orderRef", { orderRef: "   " }],
+    ["tab-only orderRef", { orderRef: "\t" }],
+    ["newline-only orderRef", { orderRef: "\n" }],
+    ["tab/newline/space orderRef", { orderRef: " \t\n " }],
+    ["null returnRequestId", { returnRequestId: null }],
+    ["non-UUID returnRequestId", { returnRequestId: "not-a-uuid" }],
+    ["a fulfillmentOrderId", { fulfillmentOrderId: fid(0x501) }],
+    ["delta 0", { delta: 0 }],
+    ["negative delta", { delta: -2 }],
+    ["reason correction", { reason: "correction" as const }],
+    ["reason received", { reason: "received" as const }],
+    ["null actorId", { actorId: null }],
+    ["empty actorId", { actorId: "" }],
+    ["space-only actorId", { actorId: "  " }],
+    ["tab-only actorId", { actorId: "\t" }],
+    ["newline-only actorId", { actorId: "\n" }],
+    ["a tenant mismatch", { tenantId: "tenant-b" }],
+  ])("order_return refuses %s", (_label, override) => {
+    expect(() =>
+      assertAdjustmentAppend(
+        { ...orderReturn, ...override } as InventoryAdjustmentAppend,
+        TENANT_A,
+      ),
+    ).toThrow();
+  });
+
+  it("order_return without a returnRequestId key at all is refused", () => {
+    const { returnRequestId: _omitted, ...withoutReturn } = orderReturn;
+    expect(() => assertAdjustmentAppend(withoutReturn, TENANT_A)).toThrow(/UUID returnRequestId/);
+  });
+
+  it("returnRequestId on order_shipment/receive/adjust/transfer legs is refused", () => {
+    expect(() =>
+      assertAdjustmentAppend({ ...shipment, returnRequestId: fid(0x601) }, TENANT_A),
+    ).toThrow(/order_return only/);
+    for (const kind of ["receive", "adjust", "transfer_out", "transfer_in"] as const) {
+      expect(() =>
+        assertAdjustmentAppend({ ...valid, kind, returnRequestId: fid(0x601) }, TENANT_A),
+      ).toThrow();
+    }
+  });
+
+  it("order_shipment rules are unchanged next to the new kind", () => {
+    expect(() => assertAdjustmentAppend(shipment, TENANT_A)).not.toThrow();
+    expect(() => assertAdjustmentAppend({ ...shipment, delta: 5 }, TENANT_A)).toThrow();
+    expect(() =>
+      assertAdjustmentAppend({ ...shipment, reason: "return_restock" }, TENANT_A),
+    ).toThrow();
+    expect(() =>
+      assertAdjustmentAppend({ ...shipment, actorId: "staff-1" }, TENANT_A),
     ).not.toThrow();
   });
 });
