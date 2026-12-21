@@ -1,5 +1,6 @@
 import { ProductRef, UniqueEntityId } from "@platform/domain";
 import { CommitFulfillmentStock } from "../application/commit-fulfillment-stock.use-case";
+import { RestockReturnedItems } from "../application/restock-returned-items.use-case";
 import type { InventoryAdjustmentLog } from "../domain/inventory-adjustment-log";
 import { InventoryItem } from "../domain/inventory-item";
 import type { InventoryItemRepository } from "../domain/inventory-item-repository";
@@ -20,6 +21,8 @@ export interface CommitHooks {
   beforeSave?: (itemId: string, nth: number) => void;
   /** Runs before each `claimOrderShipment`; return a boolean to override the real answer, or throw. */
   claim?: (nth: number) => boolean | undefined;
+  /** Runs before each `claimOrderReturn` (the returns restock); same contract as `claim`. */
+  claimReturn?: (nth: number) => boolean | undefined;
   /** Runs before each `findByProduct`; throw to fail the read. */
   beforeFind?: (productId: string) => void;
 }
@@ -41,6 +44,7 @@ export function buildCommitApp(
   const hooks: CommitHooks = {};
   let saves = 0;
   let claims = 0;
+  let returnClaims = 0;
 
   const items = Object.create(app.items) as InventoryItemRepository;
   items.save = async (item, tenantId, tx) => {
@@ -69,10 +73,17 @@ export function buildCommitApp(
       if (forced !== undefined) return forced;
       return app.adjustments.claimOrderShipment(entry, tenantId, tx);
     },
-    claimOrderReturn: (entry, tenantId, tx) =>
-      app.adjustments.claimOrderReturn(entry, tenantId, tx),
-    findOrderLedger: (tenantId, orderRefs, tx) =>
-      app.adjustments.findOrderLedger(tenantId, orderRefs, tx),
+    claimOrderReturn: async (entry, tenantId, tx) => {
+      returnClaims += 1;
+      calls.push(`claimReturn:${entry.itemId}`);
+      const forced = hooks.claimReturn?.(returnClaims);
+      if (forced !== undefined) return forced;
+      return app.adjustments.claimOrderReturn(entry, tenantId, tx);
+    },
+    findOrderLedger: (tenantId, orderRefs, tx) => {
+      calls.push("findOrderLedger");
+      return app.adjustments.findOrderLedger(tenantId, orderRefs, tx);
+    },
   };
 
   const runs = { count: 0 };
@@ -91,6 +102,15 @@ export function buildCommitApp(
     tenantUnitOfWork,
     ...(options.lockOrder !== undefined ? { lockOrder: options.lockOrder } : {}),
     ...(options.maxAttempts !== undefined ? { maxAttempts: options.maxAttempts } : {}),
+  });
+
+  /** The returns restock over the SAME recording stores (`calls` also lists `findOrderLedger`, `claimReturn:<itemId>`). */
+  const restock = new RestockReturnedItems({
+    items,
+    adjustments,
+    idGenerator: app.deps.idGenerator,
+    clock: app.deps.clock,
+    newHistoryId: app.deps.newHistoryId,
   });
 
   /**
@@ -140,6 +160,7 @@ export function buildCommitApp(
   return {
     app,
     commit,
+    restock,
     calls,
     hooks,
     runs,
@@ -151,6 +172,7 @@ export function buildCommitApp(
         .then((rows) => rows.filter((entry) => entry.kind === "order_shipment")),
     saveCount: () => saves,
     claimCount: () => claims,
+    returnClaimCount: () => returnClaims,
   };
 }
 
