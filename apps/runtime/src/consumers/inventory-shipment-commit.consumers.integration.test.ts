@@ -2865,39 +2865,6 @@ describe.runIf(Boolean(databaseUrl))(
         await heal();
       }
     }, 120_000);
-    it("six-kind worker is ready and delivers queued dispatch and cancellation exactly once", async () => {
-      await heal();
-      try {
-        await applySix();
-        const world = await queueWorld();
-        const worker = await boot();
-        await waitUntilPublished([world.dispatchRowId, world.cancelRowId]);
-        expect((await worker.readyz()).status).toBe(200);
-        expect(
-          worker.logs.filter((line) => line.message === "inventory.shipment_commit.schema_missing"),
-        ).toEqual([]);
-        const stock = await kit.stockOf(world.order);
-        expect(stock).toMatchObject({ onHand: 7, reserved: 0 });
-        expect(stock.ledger).toHaveLength(1);
-        expect(stock.ledger[0]).toMatchObject({
-          kind: "order_shipment",
-          delta: -3,
-          fulfillmentOrderId: world.fulfilmentId,
-          orderRef: world.order.orderId,
-        });
-        expect(
-          await kit.markers(INVENTORY_SHIPMENT_COMMIT_GROUP, [world.dispatchRowId]),
-        ).toHaveLength(1);
-        expect(await kit.markers(INVENTORY_CANCEL_CLEANUP_GROUP, [world.cancelRowId])).toHaveLength(
-          1,
-        );
-        expect(await deadLettersOf([world.dispatchRowId, world.cancelRowId])).toBe(0);
-        await worker.stop();
-      } finally {
-        await Promise.allSettled(running.splice(0).map((worker) => worker.stop()));
-        await heal();
-      }
-    }, 180_000);
     it("reordered six-kind real catalog is refused", async () => {
       await heal();
       try {
@@ -3100,6 +3067,60 @@ describe.runIf(Boolean(databaseUrl))(
       ).toEqual([]); // both ids are inbox hits: the coordinator was never reached again
       await restarted.stop();
     }, 300_000);
+
+    // Run after the four-kind regression: a ready worker can drain earlier pending shipment events.
+    it("six-kind worker is ready and delivers queued dispatch and cancellation exactly once", async () => {
+      await heal();
+      try {
+        await applySix();
+        const world = await queueWorld();
+        const solo = await queueDispatchOnly();
+        const rows = [world.dispatchRowId, world.cancelRowId, solo.dispatchRowId];
+        const worker = await boot();
+        await waitUntilPublished(rows);
+        expect((await worker.readyz()).status).toBe(200);
+        expect(
+          worker.logs.filter((line) => line.message === "inventory.shipment_commit.schema_missing"),
+        ).toEqual([]);
+        const stock = await kit.stockOf(world.order);
+        expect(stock).toMatchObject({ onHand: 7, reserved: 0 });
+        expect(stock.ledger).toHaveLength(1);
+        expect(stock.ledger[0]).toMatchObject({
+          kind: "order_shipment",
+          delta: -3,
+          fulfillmentOrderId: world.fulfilmentId,
+          orderRef: world.order.orderId,
+        });
+        expect(
+          await kit.markers(INVENTORY_SHIPMENT_COMMIT_GROUP, [world.dispatchRowId]),
+        ).toHaveLength(1);
+        expect(await kit.markers(INVENTORY_CANCEL_CLEANUP_GROUP, [world.cancelRowId])).toHaveLength(
+          1,
+        );
+        expect(await kit.markers(INVENTORY_SHIPMENT_COMMIT_GROUP, [world.cancelRowId])).toEqual([]);
+        expect(await kit.markers(INVENTORY_CANCEL_CLEANUP_GROUP, [world.dispatchRowId])).toEqual(
+          [],
+        );
+        const alone = await kit.stockOf(solo.order);
+        expect(alone).toMatchObject({ onHand: 7, reserved: 2 });
+        expect(alone.ledger).toHaveLength(1);
+        expect(alone.ledger[0]).toMatchObject({
+          kind: "order_shipment",
+          delta: -3,
+          fulfillmentOrderId: solo.fulfilmentId,
+          orderRef: solo.order.orderId,
+        });
+        expect(
+          await kit.markers(INVENTORY_SHIPMENT_COMMIT_GROUP, [solo.dispatchRowId]),
+        ).toHaveLength(1);
+        expect(await kit.markers(INVENTORY_CANCEL_CLEANUP_GROUP, [solo.dispatchRowId])).toEqual([]);
+        expect(await deadLettersOf(rows)).toBe(0);
+        await worker.stop();
+      } finally {
+        await Promise.allSettled(running.splice(0).map((worker) => worker.stop()));
+        await heal();
+      }
+    }, 180_000);
 
     it("delivery stop DRAINS: stop() resolves only after the pass in flight finished and settled its row", async () => {
       await heal();
