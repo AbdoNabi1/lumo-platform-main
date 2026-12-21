@@ -2431,21 +2431,39 @@ const DB_PACKAGE = join(REPO_ROOT, "packages", "db");
 const SCHEMA_DIR = join(DB_PACKAGE, "prisma", "schema");
 const PRISMA_CLI = join(DB_PACKAGE, "node_modules", "prisma", "build", "index.js");
 const SHIPMENT_MIGRATION = "20261213000000_inventory_order_shipment";
+const RETURNS_MIGRATION = "20261214000000_returns_restock";
 const LEDGER = `"inventory"."inventory_adjustments"`;
 const KIND_CHECK = `CHECK ("kind" IN ('receive', 'adjust', 'transfer_out', 'transfer_in', 'order_shipment'))`;
 const SHIPMENT_CHECK = `CHECK ("kind" <> 'order_shipment' OR ("order_ref" IS NOT NULL AND "fulfillment_order_id" IS NOT NULL AND "delta" < 0))`;
 const ONCE_INDEX = "inventory_adjustments_order_shipment_once_idx";
+// 3b-1b-3 T1b (migration 20261214000000_returns_restock, inventory half): the six-kind CHECK, the order_return CHECK and
+// the two partial indexes. The probe vouches only for the return_request_id COLUMN; the rest is restored/removed so the
+// disposable database stays equal to what the real migration leaves behind.
+const SIX_KIND_CHECK = `CHECK ("kind" IN ('receive', 'adjust', 'transfer_out', 'transfer_in', 'order_shipment', 'order_return'))`;
+const RETURN_CHECK_NAME = "inventory_adjustments_order_return_check";
+const RETURN_CHECK = `CHECK (("kind" = 'order_return' AND "order_ref" IS NOT NULL AND "order_ref" ~ '[^[:space:]]' AND "return_request_id" IS NOT NULL AND "fulfillment_order_id" IS NULL AND "delta" > 0 AND "reason" = 'return_restock' AND "actor_id" IS NOT NULL AND "actor_id" ~ '[^[:space:]]') OR ("kind" <> 'order_return' AND "return_request_id" IS NULL))`;
+const RETURN_ONCE_INDEX = "inventory_adjustments_order_return_once_idx";
+const ORDER_LEDGER_INDEX = "inventory_adjustments_order_ledger_idx";
+const RETURN_COLUMN_ITEM = "column:inventory.inventory_adjustments.return_request_id";
 const WRONG_TABLE = `"inventory"."t3c_wrong_table"`;
 
 const drop = (name: string) => `ALTER TABLE ${LEDGER} DROP CONSTRAINT IF EXISTS "${name}"`;
+/** The healthy MIGRATED catalog: the shipment objects of 20261213 and the inventory half of 20261214, every variant starts and ends here. */
 const HEAL: readonly string[] = [
   `DROP TABLE IF EXISTS ${WRONG_TABLE}`,
+  `ALTER TABLE ${LEDGER} ADD COLUMN IF NOT EXISTS "return_request_id" UUID`,
   `DROP INDEX IF EXISTS "inventory"."${ONCE_INDEX}"`,
+  `DROP INDEX IF EXISTS "inventory"."${RETURN_ONCE_INDEX}"`,
+  `DROP INDEX IF EXISTS "inventory"."${ORDER_LEDGER_INDEX}"`,
   drop("inventory_adjustments_kind_check"),
   drop("inventory_adjustments_order_shipment_check"),
-  `ALTER TABLE ${LEDGER} ADD CONSTRAINT "inventory_adjustments_kind_check" ${KIND_CHECK}`,
+  drop(RETURN_CHECK_NAME),
+  `ALTER TABLE ${LEDGER} ADD CONSTRAINT "inventory_adjustments_kind_check" ${SIX_KIND_CHECK}`,
   `ALTER TABLE ${LEDGER} ADD CONSTRAINT "inventory_adjustments_order_shipment_check" ${SHIPMENT_CHECK}`,
+  `ALTER TABLE ${LEDGER} ADD CONSTRAINT "${RETURN_CHECK_NAME}" ${RETURN_CHECK}`,
   `CREATE UNIQUE INDEX "${ONCE_INDEX}" ON ${LEDGER} ("tenant_id", "fulfillment_order_id", "item_id") WHERE "kind" = 'order_shipment'`,
+  `CREATE UNIQUE INDEX "${RETURN_ONCE_INDEX}" ON ${LEDGER} ("tenant_id", "return_request_id", "item_id") WHERE "kind" = 'order_return'`,
+  `CREATE INDEX "${ORDER_LEDGER_INDEX}" ON ${LEDGER} ("tenant_id", "order_ref", "item_id") WHERE "kind" IN ('order_shipment', 'order_return')`,
 ];
 
 interface SchemaVariant {
@@ -2522,11 +2540,23 @@ const SCHEMA_VARIANTS: readonly SchemaVariant[] = [
       `ALTER TABLE ${LEDGER} ADD CONSTRAINT "inventory_adjustments_order_shipment_check" ${SHIPMENT_CHECK} NOT VALID`,
     ],
   },
+  {
+    // The worker's generated client selects return_request_id on every read: a database that has the whole shipment
+    // schema AND the six-kind CHECK but not this one column must still withhold delivery (3b-1b-3 T1b, R2.6).
+    name: "(25i) a healthy shipment schema missing ONLY the return_request_id column",
+    missing: [RETURN_COLUMN_ITEM],
+    statements: [`ALTER TABLE ${LEDGER} DROP COLUMN "return_request_id"`],
+  },
 ];
 
 /** What the migration added, taken away again (the "migration not applied" state of a database holding queued rows). */
 const REGRESS: readonly string[] = [
   `DROP TABLE IF EXISTS ${WRONG_TABLE}`,
+  // the inventory half of 20261214 first (its objects name order_ref / return_request_id), so it can be re-applied
+  `DROP INDEX IF EXISTS "inventory"."${ORDER_LEDGER_INDEX}"`,
+  `DROP INDEX IF EXISTS "inventory"."${RETURN_ONCE_INDEX}"`,
+  drop(RETURN_CHECK_NAME),
+  `ALTER TABLE ${LEDGER} DROP COLUMN IF EXISTS "return_request_id"`,
   `DROP INDEX IF EXISTS "inventory"."${ONCE_INDEX}"`,
   `DROP INDEX IF EXISTS "fulfillment"."fulfillment_orders_dispatched_idx"`,
   drop("inventory_adjustments_order_shipment_check"),
@@ -2537,7 +2567,7 @@ const REGRESS: readonly string[] = [
   `ALTER TABLE "fulfillment"."fulfillment_orders" DROP COLUMN "manual_carrier_name"`,
   `ALTER TABLE "fulfillment"."fulfillment_orders" DROP COLUMN "tracking_url"`,
   `ALTER TABLE "fulfillment"."fulfillment_orders" DROP COLUMN "dispatched_at"`,
-  `DELETE FROM "_prisma_migrations" WHERE "migration_name" = '${SHIPMENT_MIGRATION}'`,
+  `DELETE FROM "_prisma_migrations" WHERE "migration_name" IN ('${SHIPMENT_MIGRATION}', '${RETURNS_MIGRATION}')`,
 ];
 
 const WORKER_ENV = {
@@ -2900,6 +2930,7 @@ describe.runIf(Boolean(databaseUrl))(
           "column:fulfillment.fulfillment_orders.tracking_url",
           "column:inventory.inventory_adjustments.fulfillment_order_id",
           "column:inventory.inventory_adjustments.order_ref",
+          RETURN_COLUMN_ITEM,
           "index:unique",
         ].sort(),
       );

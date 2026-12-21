@@ -738,6 +738,39 @@ describe("shipment-commit schema gate (S2): probe → consumers, delivery, readi
     await supervisor.stopAll();
   });
 
+  it("a HEALTHY shipment schema (six-kind CHECK, every other item) missing only the return_request_id column withholds delivery and the reconciler", async () => {
+    const {
+      SHIPMENT_COMMIT_SCHEMA_ITEMS,
+      KIND_CHECK_SIX_KINDS,
+      SUPPORTED_ORDER_SHIPMENT_CHECK_DEFINITIONS,
+    } = await import("./inventory/shipment-commit-schema");
+    const definitions: Record<string, string | undefined> = {
+      "check:kind": KIND_CHECK_SIX_KINDS,
+      "check:order_shipment": SUPPORTED_ORDER_SHIPMENT_CHECK_DEFINITIONS[0],
+    };
+    const { core, workerHealthChecks, healthChecks } = coreWithProbeAnswer(POSTGRES_ENV, async () =>
+      SHIPMENT_COMMIT_SCHEMA_ITEMS.filter(
+        (item) => item !== "column:inventory.inventory_adjustments.return_request_id",
+      ).map((item) => ({ item, definition: definitions[item] ?? null })),
+    );
+    const error = vi.spyOn(core.logger, "error").mockImplementation(() => undefined);
+
+    const supervisor = await startWorker(loadRuntimeConfig(POSTGRES_ENV), core);
+
+    expect(deliveryStarts).toEqual([]);
+    expect(reconcilerStarts).toEqual([]);
+    expect(workerHealthChecks).toEqual(["inventory-shipment-commit-schema"]);
+    await expect(healthChecks[0]?.probe()).rejects.toThrow(/return_request_id/);
+    expect(error).toHaveBeenCalledWith("inventory.shipment_commit.schema_missing", {
+      missing: ["column:inventory.inventory_adjustments.return_request_id"],
+    });
+    for (const group of NEW_GROUPS) {
+      expect(supervisor.status().map((s) => s.consumerGroup)).not.toContain(group);
+    }
+    error.mockRestore();
+    await supervisor.stopAll();
+  });
+
   it("a PARTIALLY applied schema (columns present, index and CHECKs missing) is also not ready", async () => {
     const { core } = coreWithProbeAnswer(POSTGRES_ENV, async () => [
       { item: "column:fulfillment.fulfillment_orders.dispatched_at" },
@@ -745,6 +778,7 @@ describe("shipment-commit schema gate (S2): probe → consumers, delivery, readi
       { item: "column:fulfillment.fulfillment_orders.tracking_url" },
       { item: "column:inventory.inventory_adjustments.order_ref" },
       { item: "column:inventory.inventory_adjustments.fulfillment_order_id" },
+      { item: "column:inventory.inventory_adjustments.return_request_id" },
     ]);
     const error = vi.spyOn(core.logger, "error").mockImplementation(() => undefined);
 
