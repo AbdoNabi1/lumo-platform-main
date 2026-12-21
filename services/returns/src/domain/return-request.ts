@@ -12,6 +12,7 @@ import {
   type ReturnStatusValue,
 } from "./value-objects/return-status";
 import type { RefundDecision, ResolutionOutcome } from "./value-objects/refund-decision";
+import type { ReturnSubmission } from "./value-objects/return-submission";
 
 /** The canonical 3-segment integration-event type for each status (Sprint 4.11) — spans `request`/`package`/`inspection`/`items`/`refund`/`replacement`/`repair` prefixes, not one uniform mapping (see `ReturnTransitioned`'s doc comment). */
 const EVENT_TYPE_BY_STATUS: Readonly<Record<ReturnStatusValue, string>> = {
@@ -55,6 +56,44 @@ function deterministicUuid(input: string): string {
   ].join("-");
 }
 
+/**
+ * The id of the attempt at `index` in a return's append-only attempt log. Attempts are never stored with a sequence
+ * column: the id IS the sequence (`recordAttempt` derives it from the log length), so a reload can recover the
+ * insertion order from the ids alone — see {@link orderAttemptsForReload}.
+ */
+export function attemptIdFor(returnId: string, index: number): string {
+  return deterministicUuid(`${returnId}:attempt:${index}`);
+}
+
+/**
+ * Restores a loaded attempt log to a deterministic order that never depends on database row order: ascending
+ * `occurredAt`, then the recovered sequence (a map of the N expected ids `attemptIdFor(returnId, 0..N-1)` to their
+ * index), then the id itself for entries whose id is not derived (legacy ties). Pure; never rewrites an attempt.
+ */
+export function orderAttemptsForReload(
+  returnId: string,
+  attempts: readonly ReturnAttempt[],
+): ReturnAttempt[] {
+  const sequenceById = new Map<string, number>();
+  for (let index = 0; index < attempts.length; index += 1) {
+    sequenceById.set(attemptIdFor(returnId, index), index);
+  }
+  const sequenceOf = (attempt: ReturnAttempt): number =>
+    sequenceById.get(attempt.id.toString()) ?? Number.MAX_SAFE_INTEGER;
+  return [...attempts].sort((a, b) => {
+    const byTime = a.occurredAt.getTime() - b.occurredAt.getTime();
+    if (byTime !== 0) return byTime;
+    const bySequence = sequenceOf(a) - sequenceOf(b);
+    if (bySequence !== 0) return bySequence;
+    const idA = a.id.toString();
+    const idB = b.id.toString();
+    return idA < idB ? -1 : idA > idB ? 1 : 0;
+  });
+}
+
+/** A persisted JSON object column that this wave only stores (domain meaning arrives with the owning task). */
+export type StoredJsonObject = Readonly<Record<string, unknown>>;
+
 interface ReturnRequestProps {
   readonly orderRef: string;
   readonly items: ReturnItem[];
@@ -64,6 +103,10 @@ interface ReturnRequestProps {
   approval?: ReturnApproval;
   rmaNumber?: string;
   refundDecision?: RefundDecision;
+  readonly createdAt?: Date;
+  readonly submission?: ReturnSubmission;
+  readonly storedDecision: StoredJsonObject;
+  readonly storedReceiptEvidence: StoredJsonObject;
 }
 
 /**
@@ -76,7 +119,12 @@ interface ReturnRequestProps {
  * shipment verification through `ShippingPort`.
  */
 export class ReturnRequest extends AggregateRoot<ReturnRequestProps> {
-  static create(id: UniqueEntityId, orderRef: string, items: readonly ReturnItem[]): ReturnRequest {
+  static create(
+    id: UniqueEntityId,
+    orderRef: string,
+    items: readonly ReturnItem[],
+    extra: { readonly createdAt?: Date; readonly submission?: ReturnSubmission } = {},
+  ): ReturnRequest {
     return new ReturnRequest(
       {
         orderRef,
@@ -84,6 +132,10 @@ export class ReturnRequest extends AggregateRoot<ReturnRequestProps> {
         status: ReturnStatus.requested(),
         attempts: [],
         inspections: [],
+        createdAt: extra.createdAt,
+        submission: extra.submission,
+        storedDecision: {},
+        storedReceiptEvidence: {},
       },
       id,
     );
@@ -105,6 +157,10 @@ export class ReturnRequest extends AggregateRoot<ReturnRequestProps> {
       readonly approval?: ReturnApproval;
       readonly rmaNumber?: string;
       readonly refundDecision?: RefundDecision;
+      readonly createdAt?: Date;
+      readonly submission?: ReturnSubmission;
+      readonly decision?: StoredJsonObject;
+      readonly receiptEvidence?: StoredJsonObject;
     } = {},
   ): ReturnRequest {
     return new ReturnRequest(
@@ -112,11 +168,16 @@ export class ReturnRequest extends AggregateRoot<ReturnRequestProps> {
         orderRef,
         items: [...items],
         status,
-        attempts: extra.attempts === undefined ? [] : [...extra.attempts],
+        attempts:
+          extra.attempts === undefined ? [] : orderAttemptsForReload(id.toString(), extra.attempts),
         inspections: extra.inspections === undefined ? [] : [...extra.inspections],
         approval: extra.approval,
         rmaNumber: extra.rmaNumber,
         refundDecision: extra.refundDecision,
+        createdAt: extra.createdAt,
+        submission: extra.submission,
+        storedDecision: extra.decision ?? {},
+        storedReceiptEvidence: extra.receiptEvidence ?? {},
       },
       id,
       version,
@@ -233,9 +294,7 @@ export class ReturnRequest extends AggregateRoot<ReturnRequestProps> {
   ): void {
     this.props.attempts.push(
       ReturnAttempt.create(
-        UniqueEntityId.from(
-          deterministicUuid(`${this.id.toString()}:attempt:${this.props.attempts.length}`),
-        ),
+        UniqueEntityId.from(attemptIdFor(this.id.toString(), this.props.attempts.length)),
         kind,
         outcome,
         occurredAt,
@@ -276,5 +335,25 @@ export class ReturnRequest extends AggregateRoot<ReturnRequestProps> {
 
   get refundDecision(): RefundDecision | undefined {
     return this.props.refundDecision;
+  }
+
+  /** When the request was opened (`undefined` only for an aggregate that was never persisted with a clock). */
+  get createdAt(): Date | undefined {
+    return this.props.createdAt;
+  }
+
+  /** The durable create-replay key and digest; `undefined` for an unkeyed legacy create. */
+  get submission(): ReturnSubmission | undefined {
+    return this.props.submission;
+  }
+
+  /** Raw stored `decision` column (`{}` = unset). Storage round-trip only; its domain meaning lands with T3. */
+  get storedDecision(): StoredJsonObject {
+    return this.props.storedDecision;
+  }
+
+  /** Raw stored `receipt_evidence` column (`{}` = none). Storage round-trip only; its domain meaning lands with T2b. */
+  get storedReceiptEvidence(): StoredJsonObject {
+    return this.props.storedReceiptEvidence;
   }
 }

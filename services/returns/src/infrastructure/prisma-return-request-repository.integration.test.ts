@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Clock, IdGenerator } from "@platform/contracts";
-import { PrismaOutboxStore, PrismaUnitOfWork } from "@platform/db";
+import { PrismaOutboxStore, PrismaUnitOfWork, type Prisma } from "@platform/db";
 import { createTestPrismaClient } from "@platform/db/testing";
 import { ProductRef, UniqueEntityId } from "@platform/domain";
 import { InMemoryEventSerializer } from "@platform/domain-events/testing";
@@ -10,8 +10,15 @@ import { ReturnRequest } from "../domain/return-request";
 import { RefundDecision } from "../domain/value-objects/refund-decision";
 import { ReturnItem } from "../domain/value-objects/return-item";
 import { ReturnReason } from "../domain/value-objects/return-reason";
+import { ReturnDisposition } from "../domain/value-objects/return-disposition";
+import { ReturnSubmission } from "../domain/value-objects/return-submission";
 import { ReturnsEventTranslator } from "./returns-event-translator";
-import { PrismaReturnRequestRepository } from "./prisma-return-request-repository";
+import {
+  isSubmissionKeyCollision,
+  PrismaReturnRequestRepository,
+  SUBMISSION_KEY_INDEX,
+} from "./prisma-return-request-repository";
+import { ReturnRequestMapper } from "./return-request.mapper";
 
 /**
  * Phase A.25 Task 11 — real-PostgreSQL integration coverage for Returns (previously none). Extra
@@ -238,6 +245,240 @@ describe.runIf(Boolean(databaseUrl))("PrismaReturnRequestRepository (integration
       .length;
 
     expect(attemptsAfterSecond).toBe(attemptsAfterFirst);
+    await prisma.$disconnect();
+  });
+
+  // --- T2a storage: items, evidence columns, list/newest, submission key, ordering -----------------
+
+  function keyedReturn(
+    orderRef: string,
+    key: string,
+    createdAt: Date,
+    variantRef?: string,
+  ): ReturnRequest {
+    const productRef = unwrap(ProductRef.create(`product-${ids.generate()}`));
+    const reason = unwrap(ReturnReason.create("defective"));
+    const line = crypto.randomUUID();
+    return ReturnRequest.create(
+      UniqueEntityId.from(ids.generate()),
+      orderRef,
+      [
+        ReturnItem.create(
+          UniqueEntityId.from(line),
+          line,
+          productRef,
+          1,
+          reason,
+          undefined,
+          variantRef,
+        ),
+      ],
+      { createdAt, submission: unwrap(ReturnSubmission.create(key, "e".repeat(64))) },
+    );
+  }
+
+  it("persists item dispositions and variantRef across an update", async () => {
+    const { prisma, repository, unitOfWork } = wire();
+    const rr = keyedReturn(
+      crypto.randomUUID(),
+      `key-${ids.generate()}`,
+      clock.now(),
+      "variant-red",
+    );
+    await unitOfWork.run((tx) => repository.save(rr, tenantId, tx));
+
+    const loaded = (await repository.findById(rr.id.toString(), tenantId))!;
+    expect(loaded.items[0]?.variantRef).toBe("variant-red");
+    loaded.items[0]?.setDisposition(unwrap(ReturnDisposition.create("restock")));
+    loaded.approve(ids.generate(), clock.now());
+    await unitOfWork.run((tx) => repository.save(loaded, tenantId, tx));
+
+    const reloaded = (await repository.findById(rr.id.toString(), tenantId))!;
+    expect(reloaded.items[0]?.disposition?.value).toBe("restock");
+    expect(reloaded.items[0]?.variantRef).toBe("variant-red");
+    expect(reloaded.version).toBe(2);
+    await prisma.$disconnect();
+  });
+
+  it("stores decision and receipt_evidence raw ({} by default), keeps them through a CAS update, and never touches the submission pair", async () => {
+    const { prisma, repository, unitOfWork } = wire();
+    const rr = keyedReturn(crypto.randomUUID(), `key-${ids.generate()}`, clock.now());
+    await unitOfWork.run((tx) => repository.save(rr, tenantId, tx));
+    const raw = await prisma.returnRequest.findFirst({ where: { id: rr.id.toString(), tenantId } });
+    expect(raw?.decision).toEqual({});
+    expect(raw?.receiptEvidence).toEqual({});
+
+    const decision = { v: 1, probe: ["x", { y: 1 }] };
+    const receipt = { kind: "manual_receipt", actorId: "u1", at: clock.now().toISOString() };
+    await prisma.returnRequest.updateMany({
+      where: { id: rr.id.toString(), tenantId },
+      data: { decision, receiptEvidence: receipt },
+    });
+    const loaded = (await repository.findById(rr.id.toString(), tenantId))!;
+    expect(loaded.storedDecision).toEqual(decision);
+    expect(loaded.storedReceiptEvidence).toEqual(receipt);
+    loaded.approve(ids.generate(), clock.now());
+    await unitOfWork.run((tx) => repository.save(loaded, tenantId, tx));
+
+    const after = await prisma.returnRequest.findFirst({
+      where: { id: rr.id.toString(), tenantId },
+    });
+    expect(after?.decision).toEqual(decision);
+    expect(after?.receiptEvidence).toEqual(receipt);
+    expect(after?.submissionKey).toBe(rr.submission?.key);
+    expect(after?.submissionDigest).toBe(rr.submission?.digest);
+    await prisma.$disconnect();
+  });
+
+  it("lists by order ascending and finds the newest first, alias-aware and never across tenants", async () => {
+    const { prisma, repository, unitOfWork } = wire();
+    const order = crypto.randomUUID().toLowerCase();
+    const t = clock.now().getTime();
+    const first = keyedReturn(order.toUpperCase(), `key-${ids.generate()}`, new Date(t));
+    const second = keyedReturn(` ${order} `, `key-${ids.generate()}`, new Date(t + 1000));
+    const tied = keyedReturn(order, `key-${ids.generate()}`, new Date(t + 1000));
+    for (const rr of [second, first, tied]) {
+      await unitOfWork.run((tx) => repository.save(rr, tenantId, tx));
+    }
+    const expectedTail = [second, tied].map((r) => r.id.toString()).sort();
+    const listed = await repository.listByOrder(order, tenantId);
+    expect(listed.map((r) => r.id.toString())).toEqual([first.id.toString(), ...expectedTail]);
+    const newest = await repository.findByOrderRef(order.toUpperCase(), tenantId);
+    expect(newest?.id.toString()).toBe(expectedTail[expectedTail.length - 1]);
+    expect(await repository.listByOrder(order, `${tenantId}-other`)).toEqual([]);
+    expect(await repository.listByOrder(crypto.randomUUID(), tenantId)).toEqual([]);
+    await prisma.$disconnect();
+  });
+
+  it("enforces unique (tenant, submission_key): the duplicate insert surfaces ConcurrencyError, another tenant may reuse the key, unkeyed rows never collide", async () => {
+    const { prisma, repository, unitOfWork } = wire();
+    const key = `key-${ids.generate()}`;
+    const original = keyedReturn(crypto.randomUUID(), key, clock.now());
+    await unitOfWork.run((tx) => repository.save(original, tenantId, tx));
+    const duplicate = keyedReturn(crypto.randomUUID(), key, clock.now());
+    await expect(
+      unitOfWork.run((tx) => repository.save(duplicate, tenantId, tx)),
+    ).rejects.toBeInstanceOf(ConcurrencyError);
+    expect(await repository.findById(duplicate.id.toString(), tenantId)).toBeNull();
+    expect((await repository.findBySubmissionKey(key, tenantId))?.id.toString()).toBe(
+      original.id.toString(),
+    );
+
+    await unitOfWork.run((tx) => repository.save(duplicate, `${tenantId}-b`, tx));
+    expect((await repository.findBySubmissionKey(key, `${tenantId}-b`))?.id.toString()).toBe(
+      duplicate.id.toString(),
+    );
+    await unitOfWork.run((tx) => repository.save(newReturnRequest(), tenantId, tx));
+    await unitOfWork.run((tx) => repository.save(newReturnRequest(), tenantId, tx));
+    await prisma.$disconnect();
+  });
+
+  it("proves how Prisma reports the partial-unique-index P2002 (code, meta.target, message) so the key collision is detected by name", async () => {
+    const { prisma } = wire();
+    const key = `key-${ids.generate()}`;
+    const make = (): ReturnRequest => keyedReturn(crypto.randomUUID(), key, clock.now());
+    const insert = async (rr: ReturnRequest): Promise<void> => {
+      const row = ReturnRequestMapper.toRow(rr, tenantId);
+      await prisma.returnRequest.create({
+        data: {
+          ...row,
+          items: row.items as unknown as Prisma.InputJsonValue,
+          approval: row.approval,
+          inspections: row.inspections,
+          refundDecision: row.refundDecision,
+          decision: row.decision as Prisma.InputJsonObject,
+          receiptEvidence: row.receiptEvidence as Prisma.InputJsonObject,
+        },
+      });
+    };
+    await insert(make());
+    const error = await insert(make()).then(
+      () => undefined,
+      (caught: unknown) =>
+        caught as { code?: string; message?: string; meta?: { target?: unknown } },
+    );
+    expect(error?.code).toBe("P2002");
+    // whichever form Prisma uses for a PARTIAL index, the repository's detector must recognise it
+    expect(isSubmissionKeyCollision(error, true)).toBe(true);
+    const named =
+      JSON.stringify(error?.meta?.target ?? "").includes("submission_key") ||
+      (error?.message ?? "").includes(SUBMISSION_KEY_INDEX) ||
+      (error?.message ?? "").includes("submission_key");
+    console.warn(
+      "P2002 on the partial unique index:",
+      JSON.stringify({ code: error?.code, meta: error?.meta }),
+    );
+    // pin the detector to what Prisma really reports: identifiable by name exactly when the error names the index/column
+    expect(isSubmissionKeyCollision(error, false)).toBe(named);
+    await prisma.$disconnect();
+  });
+
+  it("answers null for a non-UUID id without a database error, and records what Prisma itself does with one", async () => {
+    const { prisma, repository } = wire();
+    expect(await repository.findById("not-a-uuid", tenantId)).toBeNull();
+    expect(await repository.findById("", tenantId)).toBeNull();
+    const raw = await prisma.returnRequest
+      .findFirst({ where: { id: "not-a-uuid", tenantId } })
+      .then(
+        (row) => ({ resolved: true as const, row }),
+        (caught: unknown) => ({
+          resolved: false as const,
+          code: (caught as { code?: string }).code,
+        }),
+      );
+    console.warn("Prisma findFirst({ id: 'not-a-uuid' }):", JSON.stringify(raw));
+    // either Prisma raises (the usual P2023) or matches nothing: both are why the repository guards the id first
+    expect(raw.resolved ? raw.row === null : typeof raw.code === "string").toBe(true);
+    await prisma.$disconnect();
+  });
+
+  it("reloads equal-timestamp attempts in sequence order whatever order the rows were written in, and appends cleanly afterwards", async () => {
+    const { prisma, repository, unitOfWork } = wire();
+    const rr = keyedReturn(crypto.randomUUID(), `key-${ids.generate()}`, clock.now());
+    await unitOfWork.run((tx) => repository.save(rr, tenantId, tx));
+    let loaded = (await repository.findById(rr.id.toString(), tenantId))!;
+    loaded.approve(ids.generate(), clock.now());
+    loaded.generateRma(`RMA-${ids.generate()}`, ids.generate(), clock.now());
+    loaded.receivePackage(ids.generate(), clock.now());
+    const rows = ReturnRequestMapper.toAttemptRows(loaded, tenantId);
+    // the clock is fixed, so every occurred_at is equal; write the attempt rows in a shuffled order
+    await unitOfWork.run(async (tx) => {
+      await repository.save(loaded, tenantId, tx);
+      await tx.returnAttempt.deleteMany({ where: { returnId: rr.id.toString(), tenantId } });
+      await tx.returnAttempt.createMany({ data: [rows[2]!, rows[0]!, rows[1]!] });
+    });
+    loaded = (await repository.findById(rr.id.toString(), tenantId))!;
+    expect(loaded.attempts.map((a) => a.kind)).toEqual(["approval", "rma", "receive"]);
+
+    loaded.inspectItem(loaded.items[0]!.orderItemRef, true, clock.now());
+    await unitOfWork.run((tx) => repository.save(loaded, tenantId, tx));
+    const final = (await repository.findById(rr.id.toString(), tenantId))!;
+    expect(final.attempts.map((a) => a.kind)).toEqual(["approval", "rma", "receive", "inspection"]);
+    await prisma.$disconnect();
+  });
+
+  it("reads nested attempts tenant-scoped: another tenant's attempt row under this return is never loaded", async () => {
+    const { prisma, repository, unitOfWork } = wire();
+    const rr = keyedReturn(crypto.randomUUID(), `key-${ids.generate()}`, clock.now());
+    await unitOfWork.run((tx) => repository.save(rr, tenantId, tx));
+    const loaded = (await repository.findById(rr.id.toString(), tenantId))!;
+    loaded.approve(ids.generate(), clock.now());
+    await unitOfWork.run((tx) => repository.save(loaded, tenantId, tx));
+    await prisma.returnAttempt.create({
+      data: {
+        id: crypto.randomUUID(),
+        tenantId: `${tenantId}-intruder`,
+        returnId: rr.id.toString(),
+        kind: "accept",
+        outcome: "succeeded",
+        occurredAt: clock.now(),
+      },
+    });
+    const reread = (await repository.findById(rr.id.toString(), tenantId))!;
+    expect(reread.attempts.map((a) => a.kind)).toEqual(["approval"]);
+    expect(
+      (await repository.listByOrder(rr.orderRef, tenantId))[0]?.attempts.map((a) => a.kind),
+    ).toEqual(["approval"]);
     await prisma.$disconnect();
   });
 });

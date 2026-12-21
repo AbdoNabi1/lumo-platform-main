@@ -8,12 +8,13 @@ import {
 } from "../domain/return-attempt";
 import { ReturnInspection } from "../domain/return-inspection";
 import { ReturnItem } from "../domain/value-objects/return-item";
-import { ReturnRequest } from "../domain/return-request";
+import { ReturnRequest, type StoredJsonObject } from "../domain/return-request";
 import { RefundDecision, type ResolutionOutcome } from "../domain/value-objects/refund-decision";
 import { ReturnApproval } from "../domain/value-objects/return-approval";
 import { ReturnDisposition } from "../domain/value-objects/return-disposition";
 import { ReturnReason } from "../domain/value-objects/return-reason";
 import { ReturnStatus, type ReturnStatusValue } from "../domain/value-objects/return-status";
+import { ReturnSubmission } from "../domain/value-objects/return-submission";
 
 export interface ReturnItemJson {
   readonly orderItemRef: string;
@@ -21,6 +22,8 @@ export interface ReturnItemJson {
   readonly quantity: number;
   readonly reason: { readonly code: string; readonly note?: string };
   readonly disposition?: string;
+  /** Legacy rows have none; written as `null` for a variant-less line. */
+  readonly variantRef?: string | null;
 }
 export interface ReturnApprovalJson {
   readonly approved: boolean;
@@ -50,6 +53,14 @@ export interface ReturnRequestRow {
   readonly inspections: readonly ReturnInspectionJson[];
   readonly refundDecision: RefundDecisionJson | Record<string, never>;
   readonly version: number;
+  readonly createdAt: Date;
+  /** Both null for an unkeyed legacy create (a CHECK keeps the pair together). */
+  readonly submissionKey: string | null;
+  readonly submissionDigest: string | null;
+  /** The `decision` JSONB column, stored verbatim (`{}` = unset). */
+  readonly decision: StoredJsonObject;
+  /** The `receipt_evidence` JSONB column, stored verbatim (`{}` = none). */
+  readonly receiptEvidence: StoredJsonObject;
 }
 export interface AttemptRow {
   readonly id: string;
@@ -70,9 +81,28 @@ function isSet<T extends object>(value: T | Record<string, never>): value is T {
   return Object.keys(value).length > 0;
 }
 
+/** A stored JSON object column must be a plain object; anything else is a corrupt row (fail closed, never guess). */
+function storedObject(value: unknown, what: string): StoredJsonObject {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new UnexpectedError(`Corrupt return row: ${what} is not a JSON object`);
+  }
+  return value as StoredJsonObject;
+}
+
 /** Persistence ↔ aggregate mapping for {@link ReturnRequest}. Mapping only — no I/O. */
 export class ReturnRequestMapper {
   static toDomain(row: ReturnRequestRow, attempts: readonly AttemptRow[] = []): ReturnRequest {
+    // The pair is CHECK-constrained together; a half-set pair can only be a corrupt row.
+    if ((row.submissionKey === null) !== (row.submissionDigest === null)) {
+      throw new UnexpectedError(
+        "Corrupt return row: submission key and digest must be set together",
+      );
+    }
+    const submission =
+      row.submissionKey !== null && row.submissionDigest !== null
+        ? must(ReturnSubmission.create(row.submissionKey, row.submissionDigest), "submission")
+        : undefined;
+
     return ReturnRequest.reconstitute(
       UniqueEntityId.from(row.id),
       row.orderRef,
@@ -86,6 +116,7 @@ export class ReturnRequestMapper {
           itemJson.disposition === undefined
             ? undefined
             : must(ReturnDisposition.create(itemJson.disposition), "return disposition"),
+          itemJson.variantRef ?? null,
         ),
       ),
       ReturnStatus.from(row.status as ReturnStatusValue),
@@ -125,6 +156,10 @@ export class ReturnRequestMapper {
               "refund decision",
             )
           : undefined,
+        createdAt: row.createdAt,
+        submission,
+        decision: storedObject(row.decision, "decision"),
+        receiptEvidence: storedObject(row.receiptEvidence, "receipt evidence"),
       },
     );
   }
@@ -140,6 +175,7 @@ export class ReturnRequestMapper {
         quantity: item.quantity,
         reason: { code: item.reason.code, note: item.reason.note },
         disposition: item.disposition?.value,
+        variantRef: item.variantRef,
       })),
       status: returnRequest.status.value,
       approval:
@@ -166,6 +202,12 @@ export class ReturnRequestMapper {
               amountMinor: returnRequest.refundDecision.amountMinor,
               currency: returnRequest.refundDecision.currency,
             },
+      submissionKey: returnRequest.submission?.key ?? null,
+      submissionDigest: returnRequest.submission?.digest ?? null,
+      decision: returnRequest.storedDecision,
+      receiptEvidence: returnRequest.storedReceiptEvidence,
+      // `undefined` lets the column default (`now()`) apply to an aggregate built without a clock.
+      createdAt: returnRequest.createdAt,
       version: 1,
     };
   }

@@ -1,0 +1,248 @@
+import { describe, expect, it } from "vitest";
+import { ProductRef, UniqueEntityId } from "@platform/domain";
+import { InMemoryEventSerializer } from "@platform/domain-events/testing";
+import { InMemoryOutboxStore, OutboxWriter, rootEventContext } from "@platform/messaging";
+import { UnexpectedError } from "@platform/utils";
+import { ReturnRequest } from "../domain/return-request";
+import { ReturnDisposition } from "../domain/value-objects/return-disposition";
+import { ReturnItem } from "../domain/value-objects/return-item";
+import { ReturnReason } from "../domain/value-objects/return-reason";
+import { ReturnStatus } from "../domain/value-objects/return-status";
+import { ReturnSubmission } from "../domain/value-objects/return-submission";
+import { InMemoryReturnRequestRepository } from "./in-memory-return-request-repository";
+import { ReturnRequestMapper, type ReturnRequestRow } from "./return-request.mapper";
+import { ReturnsEventTranslator } from "./returns-event-translator";
+
+const TENANT = "tenant-a";
+const RETURN_ID = "00000000-0000-4000-8000-000000000001";
+const LINE_1 = "00000000-0000-4000-8000-0000000000a1";
+const LINE_2 = "00000000-0000-4000-8000-0000000000a2";
+const ORDER = "00000000-0000-4000-8000-0000000000f1";
+const CREATED = new Date("2026-12-01T10:00:00.000Z");
+const DIGEST = "a".repeat(64);
+
+function ok<T>(result: { ok: boolean; value?: T }): T {
+  if (!result.ok || result.value === undefined) throw new Error("test setup: invalid value object");
+  return result.value;
+}
+
+function line(ref: string, variantRef?: string | null): ReturnItem {
+  return ReturnItem.create(
+    UniqueEntityId.from(ref),
+    ref,
+    ok(ProductRef.create("product-1")),
+    2,
+    ok(ReturnReason.create("defective", "arrived broken")),
+    undefined,
+    variantRef,
+  );
+}
+
+function legacyRow(overrides: Partial<ReturnRequestRow> = {}): ReturnRequestRow {
+  return {
+    id: RETURN_ID,
+    orderRef: ORDER,
+    items: [
+      { orderItemRef: LINE_1, productRef: "product-1", quantity: 1, reason: { code: "defective" } },
+    ],
+    status: "requested",
+    approval: {},
+    rmaNumber: null,
+    inspections: [],
+    refundDecision: {},
+    version: 3,
+    createdAt: CREATED,
+    submissionKey: null,
+    submissionDigest: null,
+    decision: {},
+    receiptEvidence: {},
+    ...overrides,
+  };
+}
+
+function repository() {
+  return new InMemoryReturnRequestRepository({
+    outbox: new OutboxWriter({
+      store: new InMemoryOutboxStore(),
+      translator: new ReturnsEventTranslator(),
+      serializer: new InMemoryEventSerializer(),
+      clock: { now: () => CREATED },
+      producer: "returns",
+    }),
+    context: rootEventContext({ generate: () => "evt-x" }),
+  });
+}
+
+describe("ReturnRequestMapper", () => {
+  it("round-trips items with their variantRef and a disposition through the mapper-backed repository across an update (the omission regression)", async () => {
+    expect.hasAssertions();
+    const repo = repository();
+    const created = ReturnRequest.create(
+      UniqueEntityId.from(RETURN_ID),
+      ORDER,
+      [line(LINE_1, "variant-red"), line(LINE_2, null)],
+      { createdAt: CREATED },
+    );
+    await repo.save(created, TENANT);
+
+    const loaded = await repo.findById(RETURN_ID, TENANT);
+    if (loaded === null) throw new Error("setup failed");
+    expect(loaded.items.map((i) => [i.orderItemRef, i.variantRef])).toEqual([
+      [LINE_1, "variant-red"],
+      [LINE_2, null],
+    ]);
+    // an update that changes a line field: the disposition must survive the save (items are part of the update)
+    loaded.items[0]?.setDisposition(ok(ReturnDisposition.create("restock")));
+    await repo.save(loaded, TENANT);
+
+    const reloaded = await repo.findById(RETURN_ID, TENANT);
+    expect(reloaded?.items[0]?.disposition?.value).toBe("restock");
+    expect(reloaded?.items[0]?.variantRef).toBe("variant-red");
+    expect(reloaded?.items[1]?.disposition).toBeUndefined();
+  });
+
+  it("toRow writes variantRef (null for a variant-less line) and disposition into the items JSON", () => {
+    expect.hasAssertions();
+    const rr = ReturnRequest.create(UniqueEntityId.from(RETURN_ID), ORDER, [
+      line(LINE_1, "variant-red"),
+      line(LINE_2),
+    ]);
+    const row = ReturnRequestMapper.toRow(rr, TENANT);
+    expect(row.items.map((i) => i.variantRef)).toEqual(["variant-red", null]);
+    expect(row.version).toBe(1);
+    expect(row.tenantId).toBe(TENANT);
+  });
+
+  it("round-trips the submission key and digest, and createdAt", () => {
+    expect.hasAssertions();
+    const submission = ok(ReturnSubmission.create("key-1", DIGEST));
+    const rr = ReturnRequest.create(UniqueEntityId.from(RETURN_ID), ORDER, [line(LINE_1)], {
+      createdAt: CREATED,
+      submission,
+    });
+    const row = ReturnRequestMapper.toRow(rr, TENANT);
+    expect(row.submissionKey).toBe("key-1");
+    expect(row.submissionDigest).toBe(DIGEST);
+    expect(row.createdAt).toEqual(CREATED);
+
+    const back = ReturnRequestMapper.toDomain(
+      legacyRow({
+        submissionKey: row.submissionKey,
+        submissionDigest: row.submissionDigest,
+        createdAt: CREATED,
+      }),
+    );
+    expect(back.submission?.key).toBe("key-1");
+    expect(back.submission?.digest).toBe(DIGEST);
+    expect(back.createdAt).toEqual(CREATED);
+  });
+
+  it("an unkeyed create stores a null key and digest; a half-set pair is a corrupt row", () => {
+    expect.hasAssertions();
+    const rr = ReturnRequest.create(UniqueEntityId.from(RETURN_ID), ORDER, [line(LINE_1)]);
+    const row = ReturnRequestMapper.toRow(rr, TENANT);
+    expect([row.submissionKey, row.submissionDigest]).toEqual([null, null]);
+    expect(row.createdAt).toBeUndefined();
+    expect(() => ReturnRequestMapper.toDomain(legacyRow({ submissionKey: "k" }))).toThrow(
+      UnexpectedError,
+    );
+    expect(() => ReturnRequestMapper.toDomain(legacyRow({ submissionDigest: DIGEST }))).toThrow(
+      UnexpectedError,
+    );
+    // a digest that is not lowercase hex sha256 cannot be a stored value either
+    expect(() =>
+      ReturnRequestMapper.toDomain(legacyRow({ submissionKey: "k", submissionDigest: "XYZ" })),
+    ).toThrow(UnexpectedError);
+  });
+
+  it("stores decision and receipt_evidence verbatim as opaque JSON objects (defaults {}), never interpreting them", async () => {
+    expect.hasAssertions();
+    const decision = { v: 1, accept: { actorId: "u1", anything: [1, { two: 2 }] } };
+    const receipt = { kind: "manual_receipt", actorId: "u1", at: "2026-12-01T10:00:00.000Z" };
+    const loaded = ReturnRequestMapper.toDomain(legacyRow({ decision, receiptEvidence: receipt }));
+    expect(loaded.storedDecision).toEqual(decision);
+    expect(loaded.storedReceiptEvidence).toEqual(receipt);
+    const row = ReturnRequestMapper.toRow(loaded, TENANT);
+    expect(row.decision).toEqual(decision);
+    expect(row.receiptEvidence).toEqual(receipt);
+
+    // and through a real save/reload: an update never clobbers the stored columns with defaults
+    const repo = repository();
+    const seeded = ReturnRequest.reconstitute(
+      UniqueEntityId.from(RETURN_ID),
+      ORDER,
+      [line(LINE_1)],
+      ReturnStatus.requested(),
+      0,
+      { createdAt: CREATED, decision, receiptEvidence: receipt },
+    );
+    await repo.save(seeded, TENANT);
+    const first = await repo.findById(RETURN_ID, TENANT);
+    first?.approve("evt-1", CREATED);
+    if (first === null) throw new Error("setup failed");
+    await repo.save(first, TENANT);
+    const second = await repo.findById(RETURN_ID, TENANT);
+    expect(second?.storedDecision).toEqual(decision);
+    expect(second?.storedReceiptEvidence).toEqual(receipt);
+  });
+
+  it("a fresh aggregate stores the column defaults: empty decision and empty receipt evidence", () => {
+    expect.hasAssertions();
+    const row = ReturnRequestMapper.toRow(
+      ReturnRequest.create(UniqueEntityId.from(RETURN_ID), ORDER, [line(LINE_1)]),
+      TENANT,
+    );
+    expect(row.decision).toEqual({});
+    expect(row.receiptEvidence).toEqual({});
+  });
+
+  it("is tolerant of legacy rows: no variantRef, no submission, empty decision/receipt", () => {
+    expect.hasAssertions();
+    const rr = ReturnRequestMapper.toDomain(legacyRow());
+    expect(rr.items[0]?.variantRef).toBeNull();
+    expect(rr.submission).toBeUndefined();
+    expect(rr.storedDecision).toEqual({});
+    expect(rr.storedReceiptEvidence).toEqual({});
+    expect(rr.version).toBe(3);
+    expect(rr.createdAt).toEqual(CREATED);
+  });
+
+  it("a decision or receipt column that is not a JSON object is a corrupt row (fail closed)", () => {
+    expect.hasAssertions();
+    for (const bad of [null, [], "x", 1] as const) {
+      expect(() =>
+        ReturnRequestMapper.toDomain(
+          legacyRow({ decision: bad as unknown as Record<string, never> }),
+        ),
+      ).toThrow(UnexpectedError);
+      expect(() =>
+        ReturnRequestMapper.toDomain(
+          legacyRow({ receiptEvidence: bad as unknown as Record<string, never> }),
+        ),
+      ).toThrow(UnexpectedError);
+    }
+  });
+
+  it("restores the attempt log in sequence order for equal timestamps whatever order the rows arrive in", () => {
+    expect.hasAssertions();
+    const rr = ReturnRequest.create(UniqueEntityId.from(RETURN_ID), ORDER, [line(LINE_1)]);
+    rr.approve("evt-1", CREATED);
+    rr.generateRma("RMA-1", "evt-2", CREATED);
+    rr.receivePackage("evt-3", CREATED);
+    const rows = ReturnRequestMapper.toAttemptRows(rr, TENANT).map((a) => ({
+      id: a.id,
+      kind: a.kind,
+      outcome: a.outcome,
+      reference: a.reference,
+      occurredAt: a.occurredAt,
+    }));
+    const shuffledRows = [rows[2], rows[0], rows[1]].filter(
+      (r): r is NonNullable<typeof r> => r !== undefined,
+    );
+    const back = ReturnRequestMapper.toDomain(
+      legacyRow({ status: "package_received" }),
+      shuffledRows,
+    );
+    expect(back.attempts.map((a) => a.kind)).toEqual(["approval", "rma", "receive"]);
+  });
+});

@@ -43,6 +43,17 @@ class FakeReturnRequestRepository implements ReturnRequestRepository {
     }
     return null;
   }
+
+  async listByOrder(orderRef: string): Promise<readonly ReturnRequest[]> {
+    return [...this.store.values()].filter((returnRequest) => returnRequest.orderRef === orderRef);
+  }
+
+  async findBySubmissionKey(key: string): Promise<ReturnRequest | null> {
+    return (
+      [...this.store.values()].find((returnRequest) => returnRequest.submission?.key === key) ??
+      null
+    );
+  }
 }
 
 class SpyPaymentsPort implements PaymentsPort {

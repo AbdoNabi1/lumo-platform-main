@@ -76,6 +76,21 @@ class PostgresLikeReturnRequestRepository implements ReturnRequestRepository {
     return null;
   }
 
+  async listByOrder(orderRef: string): Promise<readonly ReturnRequest[]> {
+    return [...this.rows.values()]
+      .map((entry) => ReturnRequestMapper.toDomain(entry.row, entry.attempts))
+      .filter((returnRequest) => returnRequest.orderRef === orderRef);
+  }
+
+  async findBySubmissionKey(key: string): Promise<ReturnRequest | null> {
+    for (const entry of this.rows.values()) {
+      if (entry.row.submissionKey === key) {
+        return ReturnRequestMapper.toDomain(entry.row, entry.attempts);
+      }
+    }
+    return null;
+  }
+
   private write(returnRequest: ReturnRequest, version: number): void {
     const row = { ...ReturnRequestMapper.toRow(returnRequest, this.tenantId), version };
     const newAttempts = ReturnRequestMapper.toAttemptRows(returnRequest, this.tenantId);

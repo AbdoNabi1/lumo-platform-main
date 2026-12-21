@@ -3,7 +3,8 @@
 -- running on every instance and BEFORE any release whose runtime selects these columns.
 -- Additive / relaxing only (MIGRATIONS.md §1): one nullable column, one widened CHECK (the existing kind CHECK is
 -- dropped and re-added with the same name), one new CHECK, one partial unique index and one partial read index on
--- inventory.inventory_adjustments. No backfill, no data change, no new table, no new policy, no GRANT. Every existing
+-- inventory.inventory_adjustments; four columns, three CHECKs and one partial unique index on
+-- returns.return_requests (section 4). No backfill, no data change, no new table, no new policy, no GRANT. Every existing
 -- tenant_isolation policy is untouched, and so are inventory_adjustments_order_shipment_check and
 -- inventory_adjustments_order_shipment_once_idx (the worker's schema probe vouches for exactly those). (A reader of
 -- the OLD api would reject an unknown kind — the new kind is excluded from every history read that does not ask for it
@@ -45,7 +46,22 @@ CREATE INDEX "inventory_adjustments_order_ledger_idx"
   ON "inventory"."inventory_adjustments" ("tenant_id", "order_ref", "item_id")
   WHERE "kind" IN ('order_shipment', 'order_return');
 
--- 4. returns.return_requests (T2a): submission key/digest, decision and receipt evidence are appended HERE, before
--- RESET row_security, in the same file. T1b (inventory half) intentionally stops after section 3.
+-- 4. returns: durable create-replay key + digest, the accept decision and the receipt evidence ({} = unset)
+ALTER TABLE "returns"."return_requests"
+  ADD COLUMN "submission_key" TEXT,
+  ADD COLUMN "submission_digest" TEXT,
+  ADD COLUMN "decision" JSONB NOT NULL DEFAULT '{}',
+  ADD COLUMN "receipt_evidence" JSONB NOT NULL DEFAULT '{}';
+
+ALTER TABLE "returns"."return_requests" ADD CONSTRAINT "return_requests_submission_pair_check"
+  CHECK (("submission_key" IS NULL) = ("submission_digest" IS NULL));
+ALTER TABLE "returns"."return_requests" ADD CONSTRAINT "return_requests_submission_key_len_check"
+  CHECK ("submission_key" IS NULL OR (length("submission_key") BETWEEN 1 AND 200));
+ALTER TABLE "returns"."return_requests" ADD CONSTRAINT "return_requests_submission_digest_check"
+  CHECK ("submission_digest" IS NULL OR "submission_digest" ~ '^[0-9a-f]{64}$');
+
+CREATE UNIQUE INDEX "return_requests_submission_key_idx"
+  ON "returns"."return_requests" ("tenant_id", "submission_key")
+  WHERE "submission_key" IS NOT NULL;
 
 RESET row_security;

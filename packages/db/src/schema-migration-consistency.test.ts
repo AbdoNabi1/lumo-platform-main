@@ -2595,6 +2595,7 @@ describe("inventory.inventory_adjustments — returns-restock inventory half mat
     .filter((line) => !line.startsWith("--"))
     .join("\n")
     .trim();
+  const inventoryStatements = statements.split('ALTER TABLE "returns"."return_requests"')[0] ?? "";
   const inventorySchema = readFileSync(
     join(import.meta.dirname, "..", "prisma", "schema", "inventory.prisma"),
     "utf-8",
@@ -2669,7 +2670,7 @@ describe("inventory.inventory_adjustments — returns-restock inventory half mat
     }
     // a btrim() test would let a tab/newline-only value through (btrim strips spaces only)
     expect(statements).not.toMatch(/btrim\(/);
-    expect(sql.match(/ADD CONSTRAINT/g)).toHaveLength(2);
+    expect(inventoryStatements.match(/ADD CONSTRAINT/g)).toHaveLength(2);
   });
 
   it("the claim index is partial on kind = 'order_return' with the exact key columns", () => {
@@ -2686,7 +2687,7 @@ describe("inventory.inventory_adjustments — returns-restock inventory half mat
     expect(sql).toContain(
       `CREATE INDEX "inventory_adjustments_order_ledger_idx"\n  ON "inventory"."inventory_adjustments" ("tenant_id", "order_ref", "item_id")\n  WHERE "kind" IN ('order_shipment', 'order_return');`,
     );
-    expect(statements.match(/CREATE (UNIQUE )?INDEX/g)).toHaveLength(2);
+    expect(inventoryStatements.match(/CREATE (UNIQUE )?INDEX/g)).toHaveLength(2);
     expect(adjustmentModel).not.toMatch(/@@unique/);
     // the two indexes are named only inside doc comments, never declared
     expect(adjustmentModel).not.toMatch(/map:\s*"inventory_adjustments_order_ledger_idx"/);
@@ -2699,15 +2700,14 @@ describe("inventory.inventory_adjustments — returns-restock inventory half mat
     expect(statements).not.toMatch(/\bGRANT\b/i);
   });
 
-  it("is bracketed by SET row_security = off / RESET row_security and keeps the T2a section-4 placeholder before RESET", () => {
+  it("is bracketed by SET row_security = off / RESET row_security and places returns section 4 before RESET", () => {
     expect.hasAssertions();
     expect(statements.startsWith("SET row_security = off;")).toBe(true);
     expect(statements.endsWith("RESET row_security;")).toBe(true);
-    const placeholder = sql.indexOf("-- 4. returns.return_requests (T2a)");
-    expect(placeholder).toBeGreaterThan(sql.indexOf("CREATE INDEX"));
-    expect(placeholder).toBeLessThan(sql.lastIndexOf("RESET row_security;"));
-    // inventory half only: nothing but the ledger table is altered
-    expect(statements).not.toMatch(/ALTER TABLE "(?!inventory"\."inventory_adjustments")/);
+    const section = sql.indexOf("-- 4. returns:");
+    expect(section).toBeGreaterThan(sql.indexOf("CREATE INDEX"));
+    expect(section).toBeLessThan(sql.lastIndexOf("RESET row_security;"));
+    expect(inventoryStatements).not.toMatch(/ALTER TABLE "(?!inventory"\."inventory_adjustments")/);
   });
 
   it("is purely additive for the ledger: no DROP besides the one kind CHECK, no data statements, no new table", () => {
@@ -2721,5 +2721,149 @@ describe("inventory.inventory_adjustments — returns-restock inventory half mat
   it("has no foreign key (bare ids)", () => {
     expect.hasAssertions();
     expect(statements).not.toMatch(/FOREIGN KEY|REFERENCES/i);
+  });
+});
+
+/**
+ * Wave 3b-1b-3 (T2a): the returns half (section 4) of `20261214000000_returns_restock` — the create-replay key and
+ * digest, the durable accept decision and the receipt evidence on `returns.return_requests`. A model without its
+ * columns would fail every returns read/write (Prisma selects them), a missing digest CHECK would let a non-hash into
+ * the replay comparison, and a missing partial unique index would let two creates share one key.
+ */
+describe("returns.return_requests — submission key, digest, decision and receipt evidence (20261214000000)", () => {
+  const read = (...parts: string[]): string =>
+    readFileSync(join(migrationsDir, ...parts), "utf-8").replace(/\r\n/g, "\n");
+  const sql = read("20261214000000_returns_restock", "migration.sql");
+  const coreSql = read("20260712090000_returns_core_sprint411", "migration.sql");
+  const statements = sql
+    .split("\n")
+    .filter((line) => !line.startsWith("--"))
+    .join("\n")
+    .trim();
+  /** Only the statements that touch `returns.return_requests` (section 4). */
+  const returnsStatements = statements
+    .split(";")
+    .map((statement) => statement.trim())
+    .filter((statement) => statement.includes('"returns"."return_requests"'))
+    .map((statement) => `${statement};`)
+    .join("\n");
+  const returnsSchema = readFileSync(
+    join(import.meta.dirname, "..", "prisma", "schema", "returns.prisma"),
+    "utf-8",
+  ).replace(/\r\n/g, "\n");
+  const requestModel = /model ReturnRequest \{([\s\S]*?)\n\}/.exec(returnsSchema)?.[1] ?? "";
+
+  /** The model's SCALAR mapped columns: relation fields (`attempts ReturnAttempt[]`) are not columns. */
+  function scalarModelColumns(): string[] {
+    const scalarTypes = new Set([
+      "String",
+      "Int",
+      "Json",
+      "DateTime",
+      "Boolean",
+      "BigInt",
+      "Decimal",
+    ]);
+    const columns: string[] = [];
+    for (const line of requestModel.split("\n")) {
+      const field = /^\s+(\w+)\s+([A-Za-z]+)(\[\])?[?]?(\s|$)/.exec(line);
+      if (field?.[1] === undefined || field[2] === undefined) continue;
+      if (!scalarTypes.has(field[2]) || field[3] !== undefined) continue;
+      columns.push(/@map\("(\w+)"\)/.exec(line)?.[1] ?? field[1]);
+    }
+    return columns;
+  }
+
+  it("adds exactly the four columns submission_key, submission_digest, decision and receipt_evidence", () => {
+    expect.hasAssertions();
+    expect(columnsEverAddedTo("returns", "return_requests", sql)).toEqual(
+      new Set(["submission_key", "submission_digest", "decision", "receipt_evidence"]),
+    );
+  });
+
+  it("types and defaults: the key pair is nullable TEXT, decision and receipt_evidence are JSONB NOT NULL DEFAULT '{}'", () => {
+    expect.hasAssertions();
+    expect(sql).toContain(
+      `ALTER TABLE "returns"."return_requests"\n  ADD COLUMN "submission_key" TEXT,\n  ADD COLUMN "submission_digest" TEXT,\n  ADD COLUMN "decision" JSONB NOT NULL DEFAULT '{}',\n  ADD COLUMN "receipt_evidence" JSONB NOT NULL DEFAULT '{}';`,
+    );
+    expect(requestModel).toMatch(/submissionKey\s+String\?\s+@map\("submission_key"\)/);
+    expect(requestModel).toMatch(/submissionDigest\s+String\?\s+@map\("submission_digest"\)/);
+    expect(requestModel).toMatch(/decision\s+Json\s+@default\("\{\}"\)(?!\s+@map)/);
+    expect(requestModel).toMatch(
+      /receiptEvidence\s+Json\s+@default\("\{\}"\)\s+@map\("receipt_evidence"\)/,
+    );
+  });
+
+  it("the three CHECKs: key/digest pair, key length 1..200 and lowercase-hex sha256 digest", () => {
+    expect.hasAssertions();
+    expect(sql).toContain(
+      `ALTER TABLE "returns"."return_requests" ADD CONSTRAINT "return_requests_submission_pair_check"\n  CHECK (("submission_key" IS NULL) = ("submission_digest" IS NULL));`,
+    );
+    expect(sql).toContain(
+      `ALTER TABLE "returns"."return_requests" ADD CONSTRAINT "return_requests_submission_key_len_check"\n  CHECK ("submission_key" IS NULL OR (length("submission_key") BETWEEN 1 AND 200));`,
+    );
+    expect(sql).toContain(
+      `ALTER TABLE "returns"."return_requests" ADD CONSTRAINT "return_requests_submission_digest_check"\n  CHECK ("submission_digest" IS NULL OR "submission_digest" ~ '^[0-9a-f]{64}$');`,
+    );
+    expect(returnsStatements.match(/ADD CONSTRAINT/g)).toHaveLength(3);
+  });
+
+  it("the unique index is partial on a non-null key, tenant-first, SQL-only, and the model declares no @@unique", () => {
+    expect.hasAssertions();
+    expect(sql).toContain(
+      `CREATE UNIQUE INDEX "return_requests_submission_key_idx"\n  ON "returns"."return_requests" ("tenant_id", "submission_key")\n  WHERE "submission_key" IS NOT NULL;`,
+    );
+    expect(returnsStatements.match(/CREATE (UNIQUE )?INDEX/g)).toHaveLength(1);
+    expect(requestModel).not.toMatch(/@@unique/);
+    expect(requestModel).not.toContain("return_requests_submission_key_idx");
+    // the two existing indexes are untouched
+    expect(requestModel).toContain("@@index([tenantId, orderRef])");
+    expect(requestModel).toContain("@@index([tenantId, status])");
+  });
+
+  it("cumulative columns: the core table plus section 4 equal the model's scalar columns (relation attempts excluded)", () => {
+    expect.hasAssertions();
+    const actual = columnsEverAddedTo("returns", "return_requests", `${coreSql}\n${sql}`);
+    expect(scalarModelColumns()).not.toContain("attempts");
+    expect(scalarModelColumns()).toEqual(
+      expect.arrayContaining([
+        "id",
+        "tenant_id",
+        "order_ref",
+        "created_at",
+        "decision",
+        "submission_key",
+      ]),
+    );
+    expect([...actual].sort()).toEqual([...scalarModelColumns()].sort());
+  });
+
+  it("RLS: section 4 issues no policy, row-level-security or grant statement (the table is already forced-RLS)", () => {
+    expect.hasAssertions();
+    expect(returnsStatements.length).toBeGreaterThan(0);
+    expect(returnsStatements).not.toMatch(/\b(CREATE|ALTER|DROP)\s+POLICY\b/i);
+    expect(returnsStatements).not.toMatch(/ROW LEVEL SECURITY/i);
+    expect(returnsStatements).not.toMatch(/\bGRANT\b/i);
+    // the table was created before the RLS migration's DO block, so that block already covers it
+    const rls = read("20260823000000_rls_tenant_isolation", "migration.sql");
+    expect(coreSql).toContain('CREATE TABLE "returns"."return_requests"');
+    expect(rls).toMatch(/tenant_id/);
+  });
+
+  it("additive scope: section 4 only ALTERs/INDEXes return_requests, with no DROP, data statement, new table or foreign key", () => {
+    expect.hasAssertions();
+    expect(returnsStatements).not.toMatch(/\bDROP\b/i);
+    expect(returnsStatements).not.toMatch(/\b(UPDATE|DELETE|TRUNCATE|INSERT)\b/i);
+    expect(returnsStatements).not.toMatch(/\bCREATE TABLE\b/i);
+    expect(returnsStatements).not.toMatch(/FOREIGN KEY|REFERENCES/i);
+    // the inventory half is not inside the returns statements, and the returns half sits before RESET row_security
+    expect(returnsStatements).not.toContain('"inventory"');
+    expect(sql.indexOf("-- 4. returns:")).toBeLessThan(sql.lastIndexOf("RESET row_security;"));
+    expect(sql.indexOf("-- 4. returns:")).toBeGreaterThan(
+      sql.indexOf('CREATE INDEX "inventory_adjustments_order_ledger_idx"'),
+    );
+    for (const statement of returnsStatements.split(";").filter((s) => s.trim() !== "")) {
+      expect(statement).toMatch(/^\s*(ALTER TABLE|CREATE UNIQUE INDEX) /);
+    }
   });
 });
