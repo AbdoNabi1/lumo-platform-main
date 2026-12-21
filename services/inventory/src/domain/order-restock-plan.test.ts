@@ -251,15 +251,64 @@ describe("planOrderRestock — identity of the whole implicated item (R2.2, R4, 
     expect(result.groups).toEqual([{ itemId: itemA, quantity: 2, variantRef: V1 }]);
   });
 
-  it("a legacy null row with null-only history is proven by the order's SOLE non-null identity for the product", () => {
+  it("a legacy null row with null-only shipment history is NEVER proven by the order's sole identity (R2.2, blocker 1)", () => {
     const result = plan({
       ledger: [ship(itemA, 3, { variantRef: null })],
       rows: [row(itemA, { variantRef: null })],
       orderLineIdentities: [{ productId: P1, variantId: V1 }],
       lines: [line(1, 2)],
     });
-    expect(only(result)).toMatchObject({ kind: "planned", applied: 2 });
-    expect(result.groups).toEqual([{ itemId: itemA, quantity: 2, variantRef: V1 }]);
+    expect(only(result)).toEqual({
+      kind: "review_required",
+      lineRef: fid(0x701),
+      reason: "variant_unproven",
+    });
+    expect(result.groups).toEqual([]);
+  });
+
+  it("a CURRENT-variant physical row with a null-variant shipment fact is refused: null shipment facts never ride a non-null row", () => {
+    const result = plan({
+      ledger: [ship(itemA, 2, { variantRef: null })],
+      rows: [row(itemA, { variantRef: V1 })],
+      orderLineIdentities: [{ productId: P1, variantId: V1 }],
+      lines: [line(1, 2)],
+    });
+    expect(only(result)).toMatchObject({ kind: "review_required", reason: "variant_unproven" });
+    expect(result.groups).toEqual([]);
+  });
+
+  it("a non-null row whose shipments are matching AND null is mixed identity, not a credited pool", () => {
+    const result = plan({
+      ledger: [ship(itemA, 2, { variantRef: V1 }), ship(itemA, 2, { variantRef: null })],
+      rows: [row(itemA, { variantRef: V1 })],
+      lines: [line(1, 4)],
+    });
+    expect(only(result)).toMatchObject({
+      kind: "review_required",
+      reason: "mixed_variant_identity",
+    });
+  });
+
+  it("a prior order_return is never the proof of a legacy row's variant (return-only evidence, null shipments)", () => {
+    const result = plan({
+      ledger: [ship(itemA, 3, { variantRef: null }), back(itemA, 1, { variantRef: V1 })],
+      rows: [row(itemA, { variantRef: null })],
+      orderLineIdentities: [{ productId: P1, variantId: V1 }],
+      lines: [line(1, 1)],
+    });
+    expect(only(result)).toMatchObject({ kind: "review_required", reason: "variant_unproven" });
+    expect(result.groups).toEqual([]);
+  });
+
+  it("R4 positive: a null physical row, matching non-null shipment evidence AND a null shipment, under the single matching order identity, pools both", () => {
+    const result = plan({
+      ledger: [ship(itemA, 2, { variantRef: V1 }), ship(itemA, 3, { variantRef: null })],
+      rows: [row(itemA, { variantRef: null })],
+      orderLineIdentities: [{ productId: P1, variantId: V1 }],
+      lines: [line(1, 9)],
+    });
+    expect(only(result)).toMatchObject({ kind: "planned", applied: 5 });
+    expect(result.groups).toEqual([{ itemId: itemA, quantity: 5, variantRef: V1 }]);
   });
 
   it("null-only history with a null-only order identity proves nothing ⇒ variant_unproven", () => {
@@ -373,7 +422,7 @@ describe("planOrderRestock — identity of the whole implicated item (R2.2, R4, 
       orderLineIdentities: [{ productId: P1, variantId: V1 }],
       lines: [line(1, 1, { variantId: V2A })],
     });
-    expect(only(result)).toMatchObject({ kind: "no_recorded_deduction" });
+    expect(only(result)).toMatchObject({ kind: "review_required", reason: "variant_unproven" });
   });
 });
 
@@ -645,7 +694,7 @@ describe("planOrderRestock — allocation (R8, R9)", () => {
 });
 
 describe("planOrderRestock — fail-closed edges", () => {
-  it("repeated lines of one order variant count as ONE identity for the legacy-null rule", () => {
+  it("repeated identical order identities do not turn null-only history into proof either", () => {
     const result = plan({
       ledger: [ship(itemA, 3, { variantRef: null })],
       rows: [row(itemA, { variantRef: null })],
@@ -655,7 +704,20 @@ describe("planOrderRestock — fail-closed edges", () => {
       ],
       lines: [line(1, 2)],
     });
-    expect(only(result)).toMatchObject({ kind: "planned", applied: 2 });
+    expect(only(result)).toMatchObject({ kind: "review_required", reason: "variant_unproven" });
+  });
+
+  it("repeated identical order identities DO satisfy R4 when matching shipment evidence exists", () => {
+    const result = plan({
+      ledger: [ship(itemA, 2, { variantRef: V1 }), ship(itemA, 1, { variantRef: null })],
+      rows: [row(itemA, { variantRef: null })],
+      orderLineIdentities: [
+        { productId: P1, variantId: V1 },
+        { productId: P1, variantId: V1 },
+      ],
+      lines: [line(1, 3)],
+    });
+    expect(only(result)).toMatchObject({ kind: "planned", applied: 3 });
   });
 
   it("an unproven item of the product blocks every line of it (unknown may feed the pool)", () => {
@@ -699,7 +761,7 @@ describe("planOrderRestock — fail-closed edges", () => {
     });
   });
 
-  it("an explicit item over several exhausted pools is capped_zero (nothing to choose) with no item named", () => {
+  it("an explicit item over several EXHAUSTED pools is location_required with an empty refreshed list (never capped_zero, blocker 2)", () => {
     const result = plan({
       ledger: [
         ship(itemA, 2),
@@ -711,10 +773,54 @@ describe("planOrderRestock — fail-closed edges", () => {
       lines: [line(1, 1, { itemId: fid(0x2ff) })],
     });
     expect(only(result)).toEqual({
+      kind: "location_required",
+      lineRef: fid(0x701),
+      candidates: [],
+    });
+    expect(result.groups).toEqual([]);
+  });
+
+  it("an explicit item that was valid but is exhausted at the snapshot is location_required [] — not capped_zero naming it", () => {
+    const result = plan({
+      ledger: [ship(itemA, 2), back(itemA, 2)],
+      lines: [line(1, 1, { itemId: itemA })],
+    });
+    expect(only(result)).toEqual({
+      kind: "location_required",
+      lineRef: fid(0x701),
+      candidates: [],
+    });
+  });
+
+  it("an explicit item when the product has NO pool at all is location_required [] — not no_recorded_deduction", () => {
+    const result = plan({ ledger: [], rows: [row(itemA)], lines: [line(1, 1, { itemId: itemA })] });
+    expect(only(result)).toEqual({
+      kind: "location_required",
+      lineRef: fid(0x701),
+      candidates: [],
+    });
+  });
+
+  it("an OMITTED choice keeps the absent / exhausted defaults, and a selection exhausted by an EARLIER LINE of this allocation stays capped_zero", () => {
+    const exhausted = plan({ ledger: [ship(itemA, 2), back(itemA, 2)], lines: [line(1, 1)] });
+    expect(only(exhausted)).toEqual({
       kind: "capped_zero",
       lineRef: fid(0x701),
       requested: 1,
-      itemId: null,
+      itemId: itemA,
+    });
+    const absent = plan({ ledger: [], rows: [], lines: [line(1, 1)] });
+    expect(only(absent)).toMatchObject({ kind: "no_recorded_deduction" });
+    const sameAllocation = plan({
+      ledger: [ship(itemA, 2)],
+      lines: [line(1, 2, { itemId: itemA }), line(2, 1, { itemId: itemA })],
+    });
+    expect(only(sameAllocation, 0)).toMatchObject({ kind: "planned", applied: 2 });
+    expect(only(sameAllocation, 1)).toEqual({
+      kind: "capped_zero",
+      lineRef: fid(0x702),
+      requested: 1,
+      itemId: itemA,
     });
   });
 

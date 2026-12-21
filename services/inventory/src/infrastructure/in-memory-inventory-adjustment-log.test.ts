@@ -368,6 +368,56 @@ describe("InMemoryInventoryAdjustmentLog order_return", () => {
     ).rejects.toThrow(/already exists/);
   });
 
+  it("UUID identity is canonical: the same (return, item) spelled in another case is a duplicate key ⇒ false and exactly ONE row (blocker 5)", async () => {
+    const { log } = build();
+    const lower = fid(0x6ab);
+    const item = fid(0x2ab);
+    expect(
+      await log.claimOrderReturn(
+        orderReturn(1, { returnRequestId: lower, itemId: item }),
+        TENANT_A,
+        {},
+      ),
+    ).toBe(true);
+    // fresh, differently cased history id; return id and item id spelled upper-case
+    expect(
+      await log.claimOrderReturn(
+        orderReturn(2, {
+          id: fid(0x3cd).toUpperCase(),
+          returnRequestId: lower.toUpperCase(),
+          itemId: item.toUpperCase(),
+        }),
+        TENANT_A,
+        {},
+      ),
+    ).toBe(false);
+    expect(await log.findOrderLedger(TENANT_A, [ORDER], {})).toHaveLength(1);
+  });
+
+  it("an unrelated reused history id in another case is a primary-key failure, never 'already claimed' (blocker 5)", async () => {
+    const { log } = build();
+    await log.claimOrderReturn(orderReturn(1, { id: fid(0x3ab) }), TENANT_A, {});
+    await expect(
+      log.claimOrderReturn(
+        orderReturn(2, {
+          id: fid(0x3ab).toUpperCase(),
+          returnRequestId: RETURN_B,
+          itemId: fid(0x299),
+        }),
+        TENANT_A,
+        {},
+      ),
+    ).rejects.toThrow(/already exists/);
+    expect(await log.findOrderLedger(TENANT_A, [ORDER], {})).toHaveLength(1);
+  });
+
+  it("tenant and order_ref stay EXACT strings: another tenant or an upper-case order_ref is not the same ledger", async () => {
+    const { log } = build();
+    await log.claimOrderReturn(orderReturn(1), TENANT_A, {});
+    expect(await log.findOrderLedger(TENANT_A, [ORDER.toUpperCase()], {})).toEqual([]);
+    expect(await log.findOrderLedger(TENANT_B, [ORDER], {})).toEqual([]);
+  });
+
   it("claimOrderReturn rejects other kinds, invalid shapes and tenant mismatches", async () => {
     const { log } = build();
     await expect(log.claimOrderReturn(append(1), TENANT_A, {})).rejects.toThrow(/order_return/);

@@ -129,6 +129,7 @@ describe("RestockReturnedItems.executeIn — success", () => {
         variantId: V1,
         requested: 2,
         applied: 2,
+        shortfall: 0,
         outcome: "restocked",
         itemId: itemOf(2),
         warehouseId: W2,
@@ -139,6 +140,7 @@ describe("RestockReturnedItems.executeIn — success", () => {
         variantId: V1,
         requested: 3,
         applied: 3,
+        shortfall: 0,
         outcome: "restocked",
         itemId: itemOf(1),
         warehouseId: W1,
@@ -241,9 +243,9 @@ describe("RestockReturnedItems.executeIn — success", () => {
 
     const result = value(await t.restock.executeIn(input([line(1, 3), line(2, 3)]), undefined));
 
-    expect(result.outcomes.map((o) => [o.requested, o.applied, o.outcome])).toEqual([
-      [3, 3, "restocked"],
-      [3, 1, "capped"],
+    expect(result.outcomes.map((o) => [o.requested, o.applied, o.shortfall, o.outcome])).toEqual([
+      [3, 3, 0, "restocked"],
+      [3, 1, 2, "capped"],
     ]);
     expect(result.rows).toHaveLength(1);
     expect(result.rows[0]).toMatchObject({ itemId: itemOf(1), delta: 4, onHandAfter: 11 });
@@ -299,6 +301,7 @@ describe("RestockReturnedItems.executeIn — success", () => {
         variantId: V1,
         requested: 2,
         applied: 0,
+        shortfall: 2,
         outcome: "capped",
         itemId: itemOf(1),
         warehouseId: W1,
@@ -309,6 +312,7 @@ describe("RestockReturnedItems.executeIn — success", () => {
         variantId: V2A,
         requested: 2,
         applied: 0,
+        shortfall: 2,
         outcome: "no_recorded_deduction",
         itemId: null,
         warehouseId: null,
@@ -574,6 +578,7 @@ describe("RestockReturnedItems.previewIn", () => {
         variantId: V1,
         requested: 5,
         applied: 3,
+        shortfall: 2,
         outcome: "capped",
         itemId: itemOf(1),
         warehouseId: W1,
@@ -605,5 +610,236 @@ describe("RestockReturnedItems.previewIn", () => {
     const invalid = await t.restock.previewIn(input([line(1, 0)]), undefined);
     expect(invalid.ok).toBe(false);
     if (!invalid.ok) expect(invalid.error).toBeInstanceOf(ValidationError);
+  });
+});
+
+describe("RestockReturnedItems — shortfall on every outcome (L-A6, blocker 3)", () => {
+  it("repeated SKU lines: executeIn and previewIn both return requested − applied for full, partial and exhausted lines", async () => {
+    const t = buildCommitApp();
+    await t.seedRow(1, { productId: P1, warehouseId: W1, variantId: V1 }, 7);
+    await shipped(t, 1, 4);
+    const lines = [line(1, 3), line(2, 3), line(3, 2)];
+
+    const preview = value(await t.restock.previewIn(input(lines), undefined));
+    const executed = value(await t.restock.executeIn(input(lines), undefined));
+
+    const shape = (result: RestockReturnedItemsResult) =>
+      result.outcomes.map((o) => [o.requested, o.applied, o.shortfall, o.outcome]);
+    const expected = [
+      [3, 3, 0, "restocked"],
+      [3, 1, 2, "capped"],
+      [2, 0, 2, "capped"],
+    ];
+    expect(shape(preview)).toEqual(expected);
+    expect(shape(executed)).toEqual(expected);
+    for (const outcome of [...preview.outcomes, ...executed.outcomes]) {
+      expect(outcome.shortfall).toBe(outcome.requested - outcome.applied);
+    }
+  });
+
+  it("an absent deduction reports the whole request as shortfall in both methods", async () => {
+    const t = buildCommitApp();
+    await t.seedRow(1, { productId: P1, warehouseId: W1, variantId: V1 }, 7);
+    for (const method of ["previewIn", "executeIn"] as const) {
+      const result = value(await t.restock[method](input([line(1, 4)]), undefined));
+      expect(result.outcomes[0]).toMatchObject({
+        applied: 0,
+        shortfall: 4,
+        outcome: "no_recorded_deduction",
+      });
+    }
+  });
+});
+
+describe("RestockReturnedItems — unproven deductions are refused through execute and preview (R2.2, blocker 1)", () => {
+  const unproven: [string, () => Promise<CommitApp>][] = [
+    [
+      "null physical row + null-only shipment history + a sole matching order identity",
+      async () => {
+        const t = buildCommitApp();
+        await t.seedRow(1, { productId: P1, warehouseId: W1, variantId: null }, 7);
+        await shipped(t, 1, 2, { variantRef: null });
+        return t;
+      },
+    ],
+    [
+      "current-V physical row + a null-variant shipment",
+      async () => {
+        const t = buildCommitApp();
+        await t.seedRow(1, { productId: P1, warehouseId: W1, variantId: V1 }, 7);
+        await shipped(t, 1, 2, { variantRef: null });
+        return t;
+      },
+    ],
+    [
+      "null physical row whose only non-null evidence is a prior order_return",
+      async () => {
+        const t = buildCommitApp();
+        await t.seedRow(1, { productId: P1, warehouseId: W1, variantId: null }, 7);
+        await shipped(t, 1, 3, { variantRef: null });
+        await t.app.adjustments.claimOrderReturn(
+          {
+            id: fid(0x9f2),
+            tenantId: TENANT_A,
+            itemId: itemOf(1),
+            productRef: P1,
+            variantRef: V1,
+            warehouseId: W1,
+            kind: "order_return",
+            reason: "return_restock",
+            delta: 1,
+            onHandAfter: 8,
+            reservedAfter: 0,
+            actorId: STAFF.admin,
+            note: null,
+            orderRef: ORDER,
+            returnRequestId: fid(0x602),
+          },
+          TENANT_A,
+          undefined,
+        );
+        return t;
+      },
+    ],
+  ];
+
+  it.each(unproven)(
+    "%s ⇒ RESTOCK_REVIEW_REQUIRED, no claim, no save, no event",
+    async (_name, build) => {
+      for (const method of ["previewIn", "executeIn"] as const) {
+        const t = await build();
+        const before = await state(t, [1]);
+        t.calls.length = 0;
+
+        const result = await t.restock[method](input([line(1, 1)]), undefined);
+
+        expect(result.ok).toBe(false);
+        if (!result.ok) {
+          expect((result.error as RestockRefusalError).refusalCode).toBe("RESTOCK_REVIEW_REQUIRED");
+          expect((result.error as RestockRefusalError).lines[0]?.reason).toMatch(
+            /^(variant_unproven|mixed_variant_identity)$/,
+          );
+        }
+        expect(
+          t.calls.some((call) => call.startsWith("claimReturn") || call.startsWith("save")),
+        ).toBe(false);
+        expect(await state(t, [1])).toEqual(before);
+      }
+    },
+  );
+});
+
+describe("RestockReturnedItems — a stale or foreign explicit choice is location_required, never defaulted (R7, blocker 2)", () => {
+  const stale: [string, () => Promise<{ t: CommitApp; choice: string; rows: number[] }>][] = [
+    [
+      "no deduction at all for the product (absent pool)",
+      async () => {
+        const t = buildCommitApp();
+        await t.seedRow(1, { productId: P1, warehouseId: W1, variantId: V1 }, 7);
+        return { t, choice: itemOf(1), rows: [1] };
+      },
+    ],
+    [
+      "the selected row's deduction is already fully restocked (selected-now-exhausted)",
+      async () => {
+        const t = buildCommitApp();
+        await t.seedRow(1, { productId: P1, warehouseId: W1, variantId: V1 }, 7);
+        await shipped(t, 1, 2);
+        await t.app.adjustments.claimOrderReturn(
+          {
+            id: fid(0x9f3),
+            tenantId: TENANT_A,
+            itemId: itemOf(1),
+            productRef: P1,
+            variantRef: V1,
+            warehouseId: W1,
+            kind: "order_return",
+            reason: "return_restock",
+            delta: 2,
+            onHandAfter: 9,
+            reservedAfter: 0,
+            actorId: STAFF.admin,
+            note: null,
+            orderRef: ORDER,
+            returnRequestId: fid(0x602),
+          },
+          TENANT_A,
+          undefined,
+        );
+        return { t, choice: itemOf(1), rows: [1] };
+      },
+    ],
+    [
+      "a foreign item id over an exhausted pool",
+      async () => {
+        const t = buildCommitApp();
+        await t.seedRow(1, { productId: P1, warehouseId: W1, variantId: V1 }, 7);
+        await shipped(t, 1, 2);
+        await t.app.adjustments.claimOrderReturn(
+          {
+            id: fid(0x9f4),
+            tenantId: TENANT_A,
+            itemId: itemOf(1),
+            productRef: P1,
+            variantRef: V1,
+            warehouseId: W1,
+            kind: "order_return",
+            reason: "return_restock",
+            delta: 2,
+            onHandAfter: 9,
+            reservedAfter: 0,
+            actorId: STAFF.admin,
+            note: null,
+            orderRef: ORDER,
+            returnRequestId: fid(0x602),
+          },
+          TENANT_A,
+          undefined,
+        );
+        return { t, choice: fid(0x2ff), rows: [1] };
+      },
+    ],
+  ];
+
+  it.each(stale)(
+    "%s ⇒ RESTOCK_LOCATION_REQUIRED with an empty refreshed list, nothing written",
+    async (_name, build) => {
+      for (const method of ["previewIn", "executeIn"] as const) {
+        const { t, choice, rows } = await build();
+        const before = await state(t, rows);
+        t.calls.length = 0;
+
+        const result = await t.restock[method](input([line(1, 1, { itemId: choice })]), undefined);
+
+        expect(result.ok).toBe(false);
+        if (!result.ok) {
+          const refusal = result.error as RestockRefusalError;
+          expect(refusal.refusalCode).toBe("RESTOCK_LOCATION_REQUIRED");
+          expect(refusal.lines).toEqual([{ lineRef: fid(0x701), candidates: [] }]);
+        }
+        expect(
+          t.calls.some((call) => call.startsWith("claimReturn") || call.startsWith("save")),
+        ).toBe(false);
+        expect(await state(t, rows)).toEqual(before);
+      }
+    },
+  );
+
+  it("a choice valid at the snapshot but exhausted by an EARLIER line of the same allocation stays capped (applied 0, shortfall = requested)", async () => {
+    const t = buildCommitApp();
+    await t.seedRow(1, { productId: P1, warehouseId: W1, variantId: V1 }, 7);
+    await shipped(t, 1, 2);
+
+    const result = value(
+      await t.restock.executeIn(
+        input([line(1, 2, { itemId: itemOf(1) }), line(2, 1, { itemId: itemOf(1) })]),
+        undefined,
+      ),
+    );
+
+    expect(result.outcomes.map((o) => [o.applied, o.shortfall, o.outcome])).toEqual([
+      [2, 0, "restocked"],
+      [0, 1, "capped"],
+    ]);
   });
 });

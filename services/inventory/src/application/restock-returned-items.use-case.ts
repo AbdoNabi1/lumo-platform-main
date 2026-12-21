@@ -47,8 +47,10 @@ export interface RestockLineOutcome {
   readonly productId: string;
   readonly variantId: string | null;
   readonly requested: number;
-  /** 0..requested; shortfall = requested − applied. */
+  /** 0..requested. */
   readonly applied: number;
+  /** requested − applied: 0 for a full restock, the whole request when nothing is taken back. */
+  readonly shortfall: number;
   readonly outcome: RestockLineOutcomeKind;
   readonly itemId: string | null;
   readonly warehouseId: string | null;
@@ -290,6 +292,7 @@ function result(
           ...base,
           variantId: variantOfGroup.get(entry.itemId) ?? line.variantId,
           applied: entry.applied,
+          shortfall: line.quantity - entry.applied,
           outcome: entry.applied === line.quantity ? "restocked" : "capped",
           itemId: entry.itemId,
           warehouseId: entry.warehouseId,
@@ -299,6 +302,7 @@ function result(
           ...base,
           variantId: line.variantId,
           applied: 0,
+          shortfall: line.quantity,
           outcome: "capped",
           itemId: entry.itemId,
           warehouseId: warehouseOf(entry.itemId),
@@ -308,6 +312,7 @@ function result(
           ...base,
           variantId: line.variantId,
           applied: 0,
+          shortfall: line.quantity,
           outcome: "no_recorded_deduction",
           itemId: null,
           warehouseId: null,

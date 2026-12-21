@@ -10,6 +10,11 @@ import {
 } from "../domain/stock-adjustment";
 import { journalWrite } from "./in-memory-tenant-unit-of-work";
 
+/** UUID equality as PostgreSQL's uuid type sees it: case-insensitive. Absent values never equal anything but absent. */
+function sameUuid(left: string | null | undefined, right: string | null | undefined): boolean {
+  return (left ?? null)?.toLowerCase() === (right ?? null)?.toLowerCase();
+}
+
 export interface InMemoryInventoryAdjustmentLogDeps {
   readonly clock: Clock;
 }
@@ -113,18 +118,20 @@ export class InMemoryInventoryAdjustmentLog implements InventoryAdjustmentLog {
       if (entry.kind !== "order_return") {
         throw new Error("claimOrderReturn only claims kind 'order_return' rows");
       }
+      // PostgreSQL compares uuid columns by value, so the UUID key parts (return id, item id) and the history-row id
+      // are compared canonically here; the tenant stays an exact string, like `order_ref` everywhere.
       const exists = this.rows.some(
         (row) =>
           row.kind === "order_return" &&
           row.tenantId === tenantId &&
-          row.returnRequestId === entry.returnRequestId &&
-          row.itemId === entry.itemId,
+          sameUuid(row.returnRequestId, entry.returnRequestId) &&
+          sameUuid(row.itemId, entry.itemId),
       );
       if (exists) {
         resolve(false);
         return;
       }
-      if (this.rows.some((row) => row.id === entry.id)) {
+      if (this.rows.some((row) => sameUuid(row.id, entry.id))) {
         throw new Error("inventory adjustment id already exists");
       }
       const appended = { ...entry, createdAt: new Date(this.clock.now().getTime()) };

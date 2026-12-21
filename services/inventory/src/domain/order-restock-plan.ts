@@ -155,29 +155,42 @@ function evaluateItem(
   if (new Set([...facts.map((fact) => fact.warehouseId), row.warehouseId]).size > 1) {
     return refused("warehouse_mismatch");
   }
-  const ledgerVariants = new Set(
-    facts.map((fact) => fact.variantRef).filter((variant): variant is string => variant !== null),
-  );
-  if (ledgerVariants.size > 1) return refused("mixed_variant_identity");
-  const [ledgerVariant] = [...ledgerVariants];
-  const hasNullEvidence = facts.some((fact) => fact.variantRef === null);
+  // Variant evidence, by kind. Only SHIPMENT facts are evidence of which variant the deduction came from: a prior
+  // `order_return` is derived from an earlier plan and never proves anything (R2.2).
+  const nonNull = (values: readonly (string | null)[]): Set<string> =>
+    new Set(values.filter((value): value is string => value !== null));
+  const shipments = facts.filter((fact) => fact.kind === "order_shipment");
+  const shipmentVariants = nonNull(shipments.map((fact) => fact.variantRef));
+  if (shipmentVariants.size > 1 || nonNull(facts.map((fact) => fact.variantRef)).size > 1) {
+    return refused("mixed_variant_identity");
+  }
+  const [evidence] = [...shipmentVariants];
+  const shipmentHasNull = shipments.some((fact) => fact.variantRef === null);
+  const anyNull = facts.some((fact) => fact.variantRef === null);
 
   let variant: string | null;
   if (row.variantRef !== null) {
-    if (ledgerVariant !== undefined && ledgerVariant !== row.variantRef) {
-      return refused("conflicting_variant");
+    // Any non-null variant anywhere in the item's movements must be the row's own.
+    if (nonNull(facts.map((fact) => fact.variantRef)).size > 0) {
+      const [seen] = [...nonNull(facts.map((fact) => fact.variantRef))];
+      if (seen !== row.variantRef) return refused("conflicting_variant");
+    }
+    // A null shipment fact can never ride a physical row that carries a variant (R4: legacy rows are null rows).
+    if (shipmentHasNull) {
+      return refused(evidence !== undefined ? "mixed_variant_identity" : "variant_unproven");
     }
     variant = row.variantRef;
-  } else if (ledgerVariant !== undefined) {
-    // A legacy null row: positive non-null ledger evidence, and any null ledger row of the same row must be
-    // confirmed by the order's single identity for the product (R4); otherwise the null rows could be anything.
-    if (hasNullEvidence && soleOrderVariant(identities, productId) !== ledgerVariant) {
+  } else if (evidence !== undefined) {
+    // Legacy null physical row with AFFIRMATIVE matching non-null shipment evidence on this very item. Null facts
+    // beside it join the pool only when the order has exactly ONE identity for the product and it is that variant (R4).
+    if (anyNull && soleOrderVariant(identities, productId) !== evidence) {
       return refused("mixed_variant_identity");
     }
-    variant = ledgerVariant;
+    variant = evidence;
   } else {
-    // Null-only history never proves a variant by itself; only the order's single NON-null identity does (R4).
-    variant = soleOrderVariant(identities, productId) ?? null;
+    // No affirmative shipment evidence: null-only history, or none at all. Neither the order's identity nor a prior
+    // return supplies it, so the variant stays unproven (a line on this product is refused as `variant_unproven`).
+    variant = null;
   }
 
   const shipped = sum(
@@ -269,9 +282,7 @@ export function planOrderRestock(input: RestockPlanInput): RestockPlan {
     if (items.some((item) => item.variant === null)) return refuse("variant_unproven");
 
     const pools = items.filter((item) => item.variant === lineVariant);
-    if (pools.length === 0) {
-      return { kind: "no_recorded_deduction", lineRef: line.lineRef, requested: line.quantity };
-    }
+    // Positive pre-allocation candidates, computed AFTER the identity checks and BEFORE anything is allocated.
     const candidates: RestockCandidate[] = pools
       .filter((item) => item.remaining > 0)
       .map((item) => ({
@@ -279,31 +290,31 @@ export function planOrderRestock(input: RestockPlanInput): RestockPlan {
         warehouseId: item.warehouseId,
         remaining: item.remaining,
       }));
-    const exhausted = (): Decision => ({
-      kind: "capped_zero",
-      lineRef: line.lineRef,
-      requested: line.quantity,
-      itemId:
-        pools.find((item) => item.itemId === line.itemId)?.itemId ??
-        (pools.length === 1 ? (pools[0]?.itemId ?? null) : null),
-    });
-
+    // A stale or foreign staff choice is never honoured and never defaulted: every non-null choice outside the
+    // candidates is `location_required` with the refreshed list, including an EMPTY one (B4, R7, blocker 2). A selection
+    // that was valid at the snapshot but is exhausted by an earlier line of THIS allocation stays `capped_zero` below.
     if (line.itemId !== null) {
-      if (candidates.some((candidate) => candidate.itemId === line.itemId)) {
-        return { kind: "selected", itemId: line.itemId };
-      }
-      // Stale or foreign choice: never rerouted, even when exactly one other candidate remains.
-      return candidates.length > 0
-        ? { kind: "location_required", lineRef: line.lineRef, candidates }
-        : exhausted();
+      return candidates.some((candidate) => candidate.itemId === line.itemId)
+        ? { kind: "selected", itemId: line.itemId }
+        : { kind: "location_required", lineRef: line.lineRef, candidates };
+    }
+    // Only an OMITTED choice defaults, and only here may "absent" and "exhausted" be answered.
+    if (pools.length === 0) {
+      return { kind: "no_recorded_deduction", lineRef: line.lineRef, requested: line.quantity };
     }
     const [sole] = candidates;
     if (candidates.length === 1 && sole !== undefined) {
       return { kind: "selected", itemId: sole.itemId };
     }
-    return candidates.length > 1
-      ? { kind: "location_required", lineRef: line.lineRef, candidates }
-      : exhausted();
+    if (candidates.length > 1) {
+      return { kind: "location_required", lineRef: line.lineRef, candidates };
+    }
+    return {
+      kind: "capped_zero",
+      lineRef: line.lineRef,
+      requested: line.quantity,
+      itemId: pools.length === 1 ? (pools[0]?.itemId ?? null) : null,
+    };
   };
 
   // Allocation in persisted line order against one decrementing cap per item.
