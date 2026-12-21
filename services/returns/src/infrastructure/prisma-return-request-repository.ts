@@ -1,8 +1,8 @@
 import { runReadScoped, type Database, type Prisma, type TransactionClient } from "@platform/db";
 import type { EventContext, OutboxWriter } from "@platform/messaging";
-import { ConcurrencyError } from "@platform/utils";
+import { ConcurrencyError, UnexpectedError } from "@platform/utils";
 import type { ReturnRequest } from "../domain/return-request";
-import type { ReturnRequestRepository } from "../domain/return-request-repository";
+import type { ReturnListing, ReturnRequestRepository } from "../domain/return-request-repository";
 import { ReturnRequestMapper } from "./return-request.mapper";
 
 export interface PrismaReturnRequestRepositoryDeps {
@@ -155,7 +155,7 @@ export class PrismaReturnRequestRepository implements ReturnRequestRepository {
     tenantId: string,
     tx?: unknown,
   ): Promise<ReturnRequest | null> {
-    const found = await this.readByOrder(orderRef, tenantId, tx, "newest");
+    const found = this.strict(await this.readByOrder(orderRef, tenantId, tx, "newest"));
     return found[0] ?? null;
   }
 
@@ -164,7 +164,24 @@ export class PrismaReturnRequestRepository implements ReturnRequestRepository {
     tenantId: string,
     tx?: unknown,
   ): Promise<readonly ReturnRequest[]> {
+    return this.strict(await this.readByOrder(orderRef, tenantId, tx, "all"));
+  }
+
+  async listByOrderTolerant(
+    orderRef: string,
+    tenantId: string,
+    tx?: unknown,
+  ): Promise<ReturnListing> {
     return this.readByOrder(orderRef, tenantId, tx, "all");
+  }
+
+  /** The strict reads never hand back a partial list: an unreadable row is an error, not an omission. */
+  private strict(listing: ReturnListing): readonly ReturnRequest[] {
+    const first = listing.unreadable[0];
+    if (first !== undefined) {
+      throw new UnexpectedError(`Corrupt return row ${first.returnId}: it cannot be read`);
+    }
+    return listing.returns;
   }
 
   /**
@@ -177,10 +194,10 @@ export class PrismaReturnRequestRepository implements ReturnRequestRepository {
     tenantId: string,
     tx: unknown,
     mode: "all" | "newest",
-  ): Promise<ReturnRequest[]> {
+  ): Promise<ReturnListing> {
     const refKey = orderRef.trim().toLowerCase();
-    if (refKey === "") return [];
-    const run = async (client: TransactionClient): Promise<ReturnRequest[]> => {
+    if (refKey === "") return { returns: [], unreadable: [] };
+    const run = async (client: TransactionClient): Promise<ReturnListing> => {
       const ids =
         mode === "newest"
           ? await client.$queryRaw<{ id: string }[]>`
@@ -191,13 +208,23 @@ export class PrismaReturnRequestRepository implements ReturnRequestRepository {
           : await client.$queryRaw<{ id: string }[]>`
               SELECT "id" FROM "returns"."return_requests"
               WHERE "tenant_id" = ${tenantId} AND lower(btrim("order_ref")) = ${refKey}`;
-      if (ids.length === 0) return [];
+      if (ids.length === 0) return { returns: [], unreadable: [] };
       const rows = await client.returnRequest.findMany({
         where: { tenantId, id: { in: ids.map((r) => r.id) } },
         include: { attempts: { where: { tenantId }, orderBy: { occurredAt: "asc" } } },
         orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       });
-      return rows.map((row) => this.toAggregate(row));
+      const returns: ReturnRequest[] = [];
+      const unreadable: { returnId: string; orderRef: string }[] = [];
+      for (const row of rows) {
+        try {
+          returns.push(this.toAggregate(row));
+        } catch {
+          // a corrupt row is named (id + order ref as stored), never guessed at and never dropped silently
+          unreadable.push({ returnId: row.id, orderRef: row.orderRef });
+        }
+      }
+      return { returns, unreadable };
     };
     return tx !== undefined && tx !== null
       ? run(tx as TransactionClient)

@@ -219,6 +219,33 @@ describe("InMemoryReturnRequestRepository", () => {
     expect(outboxStore.snapshot().length).toBe(before);
   });
 
+  it("listByOrderTolerant names a row that cannot hydrate (id + order ref only) and keeps the rest; the strict list throws instead of omitting it", async () => {
+    expect.hasAssertions();
+    const { repo } = setup();
+    await repo.save(newReturn(id(1), { createdAt: T0 }), TENANT_A);
+    repo.seedRawRow(TENANT_A, {
+      id: id(2),
+      orderRef: ORDER.toUpperCase(),
+      items: [{ orderItemRef: LINE, productRef: "", quantity: 1, reason: { code: "x" } }],
+      status: "requested",
+      approval: {},
+      rmaNumber: null,
+      inspections: [],
+      refundDecision: {},
+      version: 1,
+      createdAt: new Date(T0.getTime() + 5),
+      submissionKey: null,
+      submissionDigest: null,
+      decision: {},
+      receiptEvidence: {},
+    });
+    const listing = await repo.listByOrderTolerant(ORDER, TENANT_A);
+    expect(listing.returns.map((r) => r.id.toString())).toEqual([id(1)]);
+    expect(listing.unreadable).toEqual([{ returnId: id(2), orderRef: ORDER.toUpperCase() }]);
+    await expect(repo.listByOrder(ORDER, TENANT_A)).rejects.toThrow(/Corrupt return row/);
+    expect((await repo.listByOrderTolerant(ORDER, TENANT_B)).unreadable).toEqual([]);
+  });
+
   it("reloads equal-timestamp attempts in sequence order and a subsequent append continues it (shuffled stored rows)", async () => {
     expect.hasAssertions();
     const { repo } = setup();

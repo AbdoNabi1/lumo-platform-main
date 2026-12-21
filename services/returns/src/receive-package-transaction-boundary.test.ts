@@ -4,7 +4,7 @@ import { ProductRef, UniqueEntityId } from "@platform/domain";
 import type { TransactionalUnitOfWork } from "@platform/repository";
 import { ConcurrencyError } from "@platform/utils";
 import { ReturnRequest } from "./domain/return-request";
-import type { ReturnRequestRepository } from "./domain/return-request-repository";
+import type { ReturnListing, ReturnRequestRepository } from "./domain/return-request-repository";
 import { ReturnItem } from "./domain/value-objects/return-item";
 import { ReturnReason } from "./domain/value-objects/return-reason";
 import { ReceivePackage, type ReceivePackageDeps } from "./application/return-lifecycle.use-cases";
@@ -80,6 +80,10 @@ class PostgresLikeReturnRequestRepository implements ReturnRequestRepository {
     return [...this.rows.values()]
       .map((entry) => ReturnRequestMapper.toDomain(entry.row, entry.attempts))
       .filter((returnRequest) => returnRequest.orderRef === orderRef);
+  }
+
+  async listByOrderTolerant(orderRef: string): Promise<ReturnListing> {
+    return { returns: await this.listByOrder(orderRef), unreadable: [] };
   }
 
   async findBySubmissionKey(key: string): Promise<ReturnRequest | null> {

@@ -4,7 +4,7 @@ import { ProductRef, UniqueEntityId } from "@platform/domain";
 import { ReturnRequest } from "../domain/return-request";
 import { ReturnItem } from "../domain/value-objects/return-item";
 import { ReturnReason } from "../domain/value-objects/return-reason";
-import type { ReturnRequestRepository } from "../domain/return-request-repository";
+import type { ReturnListing, ReturnRequestRepository } from "../domain/return-request-repository";
 import { AcceptItems, DecideResolution, InspectItems } from "./return-lifecycle.use-cases";
 import type { PaymentsPort, RefundVerificationPort } from "./ports";
 import { InMemoryInventoryAdapter } from "../infrastructure/in-memory-port-adapters";
@@ -46,6 +46,10 @@ class FakeReturnRequestRepository implements ReturnRequestRepository {
 
   async listByOrder(orderRef: string): Promise<readonly ReturnRequest[]> {
     return [...this.store.values()].filter((returnRequest) => returnRequest.orderRef === orderRef);
+  }
+
+  async listByOrderTolerant(orderRef: string): Promise<ReturnListing> {
+    return { returns: await this.listByOrder(orderRef), unreadable: [] };
   }
 
   async findBySubmissionKey(key: string): Promise<ReturnRequest | null> {

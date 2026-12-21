@@ -2,7 +2,7 @@ import type { EventContext, OutboxWriter } from "@platform/messaging";
 import { isRollbackJournal } from "@platform/messaging";
 import { ConcurrencyError } from "@platform/utils";
 import type { ReturnRequest } from "../domain/return-request";
-import type { ReturnRequestRepository } from "../domain/return-request-repository";
+import type { ReturnListing, ReturnRequestRepository } from "../domain/return-request-repository";
 import {
   ReturnRequestMapper,
   type AttemptRow,
@@ -119,7 +119,31 @@ export class InMemoryReturnRequestRepository implements ReturnRequestRepository 
   }
 
   listByOrder(orderRef: string, tenantId: string): Promise<readonly ReturnRequest[]> {
-    return Promise.resolve(this.matching(orderRef, tenantId).map((stored) => this.hydrate(stored)));
+    try {
+      return Promise.resolve(
+        this.matching(orderRef, tenantId).map((stored) => this.hydrate(stored)),
+      );
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+    }
+  }
+
+  listByOrderTolerant(orderRef: string, tenantId: string): Promise<ReturnListing> {
+    const returns: ReturnRequest[] = [];
+    const unreadable: { returnId: string; orderRef: string }[] = [];
+    for (const stored of this.matching(orderRef, tenantId)) {
+      try {
+        returns.push(this.hydrate(stored));
+      } catch {
+        unreadable.push({ returnId: stored.row.id, orderRef: stored.row.orderRef });
+      }
+    }
+    return Promise.resolve({ returns, unreadable });
+  }
+
+  /** Test seam: writes a stored row as-is (bypassing the aggregate), to model historical rows that cannot hydrate. */
+  seedRawRow(tenantId: string, row: ReturnRequestRow, attempts: readonly AttemptRow[] = []): void {
+    this.bucket(tenantId).set(row.id, { row: structuredClone(row), attempts });
   }
 
   private bucket(tenantId: string): Map<string, StoredReturn> {

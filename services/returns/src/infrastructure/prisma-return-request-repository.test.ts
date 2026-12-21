@@ -340,6 +340,26 @@ describe("PrismaReturnRequestRepository (unit, fake client)", () => {
     expect(many[0].include.attempts.where).toEqual({ tenantId: TENANT });
   });
 
+  it("a row that cannot hydrate is NAMED by the tolerant list (stored id + order ref, no guessed facts) and makes the strict reads throw", async () => {
+    expect.hasAssertions();
+    const corrupt = storedRow({
+      id: "00000000-0000-4000-8000-000000000009",
+      orderRef: "ORDER-X",
+      items: [{ productRef: "" }],
+    });
+    const { repo, client } = setup({
+      ids: [RETURN_ID, "00000000-0000-4000-8000-000000000009"],
+      rows: [storedRow(), corrupt],
+    });
+    const listing = await repo.listByOrderTolerant(ORDER, TENANT, client);
+    expect(listing.returns.map((r) => r.id.toString())).toEqual([RETURN_ID]);
+    expect(listing.unreadable).toEqual([
+      { returnId: "00000000-0000-4000-8000-000000000009", orderRef: "ORDER-X" },
+    ]);
+    await expect(repo.listByOrder(ORDER, TENANT, client)).rejects.toThrow(/Corrupt return row/);
+    await expect(repo.findByOrderRef(ORDER, TENANT, client)).rejects.toThrow(/Corrupt return row/);
+  });
+
   it("listByOrder answers [] without a second query when no row matches, and for a blank ref without any query", async () => {
     expect.hasAssertions();
     const { repo, client } = setup({ ids: [] });
