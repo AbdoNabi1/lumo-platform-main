@@ -74,6 +74,13 @@ import {
   INVENTORY_SHIPMENT_COMMIT_GROUP,
 } from "./inventory-shipment-commit.consumers";
 import {
+  hasSelectiveAdjustmentProbe,
+  hasTenantBoundedAdjustmentScan,
+  planNodes,
+  seqScansOfAdjustments,
+  usesIndex,
+} from "./explain-plan";
+import {
   InventoryCancelCleanupHandler,
   InventoryShipmentCommitHandler,
   type CancelledPayload,
@@ -2389,20 +2396,11 @@ describe.runIf(Boolean(databaseUrl))(
         // (inventory_adjustments_order_ledger_idx, 3b-1b-3) give tenant-bounded index access to order_shipment rows, so the
         // planner may legitimately pick either for the anti-join. What must hold: an index on that table, no seq scan of it.
         const nodes = planNodes(plan);
-        const allowed = [
-          "inventory_adjustments_order_shipment_once_idx",
-          "inventory_adjustments_order_ledger_idx",
-        ];
-        const indexNames = nodes
-          .map((node) => node["Index Name"])
-          .filter((name): name is string => typeof name === "string");
-        expect(indexNames.some((name) => allowed.includes(name))).toBe(true);
-        expect(
-          nodes.filter(
-            (node) =>
-              node["Node Type"] === "Seq Scan" && node["Relation Name"] === "inventory_adjustments",
-          ),
-        ).toEqual([]);
+        expect(usesIndex(nodes, "fulfillment_orders_dispatched_idx")).toBe(true);
+        // an allowed adjustments index scan whose OWN Index Cond carries the tenant equality (an allowed index with no
+        // tenant condition, or an unlisted index, does not count), and no sequential scan of the table
+        expect(hasTenantBoundedAdjustmentScan(nodes)).toBe(true);
+        expect(seqScansOfAdjustments(nodes)).toEqual([]);
 
         await prisma.inventoryAdjustment.deleteMany({
           where: { tenantId: { startsWith: `${prefix}-` } },
@@ -2411,6 +2409,67 @@ describe.runIf(Boolean(databaseUrl))(
           where: { tenantId: { startsWith: `${prefix}-` } },
         });
       });
+
+      it("(23i) EXPLAIN at scale: ONE tenant with 20,000 dispatched orders (every other one unshipped) probes inventory_adjustments by tenant AND fulfilment in the scan's own Index Cond", async () => {
+        const prefix = `t3c-big-${crypto.randomUUID().slice(0, 8)}`;
+        const bigTenant = `${prefix}-big`;
+        const others = Array.from({ length: 5 }, (_, n) => `${prefix}-other-${n}`);
+        for (const tenant of [bigTenant, ...others]) tracked.tenants.add(tenant);
+        try {
+          // deterministic (no random()): dispatch order is the series order; odd positions of the big tenant are shipped
+          await prisma.$executeRaw`
+          INSERT INTO "fulfillment"."fulfillment_orders"
+            ("id", "tenant_id", "order_ref", "items", "status", "carrier_reference", "packages", "version",
+             "created_at", "updated_at", "dispatched_at")
+          SELECT gen_random_uuid(), ${bigTenant}, gen_random_uuid()::text, '[]'::jsonb,
+                 'shipment_dispatched', '{}'::jsonb, '[]'::jsonb, 0, now(), now(),
+                 timestamp '2026-01-01 00:00:00' + (g || ' seconds')::interval
+            FROM generate_series(1, 20000) g`;
+          // the other tenants stay: fully shipped histories that make tenant_id a skewed, multi-valued column
+          await prisma.$executeRaw`
+          INSERT INTO "fulfillment"."fulfillment_orders"
+            ("id", "tenant_id", "order_ref", "items", "status", "carrier_reference", "packages", "version",
+             "created_at", "updated_at", "dispatched_at")
+          SELECT gen_random_uuid(), ${prefix} || '-other-' || (g % 5), gen_random_uuid()::text, '[]'::jsonb,
+                 'shipment_dispatched', '{}'::jsonb, '[]'::jsonb, 0, now(), now(),
+                 timestamp '2026-01-01 00:00:00' + (g || ' seconds')::interval
+            FROM generate_series(1, 5000) g`;
+          await prisma.$executeRaw`
+          INSERT INTO "inventory"."inventory_adjustments"
+            ("id", "tenant_id", "item_id", "product_ref", "warehouse_id", "kind", "reason", "delta",
+             "on_hand_after", "reserved_after", "order_ref", "fulfillment_order_id")
+          SELECT gen_random_uuid(), ranked."tenant_id", gen_random_uuid(), 'p', 'w', 'order_shipment', 'correction',
+                 -1, 5, 0, ranked."order_ref", ranked."id"
+            FROM (SELECT fo."id", fo."tenant_id", fo."order_ref",
+                         row_number() OVER (PARTITION BY fo."tenant_id" ORDER BY fo."dispatched_at", fo."id") AS position
+                    FROM "fulfillment"."fulfillment_orders" fo
+                   WHERE fo."tenant_id" LIKE ${prefix + "-%"}) ranked
+           WHERE ranked."tenant_id" <> ${bigTenant} OR ranked.position % 2 = 1`;
+          await prisma.$executeRawUnsafe(`ANALYZE "fulfillment"."fulfillment_orders"`);
+          await prisma.$executeRawUnsafe(`ANALYZE "inventory"."inventory_adjustments"`);
+
+          const plan = await runWithRlsEnforced(prisma, bigTenant, RLS_TABLES, (tx) =>
+            tx.$queryRawUnsafe<{ "QUERY PLAN": unknown }[]>(
+              `EXPLAIN (FORMAT JSON) ${candidateSql(bigTenant, 10)}`,
+            ),
+          );
+          process.stdout.write(`inventory.shipment_commit.explain_large ${JSON.stringify(plan)}
+`);
+          const nodes = planNodes(plan);
+          expect(usesIndex(nodes, "fulfillment_orders_dispatched_idx")).toBe(true);
+          expect(seqScansOfAdjustments(nodes)).toEqual([]);
+          // a tenant-wide bitmap (+ Materialize) would be replayed per unmatched outer order: the per-order key must be
+          // in the scan's own Index Cond — a Join Filter or heap Filter does not count
+          expect(hasSelectiveAdjustmentProbe(nodes)).toBe(true);
+        } finally {
+          await prisma.inventoryAdjustment.deleteMany({
+            where: { tenantId: { startsWith: `${prefix}-` } },
+          });
+          await prisma.fulfillmentOrder.deleteMany({
+            where: { tenantId: { startsWith: `${prefix}-` } },
+          });
+        }
+      }, 180_000);
     });
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -3255,34 +3314,6 @@ describe.runIf(Boolean(databaseUrl))(
     }, 120_000);
   },
 );
-
-type PlanNode = Record<string, unknown>;
-
-/**
- * Every node of an `EXPLAIN (FORMAT JSON)` result, found by walking the `Plan` / `Plans` tree (never by substring).
- * Accepts the raw `$queryRawUnsafe` rows: the `QUERY PLAN` cell is either the parsed JSON array or its text.
- */
-function planNodes(rows: readonly { "QUERY PLAN": unknown }[]): PlanNode[] {
-  const found: PlanNode[] = [];
-  const visit = (node: unknown): void => {
-    if (typeof node !== "object" || node === null) return;
-    const current = node as PlanNode;
-    found.push(current);
-    const children = current["Plans"];
-    if (Array.isArray(children)) children.forEach(visit);
-  };
-  for (const row of rows) {
-    const cell: unknown =
-      typeof row["QUERY PLAN"] === "string"
-        ? (JSON.parse(row["QUERY PLAN"]) as unknown)
-        : row["QUERY PLAN"];
-    const roots = Array.isArray(cell) ? cell : [cell];
-    for (const root of roots) {
-      if (typeof root === "object" && root !== null) visit((root as PlanNode)["Plan"]);
-    }
-  }
-  return found;
-}
 
 /** The reconciler's candidate statement, first page (no cursor), with the tenant and slice inlined for EXPLAIN. */
 function candidateSql(tenantId: string, slice: number): string {
