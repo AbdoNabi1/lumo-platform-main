@@ -60,7 +60,11 @@ import {
   buildShipmentCommitReconciler,
   SHIPMENT_COMMIT_RECONCILE_GROUP,
 } from "../inventory/shipment-commit-reconciler";
-import { probeShipmentCommitSchema } from "../inventory/shipment-commit-schema";
+import {
+  KIND_CHECK_SIX_KINDS,
+  normalizeCheckDefinition,
+  probeShipmentCommitSchema,
+} from "../inventory/shipment-commit-schema";
 import { readTenantDirectoryPage } from "../inventory/tenant-directory-reader";
 import { startOutboxDelivery } from "../outbox-delivery-runtime";
 import { startWorker } from "../worker";
@@ -2769,37 +2773,44 @@ describe.runIf(Boolean(databaseUrl))(
       "$name: the probe names it, the worker stays alive and unready, delivery never starts and the queued dispatch + cancellation rows stay pending",
       async (variant) => {
         await heal();
-        await run(variant.statements);
-        const world = await queueWorld();
+        try {
+          await run(variant.statements);
+          const world = await queueWorld();
 
-        const status = await probeShipmentCommitSchema({ prisma: db } as unknown as RuntimeCore);
-        const worker = await boot();
-        // several relay intervals (200 ms) — a delivery loop would have settled both rows by now
-        await new Promise((resolve) => setTimeout(resolve, 1_500));
+          const status = await probeShipmentCommitSchema({ prisma: db } as unknown as RuntimeCore);
+          const worker = await boot();
+          // several relay intervals (200 ms) — a delivery loop would have settled both rows by now
+          await new Promise((resolve) => setTimeout(resolve, 1_500));
 
-        expect(status.ready).toBe(false);
-        expect(status.missing).toEqual(variant.missing);
-        expect((await worker.readyz()).status).toBe(503);
-        expect((await worker.readyz()).body).toContain("inventory-shipment-commit-schema");
-        expect((await worker.healthz()).status).toBe(200);
-        expect(
-          worker.logs.filter((line) => line.message === "inventory.shipment_commit.schema_missing"),
-        ).toHaveLength(1);
-        expect(
-          worker.logs.some(
-            (line) => line.message === "inventory.shipment_commit.delivery_withheld",
-          ),
-        ).toBe(true);
-        expect(await rowStatuses([world.dispatchRowId, world.cancelRowId])).toEqual(
-          expect.arrayContaining([
-            { id: world.dispatchRowId, status: "pending", attempts: 0 },
-            { id: world.cancelRowId, status: "pending", attempts: 0 },
-          ]),
-        );
-        await noEffectYet(world);
-        expect(await kit.stockOf(world.order)).toMatchObject({ onHand: 10, reserved: 5 });
+          expect(status.ready).toBe(false);
+          expect(status.missing).toEqual(variant.missing);
+          expect((await worker.readyz()).status).toBe(503);
+          expect((await worker.readyz()).body).toContain("inventory-shipment-commit-schema");
+          expect((await worker.healthz()).status).toBe(200);
+          expect(
+            worker.logs.filter(
+              (line) => line.message === "inventory.shipment_commit.schema_missing",
+            ),
+          ).toHaveLength(1);
+          expect(
+            worker.logs.some(
+              (line) => line.message === "inventory.shipment_commit.delivery_withheld",
+            ),
+          ).toBe(true);
+          expect(await rowStatuses([world.dispatchRowId, world.cancelRowId])).toEqual(
+            expect.arrayContaining([
+              { id: world.dispatchRowId, status: "pending", attempts: 0 },
+              { id: world.cancelRowId, status: "pending", attempts: 0 },
+            ]),
+          );
+          await noEffectYet(world);
+          expect(await kit.stockOf(world.order)).toMatchObject({ onHand: 10, reserved: 5 });
 
-        await worker.stop();
+          await worker.stop();
+        } finally {
+          await Promise.allSettled(running.splice(0).map((worker) => worker.stop()));
+          await heal();
+        }
       },
       180_000,
     );
@@ -2822,6 +2833,83 @@ describe.runIf(Boolean(databaseUrl))(
           messageId: { in: [...messageIds] },
         },
       });
+
+    const applySix = async (reordered = false) => {
+      const kinds = reordered
+        ? "'receive', 'adjust', 'transfer_out', 'transfer_in', 'order_return', 'order_shipment'"
+        : "'receive', 'adjust', 'transfer_out', 'transfer_in', 'order_shipment', 'order_return'";
+      await run([
+        drop("inventory_adjustments_kind_check"),
+        `ALTER TABLE ${LEDGER} ADD CONSTRAINT "inventory_adjustments_kind_check" CHECK ("kind" IN (${kinds}))`,
+      ]);
+    };
+    it("six-kind catalog deparses exactly and the real probe is ready", async () => {
+      await heal();
+      try {
+        await applySix();
+        const rows = await db.$queryRaw<
+          { definition: string }[]
+        >`SELECT pg_get_constraintdef(k.oid) AS definition FROM pg_constraint k JOIN pg_class t ON t.oid = k.conrelid JOIN pg_namespace n ON n.oid = t.relnamespace WHERE n.nspname = 'inventory' AND t.relname = 'inventory_adjustments' AND k.conname = 'inventory_adjustments_kind_check'`;
+        expect(rows).toHaveLength(1);
+        process.stdout.write(
+          `inventory.shipment_commit.deparsed_six_kind_check ${JSON.stringify(rows)}\n`,
+        );
+        expect(normalizeCheckDefinition(rows[0]?.definition ?? "")).toBe(
+          normalizeCheckDefinition(KIND_CHECK_SIX_KINDS),
+        );
+        expect(await probeShipmentCommitSchema({ prisma: db } as unknown as RuntimeCore)).toEqual({
+          ready: true,
+          missing: [],
+        });
+      } finally {
+        await heal();
+      }
+    }, 120_000);
+    it("six-kind worker is ready and delivers queued dispatch and cancellation exactly once", async () => {
+      await heal();
+      try {
+        await applySix();
+        const world = await queueWorld();
+        const worker = await boot();
+        await waitUntilPublished([world.dispatchRowId, world.cancelRowId]);
+        expect((await worker.readyz()).status).toBe(200);
+        expect(
+          worker.logs.filter((line) => line.message === "inventory.shipment_commit.schema_missing"),
+        ).toEqual([]);
+        const stock = await kit.stockOf(world.order);
+        expect(stock).toMatchObject({ onHand: 7, reserved: 0 });
+        expect(stock.ledger).toHaveLength(1);
+        expect(stock.ledger[0]).toMatchObject({
+          kind: "order_shipment",
+          delta: -3,
+          fulfillmentOrderId: world.fulfilmentId,
+          orderRef: world.order.orderId,
+        });
+        expect(
+          await kit.markers(INVENTORY_SHIPMENT_COMMIT_GROUP, [world.dispatchRowId]),
+        ).toHaveLength(1);
+        expect(await kit.markers(INVENTORY_CANCEL_CLEANUP_GROUP, [world.cancelRowId])).toHaveLength(
+          1,
+        );
+        expect(await deadLettersOf([world.dispatchRowId, world.cancelRowId])).toBe(0);
+        await worker.stop();
+      } finally {
+        await Promise.allSettled(running.splice(0).map((worker) => worker.stop()));
+        await heal();
+      }
+    }, 180_000);
+    it("reordered six-kind real catalog is refused", async () => {
+      await heal();
+      try {
+        await applySix(true);
+        expect(await probeShipmentCommitSchema({ prisma: db } as unknown as RuntimeCore)).toEqual({
+          ready: false,
+          missing: ["check:kind"],
+        });
+      } finally {
+        await heal();
+      }
+    }, 120_000);
 
     it("(24) schema ABSENT, truly pre-migration queued rows: withheld and unmarked with /readyz 503; after the migration ALONE (no stamp restored) the dispatch is acknowledged as pre_cutover with no shipment ledger row and the cancellation releases the reservation", async () => {
       await heal();

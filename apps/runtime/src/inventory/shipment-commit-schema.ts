@@ -52,9 +52,17 @@ export interface ShipmentCommitSchemaStatus {
  * `kind` is TEXT and `delta` INTEGER (migration 20261211000000), so Postgres prints the literals `::text`-cast and
  * `delta < 0` bare. Only whitespace is normalised before comparing (see {@link normalizeCheckDefinition}).
  */
-export const SUPPORTED_KIND_CHECK_DEFINITIONS: readonly string[] = [
+// Deploy this bridge to every worker before widening the CHECK; never roll back to a five-kind-only worker.
+// This probe still attests only the shipment schema, not any return object.
+export const KIND_CHECK_FIVE_KINDS =
   "CHECK ((kind = ANY (ARRAY['receive'::text, 'adjust'::text, 'transfer_out'::text, " +
-    "'transfer_in'::text, 'order_shipment'::text])))",
+  "'transfer_in'::text, 'order_shipment'::text])))";
+export const KIND_CHECK_SIX_KINDS =
+  "CHECK ((kind = ANY (ARRAY['receive'::text, 'adjust'::text, 'transfer_out'::text, " +
+  "'transfer_in'::text, 'order_shipment'::text, 'order_return'::text])))";
+export const SUPPORTED_KIND_CHECK_DEFINITIONS: readonly string[] = [
+  KIND_CHECK_FIVE_KINDS,
+  KIND_CHECK_SIX_KINDS,
 ];
 
 export const SUPPORTED_ORDER_SHIPMENT_CHECK_DEFINITIONS: readonly string[] = [

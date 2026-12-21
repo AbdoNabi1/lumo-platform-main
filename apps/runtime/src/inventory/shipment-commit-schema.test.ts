@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeCore } from "../composition";
 import {
   SHIPMENT_COMMIT_SCHEMA_ITEMS,
+  KIND_CHECK_FIVE_KINDS,
+  KIND_CHECK_SIX_KINDS,
   SUPPORTED_KIND_CHECK_DEFINITIONS,
   SUPPORTED_ORDER_SHIPMENT_CHECK_DEFINITIONS,
   isSupportedCheckDefinition,
@@ -56,6 +58,88 @@ const ALL: readonly Row[] = SHIPMENT_COMMIT_SCHEMA_ITEMS.map((item) => ({
 function withDefinition(item: "check:kind" | "check:order_shipment", definition: string | null) {
   return ALL.map((row) => (row.item === item ? { item, definition } : row));
 }
+
+describe("six-kind bridge (3b-1b-3 T1a)", () => {
+  const six =
+    "CHECK ((kind = ANY (ARRAY['receive'::text, 'adjust'::text, 'transfer_out'::text, 'transfer_in'::text, 'order_shipment'::text, 'order_return'::text])))";
+  const verdict = async (definition: string | null) => {
+    const { core } = coreAnswering(async () => withDefinition("check:kind", definition));
+    return probeShipmentCommitSchema(core);
+  };
+  it("SUPPORTED_KIND_CHECK_DEFINITIONS is exactly [five-kind, six-kind], in that order", () => {
+    expect(KIND_CHECK_FIVE_KINDS).toBe(MIGRATION_KIND_CHECK);
+    expect(KIND_CHECK_SIX_KINDS).toBe(six);
+    expect(SUPPORTED_KIND_CHECK_DEFINITIONS).toEqual([MIGRATION_KIND_CHECK, six]);
+  });
+  it("the six-kind CHECK of migration 20261214000000 is ready", async () => {
+    await expect(verdict(six)).resolves.toEqual({ ready: true, missing: [] });
+  });
+  it("the five-kind CHECK stays ready", async () => {
+    await expect(verdict(MIGRATION_KIND_CHECK)).resolves.toEqual({ ready: true, missing: [] });
+  });
+  it("harmless whitespace differences of the six-kind CHECK stay ready", async () => {
+    await expect(
+      verdict(six.replace("(ARRAY[", "( ARRAY[").replace("])))", "] ) ) )")),
+    ).resolves.toEqual({ ready: true, missing: [] });
+  });
+  it.each([
+    [
+      "order_return before order_shipment",
+      six.replace(
+        "'order_shipment'::text, 'order_return'::text",
+        "'order_return'::text, 'order_shipment'::text",
+      ),
+    ],
+    [
+      "a seventh kind appended",
+      six.replace("'order_return'::text]", "'order_return'::text, 'other'::text]"),
+    ],
+    ["order_shipment removed", six.replace("'order_shipment'::text, ", "")],
+    ["wrong cast", six.replace("'order_return'::text", "'order_return'::varchar")],
+    [
+      "six kinds AND an exclusion",
+      six
+        .replace("CHECK ((kind", "CHECK (((kind")
+        .replace("])))", "]))) AND (kind <> 'order_return'::text))"),
+    ],
+    [
+      "six kinds OR a disjunct",
+      six
+        .replace("CHECK ((kind", "CHECK (((kind")
+        .replace("])))", "]))) OR (kind = 'other'::text))"),
+    ],
+  ])("six-kind family: %s is NOT ready", async (_name, definition) => {
+    await expect(verdict(definition)).resolves.toEqual({ ready: false, missing: ["check:kind"] });
+  });
+  it("a six-kind kind CHECK with a WEAKENED order_shipment CHECK is NOT ready", async () => {
+    const rows = withDefinition("check:kind", six).map((row) =>
+      row.item === "check:order_shipment"
+        ? { ...row, definition: MIGRATION_SHIPMENT_CHECK.replace(" AND ", " OR ") }
+        : row,
+    );
+    const { core } = coreAnswering(async () => rows);
+    await expect(probeShipmentCommitSchema(core)).resolves.toEqual({
+      ready: false,
+      missing: ["check:order_shipment"],
+    });
+  });
+  it("a six-kind row without definition is not ready", async () => {
+    await expect(verdict(null)).resolves.toEqual({ ready: false, missing: ["check:kind"] });
+  });
+  it("the probe statement names no new object", async () => {
+    const { core, calls } = coreAnswering(async () => ALL);
+    await probeShipmentCommitSchema(core);
+    const sql = calls[0]?.sql ?? "";
+    expect(sql).not.toMatch(/return_request_id|order_return|order_ledger|returns\./);
+    expect(sql.match(/c\.table_name = 'inventory_adjustments'/g)).toHaveLength(1);
+    expect(sql.match(/t\.relname = 'inventory_adjustments'/g)).toHaveLength(3);
+  });
+  it("isSupportedCheckDefinition accepts both kind forms and ignores non-CHECK items", () => {
+    expect(isSupportedCheckDefinition("check:kind", six)).toBe(true);
+    expect(isSupportedCheckDefinition("check:kind", MIGRATION_KIND_CHECK)).toBe(true);
+    expect(isSupportedCheckDefinition("index:unique", null)).toBe(true);
+  });
+});
 
 describe("probeShipmentCommitSchema", () => {
   it("lists exactly the eight items the migration creates", () => {
