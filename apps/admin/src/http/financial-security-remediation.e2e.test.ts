@@ -8,8 +8,8 @@ import { adminRoutes } from "./admin-routes";
 import { cartRoutes } from "./cart-routes";
 import { checkoutRoutes } from "./checkout-routes";
 import { paymentsRoutes } from "./payments-routes";
-import { acceptThroughRepository } from "@platform/returns/testing";
-import { placeTestOrderWithLines, returnRequestRepositoryOf } from "./testing/orders-harness";
+import { returnsRoutes } from "./returns-routes";
+import { placeTestOrderWithLines } from "./testing/orders-harness";
 import {
   controllerDriver,
   seedSingleVariantProduct,
@@ -500,66 +500,51 @@ describe("Phase A.1 — F-03: payment-intent amount is always re-derived from th
 });
 
 describe("Phase A.1 — F-04: Returns refund amount is bounded when a refundable-ceiling check is wired", () => {
+  /** The whole walk through the versioned Returns routes (each body parsed by its route's own schema). */
   async function buildAcceptedReturn(admin: WiredAdmin): Promise<string> {
-    // Returns trusts only what the ORDER says: place a real order and return its line
+    // Returns trusts only what the ORDER says: place a real order and return its line. A real product and variant,
+    // because the stock coordinator refuses to restock a line whose variant it cannot prove.
+    const { productId, variantId } = await seedProduct(admin, 1999);
     const { orderId, lineRefs } = await placeTestOrderWithLines(
       admin,
-      [{ productId: "product-1", quantity: 1 }],
+      [{ productId, quantity: 1, variantRef: variantId }],
       "tenant-local",
     );
     const lineRef = lineRefs[0] ?? "";
-    const created = unwrap<{ returnId: string }>(
-      await admin.returns.create(staff, {
-        tenantId: "tenant-local",
+    const routes = returnsRoutes(admin);
+    const post = (path: string, returnId: string, body: unknown): Promise<Response> => {
+      const route = byPathAndMethod(routes, "POST", path);
+      return call(route, staff, { returnId }, route.schema?.body?.parse(body));
+    };
+    const { returnId } = unwrap<{ returnId: string }>(
+      await post("/returns", "", {
         orderRef: orderId,
         items: [
-          {
-            orderItemRef: lineRef,
-            productRef: "product-1",
-            quantity: 1,
-            reasonCode: "defective",
-          },
+          { orderItemRef: lineRef, productRef: productId, quantity: 1, reasonCode: "defective" },
         ],
       }),
       "create return",
     );
-    const returnId = created.returnId;
-    unwrap(
-      await admin.returns.decision(staff, { tenantId: "tenant-local", returnId, approved: true }),
-      "decision",
-    );
-    unwrap(
-      await admin.returns.rma(staff, { tenantId: "tenant-local", returnId, rmaNumber: "RMA-1" }),
-      "rma",
-    );
-    // the real named actions: a manual receipt, then the full-quantity inspection that completes it
-    unwrap(
-      await admin.returns.markReceived(staff, { tenantId: "tenant-local", returnId }),
-      "mark-received",
-    );
-    unwrap(
-      await admin.returns.inspection(staff, {
-        tenantId: "tenant-local",
-        returnId,
-        itemRef: lineRef,
-        passed: true,
-        confirmedQuantity: 1,
-      }),
-      "inspection",
-    );
-    // the public legacy accept is gone: it refuses and changes nothing ...
-    const legacy = await admin.returns.accept(staff, { tenantId: "tenant-local", returnId });
+    const step = async <T>(action: string, body: unknown): Promise<T> =>
+      unwrap<T>(await post(`/returns/:returnId/${action}`, returnId, body), action);
+    await step("decision", { approved: true });
+    await step("rma", { rmaNumber: "RMA-1" });
+    await step("mark-received", {});
+    const { version } = await step<{ version: number }>("inspection", {
+      itemRef: lineRef,
+      passed: true,
+      confirmedQuantity: 1,
+    });
+    const items = [{ orderItemRef: lineRef, disposition: "restock" }];
+    // the public legacy accept is gone: it refuses and changes nothing
+    const legacy = await post("/returns/:returnId/accept", returnId, { items });
     expect(legacy.status).toBe(409);
     expect((legacy.body as { code: string }).code).toBe("UPDATE_REQUIRED");
-    // ... so the ACCEPTED aggregate the resolution assertions need is seeded through the SAME repository (test wiring
-    // only, strict domain methods: manual receipt + full inspection are already stored above)
-    await acceptThroughRepository(returnRequestRepositoryOf(admin), {
-      tenantId: "tenant-local",
-      returnId,
-      dispositions: [{ orderItemRef: lineRef, disposition: "restock" }],
-      ids: { generate: () => crypto.randomUUID() },
-      clock: { now: () => new Date() },
+    const accepted = await step<{ status: string; replay: boolean }>("accept-decision", {
+      items,
+      expectedVersion: version,
     });
+    expect(accepted).toMatchObject({ status: "items_accepted", replay: false });
     return returnId;
   }
 

@@ -128,6 +128,41 @@ describe("RoleTableAccessControl", () => {
     expect(await acl.authorize(viewer, "finance:read")).toBe(false);
   });
 
+  const RETURN_WRITES = [
+    "returns:create",
+    "returns:decision",
+    "returns:rma",
+    "returns:receive",
+    "returns:inspection",
+    "returns:accept",
+    "returns:advance",
+    "returns:resolution",
+  ];
+
+  it("operators run the whole returns lifecycle, but the refund itself needs payments:refund, which they lack", async () => {
+    const op = who(["operator"]);
+    for (const permission of ["returns:read", ...RETURN_WRITES]) {
+      expect(await acl.authorize(op, permission), permission).toBe(true);
+    }
+    expect(await acl.authorize(op, "payments:refund")).toBe(false);
+  });
+
+  it("viewers read returns and change nothing about them", async () => {
+    const viewer = who(["viewer"]);
+    expect(await acl.authorize(viewer, "returns:read")).toBe(true);
+    for (const permission of [...RETURN_WRITES, "payments:refund"]) {
+      expect(await acl.authorize(viewer, permission), permission).toBe(false);
+    }
+  });
+
+  it("admins and the platform-admin may resolve a return and refund it", async () => {
+    for (const role of ["admin", "platform-admin"]) {
+      for (const permission of ["returns:resolution", "payments:refund"]) {
+        expect(await acl.authorize(who([role]), permission), `${role} ${permission}`).toBe(true);
+      }
+    }
+  });
+
   it("settings:read and settings:update (the checkout and customer-account settings) are admin-only (Wave 2a)", async () => {
     for (const permission of ["settings:read", "settings:update"]) {
       expect(await acl.authorize(who(["admin"]), permission)).toBe(true);
