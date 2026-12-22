@@ -328,7 +328,7 @@ describe.each(WRITES)("$name", ({ action, fields, write, args, answer, result, n
       sent: true,
       // only the operations that check a version after their replay check can be settled by it
       pending: ["mark received", "inspection", "reject items", "accept decision"].includes(name)
-        ? "clear"
+        ? "clear_if_new"
         : "keep",
       code: "RETURN_STALE",
       details: { code: "RETURN_STALE", ...details },
@@ -482,7 +482,7 @@ describe("create", () => {
     });
     expect(await submit()).toMatchObject({
       message: en.returnGuard.codes.RETURN_QUANTITY_EXCEEDED,
-      pending: "clear",
+      pending: "clear_if_new",
       details: { code: "RETURN_QUANTITY_EXCEEDED", ...details },
     });
   });
@@ -899,6 +899,12 @@ const LINE_INVALID = {
   fields: [{ field: "items.0.productRef", message: "does not match" }],
 };
 
+const CAPACITY = {
+  outcome: "conflict",
+  message: "m",
+  code: "RETURN_QUANTITY_EXCEEDED",
+};
+
 function tab() {
   const data = new Map<string, string>();
   return {
@@ -1021,18 +1027,22 @@ describe("a lost create and its retries", () => {
     expect(await readPending(storage, createScope)).toMatchObject({ status: "found" });
   });
 
-  it("still retires the key on a refusal judged after the replay lookup", async () => {
+  it("keeps the key of a reused create refused on capacity: the first call may still commit", async () => {
     const storage = tab();
     api.submitCreateReturn.mockResolvedValue({ outcome: "unknown" });
-    await submitHeld(storage);
-    api.submitCreateReturn.mockResolvedValue({
-      outcome: "conflict",
-      message: "m",
-      code: "RETURN_QUANTITY_EXCEEDED",
-    });
+    const first = await submitHeld(storage);
+    api.submitCreateReturn.mockResolvedValue(CAPACITY);
+    expect((await submitHeld(storage)).state).toMatchObject({ pending: "clear_if_new" });
+    expect((await submitHeld(storage)).key).toBe(first.key);
+    expect(await readPending(storage, createScope)).toMatchObject({ status: "found" });
+  });
+
+  it("retires the key of a sole fresh create refused on capacity", async () => {
+    const storage = tab();
+    api.submitCreateReturn.mockResolvedValue(CAPACITY);
     expect((await submitHeld(storage)).state).toMatchObject({
       message: en.returnGuard.codes.RETURN_QUANTITY_EXCEEDED,
-      pending: "clear",
+      pending: "clear_if_new",
     });
     expect(await readPending(storage, createScope)).toEqual({ status: "none" });
   });
@@ -1050,13 +1060,198 @@ describe("a lost create and its retries", () => {
 
 describe("what settles a targeted write", () => {
   it.each([
-    ["BUSINESS_RULE", "clear"],
+    ["BUSINESS_RULE", "clear_if_new"],
     ["VALIDATION", "clear_if_new"],
     ["CONCURRENCY", "keep"],
     ["RETURN_STALE", "keep"],
   ])("a decision refused with %s answers `%s`", async (code, pending) => {
-    api.submitDecision.mockResolvedValue({ outcome: "conflict", message: "m", code });
+    const outcome = code === "VALIDATION" ? "invalid" : "conflict";
+    api.submitDecision.mockResolvedValue({ outcome, message: "m", code, fields: [] });
     const state = await actions.decideReturnAction(IDLE, form({ ...TARGET, approved: "true" }));
     expect(state).toMatchObject({ pending });
+  });
+});
+
+/* -- fix round 2, G1+G2: what an answer proves, through the actions --------------------------------------------- */
+
+type WriteCase = (typeof WRITES)[number];
+const named = (name: string): WriteCase => WRITES.find((w) => w.name === name)!;
+
+/** One submit of a targeted write as the screen does it: hold, post the held key, settle. */
+async function submitTarget(
+  storage: ReturnType<typeof tab>,
+  operation: PendingScope["operation"],
+  write: WriteCase,
+  extra: Record<string, string> = {},
+) {
+  const at: PendingScope = { ...createScope, returnId: RETURN_ID, operation };
+  // an accept record carries its version and choices, or it reads back as invalid
+  const accept =
+    operation === "accept-decision" ? { expectedVersion: 3, lines: ACCEPT_LINES } : undefined;
+  const fingerprint =
+    accept === undefined ? "same intent" : await acceptFingerprint(RETURN_ID, 3, ACCEPT_LINES);
+  const held = await beginPending(storage, at, fingerprint, accept);
+  if (held.status !== "ready") throw new Error(held.status);
+  const state = await write.action(
+    IDLE,
+    form({
+      ...write.fields,
+      ...extra,
+      idempotencyKey: held.key,
+      pendingReused: String(held.reused),
+    }),
+  );
+  return { held, state, settled: settlePending(storage, at, held, state), at };
+}
+
+describe.each([
+  ["decision", "decision", {}],
+  ["rma", "rma", {}],
+  ["close", "close", {}],
+  ["resolution", "resolution", { outcome: "replacement" }],
+] as const)("a %s repeated after its cached answer is gone", (name, operation, extra) => {
+  const refused = { outcome: "conflict", message: "m", code: "BUSINESS_RULE" };
+
+  it("keeps the reused key: the refusal does not prove the first call did nothing", async () => {
+    const write = named(name);
+    const storage = tab();
+    api[write.write].mockResolvedValue({ outcome: "unknown" });
+    const first = await submitTarget(storage, operation, write, extra);
+    api[write.write].mockResolvedValue(refused);
+    const again = await submitTarget(storage, operation, write, extra);
+    expect(again.state).toMatchObject({ kind: "refused", pending: "clear_if_new" });
+    expect(again.held).toMatchObject({ key: first.held.key, reused: true });
+    expect(again.settled).toEqual({ status: "kept" });
+    expect(await readPending(storage, again.at)).toMatchObject({ status: "found" });
+  });
+
+  it("drops the key of a sole fresh refusal", async () => {
+    const write = named(name);
+    const storage = tab();
+    api[write.write].mockResolvedValue(refused);
+    expect((await submitTarget(storage, operation, write, extra)).settled).toEqual({
+      status: "cleared",
+    });
+  });
+});
+
+describe("an accept that was already decided", () => {
+  it("drops even a reused record on 409 RETURN_DECISION_CONFLICT", async () => {
+    const storage = tab();
+    const write = named("accept decision");
+    serveReturn({ status: "inspection_completed", items: [returnItemJson()] });
+    api.submitAcceptDecision.mockResolvedValue({ outcome: "unknown" });
+    await submitTarget(storage, "accept-decision", write);
+    api.submitAcceptDecision.mockResolvedValue({
+      outcome: "conflict",
+      message: "m",
+      code: "RETURN_DECISION_CONFLICT",
+    });
+    const again = await submitTarget(storage, "accept-decision", write);
+    expect(again.held.reused).toBe(true);
+    expect(again.state).toMatchObject({ pending: "clear" });
+    expect(again.settled).toEqual({ status: "cleared" });
+  });
+
+  it("keeps a reused record on RETURN_STALE", async () => {
+    const storage = tab();
+    const write = named("accept decision");
+    serveReturn({ status: "inspection_completed", items: [returnItemJson()] });
+    api.submitAcceptDecision.mockResolvedValue({ outcome: "unknown" });
+    await submitTarget(storage, "accept-decision", write);
+    api.submitAcceptDecision.mockResolvedValue({
+      outcome: "conflict",
+      message: "m",
+      code: "RETURN_STALE",
+    });
+    expect((await submitTarget(storage, "accept-decision", write)).settled).toEqual({
+      status: "kept",
+    });
+  });
+});
+
+const CONFLICTS = [
+  "RETURN_QUANTITY_EXCEEDED",
+  "RETURN_ORDER_NOT_SHIPPED",
+  "RETURN_REVIEW_REQUIRED",
+  "RETURN_DECISION_CONFLICT",
+  "RETURN_STALE",
+  "BUSINESS_RULE",
+  "RETURN_EVIDENCE_MISSING",
+  "RESTOCK_LOCATION_REQUIRED",
+  "RESTOCK_REVIEW_REQUIRED",
+  "RESTOCK_UNAVAILABLE",
+  "SHIPMENT_STOCK_PENDING",
+  "RETURN_INSPECTION_CONFLICT",
+];
+/** Every listed code, answered with the status it never has. */
+const WRONG_STATUS = [
+  ...CONFLICTS.map((code) => ({ outcome: "invalid", message: "m", code, fields: [] })),
+  ...["VALIDATION", "RETURN_LINE_INVALID"].map((code) => ({
+    outcome: "conflict",
+    message: "m",
+    code,
+  })),
+];
+
+describe.each(WRITES)("$name refused with a code under the wrong status", (write) => {
+  it("keeps the record", async () => {
+    serveReturn(
+      write.name === "accept decision"
+        ? { status: "inspection_completed", items: [returnItemJson()] }
+        : {},
+    );
+    for (const answer of WRONG_STATUS) {
+      api[write.write].mockResolvedValue(answer);
+      const state = await write.action(
+        IDLE,
+        form({
+          ...write.fields,
+          ...(write.name === "resolution" ? { outcome: "replacement" } : {}),
+          pendingReused: "true",
+        }),
+      );
+      expect([answer.code, state]).toEqual([
+        answer.code,
+        expect.objectContaining({ pending: "keep" }),
+      ]);
+      if (write.name === "create" && state.status === "error") {
+        expect(state.message).toContain(en.returnGuard.createUnconfirmed);
+      }
+    }
+  });
+});
+
+/* the review's reproduction: two calls carry key K, the refused one answers while the other is still on its way */
+describe("two simultaneous creates with one key", () => {
+  it.each([
+    ["first", 0],
+    ["newer", 1],
+  ])("keeps K when the %s start is refused on capacity", async (_name, refused) => {
+    const storage = tab();
+    const fingerprint = await createFingerprint(ORDER_ID, [
+      { orderItemRef: LINE_A, quantity: 2, reasonCode: "damaged" },
+    ]);
+    const holds = await Promise.all([
+      beginPending(storage, createScope, fingerprint),
+      beginPending(storage, createScope, fingerprint),
+    ]);
+    const hold = holds[refused]!;
+    if (hold.status !== "ready") throw new Error(hold.status);
+    api.submitCreateReturn.mockResolvedValue(CAPACITY);
+    const state = await actions.createReturnAction(
+      IDLE,
+      form({
+        ...POSTED,
+        ...CREATE_FIELDS,
+        idempotencyKey: hold.key,
+        pendingReused: String(hold.reused),
+      }),
+    );
+    expect(settlePending(storage, createScope, hold, state)).toEqual({ status: "kept" });
+    expect(await beginPending(storage, createScope, fingerprint)).toMatchObject({
+      key: hold.key,
+      reused: true,
+    });
   });
 });

@@ -51,7 +51,7 @@ export type ReturnActionState =
       readonly kind: ReturnActionErrorKind;
       /** Whether the request reached the write route. */
       readonly sent: boolean;
-      /** What the pending operation may do with this answer. */
+      /** What the pending operation may do with this answer: see `settlementOf`. */
       readonly pending: PendingSettlement;
       readonly code?: string;
       readonly details?: RefusalDetails;

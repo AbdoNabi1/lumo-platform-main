@@ -144,22 +144,36 @@ export type WriteRefusalAnswer =
 
 /**
  * What an answer does to the pending operation that carried it.
- * - `clear`: judged after the server's replay check, so an earlier attempt with the same key committed nothing;
- * - `clear_if_new`: can be answered BEFORE that check, so it settles only the submit that created the record;
- * - `keep`: says nothing about an earlier attempt.
+ * - `clear`: positive final proof that this intent can never commit later;
+ * - `clear_if_new`: "not by this call" — it settles only a sole fresh start, because another call with the same key may
+ *   still be on its way and commit after this one was refused;
+ * - `keep`: does not even say that.
  */
 export type PendingSettlement = "keep" | "clear" | "clear_if_new";
 
+interface ListedRefusals {
+  /** HTTP 409. */
+  readonly conflict: readonly string[];
+  /** HTTP 422. */
+  readonly invalid: readonly string[];
+}
+
+const listed = (
+  conflict: readonly string[],
+  invalid: readonly string[] = ["VALIDATION"],
+): ListedRefusals => ({ conflict, invalid });
+
 /**
- * The codes each operation is refused with AFTER its replay check. Read off the use cases
- * (`services/returns/src/application`): create looks the key up before eligibility and capacity; accept answers a stored
- * decision before anything else; receipt, inspection and rejection test for a replay before the version; decision, RMA
- * and close replay from the transport cache. A code that is not listed keeps the key.
+ * The refusals that mean this call wrote nothing, each under its own status (`services/returns/src/domain/errors.ts`,
+ * `packages/http/src/error-mapping.ts`). Decision, RMA and close replay from a transport snapshot that can expire, and
+ * resolution has none, so their `BUSINESS_RULE` can come from a call whose first run committed.
  */
-const SETTLES_AFTER_REPLAY: Readonly<Record<ReturnOperation, readonly string[]>> = {
-  create: ["RETURN_QUANTITY_EXCEEDED", "RETURN_ORDER_NOT_SHIPPED", "RETURN_REVIEW_REQUIRED"],
-  "accept-decision": [
-    "RETURN_DECISION_CONFLICT",
+const REFUSED: Readonly<Record<ReturnOperation, ListedRefusals>> = {
+  create: listed(
+    ["RETURN_QUANTITY_EXCEEDED", "RETURN_ORDER_NOT_SHIPPED", "RETURN_REVIEW_REQUIRED"],
+    ["RETURN_LINE_INVALID", "VALIDATION"],
+  ),
+  "accept-decision": listed([
     "RETURN_STALE",
     "BUSINESS_RULE",
     "RETURN_REVIEW_REQUIRED",
@@ -168,33 +182,30 @@ const SETTLES_AFTER_REPLAY: Readonly<Record<ReturnOperation, readonly string[]>>
     "RESTOCK_REVIEW_REQUIRED",
     "RESTOCK_UNAVAILABLE",
     "SHIPMENT_STOCK_PENDING",
-  ],
-  decision: ["BUSINESS_RULE"],
-  rma: ["BUSINESS_RULE"],
-  "mark-received": ["BUSINESS_RULE", "RETURN_STALE"],
-  inspection: [
+  ]),
+  decision: listed(["BUSINESS_RULE"]),
+  rma: listed(["BUSINESS_RULE"]),
+  "mark-received": listed(["BUSINESS_RULE", "RETURN_STALE"]),
+  inspection: listed([
     "BUSINESS_RULE",
     "RETURN_STALE",
     "RETURN_INSPECTION_CONFLICT",
     "RETURN_REVIEW_REQUIRED",
-  ],
-  "reject-items": ["BUSINESS_RULE", "RETURN_STALE"],
-  close: ["BUSINESS_RULE", "USE_NAMED_ACTION"],
-  resolution: ["BUSINESS_RULE"],
+  ]),
+  "reject-items": listed(["BUSINESS_RULE", "RETURN_STALE"]),
+  close: listed(["BUSINESS_RULE"]),
+  resolution: listed(["BUSINESS_RULE"]),
 };
-
-/** Refusals of the request itself, which the server can raise before it looks for an earlier attempt. */
-function precedesReplay(operation: ReturnOperation, code: string): boolean {
-  return code === "VALIDATION" || (operation === "create" && code === "RETURN_LINE_INVALID");
-}
 
 export function settlementOf(
   operation: ReturnOperation,
   refusal: WriteRefusalAnswer,
 ): PendingSettlement {
   if (refusal.outcome !== "conflict" && refusal.outcome !== "invalid") return "keep";
-  const { code } = refusal;
+  const { outcome, code } = refusal;
   if (code === undefined) return "keep";
-  if (precedesReplay(operation, code)) return "clear_if_new";
-  return SETTLES_AFTER_REPLAY[operation].includes(code) ? "clear" : "keep";
+  // a return is accepted once: a different or unrecorded stored decision ends this intent for good
+  const accepted = operation === "accept-decision" && code === "RETURN_DECISION_CONFLICT";
+  if (accepted && outcome === "conflict") return "clear";
+  return REFUSED[operation][outcome].includes(code) ? "clear_if_new" : "keep";
 }

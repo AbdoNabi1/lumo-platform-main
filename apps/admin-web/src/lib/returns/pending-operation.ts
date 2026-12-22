@@ -19,7 +19,9 @@ import type { SubmittedCreateLine } from "./write-proof";
  * with the SAME key and, for an accept, the SAME version and choices. Partitioned by tenant, principal, order, return,
  * operation and line. It holds a key and a fingerprint (plus an accept's canonical choices): never notes, never
  * credentials. A storage that cannot be used is REPORTED; a new key is never minted in its place. One slot holds one key:
- * a start writes only over the slot it read, and a settlement touches only its own attempt's record. Client-safe.
+ * a start writes only over the slot it read. A record leaves it on positive final proof, on the answer to a sole fresh
+ * start, or when a person discards what they were shown: a refusal says nothing about a call that has not finished.
+ * Client-safe.
  */
 
 export type ReturnOperation =
@@ -150,11 +152,17 @@ const acceptShape = shape({
   ),
 });
 
+/** `observed` is the slot's text as read: what a person who reconciles it hands back to {@link discardPending}. */
+export interface InvalidSlot {
+  readonly status: "invalid";
+  readonly observed: string;
+}
+
 export type PendingRead =
   | { readonly status: "none" }
   | { readonly status: "unavailable" }
   /** Unreadable, edited or another scope's record: the earlier operation must be reconciled by a person. */
-  | { readonly status: "invalid" }
+  | InvalidSlot
   | { readonly status: "found"; readonly record: PendingRecord };
 
 /** The slot's text, `null` when empty, `undefined` when the storage cannot be read. */
@@ -177,11 +185,12 @@ export async function readPending(
 
 async function parseSlot(raw: string | null, scope: PendingScope): Promise<PendingRead> {
   if (raw === null) return { status: "none" };
+  const invalid: InvalidSlot = { status: "invalid", observed: raw };
   let record: unknown;
   try {
     record = JSON.parse(raw);
   } catch {
-    return { status: "invalid" };
+    return invalid;
   }
   if (
     !isRecord(record) ||
@@ -192,13 +201,13 @@ async function parseSlot(raw: string | null, scope: PendingScope): Promise<Pendi
     !isRecord(record["scope"]) ||
     storageKey(record["scope"] as unknown as PendingScope) !== storageKey(scope)
   )
-    return { status: "invalid" };
+    return invalid;
   if (scope.operation === "accept-decision") {
     const accept = record["accept"];
-    if (!acceptShape(accept) || scope.returnId === null) return { status: "invalid" };
+    if (!acceptShape(accept) || scope.returnId === null) return invalid;
     const { expectedVersion, lines } = accept as PendingAccept;
     if ((await acceptFingerprint(scope.returnId, expectedVersion, lines)) !== record["fingerprint"])
-      return { status: "invalid" };
+      return invalid;
   }
   return { status: "found", record: record as unknown as PendingRecord };
 }
@@ -215,7 +224,7 @@ export interface PendingAttempt {
 export type PendingBegin =
   | ({ readonly status: "ready" } & PendingAttempt)
   | { readonly status: "unavailable" }
-  | { readonly status: "invalid" }
+  | InvalidSlot
   /** A create or accept is still unsettled with another intent: discard it explicitly before a new one. */
   | { readonly status: "mismatch"; readonly record: PendingRecord };
 
@@ -287,40 +296,32 @@ function takeSlot(
   return { status: "ready", key: record.key, reused: same, start: record.starts };
 }
 
-/**
- * What an answer does to the slot, for the submit that started it. Success or a settling refusal drops the record only
- * while it still holds that submit's key; an answer that settles nothing about other submits (nothing was sent) drops it
- * only if no later start took it up — that one may be on the wire with the same key.
- */
-export function settlePending(
+/** What an answer says about the calls that carry its key: a final fact, only "not this one", or nothing. */
+function proofOf(state: ReturnActionState): "final" | "negative" | "none" {
+  if (state.status === "idle") return "none";
+  if (state.status === "success" || state.pending === "clear") return "final";
+  return !state.sent || state.pending === "clear_if_new" ? "negative" : "none";
+}
+
+export type PendingSettled = { readonly status: "cleared" | "kept" | "unavailable" };
+
+/** Removes the slot's record when `matches` accepts it, in the same step as the read. */
+function removeIf(
   storage: PendingStorage | null,
   scope: PendingScope,
-  attempt: PendingAttempt,
-  state: ReturnActionState,
-): { readonly status: "cleared" | "kept" | "unavailable" } {
-  if (!shouldClearPending(state, attempt.reused)) return { status: "kept" };
+  matches: (record: Readonly<Record<string, unknown>> | null, raw: string) => boolean,
+): PendingSettled {
   if (storage === null) return { status: "unavailable" };
   const raw = readSlot(storage, scope);
   if (raw === undefined) return { status: "unavailable" };
+  if (raw === null) return { status: "kept" };
   let record: unknown = null;
   try {
-    record = raw === null ? null : JSON.parse(raw);
+    record = JSON.parse(raw);
   } catch {
-    // unreadable: not provably this attempt's, so a person reconciles it
+    // unreadable: only a person who saw this text may remove it
   }
-  if (!isRecord(record) || record["key"] !== attempt.key) return { status: "kept" };
-  const settled =
-    state.status === "success" || (state.status === "error" && state.pending === "clear");
-  if (!settled && record["starts"] !== attempt.start) return { status: "kept" };
-  return discardPending(storage, scope);
-}
-
-/** The explicit discard: a person has reconciled the earlier operation and gives its key up. */
-export function discardPending(
-  storage: PendingStorage | null,
-  scope: PendingScope,
-): { readonly status: "cleared" | "unavailable" } {
-  if (storage === null) return { status: "unavailable" };
+  if (!matches(isRecord(record) ? record : null, raw)) return { status: "kept" };
   try {
     storage.removeItem(storageKey(scope));
   } catch {
@@ -330,12 +331,37 @@ export function discardPending(
 }
 
 /**
- * Whether the answer settles the record. `reused` = the record existed before this submit: an unsent retry says nothing
- * about the earlier attempt, while a record this very submit wrote and never sent has nothing to protect.
+ * What an answer does to the slot, for the submit that started it, and only while the slot still holds that submit's
+ * key. Positive final proof (a proven success, or a stored decision) drops the record. A refusal, or nothing sent, drops
+ * it only for a sole fresh start: another call with the same key may still commit after this one was refused.
+ * Everything else keeps it.
  */
-export function shouldClearPending(state: ReturnActionState, reused: boolean): boolean {
-  if (state.status === "idle") return false;
-  if (state.status === "success") return true;
-  if (state.pending === "clear") return true;
-  return (!state.sent || state.pending === "clear_if_new") && !reused;
+export function settlePending(
+  storage: PendingStorage | null,
+  scope: PendingScope,
+  attempt: PendingAttempt,
+  state: ReturnActionState,
+): PendingSettled {
+  const proof = proofOf(state);
+  if (proof === "none") return { status: "kept" };
+  return removeIf(storage, scope, (record) => {
+    if (record === null || record["key"] !== attempt.key) return false;
+    return proof === "final" || (!attempt.reused && attempt.start === 1 && record["starts"] === 1);
+  });
+}
+
+/**
+ * The explicit discard: a person has reconciled the earlier operation and gives its key up. `observed` is the key of the
+ * record they were shown (or, for an unreadable one, its text): a slot that has changed since is left alone.
+ */
+export function discardPending(
+  storage: PendingStorage | null,
+  scope: PendingScope,
+  observed: string,
+): PendingSettled {
+  return removeIf(
+    storage,
+    scope,
+    (record, raw) => raw === observed || record?.["key"] === observed,
+  );
 }

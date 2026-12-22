@@ -127,47 +127,48 @@ describe("parseRefusalDetails", () => {
 });
 
 /**
- * F5 — what each answer does to a pending operation: `clear` = judged after the replay check, so an earlier attempt
- * committed nothing; `clear_if_new` = can be answered before it; everything else keeps the key.
+ * Fix round 2 (G2) — operation + HTTP outcome + code. `conflict` is 409, `invalid` is 422; `clear` is positive final
+ * proof; `clear_if_new` settles only a sole fresh start; everything else, a known code with the wrong status too, keeps.
  */
-const SETTLEMENT: Record<ReturnOperation, { clear: string[]; ifNew: string[] }> = {
-  create: {
-    clear: ["RETURN_QUANTITY_EXCEEDED", "RETURN_ORDER_NOT_SHIPPED", "RETURN_REVIEW_REQUIRED"],
-    ifNew: ["RETURN_LINE_INVALID", "VALIDATION"],
-  },
-  "accept-decision": {
-    clear: [
-      "RETURN_DECISION_CONFLICT",
-      "RETURN_STALE",
-      "BUSINESS_RULE",
-      "RETURN_REVIEW_REQUIRED",
-      "RETURN_EVIDENCE_MISSING",
-      "RESTOCK_LOCATION_REQUIRED",
-      "RESTOCK_REVIEW_REQUIRED",
-      "RESTOCK_UNAVAILABLE",
-      "SHIPMENT_STOCK_PENDING",
-    ],
-    ifNew: ["VALIDATION"],
-  },
-  decision: { clear: ["BUSINESS_RULE"], ifNew: ["VALIDATION"] },
-  rma: { clear: ["BUSINESS_RULE"], ifNew: ["VALIDATION"] },
-  "mark-received": { clear: ["BUSINESS_RULE", "RETURN_STALE"], ifNew: ["VALIDATION"] },
-  inspection: {
-    clear: [
-      "BUSINESS_RULE",
-      "RETURN_STALE",
-      "RETURN_INSPECTION_CONFLICT",
-      "RETURN_REVIEW_REQUIRED",
-    ],
-    ifNew: ["VALIDATION"],
-  },
-  "reject-items": { clear: ["BUSINESS_RULE", "RETURN_STALE"], ifNew: ["VALIDATION"] },
-  close: { clear: ["BUSINESS_RULE", "USE_NAMED_ACTION"], ifNew: ["VALIDATION"] },
-  resolution: { clear: ["BUSINESS_RULE"], ifNew: ["VALIDATION"] },
+type Listed = { readonly conflict: readonly string[]; readonly invalid: readonly string[] };
+const listed = (conflict: string[], invalid = ["VALIDATION"]): Listed => ({ conflict, invalid });
+
+const IF_NEW: Record<ReturnOperation, Listed> = {
+  create: listed(
+    ["RETURN_QUANTITY_EXCEEDED", "RETURN_ORDER_NOT_SHIPPED", "RETURN_REVIEW_REQUIRED"],
+    ["RETURN_LINE_INVALID", "VALIDATION"],
+  ),
+  "accept-decision": listed([
+    "RETURN_STALE",
+    "BUSINESS_RULE",
+    "RETURN_REVIEW_REQUIRED",
+    "RETURN_EVIDENCE_MISSING",
+    "RESTOCK_LOCATION_REQUIRED",
+    "RESTOCK_REVIEW_REQUIRED",
+    "RESTOCK_UNAVAILABLE",
+    "SHIPMENT_STOCK_PENDING",
+  ]),
+  decision: listed(["BUSINESS_RULE"]),
+  rma: listed(["BUSINESS_RULE"]),
+  "mark-received": listed(["BUSINESS_RULE", "RETURN_STALE"]),
+  inspection: listed([
+    "BUSINESS_RULE",
+    "RETURN_STALE",
+    "RETURN_INSPECTION_CONFLICT",
+    "RETURN_REVIEW_REQUIRED",
+  ]),
+  "reject-items": listed(["BUSINESS_RULE", "RETURN_STALE"]),
+  close: listed(["BUSINESS_RULE"]),
+  resolution: listed(["BUSINESS_RULE"]),
+};
+
+/** The only refusal that proves this intent can never commit: a return is accepted once. */
+const FINAL: Partial<Record<ReturnOperation, string>> = {
+  "accept-decision": "RETURN_DECISION_CONFLICT",
 };
 
 describe("settlementOf (may the pending operation be dropped?)", () => {
-  const operations = Object.keys(SETTLEMENT) as ReturnOperation[];
+  const operations = Object.keys(IF_NEW) as ReturnOperation[];
   const every = () => [
     ...backendCodes(),
     "VALIDATION",
@@ -179,16 +180,17 @@ describe("settlementOf (may the pending operation be dropped?)", () => {
     "toString",
   ];
 
-  it.each(operations)("decides every code for %s, and keeps on any it does not list", (op) => {
-    const { clear, ifNew } = SETTLEMENT[op];
+  it.each(operations)("matches operation, status and code for %s", (op) => {
     for (const code of every()) {
-      const expected = clear.includes(code)
-        ? "clear"
-        : ifNew.includes(code)
-          ? "clear_if_new"
-          : "keep";
       for (const outcome of ["conflict", "invalid"] as const) {
-        expect([code, settlementOf(op, { outcome, message: "m", code })]).toEqual([code, expected]);
+        const expected =
+          outcome === "conflict" && FINAL[op] === code
+            ? "clear"
+            : IF_NEW[op][outcome].includes(code)
+              ? "clear_if_new"
+              : "keep";
+        const answered = settlementOf(op, { outcome, message: "m", code });
+        expect([code, outcome, answered]).toEqual([code, outcome, expected]);
       }
     }
   });
@@ -198,6 +200,24 @@ describe("settlementOf (may the pending operation be dropped?)", () => {
     expect(settlementOf(op, { outcome: "conflict", message: "m" })).toBe("keep");
     for (const outcome of ["unauthorized", "forbidden", "not_found"] as const) {
       expect(settlementOf(op, { outcome })).toBe("keep");
+    }
+  });
+
+  it("gives every code the status the backend gives it", () => {
+    const source = readFileSync(
+      path.resolve(__dirname, "../../../../../services/returns/src/domain/errors.ts"),
+      "utf8",
+    );
+    for (const op of operations) {
+      for (const [outcome, status] of [
+        ["conflict", "409"],
+        ["invalid", "422"],
+      ] as const) {
+        const codes = [...IF_NEW[op][outcome], ...(outcome === "conflict" ? [FINAL[op]] : [])];
+        for (const code of codes.filter((c) => c?.startsWith("RE") || c?.startsWith("SH"))) {
+          expect([code, source.includes(`  ${code}: ${status},`)]).toEqual([code, true]);
+        }
+      }
     }
   });
 });
