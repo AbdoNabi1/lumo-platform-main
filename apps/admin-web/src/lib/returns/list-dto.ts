@@ -1,0 +1,268 @@
+import { RETURN_LIFECYCLE_TRANSITIONS } from "@/lib/return-lifecycle";
+import {
+  count,
+  filled,
+  finite,
+  flag,
+  isRecord,
+  listOf,
+  nullable,
+  oneOf,
+  positive,
+  shape,
+  text,
+  type Check,
+} from "./check";
+import { RETURNS_UI_VERSION } from "./ui-version";
+
+/**
+ * Wave 3b-1b-3 — `GET /orders/:orderId/returns` as `apps/admin/src/http/returns-routes.ts` answers it, and the strict
+ * validator for it: a body this file does not fully recognise is an ERROR, never an empty list. Client-safe.
+ */
+
+export const RETURN_DISPOSITIONS = ["restock", "discard", "refurbish", "return_to_vendor"] as const;
+export type ReturnDispositionValue = (typeof RETURN_DISPOSITIONS)[number];
+
+export const RESTOCK_OUTCOMES = [
+  "restocked",
+  "capped",
+  "no_recorded_deduction",
+  "no_stock_effect",
+] as const;
+export type RestockOutcomeKind = (typeof RESTOCK_OUTCOMES)[number];
+
+export const RESOLUTION_OUTCOMES = ["refund", "replacement", "repair"] as const;
+export type ResolutionOutcomeValue = (typeof RESOLUTION_OUTCOMES)[number];
+
+export interface ReturnInspectionDto {
+  readonly state: "full" | "legacy" | "review";
+  readonly passed: boolean | null;
+  readonly note: string | null;
+  readonly confirmedQuantity: number | null;
+  readonly actorId: string | null;
+  readonly at: string | null;
+}
+
+export interface ReturnLineStockDto {
+  readonly requestedQuantity: number;
+  readonly appliedQuantity: number;
+  readonly shortfall: number;
+  readonly outcome: RestockOutcomeKind;
+  readonly itemId: string | null;
+  readonly warehouseId: string | null;
+}
+
+export interface ReturnLineDto {
+  readonly orderItemRef: string;
+  readonly productRef: string;
+  readonly variantRef: string | null;
+  readonly quantity: number;
+  readonly reasonCode: string;
+  readonly reasonNote: string | null;
+  readonly disposition: ReturnDispositionValue | null;
+  readonly inspection: ReturnInspectionDto | null;
+  readonly outcome: ReturnLineStockDto | null;
+}
+
+export interface RestockCandidateDto {
+  readonly itemId: string;
+  readonly warehouseId: string;
+  readonly warehouseName: string | null;
+  readonly remaining: number;
+}
+
+export type PoolState = "eligible" | "exhausted" | "absent" | "review" | "pending";
+
+export interface AcceptPreviewLineDto {
+  readonly orderItemRef: string;
+  readonly requestedQuantity: number;
+  readonly candidates: readonly RestockCandidateDto[];
+  readonly poolState: PoolState;
+  readonly shipmentPending: boolean;
+  readonly manualReturnRestock:
+    | { readonly state: "known"; readonly quantity: number; readonly scope: string }
+    | { readonly state: "unavailable" };
+}
+
+export type AcceptPreviewDto =
+  { readonly lines: readonly AcceptPreviewLineDto[] } | { readonly unavailable: true };
+
+export interface ReturnV2Dto {
+  readonly id: string;
+  readonly orderRef: string;
+  readonly status: string;
+  readonly version: number;
+  readonly createdAt: string | null;
+  readonly items: readonly ReturnLineDto[];
+  readonly inspectionReview: boolean;
+  readonly receipt: {
+    readonly kind: "manual" | "legacy_staff_receipt";
+    readonly actorId: string;
+    readonly receivedAt: string;
+    readonly note: string | null;
+  } | null;
+  readonly receiptEvidence: "recorded" | "missing" | "not_applicable";
+  readonly rejection: {
+    readonly actorId: string;
+    readonly decidedAt: string;
+    readonly note: string | null;
+  } | null;
+  readonly rmaNumber: string | null;
+  readonly approved: boolean | null;
+  readonly approvalNote: string | null;
+  readonly refundOutcome: ResolutionOutcomeValue | null;
+  readonly refundAmountMinor: number | null;
+  readonly refundCurrency: string | null;
+  /** Present while the return is `inspection_completed`. */
+  readonly acceptPreview?: AcceptPreviewDto;
+  readonly acceptDecision: { readonly actorId: string; readonly decidedAt: string } | null;
+}
+
+export interface ReturnableLineDto {
+  readonly orderItemRef: string;
+  readonly productRef: string;
+  readonly variantRef: string | null;
+  readonly ordered: number;
+  readonly committed: number;
+  readonly available: number;
+  readonly blocked: boolean;
+}
+
+export interface ReturnListDto {
+  readonly returnsUiVersion: typeof RETURNS_UI_VERSION;
+  readonly orderRef: string;
+  /** Every readable return of the order, oldest first. */
+  readonly items: readonly ReturnV2Dto[];
+  readonly returnable: readonly ReturnableLineDto[];
+  readonly blocked: {
+    readonly code: "RETURN_REVIEW_REQUIRED";
+    readonly reasons: readonly {
+      readonly code: string;
+      readonly returnId: string;
+      readonly orderItemRef?: string;
+    }[];
+  } | null;
+  readonly unreadable: readonly { readonly returnId: string; readonly orderRef: string }[];
+  readonly createRefusal: "RETURN_ORDER_NOT_SHIPPED" | null;
+}
+
+export function isReturnStatus(value: unknown): value is string {
+  return typeof value === "string" && Object.hasOwn(RETURN_LIFECYCLE_TRANSITIONS, value);
+}
+
+const inspection = shape({
+  state: oneOf("full", "legacy", "review"),
+  passed: nullable(flag),
+  note: nullable(text),
+  confirmedQuantity: nullable(finite),
+  actorId: nullable(text),
+  at: nullable(text),
+});
+
+const stockOutcome = shape({
+  requestedQuantity: finite,
+  appliedQuantity: count,
+  shortfall: count,
+  outcome: oneOf(...RESTOCK_OUTCOMES),
+  itemId: nullable(filled),
+  warehouseId: nullable(filled),
+});
+
+// `quantity` is any finite number on purpose: a corrupt stored 0 or 1.5 is a BLOCKED line to show, not a failed read.
+const line = shape({
+  orderItemRef: filled,
+  productRef: text,
+  variantRef: nullable(text),
+  quantity: finite,
+  reasonCode: text,
+  reasonNote: nullable(text),
+  disposition: nullable(oneOf(...RETURN_DISPOSITIONS)),
+  inspection: nullable(inspection),
+  outcome: nullable(stockOutcome),
+});
+
+const previewLine = shape({
+  orderItemRef: filled,
+  requestedQuantity: positive,
+  candidates: listOf(
+    shape({
+      itemId: filled,
+      warehouseId: filled,
+      warehouseName: nullable(text),
+      remaining: positive,
+    }),
+  ),
+  poolState: oneOf("eligible", "exhausted", "absent", "review", "pending"),
+  shipmentPending: flag,
+  manualReturnRestock: (value) =>
+    isRecord(value) &&
+    (value["state"] === "unavailable" ||
+      (value["state"] === "known" && count(value["quantity"]) && text(value["scope"]))),
+});
+
+const preview: Check = (value) =>
+  isRecord(value) && (value["unavailable"] === true || listOf(previewLine)(value["lines"]));
+
+const returnFields = shape({
+  id: filled,
+  orderRef: text,
+  status: isReturnStatus,
+  version: count,
+  createdAt: nullable(text),
+  items: listOf(line),
+  inspectionReview: flag,
+  receipt: nullable(
+    shape({
+      kind: oneOf("manual", "legacy_staff_receipt"),
+      actorId: text,
+      receivedAt: text,
+      note: nullable(text),
+    }),
+  ),
+  receiptEvidence: oneOf("recorded", "missing", "not_applicable"),
+  rejection: nullable(shape({ actorId: text, decidedAt: text, note: nullable(text) })),
+  rmaNumber: nullable(text),
+  approved: nullable(flag),
+  approvalNote: nullable(text),
+  refundOutcome: nullable(oneOf(...RESOLUTION_OUTCOMES)),
+  refundAmountMinor: nullable(finite),
+  refundCurrency: nullable(text),
+  acceptDecision: nullable(shape({ actorId: text, decidedAt: text })),
+});
+
+const returnRequest: Check = (value) => {
+  if (!isRecord(value) || !returnFields(value)) return false;
+  const stated = value["acceptPreview"];
+  // The route always states a preview (or `unavailable`) for an inspected return.
+  if (stated === undefined) return value["status"] !== "inspection_completed";
+  return preview(stated);
+};
+
+const returnList = shape({
+  returnsUiVersion: oneOf(RETURNS_UI_VERSION),
+  orderRef: filled,
+  items: listOf(returnRequest),
+  returnable: listOf(
+    shape({
+      orderItemRef: filled,
+      productRef: text,
+      variantRef: nullable(text),
+      ordered: finite,
+      committed: finite,
+      available: finite,
+      blocked: flag,
+    }),
+  ),
+  blocked: nullable(
+    shape({
+      code: oneOf("RETURN_REVIEW_REQUIRED"),
+      reasons: listOf(shape({ code: text, returnId: text })),
+    }),
+  ),
+  unreadable: listOf(shape({ returnId: text, orderRef: text })),
+  createRefusal: nullable(oneOf("RETURN_ORDER_NOT_SHIPPED")),
+});
+
+export function isReturnListDto(value: unknown): value is ReturnListDto {
+  return returnList(value);
+}

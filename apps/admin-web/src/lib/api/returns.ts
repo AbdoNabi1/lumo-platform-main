@@ -1,4 +1,8 @@
+import { canonicalRef } from "@/lib/returns/check";
+import { isReturnListDto, type ReturnListDto } from "@/lib/returns/list-dto";
 import { getAdminApi, mutateAdminApi, type MutationResult } from "./client";
+
+export type { ReturnListDto, ReturnV2Dto } from "@/lib/returns/list-dto";
 
 export interface ReturnItemDto {
   readonly orderItemRef: string;
@@ -50,6 +54,43 @@ export async function fetchReturnByOrder(orderId: string): Promise<FetchReturnRe
     return { outcome: "error", message: result.message };
   }
   return result;
+}
+
+export type FetchReturnsResult =
+  | { readonly outcome: "ok"; readonly list: ReturnListDto }
+  /** The plural route does not exist on this server: the old, read-only world. */
+  | { readonly outcome: "legacy" }
+  | { readonly outcome: "unauthorized" }
+  | { readonly outcome: "error"; readonly message: string };
+
+/**
+ * Every return of an order (`GET /orders/:orderId/returns`), strictly validated: a malformed, other-version or
+ * other-order 2xx is `error`, never an empty list. Call it only AFTER the order itself was read: a 404 is then the
+ * missing route of an older API (`legacy`), not a missing order.
+ */
+export async function fetchReturnsByOrder(orderId: string): Promise<FetchReturnsResult> {
+  let result;
+  try {
+    result = await getAdminApi(
+      `/api/v1/orders/${encodeURIComponent(orderId)}/returns`,
+      isReturnListDto,
+    );
+  } catch {
+    // a 2xx that is not JSON
+    return { outcome: "error", message: "Admin API returned an unexpected response shape" };
+  }
+  switch (result.outcome) {
+    case "not_found":
+      return { outcome: "legacy" };
+    case "unauthorized":
+      return { outcome: "unauthorized" };
+    case "error":
+      return { outcome: "error", message: result.message };
+    case "ok":
+      return canonicalRef(result.data.orderRef) === canonicalRef(orderId)
+        ? { outcome: "ok", list: result.data }
+        : { outcome: "error", message: "Admin API answered for another order" };
+  }
 }
 
 /**

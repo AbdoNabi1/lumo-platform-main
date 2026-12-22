@@ -1,5 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import {
+  ITEM_1,
+  LINE_A,
+  ORDER_ID,
+  OTHER_ORDER_ID,
+  RETURN_ID,
+  returnItemJson,
+  returnJson,
+  returnListJson,
+  WAREHOUSE_ID,
+} from "@/lib/returns/test-fixtures";
+
 const { cookiesMock, jwtVerifyMock } = vi.hoisted(() => ({
   cookiesMock: vi.fn(),
   jwtVerifyMock: vi.fn(),
@@ -20,6 +32,7 @@ const {
   acceptReturnItems,
   advanceReturn,
   resolveReturn,
+  fetchReturnsByOrder,
 } = await import("./returns");
 
 function jsonResponse(status: number, body: unknown): Response {
@@ -255,5 +268,192 @@ describe("T5.3 write functions", () => {
       message: "Invalid input",
       fields: [{ field: "rmaNumber", message: "must not be empty" }],
     });
+  });
+});
+
+describe("fetchReturnsByOrder (the strict, versioned plural read)", () => {
+  function answer(status: number, body: unknown): ReturnType<typeof vi.fn> {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(status, body));
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubEnv("RUNTIME_API_URL", "http://runtime.test");
+    return fetchMock;
+  }
+
+  it("reads GET /orders/:id/returns and returns the whole list as sent", async () => {
+    expect.hasAssertions();
+    const body = returnListJson();
+    const fetchMock = answer(200, body);
+
+    expect(await fetchReturnsByOrder(ORDER_ID)).toEqual({ outcome: "ok", list: body });
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      `http://runtime.test/api/v1/orders/${ORDER_ID}/returns`,
+    );
+  });
+
+  it("accepts every optional fact a later status carries", async () => {
+    expect.hasAssertions();
+    const preview = {
+      lines: [
+        {
+          orderItemRef: LINE_A,
+          requestedQuantity: 2,
+          candidates: [
+            { itemId: ITEM_1, warehouseId: WAREHOUSE_ID, warehouseName: null, remaining: 1 },
+          ],
+          poolState: "eligible",
+          shipmentPending: false,
+          manualReturnRestock: {
+            state: "known",
+            quantity: 0,
+            scope: "variant_since_first_shipment",
+          },
+        },
+      ],
+    };
+    const body = returnListJson({
+      items: [
+        returnJson({
+          status: "inspection_completed",
+          acceptPreview: preview,
+          receipt: {
+            kind: "manual",
+            actorId: "staff-1",
+            receivedAt: "2026-12-02T10:00:00.000Z",
+            note: null,
+          },
+          receiptEvidence: "recorded",
+          items: [
+            returnItemJson({
+              inspection: {
+                state: "full",
+                passed: true,
+                note: null,
+                confirmedQuantity: 2,
+                actorId: "staff-1",
+                at: "2026-12-02T11:00:00.000Z",
+              },
+            }),
+          ],
+        }),
+        returnJson({
+          id: "00000000-0000-4000-8000-000000000003",
+          status: "closed",
+          acceptDecision: { actorId: "staff-1", decidedAt: "2026-12-03T10:00:00.000Z" },
+          refundOutcome: "refund",
+          refundAmountMinor: 500,
+          refundCurrency: "EGP",
+          rejection: null,
+          items: [
+            returnItemJson({
+              disposition: "restock",
+              outcome: {
+                requestedQuantity: 2,
+                appliedQuantity: 1,
+                shortfall: 1,
+                outcome: "capped",
+                itemId: ITEM_1,
+                warehouseId: WAREHOUSE_ID,
+              },
+            }),
+          ],
+        }),
+      ],
+      blocked: {
+        code: "RETURN_REVIEW_REQUIRED",
+        reasons: [{ code: "OVERCOMMITTED", returnId: RETURN_ID, orderItemRef: LINE_A }],
+      },
+      unreadable: [{ returnId: RETURN_ID, orderRef: ORDER_ID }],
+      createRefusal: "RETURN_ORDER_NOT_SHIPPED",
+    });
+    answer(200, body);
+
+    expect(await fetchReturnsByOrder(ORDER_ID)).toEqual({ outcome: "ok", list: body });
+  });
+
+  it.each([
+    ["another UI version", returnListJson({ returnsUiVersion: "w3b1b4" })],
+    ["no UI version", returnListJson({ returnsUiVersion: undefined })],
+    ["no returnable", returnListJson({ returnable: undefined })],
+    ["no items", returnListJson({ items: undefined })],
+    ["no unreadable", returnListJson({ unreadable: undefined })],
+    ["no blocked field", returnListJson({ blocked: undefined })],
+    ["an unknown createRefusal", returnListJson({ createRefusal: "OTHER" })],
+    ["a return without version", returnListJson({ items: [returnJson({ version: undefined })] })],
+    ["an unknown status", returnListJson({ items: [returnJson({ status: "lost" })] })],
+    [
+      "a line without quantity",
+      returnListJson({ items: [returnJson({ items: [returnItemJson({ quantity: "2" })] })] }),
+    ],
+    [
+      "a line without the outcome field",
+      returnListJson({ items: [returnJson({ items: [returnItemJson({ outcome: undefined })] })] }),
+    ],
+    [
+      "an unknown inspection state",
+      returnListJson({
+        items: [
+          returnJson({
+            items: [
+              returnItemJson({
+                inspection: {
+                  state: "maybe",
+                  passed: null,
+                  note: null,
+                  confirmedQuantity: null,
+                  actorId: null,
+                  at: null,
+                },
+              }),
+            ],
+          }),
+        ],
+      }),
+    ],
+    [
+      "an inspected return without its preview",
+      returnListJson({
+        items: [returnJson({ status: "inspection_completed", acceptPreview: undefined })],
+      }),
+    ],
+    [
+      "a malformed preview line",
+      returnListJson({
+        items: [returnJson({ status: "inspection_completed", acceptPreview: { lines: [{}] } })],
+      }),
+    ],
+    [
+      "a returnable line without available",
+      returnListJson({ returnable: [{ orderItemRef: LINE_A }] }),
+    ],
+    ["another order's list", returnListJson({ orderRef: OTHER_ORDER_ID })],
+    ["an empty object", {}],
+  ])("answers error, never an empty list, for %s", async (_name, body) => {
+    expect.hasAssertions();
+    answer(200, body);
+    expect(await fetchReturnsByOrder(ORDER_ID)).toMatchObject({ outcome: "error" });
+  });
+
+  it("answers error for a 2xx that is not JSON", async () => {
+    expect.hasAssertions();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("<html>", { status: 200 })));
+    expect(await fetchReturnsByOrder(ORDER_ID)).toMatchObject({ outcome: "error" });
+  });
+
+  it("answers legacy for a 404 (the caller has already read the order, so the route is what is missing)", async () => {
+    expect.hasAssertions();
+    answer(404, { message: "Route not found" });
+    expect(await fetchReturnsByOrder(ORDER_ID)).toEqual({ outcome: "legacy" });
+  });
+
+  it.each([401, 403])("answers unauthorized for %i", async (status) => {
+    expect.hasAssertions();
+    answer(status, {});
+    expect(await fetchReturnsByOrder(ORDER_ID)).toEqual({ outcome: "unauthorized" });
+  });
+
+  it("answers error for a server failure", async () => {
+    expect.hasAssertions();
+    answer(500, {});
+    expect(await fetchReturnsByOrder(ORDER_ID)).toMatchObject({ outcome: "error" });
   });
 });
