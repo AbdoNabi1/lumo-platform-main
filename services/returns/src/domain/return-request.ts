@@ -163,6 +163,14 @@ export type MissingEvidence =
 
 const NON_BLANK = /\S/;
 
+/** The namespace of every callback attempt written since T2b (the JSON tuple that follows can never be spelled by a plain `source:callbackId`). */
+const LEGACY_CALLBACK_PREFIX = "legacy_staff_v2:";
+
+/** `legacy_staff_v2:` + the JSON array `[source, callbackId]`: injective in the pair, so distinct pairs never collide. */
+function legacyCallbackReference(source: string, callbackId: string): string {
+  return `${LEGACY_CALLBACK_PREFIX}${JSON.stringify([source, callbackId])}`;
+}
+
 function invalid(field: string, message: string): ValidationError {
   return new ValidationError("Invalid return request", [{ field, message }]);
 }
@@ -318,6 +326,13 @@ export class ReturnRequest extends AggregateRoot<ReturnRequestProps> {
     }
     const status = this.props.status.value;
     if (status === "rma_generated") {
+      // a receipt stored at rma_generated (a manual one with other facts is rejected above; a legacy one lands here) is a
+      // conflicting state: the prescribed re-attestation only exists in package_received / inspection_completed
+      if (existing !== undefined) {
+        throw new BusinessRuleError(
+          "A receipt is already stored for a return that has not been received; it cannot be replaced",
+        );
+      }
       const receipt = ReturnReceipt.manual({ actorId, at: occurredAt, note });
       if (!receipt.ok) throw receipt.error;
       this.transition("package_received", eventId, occurredAt);
@@ -357,8 +372,10 @@ export class ReturnRequest extends AggregateRoot<ReturnRequestProps> {
 
   /**
    * The kept `/receive` route: an UNVERIFIED staff callback. Writes a `legacy_staff_receipt` (never manual evidence,
-   * never satisfies a restock) and walks `rma_generated` -> `package_received`. The dedup attempt lives in its own
-   * `legacy_staff:` namespace.
+   * never satisfies a restock) and walks `rma_generated` -> `package_received`. Every precondition is checked BEFORE the
+   * first mutation: only a return with no receipt at all may receive (an existing receipt is evidence nobody may
+   * overwrite here; replacing it is the explicit manual re-attestation's job, in the two states that allow it). The
+   * dedup attempt is an unambiguous namespaced tuple (see {@link legacyCallbackReference}).
    */
   receiveLegacy(
     actorId: string,
@@ -375,27 +392,51 @@ export class ReturnRequest extends AggregateRoot<ReturnRequestProps> {
         `Cannot transition return from "${status}" to "package_received"`,
       );
     }
+    if (this.props.receipt !== undefined) {
+      throw new BusinessRuleError(
+        "A receipt is already stored for a return that has not been received; it cannot be overwritten",
+      );
+    }
     this.recordAttempt(
       "warehouse_callback",
       "succeeded",
       occurredAt,
-      `legacy_staff:${source}:${callbackId}`,
+      legacyCallbackReference(source, callbackId),
     );
     this.transition("package_received", eventId, occurredAt);
     this.props.receipt = receipt.value;
     this.recordAttempt("receive", "succeeded", occurredAt);
   }
 
-  /** Whether this legacy callback was already processed (its own namespace, or the plain `source:callbackId` of old rows). */
-  hasLegacyCallback(source: string, callbackId: string): boolean {
-    const references = new Set([`legacy_staff:${source}:${callbackId}`, `${source}:${callbackId}`]);
-    return this.props.attempts.some(
-      (attempt) =>
-        attempt.kind === "warehouse_callback" &&
-        attempt.outcome === "succeeded" &&
-        attempt.reference !== undefined &&
-        references.has(attempt.reference),
-    );
+  /**
+   * Whether this legacy callback was already processed:
+   * - `replayed`: its exact new-format reference is stored (a pure function of the pair, whatever the receipt is now:
+   *   still exact after the staff upgraded the receipt to a manual one);
+   * - `ambiguous`: a genuinely pre-wave `source:callbackId` attempt spells it, but that old encoding has several valid
+   *   splits, so equality can never be inferred (the caller must refuse, not guess);
+   * - `none`: neither.
+   * A new-format reference is never compared through the old spelling.
+   */
+  legacyCallbackState(source: string, callbackId: string): "replayed" | "ambiguous" | "none" {
+    const exact = legacyCallbackReference(source, callbackId);
+    const old = `${source}:${callbackId}`;
+    let ambiguous = false;
+    for (const attempt of this.props.attempts) {
+      if (
+        attempt.kind !== "warehouse_callback" ||
+        attempt.outcome !== "succeeded" ||
+        attempt.reference === undefined
+      ) {
+        continue;
+      }
+      if (attempt.reference === exact) return "replayed";
+      if (attempt.reference.startsWith(LEGACY_CALLBACK_PREFIX)) continue;
+      if (attempt.reference === old) {
+        if (old.split(":").length === 2) return "replayed"; // exactly one colon: one possible split, so exact
+        ambiguous = true;
+      }
+    }
+    return ambiguous ? "ambiguous" : "none";
   }
 
   /**

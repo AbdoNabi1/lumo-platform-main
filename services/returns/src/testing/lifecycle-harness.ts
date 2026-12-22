@@ -4,8 +4,9 @@ import { InMemoryEventSerializer } from "@platform/domain-events/testing";
 import { InMemoryOutboxStore, OutboxWriter, rootEventContext } from "@platform/messaging";
 import type { ReturnLifecycleDeps } from "../application/return-lifecycle.use-cases";
 import type { TenantScopedUnitOfWork } from "../application/ports";
+import { ReturnAttempt } from "../domain/return-attempt";
 import { ReturnInspection } from "../domain/return-inspection";
-import { ReturnRequest } from "../domain/return-request";
+import { attemptIdFor, ReturnRequest } from "../domain/return-request";
 import { ReturnItem } from "../domain/value-objects/return-item";
 import { ReturnReason } from "../domain/value-objects/return-reason";
 import { ReturnReceipt } from "../domain/value-objects/return-receipt";
@@ -119,6 +120,8 @@ export function lifecycleHarness(options: { readonly unitOfWork?: TenantScopedUn
         readonly note?: string;
       }[];
       readonly legacyReceipt?: boolean;
+      /** Raw `warehouse_callback` attempt references exactly as the pre-wave code wrote them (`source:callbackId`). */
+      readonly callbackReferences?: readonly string[];
     } = {},
     returnId = HARNESS_RETURN,
   ): Promise<string> {
@@ -150,6 +153,15 @@ export function lifecycleHarness(options: { readonly unitOfWork?: TenantScopedUn
       0,
       {
         createdAt: clock.now(),
+        attempts: (legacy.callbackReferences ?? []).map((reference, index) =>
+          ReturnAttempt.create(
+            UniqueEntityId.from(attemptIdFor(returnId, index)),
+            "warehouse_callback",
+            "succeeded",
+            clock.now(),
+            reference,
+          ),
+        ),
         ...(receipt === undefined ? {} : { receipt }),
         inspections: (legacy.inspected ?? []).map((entry, index) =>
           ReturnInspection.create(

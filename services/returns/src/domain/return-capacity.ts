@@ -37,6 +37,8 @@ export type ReviewReasonCode =
   | "CONTRADICTORY_STATUS"
   /** T2b: a line whose stored inspection history is ambiguous (duplicates, disagreement, a wrong recorded quantity). */
   | "INSPECTION_AMBIGUOUS"
+  /** T2b: a pre-wave `source:callbackId` attempt with several valid splits: equality with a request can never be inferred. */
+  | "LEGACY_CALLBACK_AMBIGUOUS"
   /** A stored row that cannot be hydrated at all: listed, never guessed at, never silently omitted. */
   | "MALFORMED_ROW"
   /** A stock decision named a return that is not among the order's returns. */

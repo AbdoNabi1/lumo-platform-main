@@ -309,12 +309,33 @@ export class ReceivePackage implements UseCase<
             return err(new NotFoundError("Return request not found"));
           }
 
-          if (returnRequest.hasLegacyCallback(input.source, input.callbackId)) {
+          const callback = returnRequest.legacyCallbackState(input.source, input.callbackId);
+          if (callback === "replayed") {
             return ok({
               returnId: returnRequest.id.toString(),
               status: returnRequest.status.value,
               duplicate: true,
             });
+          }
+          if (callback === "ambiguous") {
+            // a genuinely pre-wave `source:callbackId` row that this request could equally be or not be: never guess
+            return err(
+              new ReturnRefusalError(
+                "RETURN_REVIEW_REQUIRED",
+                "a stored legacy callback of this return cannot be told apart from this request and needs a manual review",
+                {
+                  details: {
+                    orderRef: returnRequest.orderRef,
+                    reasons: [
+                      {
+                        code: "LEGACY_CALLBACK_AMBIGUOUS",
+                        returnId: returnRequest.id.toString(),
+                      },
+                    ],
+                  },
+                },
+              ),
+            );
           }
 
           if (this.deps.shippingPort !== undefined) {

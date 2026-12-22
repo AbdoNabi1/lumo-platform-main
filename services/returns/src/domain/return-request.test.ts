@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { BusinessRuleError, ProductRef, UniqueEntityId } from "@platform/domain";
 import { ValidationError } from "@platform/utils";
 import { ReturnRefusalError } from "./errors";
+import { ReturnAttempt } from "./return-attempt";
 import { ReturnInspection } from "./return-inspection";
 import { ReturnRequest } from "./return-request";
 import { RefundDecision } from "./value-objects/refund-decision";
@@ -131,6 +132,12 @@ function legacyReceipt(): ReturnReceipt {
     source: "warehouse-1",
     callbackId: "cb-1",
   });
+  if (!made.ok) throw new Error("invalid fixture");
+  return made.value;
+}
+
+function manualReceiptAt(at: Date): ReturnReceipt {
+  const made = ReturnReceipt.manual({ actorId: STAFF, at });
   if (!made.ok) throw new Error("invalid fixture");
   return made.value;
 }
@@ -348,7 +355,7 @@ describe("ReturnRequest", () => {
       });
       expect(rr.receipt?.isManual).toBe(false);
       const callback = rr.attempts.find((a) => a.kind === "warehouse_callback");
-      expect(callback?.reference).toBe("legacy_staff:warehouse-1:cb-1");
+      expect(callback?.reference).toBe('legacy_staff_v2:["warehouse-1","cb-1"]');
     });
 
     it("cannot be used to forge a manual receipt, however the callback is spelled", () => {
@@ -385,6 +392,135 @@ describe("ReturnRequest", () => {
       expect(error.refusalCode).toBe("RETURN_EVIDENCE_MISSING");
       expect(error.details).toEqual({ missing: [{ kind: "receipt" }] });
       expect(rr.status.value).toBe("inspection_completed");
+    });
+  });
+
+  describe("legacy callback replay and receipt immutability", () => {
+    const callbackAttempt = (n: number, reference: string) =>
+      ReturnAttempt.create(
+        UniqueEntityId.from(`0000000c-0000-4000-8000-0000000004${String(n).padStart(2, "0")}`),
+        "warehouse_callback",
+        "succeeded",
+        T0,
+        reference,
+      );
+    const preWave = (status: ReturnStatusValue, references: readonly string[]): ReturnRequest =>
+      ReturnRequest.reconstitute(
+        UniqueEntityId.from(RETURN_ID),
+        ORDER,
+        twoLines(),
+        ReturnStatus.from(status),
+        4,
+        { attempts: references.map((reference, i) => callbackAttempt(i, reference)) },
+      );
+
+    it("stores a NEW callback as an unambiguous tuple, so distinct (source, callback) pairs never collide", () => {
+      const rr = atRmaGenerated();
+      rr.receiveLegacy(STAFF, "a:b", "c", "evt-3", T1);
+      const stored = rr.attempts.find((a) => a.kind === "warehouse_callback")?.reference;
+      expect(stored).toBe(JSON.stringify(["a:b", "c"]).replace(/^/, "legacy_staff_v2:"));
+      expect(rr.legacyCallbackState("a:b", "c")).toBe("replayed");
+      for (const [source, callback] of [
+        ["a", "b:c"],
+        ["legacy_staff:a:b", "c"],
+        ["legacy_staff_v2:a:b", "c"],
+        ["a:b", "c "],
+        ["A:B", "c"],
+        ["a", "b"],
+        ["", ""],
+      ] as const) {
+        expect(rr.legacyCallbackState(source, callback), `${source} / ${callback}`).toBe("none");
+      }
+    });
+
+    it("a stored v2 reference can never be forged by a request whose raw concatenation spells it", () => {
+      const rr = atRmaGenerated();
+      rr.receiveLegacy(STAFF, "x", "y", "evt-3", T1);
+      const spelled = rr.attempts.find((a) => a.kind === "warehouse_callback")?.reference ?? "";
+      const [source, ...rest] = spelled.split(":");
+      expect(rr.legacyCallbackState(source as string, rest.join(":"))).toBe("none");
+    });
+
+    it("recognises a genuinely pre-wave row only by its exact, unambiguous `source:callbackId` reference", () => {
+      const rr = preWave("package_received", ["warehouse-1:cb-1"]);
+      expect(rr.legacyCallbackState("warehouse-1", "cb-1")).toBe("replayed");
+      expect(rr.legacyCallbackState("warehouse-1", "cb-2")).toBe("none");
+      expect(rr.legacyCallbackState("warehouse-2", "cb-1")).toBe("none");
+    });
+
+    it("refuses an ambiguous pre-wave encoding instead of inferring equality (any split of it is ambiguous)", () => {
+      const rr = preWave("package_received", ["a:b:c"]);
+      expect(rr.legacyCallbackState("a", "b:c")).toBe("ambiguous");
+      expect(rr.legacyCallbackState("a:b", "c")).toBe("ambiguous");
+      expect(rr.legacyCallbackState("x", "y")).toBe("none");
+      // a new-format attempt never matches through the old comparison either
+      const mixed = preWave("package_received", [
+        "legacy_staff_v2:" + JSON.stringify(["a", "b:c"]),
+      ]);
+      expect(mixed.legacyCallbackState("a", "b:c")).toBe("replayed");
+      expect(mixed.legacyCallbackState("a:b", "c")).toBe("none");
+    });
+
+    it("keeps exact dedup after the staff upgraded the legacy receipt to a manual one", () => {
+      const rr = atRmaGenerated();
+      rr.receiveLegacy(STAFF, "warehouse-1", "cb-1", "evt-3", T1);
+      expect(rr.markReceived({ actorId: STAFF_2 }, "evt-4", T2)).toBe("reattested");
+      expect(rr.receipt?.isManual).toBe(true);
+      expect(rr.legacyCallbackState("warehouse-1", "cb-1")).toBe("replayed");
+      expect(rr.legacyCallbackState("warehouse-1", "cb-2")).toBe("none");
+    });
+
+    it("never overwrites an existing receipt at rma_generated: receiveLegacy refuses before any attempt or transition", () => {
+      for (const existing of [legacyReceipt(), manualReceiptAt(T0)]) {
+        const rr = ReturnRequest.reconstitute(
+          UniqueEntityId.from(RETURN_ID),
+          ORDER,
+          twoLines(),
+          ReturnStatus.from("rma_generated"),
+          4,
+          { receipt: existing },
+        );
+        expect(() => rr.receiveLegacy(STAFF_2, "w", "cb-9", "evt-3", T3)).toThrow(
+          BusinessRuleError,
+        );
+        expect(rr.status.value).toBe("rma_generated");
+        expect(rr.attempts).toHaveLength(0);
+        expect(rr.pullDomainEvents()).toHaveLength(0);
+        expect(rr.receipt).toBe(existing);
+      }
+    });
+
+    it("markReceived does not replace an existing LEGACY receipt at rma_generated (re-attestation is only for package_received / inspection_completed)", () => {
+      const rr = ReturnRequest.reconstitute(
+        UniqueEntityId.from(RETURN_ID),
+        ORDER,
+        twoLines(),
+        ReturnStatus.from("rma_generated"),
+        4,
+        { receipt: legacyReceipt() },
+      );
+      expect(() => rr.markReceived({ actorId: STAFF_2 }, "evt-3", T3)).toThrow(BusinessRuleError);
+      expect(rr.status.value).toBe("rma_generated");
+      expect(rr.receipt?.kind).toBe("legacy_staff_receipt");
+      expect(rr.attempts).toHaveLength(0);
+      expect(rr.pullDomainEvents()).toHaveLength(0);
+    });
+
+    it("an exact manual replay at rma_generated stays a replay and a different note stays a conflict", () => {
+      const rr = ReturnRequest.reconstitute(
+        UniqueEntityId.from(RETURN_ID),
+        ORDER,
+        twoLines(),
+        ReturnStatus.from("rma_generated"),
+        4,
+        { receipt: manualReceiptAt(T0) },
+      );
+      expect(rr.markReceived({ actorId: STAFF_2 }, "evt-3", T3)).toBe("replayed");
+      expect(() => rr.markReceived({ actorId: STAFF, note: "other" }, "evt-3", T3)).toThrow(
+        BusinessRuleError,
+      );
+      expect(rr.attempts).toHaveLength(0);
+      expect(rr.status.value).toBe("rma_generated");
     });
   });
 

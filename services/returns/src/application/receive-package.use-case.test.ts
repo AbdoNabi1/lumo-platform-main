@@ -52,7 +52,7 @@ describe("ReceivePackage (legacy /receive: an unverified staff receipt)", () => 
     await useCase.execute(input);
     const stored = await h.load();
     expect(stored.attempts.find((a) => a.kind === "warehouse_callback")?.reference).toBe(
-      "legacy_staff:warehouse-1:cb-1",
+      'legacy_staff_v2:["warehouse-1","cb-1"]',
     );
     const replay = await useCase.execute({ ...input, actorId: HARNESS_STAFF_2 });
     expect(replay).toMatchObject({ ok: true, value: { duplicate: true } });
@@ -60,9 +60,91 @@ describe("ReceivePackage (legacy /receive: an unverified staff receipt)", () => 
     expect(after.version).toBe(stored.version);
     expect(after.receipt?.actorId).toBe(HARNESS_STAFF);
 
-    // the old plain `source:callbackId` spelling of pre-wave rows is still recognised as processed
-    expect(after.hasLegacyCallback("warehouse-1", "cb-1")).toBe(true);
-    expect(after.hasLegacyCallback("manual", HARNESS_RETURN)).toBe(false);
+    expect(after.legacyCallbackState("warehouse-1", "cb-1")).toBe("replayed");
+    expect(after.legacyCallbackState("manual", HARNESS_RETURN)).toBe("none");
+  });
+
+  it("two DIFFERENT callbacks whose raw concatenation is the same string are two callbacks, not a replay", async () => {
+    const h = lifecycleHarness();
+    await h.seed("rma_generated");
+    const useCase = new ReceivePackage(h.deps);
+    const first = await useCase.execute({ ...input, source: "a:b", callbackId: "c" });
+    expect(first).toMatchObject({ ok: true, value: { duplicate: false } });
+    const stored = await h.load();
+    // same raw text, other tuple: refused as a state problem (already received), never answered as a duplicate
+    for (const [source, callbackId] of [
+      ["a", "b:c"],
+      ["legacy_staff:a:b", "c"],
+    ] as const) {
+      const other = await useCase.execute({ ...input, source, callbackId });
+      expect(other.ok, `${source}/${callbackId}`).toBe(false);
+      if (!other.ok) expect(other.error.code).toBe("BUSINESS_RULE");
+    }
+    expect((await h.load()).version).toBe(stored.version);
+    const exact = await useCase.execute({ ...input, source: "a:b", callbackId: "c" });
+    expect(exact).toMatchObject({ ok: true, value: { duplicate: true } });
+  });
+
+  it("answers an exact replay as a duplicate after the staff upgraded the legacy receipt to a manual one", async () => {
+    const h = lifecycleHarness();
+    await h.seed("rma_generated");
+    await new ReceivePackage(h.deps).execute(input);
+    const upgraded = await h.load();
+    expect(
+      upgraded.markReceived({ actorId: HARNESS_STAFF_2 }, h.ids.generate(), h.clock.now()),
+    ).toBe("reattested");
+    await h.repository.save(upgraded, HARNESS_TENANT);
+    const version = (await h.load()).version;
+    const replay = await new ReceivePackage(h.deps).execute(input);
+    expect(replay).toMatchObject({ ok: true, value: { duplicate: true } });
+    expect((await h.load()).version).toBe(version);
+    expect((await h.load()).receipt?.isManual).toBe(true);
+  });
+
+  it("refuses a request that an ambiguous genuinely pre-wave attempt could be, without a write", async () => {
+    const h = lifecycleHarness();
+    await h.seedLegacy("rma_generated", { callbackReferences: ["a:b:c"] });
+    const useCase = new ReceivePackage(h.deps);
+    for (const [source, callbackId] of [
+      ["a", "b:c"],
+      ["a:b", "c"],
+    ] as const) {
+      const result = await useCase.execute({ ...input, source, callbackId });
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.error).toMatchObject({ refusalCode: "RETURN_REVIEW_REQUIRED" });
+    }
+    const unrelated = await useCase.execute({
+      ...input,
+      source: "warehouse-1",
+      callbackId: "cb-1",
+    });
+    expect(unrelated).toMatchObject({ ok: true, value: { duplicate: false } });
+  });
+
+  it("recognises a real old-format row: the pre-wave `source:callbackId` attempt is a duplicate of its exact pair", async () => {
+    const h = lifecycleHarness();
+    await h.seedLegacy("package_received", {
+      legacyReceipt: true,
+      callbackReferences: ["warehouse-1:cb-1"],
+    });
+    const before = await h.load();
+    const replay = await new ReceivePackage(h.deps).execute(input);
+    expect(replay).toMatchObject({ ok: true, value: { duplicate: true } });
+    expect((await h.load()).version).toBe(before.version);
+    expect((await h.load()).attempts).toHaveLength(before.attempts.length);
+  });
+
+  it("refuses a receipt that conflicts with the status before any attempt is recorded", async () => {
+    const h = lifecycleHarness();
+    await h.seedLegacy("rma_generated", { legacyReceipt: true });
+    const result = await new ReceivePackage(h.deps).execute(input);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe("BUSINESS_RULE");
+    const stored = await h.load();
+    expect(stored.status.value).toBe("rma_generated");
+    expect(stored.attempts).toHaveLength(0);
+    expect(stored.receipt?.kind).toBe("legacy_staff_receipt");
+    expect(h.notified).toEqual([]);
   });
 
   it("with no ShippingPort wired it claims no verification; a wired port that refuses blocks the receipt and writes nothing", async () => {
