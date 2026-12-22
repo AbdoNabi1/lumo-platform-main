@@ -77,7 +77,8 @@ describe("OrderMoreActions", () => {
     fireEvent.click(screen.getByRole("button", { name: "Archive" }));
     await waitFor(() => expect(actions.archiveOrderAction).toHaveBeenCalledTimes(1));
     rerender(<OrderMoreActions orderId="order-1" canArchive canCancel={false} archived t={en} />);
-    expect(screen.getByRole("button", { name: "Unarchive" })).toBeInTheDocument();
+    // The call count says the action started, not that it settled: until it does, the new props are not on screen.
+    expect(await screen.findByRole("button", { name: "Unarchive" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Archive" })).toBeNull();
   });
 
