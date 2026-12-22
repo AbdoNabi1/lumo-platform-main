@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   NO_ORDER_ACTIONS,
+  NO_RETURN_ACTIONS,
+  returnActionPermissionsFor,
   ORDER_VIEWS,
   orderActionPermissionsFor,
   ordersExportContextFor,
@@ -136,5 +138,32 @@ describe("the payment filter in links and the export context (wave 3b-1a)", () =
       view: "all",
       hasFilters: false,
     });
+  });
+});
+
+describe("returnActionPermissionsFor (parallel to the order actions, C-B11)", () => {
+  const all = {
+    canCreate: true,
+    canDecide: true,
+    canIssueRma: true,
+    canReceive: true,
+    canInspect: true,
+    canAccept: true,
+    canClose: true,
+    canResolve: true,
+    canRefund: true,
+  };
+
+  it("lets an admin do everything", () => {
+    expect(returnActionPermissionsFor("admin")).toEqual(all);
+  });
+
+  it("lets an operator do everything but refund money", () => {
+    expect(returnActionPermissionsFor("operator")).toEqual({ ...all, canRefund: false });
+  });
+
+  it.each(["viewer", "stranger", undefined])("gives %s nothing", (role) => {
+    expect(returnActionPermissionsFor(role)).toEqual(NO_RETURN_ACTIONS);
+    expect(Object.values(NO_RETURN_ACTIONS).some(Boolean)).toBe(false);
   });
 });

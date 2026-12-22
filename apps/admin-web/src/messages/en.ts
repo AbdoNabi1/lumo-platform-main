@@ -1175,6 +1175,53 @@ export const en = {
       "The server's answer was unexpected, so the fulfillment may or may not have been created. Reload the page to check.",
   },
   /**
+   * Wave 3b-1b-3 — why a returns write did not happen (or may not have): one honest sentence each. `codes` holds
+   * exactly the backend's refusal codes (`lib/returns/refusals.test.ts` compares them with its source).
+   */
+  returnGuard: {
+    reloadRequired: "This page is out of date. Reload it to continue — nothing was changed.",
+    capabilityUnavailable:
+      "We couldn't read this order's returns, so nothing was changed. Try again.",
+    updateRequired:
+      "This server needs an update before returns can be changed. Nothing was changed.",
+    notFound: "That return doesn't belong to this order or wasn't found. Nothing was changed.",
+    unreadable: "This return can't be read and needs a manual review. Nothing was changed.",
+    staleVersion: "This return changed since you opened it. Reload the page — nothing was changed.",
+    refused:
+      "The server refused this change, so nothing was changed. Reload the page and try again.",
+    unknownResult:
+      "We couldn't confirm what happened. Reload the page and check before trying again.",
+    refundCheckPayments:
+      "The refund decision may be recorded, but no money movement is confirmed. Check Payments before anyone tries again.",
+    codes: {
+      RETURN_LINE_INVALID: "Some lines don't match this order. Nothing was changed.",
+      RETURN_QUANTITY_EXCEEDED: "That is more units than are left to return. Nothing was changed.",
+      RETURN_REVIEW_REQUIRED:
+        "Return records on this order need a manual review first. Nothing was changed.",
+      RETURN_SUBMISSION_CONFLICT:
+        "This request was already used for a different return. Reload the page to see it.",
+      RETURN_ORDER_NOT_SHIPPED:
+        "This order was cancelled before anything shipped, so there is nothing to return.",
+      RETURN_STALE:
+        "This return changed since you opened it. Reload the page — nothing was changed.",
+      RETURN_INSPECTION_CONFLICT:
+        "This line already has a different inspection result. Nothing was changed.",
+      RETURN_EVIDENCE_MISSING:
+        "The receipt or inspection for this return is missing. Record it first — nothing was changed.",
+      RETURN_DECISION_CONFLICT:
+        "This return already has a different acceptance decision. Reload the page to see it.",
+      RESTOCK_LOCATION_REQUIRED: "Choose which location the units go back to. Nothing was changed.",
+      RESTOCK_REVIEW_REQUIRED:
+        "The stock records for these units need a manual review, so they can't be restocked. Nothing was changed.",
+      RESTOCK_UNAVAILABLE: "Restocking isn't available right now. Nothing was changed.",
+      SHIPMENT_STOCK_PENDING:
+        "The shipment's stock deduction is still being processed. Try again later — nothing was changed.",
+      USE_NAMED_ACTION:
+        "This step has its own button. Reload the page and use it — nothing was changed.",
+      UPDATE_REQUIRED: "This page is out of date. Reload it to continue — nothing was changed.",
+    },
+  },
+  /**
    * Gated by `lib/fulfillment-lifecycle.ts`'s transition table. Unlike Returns' exact one-status-
    * one-action split, several of these can co-render at the same status — see that file's own doc
    * comment for why (`reserve`/`ship` only cover some of their status's transition targets).
