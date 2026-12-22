@@ -155,11 +155,18 @@ function writePath(returnId: string, suffix: string): string {
 export function submitCreateReturn(
   input: {
     readonly orderRef: string;
-    readonly items: readonly (SubmittedCreateLine & { readonly productRef?: string })[];
+    readonly items: readonly SubmittedCreateLine[];
   },
   key: string,
 ): Promise<ReturnWriteResult<CreateAnswer>> {
-  return proven("/returns", input, key, createAnswer);
+  // never a product: the server takes it from the order line, and a wrong one is refused before the replay answer
+  const items = input.items.map(({ orderItemRef, quantity, reasonCode, reasonNote }) => ({
+    orderItemRef,
+    quantity,
+    reasonCode,
+    ...(reasonNote === undefined ? {} : { reasonNote }),
+  }));
+  return proven("/returns", { orderRef: input.orderRef, items }, key, createAnswer);
 }
 
 export function submitDecision(

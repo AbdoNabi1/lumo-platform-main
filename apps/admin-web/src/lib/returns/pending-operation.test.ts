@@ -253,7 +253,7 @@ describe("shouldClearPending", () => {
 const createScope: PendingScope = { ...scope, returnId: null, operation: "create" };
 
 const DONE = { status: "success" } as const;
-const refusal = (pending: "keep" | "clear", sent: boolean) => ({
+const refusal = (pending: "keep" | "clear" | "clear_if_new", sent: boolean) => ({
   status: "error" as const,
   message: "m",
   fieldErrors: {},
@@ -424,5 +424,29 @@ describe("the key format", () => {
       key,
     });
     expect(await storedKey()).toBe(key);
+  });
+});
+
+/* -- fix round 1, F5: `clear_if_new` clears only for the submit that created the record --------------------------- */
+
+describe("clear_if_new", () => {
+  const PRE_REPLAY = refusal("clear_if_new", true);
+
+  it("drops a record only for the submit that wrote it", () => {
+    expect(shouldClearPending(PRE_REPLAY, false)).toBe(true);
+    expect(shouldClearPending(PRE_REPLAY, true)).toBe(false);
+  });
+
+  it("keeps the key of a reused record, and of one a later start took up", async () => {
+    const first = await start(createScope, "f");
+    const second = await start(createScope, "f");
+    expect(settlePending(storage, createScope, second, PRE_REPLAY)).toEqual({ status: "kept" });
+    expect(settlePending(storage, createScope, first, PRE_REPLAY)).toEqual({ status: "kept" });
+    expect(await storedKey()).toBe("key-1");
+  });
+
+  it("drops a fresh record nobody else holds", async () => {
+    const only = await start(createScope, "f");
+    expect(settlePending(storage, createScope, only, PRE_REPLAY)).toEqual({ status: "cleared" });
   });
 });

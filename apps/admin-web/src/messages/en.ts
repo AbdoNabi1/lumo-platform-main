@@ -1191,6 +1191,8 @@ export const en = {
       "The server refused this change, so nothing was changed. Reload the page and try again.",
     unknownResult:
       "We couldn't confirm what happened. Reload the page and check before trying again.",
+    createUnconfirmed:
+      "We couldn't confirm your earlier attempt to open this return. Check the returns list before sending it again.",
     refundCheckPayments:
       "The refund decision may be recorded, but no money movement is confirmed. Check Payments before anyone tries again.",
     codes: {

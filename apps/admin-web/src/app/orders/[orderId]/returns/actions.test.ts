@@ -1,5 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { acceptFingerprint } from "@/lib/returns/pending-operation";
+import {
+  acceptFingerprint,
+  beginPending,
+  createFingerprint,
+  readPending,
+  settlePending,
+  type PendingScope,
+} from "@/lib/returns/pending-operation";
 import {
   CONTRADICTORY_LISTS,
   ITEM_1,
@@ -319,7 +326,10 @@ describe.each(WRITES)("$name", ({ action, fields, write, args, answer, result, n
       fieldErrors: {},
       kind: "refused",
       sent: true,
-      pending: "clear",
+      // only the operations that check a version after their replay check can be settled by it
+      pending: ["mark received", "inspection", "reject items", "accept decision"].includes(name)
+        ? "clear"
+        : "keep",
       code: "RETURN_STALE",
       details: { code: "RETURN_STALE", ...details },
     });
@@ -387,20 +397,12 @@ describe("create", () => {
     actions.createReturnAction(IDLE, form({ ...POSTED, ...CREATE_FIELDS, ...override }, extra));
   const proven = { returnId: RETURN_ID, status: "requested", replay: false };
 
-  it("sends the product and note when the form has them", async () => {
+  it("sends the note, and never a product", async () => {
     api.submitCreateReturn.mockResolvedValue({ outcome: "unknown" });
-    await submit({ [`productRef_${LINE_A}`]: "product-a", [`reasonNote_${LINE_A}`]: "torn" });
-    expect(api.submitCreateReturn.mock.lastCall?.[0]).toEqual({
+    await submit({ [`productRef_${LINE_A}`]: "someone-elses", [`reasonNote_${LINE_A}`]: "torn" });
+    expect(api.submitCreateReturn.mock.lastCall?.[0]).toStrictEqual({
       orderRef: ORDER_ID,
-      items: [
-        {
-          orderItemRef: LINE_A,
-          productRef: "product-a",
-          quantity: 2,
-          reasonCode: "damaged",
-          reasonNote: "torn",
-        },
-      ],
+      items: [{ orderItemRef: LINE_A, quantity: 2, reasonCode: "damaged", reasonNote: "torn" }],
     });
   });
 
@@ -495,7 +497,7 @@ describe("create", () => {
     expect(await submit()).toMatchObject({
       message: en.returnGuard.codes.RETURN_LINE_INVALID,
       fieldErrors: { "items.0.quantity": en.formErrors.invalid },
-      pending: "clear",
+      pending: "clear_if_new",
     });
   });
 });
@@ -842,4 +844,176 @@ describe("a list that contradicts itself", () => {
       expect(state).toMatchObject({ kind: "unknown", pending: "keep" });
     },
   );
+});
+
+/* -- fix round 1, F5: an inconclusive retry never retires an ambiguous create ------------------------------------ */
+
+const NOTHING_CHANGED = /nothing (was )?changed|مفيش حاجة اتغيّرت|ماتغيّرش/i;
+const LINE_INVALID = {
+  outcome: "invalid",
+  message: "RETURN_LINE_INVALID: english",
+  code: "RETURN_LINE_INVALID",
+  fields: [{ field: "items.0.productRef", message: "does not match" }],
+};
+
+function tab() {
+  const data = new Map<string, string>();
+  return {
+    getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => void data.set(key, value),
+    removeItem: (key: string) => void data.delete(key),
+  };
+}
+
+const createScope: PendingScope = {
+  tenantId: "tenant-1",
+  principalId: "staff-1",
+  orderId: ORDER_ID,
+  returnId: null,
+  operation: "create",
+  lineRef: null,
+};
+
+/** What the screen does around one submit: hold the slot, post its key, settle with the answer. */
+async function submitHeld(storage: ReturnType<typeof tab>, locale = "en") {
+  const fingerprint = await createFingerprint(ORDER_ID, [
+    { orderItemRef: LINE_A, quantity: 2, reasonCode: "damaged" },
+  ]);
+  const held = await beginPending(storage, createScope, fingerprint);
+  if (held.status !== "ready") throw new Error(held.status);
+  next.locale = locale;
+  const state = await actions.createReturnAction(
+    IDLE,
+    form({
+      ...POSTED,
+      ...CREATE_FIELDS,
+      idempotencyKey: held.key,
+      pendingReused: String(held.reused),
+    }),
+  );
+  settlePending(storage, createScope, held, state);
+  return { state, key: held.key };
+}
+
+describe("a lost create and its retries", () => {
+  it("keeps ONE key through every inconclusive answer, until one succeeds", async () => {
+    const storage = tab();
+    api.submitCreateReturn.mockResolvedValue({ outcome: "unknown" });
+    const first = await submitHeld(storage);
+
+    for (const answer of [
+      LINE_INVALID,
+      { outcome: "invalid", message: "Validation failed", fields: [] },
+      { outcome: "conflict", message: "Conflict" },
+      { outcome: "conflict", message: "m", code: "CONCURRENCY" },
+      { outcome: "conflict", message: "m", code: "SOMETHING_NEW" },
+      { outcome: "forbidden" },
+      { outcome: "unauthorized" },
+      { outcome: "not_found" },
+    ]) {
+      api.submitCreateReturn.mockResolvedValue(answer);
+      const { state, key } = await submitHeld(storage);
+      expect(key).toBe(first.key);
+      if (state.status !== "error") throw new Error("expected an error");
+      expect(state.message).toContain(en.returnGuard.createUnconfirmed);
+      expect(state.message).not.toMatch(NOTHING_CHANGED);
+      expect(await readPending(storage, createScope)).toMatchObject({ status: "found" });
+    }
+
+    api.submitCreateReturn.mockResolvedValue({
+      outcome: "ok",
+      data: { returnId: RETURN_ID, status: "requested", replay: true },
+    });
+    const last = await submitHeld(storage);
+    expect(last.state).toMatchObject({ status: "success" });
+    expect(api.submitCreateReturn.mock.calls.map((call) => call[1])).toEqual(
+      Array(10).fill(first.key),
+    );
+    expect(await readPending(storage, createScope)).toEqual({ status: "none" });
+  });
+
+  it("keeps the denial beside the warning for a reused key", async () => {
+    const storage = tab();
+    api.submitCreateReturn.mockResolvedValue({ outcome: "unknown" });
+    await submitHeld(storage);
+    api.submitCreateReturn.mockResolvedValue({ outcome: "forbidden" });
+    expect((await submitHeld(storage)).state).toMatchObject({
+      message: `${en.formErrors.forbidden} ${en.returnGuard.createUnconfirmed}`,
+    });
+    expect((await submitHeld(storage, "ar")).state).toMatchObject({
+      message: `${ar.formErrors.forbidden} ${ar.returnGuard.createUnconfirmed}`,
+    });
+  });
+
+  it("does not say nothing changed when the guard refuses a reused create before the call", async () => {
+    const storage = tab();
+    api.submitCreateReturn.mockResolvedValue({ outcome: "unknown" });
+    await submitHeld(storage);
+    api.fetchReturnsByOrder.mockResolvedValue({ outcome: "error", message: "x" });
+    for (const locale of ["en", "ar"]) {
+      const { state } = await submitHeld(storage, locale);
+      expect(state).toMatchObject({
+        kind: "blocked",
+        message: (locale === "en" ? en : ar).returnGuard.createUnconfirmed,
+      });
+    }
+    expect(await readPending(storage, createScope)).toMatchObject({ status: "found" });
+  });
+
+  it("keeps the other return's id on a submission conflict", async () => {
+    const storage = tab();
+    api.submitCreateReturn.mockResolvedValue({ outcome: "unknown" });
+    await submitHeld(storage);
+    api.submitCreateReturn.mockResolvedValue({
+      outcome: "conflict",
+      message: "m",
+      code: "RETURN_SUBMISSION_CONFLICT",
+      details: { returnId: OTHER_RETURN_ID },
+    });
+    expect((await submitHeld(storage)).state).toMatchObject({
+      pending: "keep",
+      code: "RETURN_SUBMISSION_CONFLICT",
+      details: { code: "RETURN_SUBMISSION_CONFLICT", returnId: OTHER_RETURN_ID },
+    });
+    expect(await readPending(storage, createScope)).toMatchObject({ status: "found" });
+  });
+
+  it("still retires the key on a refusal judged after the replay lookup", async () => {
+    const storage = tab();
+    api.submitCreateReturn.mockResolvedValue({ outcome: "unknown" });
+    await submitHeld(storage);
+    api.submitCreateReturn.mockResolvedValue({
+      outcome: "conflict",
+      message: "m",
+      code: "RETURN_QUANTITY_EXCEEDED",
+    });
+    expect((await submitHeld(storage)).state).toMatchObject({
+      message: en.returnGuard.codes.RETURN_QUANTITY_EXCEEDED,
+      pending: "clear",
+    });
+    expect(await readPending(storage, createScope)).toEqual({ status: "none" });
+  });
+
+  it("answers a first attempt's own validation refusal plainly, and drops its key", async () => {
+    const storage = tab();
+    api.submitCreateReturn.mockResolvedValue(LINE_INVALID);
+    expect((await submitHeld(storage)).state).toMatchObject({
+      message: en.returnGuard.codes.RETURN_LINE_INVALID,
+      pending: "clear_if_new",
+    });
+    expect(await readPending(storage, createScope)).toEqual({ status: "none" });
+  });
+});
+
+describe("what settles a targeted write", () => {
+  it.each([
+    ["BUSINESS_RULE", "clear"],
+    ["VALIDATION", "clear_if_new"],
+    ["CONCURRENCY", "keep"],
+    ["RETURN_STALE", "keep"],
+  ])("a decision refused with %s answers `%s`", async (code, pending) => {
+    api.submitDecision.mockResolvedValue({ outcome: "conflict", message: "m", code });
+    const state = await actions.decideReturnAction(IDLE, form({ ...TARGET, approved: "true" }));
+    expect(state).toMatchObject({ pending });
+  });
 });

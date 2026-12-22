@@ -4,7 +4,8 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { ar } from "@/messages/ar";
 import { en } from "@/messages/en";
 import { ITEM_1, LINE_A, RETURN_ID, WAREHOUSE_ID } from "./test-fixtures";
-import { isDefinitiveRefusal, parseRefusalDetails, refusalMessage } from "./refusals";
+import type { ReturnOperation } from "./pending-operation";
+import { parseRefusalDetails, refusalMessage, settlementOf } from "./refusals";
 
 beforeEach(() => {
   expect.hasAssertions();
@@ -76,6 +77,7 @@ describe("parseRefusalDetails", () => {
     ["USE_NAMED_ACTION", { fromStatus: "requested", toStatus: "approved", action: "decision" }],
     ["UPDATE_REQUIRED", { requiredUiVersion: "w3b1b3", endpoint: "accept-decision" }],
     ["SHIPMENT_STOCK_PENDING", { fulfilmentIds: ["f-1"] }],
+    ["RETURN_SUBMISSION_CONFLICT", { returnId: RETURN_ID }],
     [
       "RETURN_EVIDENCE_MISSING",
       { missing: [{ kind: "receipt" }, { kind: "inspection", itemRef: LINE_A }] },
@@ -109,20 +111,78 @@ describe("parseRefusalDetails", () => {
   });
 });
 
-describe("isDefinitiveRefusal (may the pending operation be dropped?)", () => {
-  it("is definitive for the domain's own 409 and 422", () => {
-    expect(isDefinitiveRefusal({ outcome: "conflict", message: "m", code: "RETURN_STALE" })).toBe(
-      true,
-    );
-    expect(isDefinitiveRefusal({ outcome: "invalid", message: "m", fields: [] })).toBe(true);
+/**
+ * F5 — what each answer does to a pending operation: `clear` = judged after the replay check, so an earlier attempt
+ * committed nothing; `clear_if_new` = can be answered before it; everything else keeps the key.
+ */
+const SETTLEMENT: Record<ReturnOperation, { clear: string[]; ifNew: string[] }> = {
+  create: {
+    clear: ["RETURN_QUANTITY_EXCEEDED", "RETURN_ORDER_NOT_SHIPPED", "RETURN_REVIEW_REQUIRED"],
+    ifNew: ["RETURN_LINE_INVALID", "VALIDATION"],
+  },
+  "accept-decision": {
+    clear: [
+      "RETURN_DECISION_CONFLICT",
+      "RETURN_STALE",
+      "BUSINESS_RULE",
+      "RETURN_REVIEW_REQUIRED",
+      "RETURN_EVIDENCE_MISSING",
+      "RESTOCK_LOCATION_REQUIRED",
+      "RESTOCK_REVIEW_REQUIRED",
+      "RESTOCK_UNAVAILABLE",
+      "SHIPMENT_STOCK_PENDING",
+    ],
+    ifNew: ["VALIDATION"],
+  },
+  decision: { clear: ["BUSINESS_RULE"], ifNew: ["VALIDATION"] },
+  rma: { clear: ["BUSINESS_RULE"], ifNew: ["VALIDATION"] },
+  "mark-received": { clear: ["BUSINESS_RULE", "RETURN_STALE"], ifNew: ["VALIDATION"] },
+  inspection: {
+    clear: [
+      "BUSINESS_RULE",
+      "RETURN_STALE",
+      "RETURN_INSPECTION_CONFLICT",
+      "RETURN_REVIEW_REQUIRED",
+    ],
+    ifNew: ["VALIDATION"],
+  },
+  "reject-items": { clear: ["BUSINESS_RULE", "RETURN_STALE"], ifNew: ["VALIDATION"] },
+  close: { clear: ["BUSINESS_RULE", "USE_NAMED_ACTION"], ifNew: ["VALIDATION"] },
+  resolution: { clear: ["BUSINESS_RULE"], ifNew: ["VALIDATION"] },
+};
+
+describe("settlementOf (may the pending operation be dropped?)", () => {
+  const operations = Object.keys(SETTLEMENT) as ReturnOperation[];
+  const every = () => [
+    ...backendCodes(),
+    "VALIDATION",
+    "BUSINESS_RULE",
+    "CONCURRENCY",
+    "CONFLICT",
+    "NOT_FOUND",
+    "SOMETHING_NEW",
+    "toString",
+  ];
+
+  it.each(operations)("decides every code for %s, and keeps on any it does not list", (op) => {
+    const { clear, ifNew } = SETTLEMENT[op];
+    for (const code of every()) {
+      const expected = clear.includes(code)
+        ? "clear"
+        : ifNew.includes(code)
+          ? "clear_if_new"
+          : "keep";
+      for (const outcome of ["conflict", "invalid"] as const) {
+        expect([code, settlementOf(op, { outcome, message: "m", code })]).toEqual([code, expected]);
+      }
+    }
   });
 
-  it("is not when the answer says nothing about an earlier attempt", () => {
-    expect(isDefinitiveRefusal({ outcome: "conflict", message: "m", code: "CONCURRENCY" })).toBe(
-      false,
-    );
-    expect(isDefinitiveRefusal({ outcome: "unauthorized" })).toBe(false);
-    expect(isDefinitiveRefusal({ outcome: "forbidden" })).toBe(false);
-    expect(isDefinitiveRefusal({ outcome: "not_found" })).toBe(false);
+  it.each(operations)("keeps %s on an unreadable body and on 401, 403 and 404", (op) => {
+    expect(settlementOf(op, { outcome: "invalid", message: "m", fields: [] })).toBe("keep");
+    expect(settlementOf(op, { outcome: "conflict", message: "m" })).toBe("keep");
+    for (const outcome of ["unauthorized", "forbidden", "not_found"] as const) {
+      expect(settlementOf(op, { outcome })).toBe("keep");
+    }
   });
 });

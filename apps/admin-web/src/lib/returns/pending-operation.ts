@@ -65,6 +65,9 @@ export interface PendingRecord {
   readonly accept?: PendingAccept;
 }
 
+/** Posted beside the key: `"true"` when the record existed before this submit. It only chooses the wording. */
+export const PENDING_REUSED_FIELD = "pendingReused";
+
 export type PendingStorage = Pick<Storage, "getItem" | "setItem" | "removeItem">;
 
 /** The tab's own storage, or `null` where the browser refuses it. */
@@ -333,5 +336,6 @@ export function discardPending(
 export function shouldClearPending(state: ReturnActionState, reused: boolean): boolean {
   if (state.status === "idle") return false;
   if (state.status === "success") return true;
-  return state.pending === "clear" || (!state.sent && !reused);
+  if (state.pending === "clear") return true;
+  return (!state.sent || state.pending === "clear_if_new") && !reused;
 }

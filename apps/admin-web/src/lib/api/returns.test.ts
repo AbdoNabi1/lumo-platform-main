@@ -489,6 +489,20 @@ describe("fetchReturnsByOrder: unambiguous membership", () => {
   });
 });
 
+describe("submitCreateReturn: the product is the server's to derive", () => {
+  it("sends the lines without any product, even one handed to it", async () => {
+    expect.hasAssertions();
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(500, {}));
+    vi.stubGlobal("fetch", fetchMock);
+    const { submitCreateReturn } = await import("./returns");
+    const line = { orderItemRef: LINE_A, quantity: 1, reasonCode: "d", reasonNote: "n" };
+    const items = [{ ...line, productRef: "someone-elses" }];
+    await submitCreateReturn({ orderRef: ORDER_ID, items }, "key-1");
+    const init = fetchMock.mock.calls[0]?.[1] as { body: string };
+    expect(JSON.parse(init.body)).toEqual({ orderRef: ORDER_ID, items: [line] });
+  });
+});
+
 describe("a write without a usable key", () => {
   it.each(["", "   ", " key-1", "key-1\n", "k".repeat(201)])(
     "is not sent at all (%j)",

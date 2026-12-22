@@ -1,5 +1,5 @@
 import type { ResolutionOutcomeValue } from "./list-dto";
-import type { RefusalDetails } from "./refusals";
+import type { PendingSettlement, RefusalDetails } from "./refusals";
 import type { AcceptAnswerLine } from "./write-proof";
 
 /** Wave 3b-1b-3 — what a returns server action answers its form. Client-safe types only. */
@@ -51,8 +51,8 @@ export type ReturnActionState =
       readonly kind: ReturnActionErrorKind;
       /** Whether the request reached the write route. */
       readonly sent: boolean;
-      /** `clear`: the server settled this intent. `keep`: the pending operation must survive. */
-      readonly pending: "keep" | "clear";
+      /** What the pending operation may do with this answer. */
+      readonly pending: PendingSettlement;
       readonly code?: string;
       readonly details?: RefusalDetails;
       /** With `check_payments`: the stored decision, when it could be read. */

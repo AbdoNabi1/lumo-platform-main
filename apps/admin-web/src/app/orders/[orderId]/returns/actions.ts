@@ -25,8 +25,12 @@ import {
   type ReturnDispositionValue,
   type ReturnV2Dto,
 } from "@/lib/returns/list-dto";
-import type { PendingAcceptLine } from "@/lib/returns/pending-operation";
-import { isDefinitiveRefusal, parseRefusalDetails, refusalMessage } from "@/lib/returns/refusals";
+import {
+  PENDING_REUSED_FIELD,
+  type PendingAcceptLine,
+  type ReturnOperation,
+} from "@/lib/returns/pending-operation";
+import { parseRefusalDetails, refusalMessage, settlementOf } from "@/lib/returns/refusals";
 import {
   guardReturnWrite,
   readPosted,
@@ -127,14 +131,14 @@ function unknownState(t: Dictionary): ErrorState {
 }
 
 /** What an answer that is not a proven success shows: our sentence for the code, never the server's text. */
-function failureState(failure: Failure, t: Dictionary): ErrorState {
+function failureState(failure: Failure, t: Dictionary, operation: ReturnOperation): ErrorState {
   if (failure.outcome === "unknown") return unknownState(t);
   const refused = {
     status: "error",
     fieldErrors: {} as FieldErrors,
     kind: "refused",
     sent: true,
-    pending: isDefinitiveRefusal(failure) ? "clear" : "keep",
+    pending: settlementOf(operation, failure),
   } as const;
   switch (failure.outcome) {
     case "unauthorized":
@@ -204,6 +208,7 @@ function isError(value: TargetContext | ErrorState): value is ErrorState {
 /** Guard, one call with the posted key, proven success or an honest failure. */
 async function write<T>(
   context: TargetContext,
+  operation: ReturnOperation,
   call: (returnRequest: ReturnV2Dto) => Promise<ReturnWriteResult<T>>,
   success: (data: T, returnId: string) => ReturnActionResult,
 ): Promise<ReturnActionState> {
@@ -212,7 +217,7 @@ async function write<T>(
   const result = await reach(context.orderId, () => call(guard.returnRequest));
   return result.outcome === "ok"
     ? { status: "success", result: success(result.data, guard.returnRequest.id) }
-    : failureState(result, context.t);
+    : failureState(result, context.t, operation);
 }
 
 /** The answer for the old receive and accept forms: they can no longer do anything but ask for a reload. */
@@ -224,15 +229,36 @@ export async function outdatedReturnFormAction(
 }
 
 /**
- * Opens a return. Capacity is NOT judged here: a retry of a lost create must reach the server with its original key
- * even when nothing is left to return, because the server replays before it checks. The new id counts only once the
- * refreshed list shows that return on this order with the same lines.
+ * A create whose key was already used and is still held: whatever this submit was told, the earlier attempt may have
+ * opened the return, so the message never says that nothing changed. A denial is kept beside the warning.
  */
+function unconfirmedCreate(state: ReturnActionState, t: Dictionary): ReturnActionState {
+  if (state.status !== "error" || state.kind === "input" || state.pending === "clear") return state;
+  const denial = [t.formErrors.unauthorized, t.formErrors.forbidden].find(
+    (sentence) => sentence === state.message,
+  );
+  const warning = t.returnGuard.createUnconfirmed;
+  return { ...state, message: denial === undefined ? warning : `${denial} ${warning}` };
+}
+
+/** Opens a return: see {@link openReturn}. */
 export async function createReturnAction(
   _previous: ReturnActionState,
   formData: FormData,
 ): Promise<ReturnActionState> {
   const t = await dictionary();
+  const state = await openReturn(formData, t);
+  return stringField(formData, PENDING_REUSED_FIELD) === "true"
+    ? unconfirmedCreate(state, t)
+    : state;
+}
+
+/**
+ * Opens a return. Capacity is NOT judged here: a retry of a lost create must reach the server with its original key
+ * even when nothing is left to return, because the server replays before it checks. The new id counts only once the
+ * refreshed list shows that return on this order with the same lines.
+ */
+async function openReturn(formData: FormData, t: Dictionary): Promise<ReturnActionState> {
   const posted = readPosted(formData);
   if (posted === null) return reloadState(t);
   const { orderId, key } = posted;
@@ -241,18 +267,16 @@ export async function createReturnAction(
     .getAll("includeItem")
     .filter((value): value is string => typeof value === "string" && value.length > 0);
   if (refs.length === 0) return inputState(t, ["items"]);
-  const items: (SubmittedCreateLine & { readonly productRef?: string })[] = [];
+  const items: SubmittedCreateLine[] = [];
   const wrong: string[] = [];
   for (const orderItemRef of refs) {
     const quantity = wholeNumber(stringField(formData, `quantity_${orderItemRef}`));
     const reasonCode = stringField(formData, `reasonCode_${orderItemRef}`).trim();
     const reasonNote = stringField(formData, `reasonNote_${orderItemRef}`);
-    const productRef = stringField(formData, `productRef_${orderItemRef}`);
     if (quantity === null) wrong.push(`quantity_${orderItemRef}`);
     if (reasonCode === "") wrong.push(`reasonCode_${orderItemRef}`);
     items.push({
       orderItemRef,
-      ...(productRef === "" ? {} : { productRef }),
       quantity: quantity ?? 0,
       reasonCode,
       ...(reasonNote === "" ? {} : { reasonNote }),
@@ -264,7 +288,7 @@ export async function createReturnAction(
   if (!capability.ok) return guardState({ ok: false, refusal: capability.refusal }, t);
 
   const result = await reach(orderId, () => submitCreateReturn({ orderRef: orderId, items }, key));
-  if (result.outcome !== "ok") return failureState(result, t);
+  if (result.outcome !== "ok") return failureState(result, t, "create");
   const { returnId, replay } = result.data;
   const after = await readReturns(orderId);
   if (!after.ok || !createdReturnMatches(after.list, orderId, returnId, items))
@@ -284,6 +308,7 @@ export async function decideReturnAction(
   const input = { approved: approved === "true", ...optionalNote(formData) };
   return write(
     context,
+    "decision",
     (r) => submitDecision(r.id, input, context.key),
     (_data, returnId) => ({ operation: "decision", returnId }),
   );
@@ -299,6 +324,7 @@ export async function generateRmaAction(
   if (rmaNumber === "") return inputState(context.t, ["rmaNumber"]);
   return write(
     context,
+    "rma",
     (r) => submitRma(r.id, rmaNumber, context.key),
     (_data, returnId) => ({ operation: "rma", returnId }),
   );
@@ -314,6 +340,7 @@ export async function markReceivedAction(
   const input = { ...optionalNote(formData), expectedVersion: context.expectedVersion };
   return write(
     context,
+    "mark-received",
     (r) => submitMarkReceived(r.id, input, context.key),
     (_data, returnId) => ({ operation: "mark-received", returnId }),
   );
@@ -344,6 +371,7 @@ export async function recordInspectionAction(
   };
   return write(
     context,
+    "inspection",
     (r) => submitInspection(r.id, input, context.key),
     (_data, returnId) => ({ operation: "inspection", returnId }),
   );
@@ -358,6 +386,7 @@ export async function rejectItemsAction(
   const input = { ...optionalNote(formData), expectedVersion: context.expectedVersion };
   return write(
     context,
+    "reject-items",
     (r) => submitRejectItems(r.id, input, context.key),
     (_data, returnId) => ({ operation: "reject-items", returnId }),
   );
@@ -433,7 +462,7 @@ export async function acceptDecisionAction(
   const result = await reach(orderId, () =>
     submitAcceptDecision(returnRequest.id, { lines: submitted, expectedVersion }, key),
   );
-  if (result.outcome !== "ok") return failureState(result, t);
+  if (result.outcome !== "ok") return failureState(result, t, "accept-decision");
   const { status, replay, lines: outcomes } = result.data;
   return {
     status: "success",
@@ -457,6 +486,7 @@ export async function advanceReturnAction(
   if (stringField(formData, "toStatus") !== "closed") return inputState(context.t, ["toStatus"]);
   return write(
     context,
+    "close",
     (r) => submitClose(r.id, context.key),
     (_data, returnId) => ({ operation: "close", returnId }),
   );
@@ -564,5 +594,5 @@ export async function resolveReturnAction(
     const stored = await readRefundDecision(orderId, returnRequest.id);
     if (stored !== null) return checkPaymentsState(t, stored, true);
   }
-  return failureState(result, t);
+  return failureState(result, t, "resolution");
 }
