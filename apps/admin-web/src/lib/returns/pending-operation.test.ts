@@ -507,3 +507,56 @@ describe("the key format", () => {
     expect(await storedKey()).toBe(key);
   });
 });
+
+/* -- fix round 2, G4: a stored scope is data, not a typed value -------------------------------------------------- */
+
+const SCOPE_FIELDS = [
+  "tenantId",
+  "principalId",
+  "orderId",
+  "returnId",
+  "operation",
+  "lineRef",
+] as const;
+
+describe("a stored scope of the wrong types", () => {
+  const full: PendingScope = { ...scope, operation: "inspection", lineRef: LINE_A };
+
+  async function damaged(field: (typeof SCOPE_FIELDS)[number], value: unknown) {
+    await start(full, "f");
+    const record = JSON.parse(storage.getItem(storageKey(full))!) as {
+      scope: Record<string, unknown>;
+    };
+    if (value === undefined) delete record.scope[field];
+    else record.scope[field] = value;
+    storage.setItem(storageKey(full), JSON.stringify(record));
+  }
+
+  it.each(SCOPE_FIELDS)("reads as invalid, never throws, for %s", async (field) => {
+    const text = full[field] as string;
+    for (const value of [[text], 7, { id: text }, undefined]) {
+      await damaged(field, value);
+      expect([value, await readPending(storage, full)]).toEqual([
+        value,
+        expect.objectContaining({ status: "invalid" }),
+      ]);
+      expect(await beginPending(storage, full, "f", undefined, mint)).toMatchObject({
+        status: "invalid",
+      });
+      storage.data.clear();
+    }
+  });
+
+  it.each(["tenantId", "principalId", "orderId", "operation"] as const)(
+    "reads as invalid for a null %s",
+    async (field) => {
+      await damaged(field, null);
+      expect(await readPending(storage, full)).toMatchObject({ status: "invalid" });
+    },
+  );
+
+  it("still reads a create's scope, which has no return and no line", async () => {
+    await start(createScope, "f");
+    expect(await readPending(storage, createScope)).toMatchObject({ status: "found" });
+  });
+});

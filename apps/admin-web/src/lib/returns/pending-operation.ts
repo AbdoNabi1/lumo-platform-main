@@ -10,6 +10,7 @@ import {
   oneOf,
   positive,
   shape,
+  text,
 } from "./check";
 import { RETURN_DISPOSITIONS, type ReturnDispositionValue } from "./list-dto";
 import type { SubmittedCreateLine } from "./write-proof";
@@ -141,6 +142,16 @@ export function storageKey(scope: PendingScope): string {
   ])}`;
 }
 
+/** Checked before a stored scope is canonicalized: it is whatever the storage holds. */
+const scopeShape = shape({
+  tenantId: text,
+  principalId: text,
+  orderId: text,
+  returnId: nullable(text),
+  operation: text,
+  lineRef: nullable(text),
+});
+
 const acceptShape = shape({
   expectedVersion: count,
   lines: listOf(
@@ -198,8 +209,8 @@ async function parseSlot(raw: string | null, scope: PendingScope): Promise<Pendi
     !isIdempotencyKey(record["key"]) ||
     !filled(record["fingerprint"]) ||
     !positive(record["starts"]) ||
-    !isRecord(record["scope"]) ||
-    storageKey(record["scope"] as unknown as PendingScope) !== storageKey(scope)
+    !scopeShape(record["scope"]) ||
+    storageKey(record["scope"] as PendingScope) !== storageKey(scope)
   )
     return invalid;
   if (scope.operation === "accept-decision") {
