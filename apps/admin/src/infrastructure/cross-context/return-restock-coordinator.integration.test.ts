@@ -37,6 +37,7 @@ import {
 } from "./order-shipment-settlement";
 import { ReturnAcceptPreviewProducer } from "./return-accept-preview";
 import { ReturnRestockCoordinator } from "./return-restock-coordinator";
+import { PrismaWarehouseNameReader } from "./warehouse-names";
 import { PrismaOrderRefAliasReader, ReturnOrderFactsAdapter } from "./returns-order-facts.adapter";
 
 /**
@@ -262,11 +263,11 @@ describe.runIf(Boolean(databaseUrl))("return restock coordinator on a real datab
         restock,
         settlement,
         orders: orderRepository,
-        warehouses: inventory.warehouseRepository,
+        warehouseNames: new PrismaWarehouseNameReader(),
       }),
       orders: orderRepository,
       settlement,
-      warehouses: inventory.warehouseRepository,
+      warehouseNames: new PrismaWarehouseNameReader(),
     });
     const payments = new Proxy(
       {},

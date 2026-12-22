@@ -2,7 +2,6 @@ import {
   RestockRefusalError,
   type RestockCandidate,
   type RestockReturnedItems,
-  type WarehouseRepository,
 } from "@platform/inventory";
 import type { OrderRepository } from "@platform/orders";
 import type {
@@ -16,6 +15,7 @@ import type {
 import type { LockedOrderState } from "./order-stock-cleanup";
 import type { ReturnAcceptPreviewProducer } from "./return-accept-preview";
 import type { OrderShipmentSettlement } from "./order-shipment-settlement";
+import type { WarehouseNameReader } from "./warehouse-names";
 
 const canon = (ref: string): string => ref.trim().toLowerCase();
 
@@ -27,7 +27,8 @@ export interface ReturnRestockCoordinatorDeps {
   readonly preview: Pick<ReturnAcceptPreviewProducer, "preview">;
   readonly orders: Pick<OrderRepository, "findById">;
   readonly settlement: Pick<OrderShipmentSettlement, "pendingFor">;
-  readonly warehouses: Pick<WarehouseRepository, "findById">;
+  /** Tenant warehouse names, resolved in ONE bulk read per refusal. */
+  readonly warehouseNames: WarehouseNameReader;
 }
 
 /**
@@ -151,14 +152,21 @@ export class ReturnRestockCoordinator implements ReturnStockPort {
       );
       return { code: "RESTOCK_REVIEW_REQUIRED", lines };
     }
-    const names = new Map<string, string | null>();
-    const nameOf = async (warehouseId: string): Promise<string | null> => {
-      if (!names.has(warehouseId)) {
-        const warehouse = await this.deps.warehouses.findById(warehouseId, request.tenantId, tx);
-        const name = warehouse?.name;
-        names.set(warehouseId, typeof name === "string" && name.trim() !== "" ? name : null);
-      }
-      return names.get(warehouseId) ?? null;
+    // ONE bulk lookup of the distinct warehouses of every refused candidate (none when there is none).
+    const distinct = [
+      ...new Set(
+        refusal.lines.flatMap((line) =>
+          (line.candidates ?? []).map((candidate) => candidate.warehouseId),
+        ),
+      ),
+    ];
+    const names: ReadonlyMap<string, string | null> =
+      distinct.length === 0
+        ? new Map()
+        : await this.deps.warehouseNames.namesOf(request.tenantId, distinct, tx);
+    const nameOf = (warehouseId: string): string | null => {
+      const name = names.get(warehouseId);
+      return typeof name === "string" && name.trim() !== "" ? name : null;
     };
     const lines: {
       orderItemRef: string;
@@ -173,14 +181,12 @@ export class ReturnRestockCoordinator implements ReturnStockPort {
       const candidates: RestockCandidate[] = [...(line.candidates ?? [])];
       lines.push({
         orderItemRef: line.lineRef,
-        candidates: await Promise.all(
-          candidates.map(async (candidate) => ({
-            itemId: candidate.itemId,
-            warehouseId: candidate.warehouseId,
-            warehouseName: await nameOf(candidate.warehouseId),
-            remaining: candidate.remaining,
-          })),
-        ),
+        candidates: candidates.map((candidate) => ({
+          itemId: candidate.itemId,
+          warehouseId: candidate.warehouseId,
+          warehouseName: nameOf(candidate.warehouseId),
+          remaining: candidate.remaining,
+        })),
       });
     }
     return { code: "RESTOCK_LOCATION_REQUIRED", lines };

@@ -1,7 +1,8 @@
-import type { RestockReturnedItems, WarehouseRepository } from "@platform/inventory";
+import type { RestockReturnedItems } from "@platform/inventory";
 import type { OrderRepository } from "@platform/orders";
 import type { AcceptPreviewDto, ReturnStockRequest } from "@platform/returns";
 import type { OrderShipmentSettlement } from "./order-shipment-settlement";
+import type { WarehouseNameReader } from "./warehouse-names";
 import {
   manualReturnRestockAdvisory,
   readManualOverlap,
@@ -9,13 +10,16 @@ import {
 } from "./return-manual-overlap";
 
 const canon = (ref: string): string => ref.trim().toLowerCase();
+const nameOrNull = (name: string | null | undefined): string | null =>
+  typeof name === "string" && name.trim() !== "" ? name : null;
 
 export interface ReturnAcceptPreviewDeps {
   /** The read-only candidate snapshot of the SAME planner `executeIn` uses. */
   readonly restock: Pick<RestockReturnedItems, "snapshotIn">;
   readonly settlement: Pick<OrderShipmentSettlement, "pendingFor">;
   readonly orders: Pick<OrderRepository, "findById">;
-  readonly warehouses: Pick<WarehouseRepository, "findById">;
+  /** Tenant warehouse names, resolved in ONE bulk read per preview. */
+  readonly warehouseNames: WarehouseNameReader;
   /** Test seam; production reads the real ledger. */
   readonly readManualOverlap?: typeof readManualOverlap;
 }
@@ -23,7 +27,8 @@ export interface ReturnAcceptPreviewDeps {
 /**
  * Builds the {@link AcceptPreviewDto} shown before an irreversible restock acceptance (R2.3), entirely from reads in the
  * caller's lock-holding tenant transaction. Truthfulness over convenience:
- *  - candidates are the planner's own pre-allocation snapshot, with their tenant warehouse names (null on a miss);
+ *  - candidates are the planner's own pre-allocation snapshot, with their tenant warehouse names from one bulk read
+ *    (null on a miss);
  *  - an unsettled dispatch that could feed a line makes that line `pending` (settle first), whatever else is known;
  *  - the manual-overlap advisory is `unavailable` when it cannot be anchored or read safely, never a made-up zero;
  *  - any failed required read REJECTS the whole preview (the list then shows it unavailable) — a preview is never an
@@ -83,25 +88,17 @@ export class ReturnAcceptPreviewProducer {
       tx,
     );
 
-    // Warehouse names: one lookup per distinct warehouse of any published candidate (sequential: one connection).
-    const names = new Map<string, string | null>();
+    // Warehouse names: ONE bulk lookup of the distinct warehouses of every published candidate (none when none is).
     const isPending = (ref: string): boolean => (pending.byLine.get(canon(ref))?.length ?? 0) > 0;
+    const published = new Set<string>();
     for (const [i, line] of request.lines.entries()) {
       if (isPending(line.orderItemRef)) continue;
-      for (const candidate of pools[i]?.candidates ?? []) {
-        if (names.has(candidate.warehouseId)) continue;
-        const warehouse = await deps.warehouses.findById(
-          candidate.warehouseId,
-          request.tenantId,
-          tx,
-        );
-        const name = warehouse?.name;
-        names.set(
-          candidate.warehouseId,
-          typeof name === "string" && name.trim() !== "" ? name : null,
-        );
-      }
+      for (const candidate of pools[i]?.candidates ?? []) published.add(candidate.warehouseId);
     }
+    const names: ReadonlyMap<string, string | null> =
+      published.size === 0
+        ? new Map()
+        : await deps.warehouseNames.namesOf(request.tenantId, [...published], tx);
 
     const read = deps.readManualOverlap ?? readManualOverlap;
     const advisories = new Map<string, ManualReturnRestockAdvisory>();
@@ -140,7 +137,7 @@ export class ReturnAcceptPreviewProducer {
           : pool.candidates.map((candidate) => ({
               itemId: candidate.itemId,
               warehouseId: candidate.warehouseId,
-              warehouseName: names.get(candidate.warehouseId) ?? null,
+              warehouseName: nameOrNull(names.get(candidate.warehouseId)),
               remaining: candidate.remaining,
             })),
         poolState: blocked ? "pending" : pool.poolState,

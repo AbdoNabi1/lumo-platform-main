@@ -134,10 +134,12 @@ function build(scenario: Scenario = {}) {
       return resultOf(input.lines.map((line) => outcome(line.lineRef)));
     },
   );
-  const findWarehouse = vi.fn(async (warehouseId: string) => {
-    calls.push(`warehouse:${warehouseId}`);
-    const name = scenario.warehouseNames?.[warehouseId];
-    return name === undefined ? null : name === null ? null : { name };
+  // the bulk name reader: every asked id is answered, null when the registry has no name
+  const namesOf = vi.fn(async (_tenant: string, ids: readonly string[], _tx: unknown) => {
+    calls.push(`names:${ids.join(",")}`);
+    return new Map<string, string | null>(
+      ids.map((warehouseId) => [warehouseId, scenario.warehouseNames?.[warehouseId] ?? null]),
+    );
   });
   const preview = vi.fn(async (req: ReturnStockRequest, _tx: unknown) => {
     calls.push("preview");
@@ -150,7 +152,7 @@ function build(scenario: Scenario = {}) {
     preview: { preview } as never,
     orders: { findById: findOrder } as never,
     settlement: { pendingFor } as never,
-    warehouses: { findById: findWarehouse } as never,
+    warehouseNames: { namesOf } as never,
   });
   return {
     coordinator,
@@ -159,7 +161,7 @@ function build(scenario: Scenario = {}) {
     findOrder,
     pendingFor,
     executeIn,
-    findWarehouse,
+    namesOf,
     preview,
   };
 }
@@ -354,8 +356,8 @@ describe("ReturnRestockCoordinator.apply — one locked tenant transaction", () 
     expect(result.ok && isCoherentStockOutcomes(lines, result.lines)).toBe(true);
   });
 
-  it("RESTOCK_LOCATION_REQUIRED carries every candidate with its tenant warehouse name (null when unknown), once per warehouse", async () => {
-    const { coordinator, findWarehouse } = build({
+  it("RESTOCK_LOCATION_REQUIRED carries every candidate with its tenant warehouse name (null when unknown) from ONE bulk lookup of the distinct warehouses", async () => {
+    const { coordinator, namesOf } = build({
       warehouseNames: { [W1]: "Cairo", [W2]: null },
       restock: () => ({
         ok: false,
@@ -390,12 +392,12 @@ describe("ReturnRestockCoordinator.apply — one locked tenant transaction", () 
         ],
       },
     });
-    expect(findWarehouse).toHaveBeenCalledTimes(2);
-    expect(findWarehouse).toHaveBeenCalledWith(W1, TENANT, TX);
+    expect(namesOf).toHaveBeenCalledTimes(1);
+    expect(namesOf).toHaveBeenCalledWith(TENANT, [W1, W2], TX);
   });
 
-  it("a stale or foreign choice (an EMPTY refreshed candidate list) is still a location refusal, never rerouted", async () => {
-    const { coordinator } = build({
+  it("a stale or foreign choice (an EMPTY refreshed candidate list) is still a location refusal, never rerouted, and looks no warehouse up", async () => {
+    const { coordinator, namesOf } = build({
       restock: () => ({
         ok: false,
         error: new RestockRefusalError("RESTOCK_LOCATION_REQUIRED", [
@@ -410,6 +412,7 @@ describe("ReturnRestockCoordinator.apply — one locked tenant transaction", () 
         lines: [{ orderItemRef: LINE_A, candidates: [] }],
       },
     });
+    expect(namesOf).not.toHaveBeenCalled();
   });
 
   it("RESTOCK_REVIEW_REQUIRED carries the planner's reason per line; a location-only line beside it is not a review line", async () => {

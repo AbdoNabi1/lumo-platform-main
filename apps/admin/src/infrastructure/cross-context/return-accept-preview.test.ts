@@ -96,11 +96,18 @@ function build(scenario: Scenario = {}) {
     for (const list of byLine.values()) for (const p of list) union.set(p.id, p);
     return { pending: [...union.values()], byLine };
   });
-  const findWarehouse = vi.fn(async (warehouseId: string) => {
-    calls.push(`warehouse:${warehouseId}`);
-    const name = scenario.warehouses?.[warehouseId];
-    if (name === "missing") return null;
-    return { name: name === undefined ? `name-${warehouseId.slice(-3)}` : name };
+  // the bulk name reader: every asked id is answered, null for a registry miss (the reader's own contract)
+  const namesOf = vi.fn(async (_tenant: string, ids: readonly string[], _tx: unknown) => {
+    calls.push(`names:${ids.join(",")}`);
+    return new Map<string, string | null>(
+      ids.map((warehouseId) => {
+        const name = scenario.warehouses?.[warehouseId];
+        return [
+          warehouseId,
+          name === "missing" ? null : name === undefined ? `name-${warehouseId.slice(-3)}` : name,
+        ];
+      }),
+    );
   });
   const readManual = vi.fn(async (_t: string, product: string, variant: string) => {
     calls.push(`manual:${product}:${variant}`);
@@ -110,10 +117,10 @@ function build(scenario: Scenario = {}) {
     restock: { snapshotIn } as never,
     settlement: { pendingFor } as never,
     orders: { findById: findOrder } as never,
-    warehouses: { findById: findWarehouse } as never,
+    warehouseNames: { namesOf } as never,
     readManualOverlap: readManual,
   });
-  return { producer, calls, snapshotIn, pendingFor, findWarehouse, findOrder, readManual };
+  return { producer, calls, snapshotIn, pendingFor, namesOf, findOrder, readManual };
 }
 
 describe("ReturnAcceptPreviewProducer.preview — what staff sees before an irreversible restock acceptance", () => {
@@ -174,8 +181,8 @@ describe("ReturnAcceptPreviewProducer.preview — what staff sees before an irre
     );
   });
 
-  it("two warehouses: BOTH candidates are published with their tenant warehouse names, resolved once per warehouse", async () => {
-    const { producer, findWarehouse } = build({
+  it("two warehouses: BOTH candidates are published with their tenant warehouse names from ONE bulk lookup of the distinct ids", async () => {
+    const { producer, namesOf } = build({
       snapshot: [
         eligible(LINE_A, [
           { itemId: ITEM_1, warehouseId: W1, remaining: 2 },
@@ -194,9 +201,22 @@ describe("ReturnAcceptPreviewProducer.preview — what staff sees before an irre
       { itemId: ITEM_1, warehouseId: W1, warehouseName: "Cairo", remaining: 2 },
       { itemId: ITEM_2, warehouseId: W2, warehouseName: "Alexandria", remaining: 5 },
     ]);
-    expect(findWarehouse).toHaveBeenCalledTimes(2);
-    expect(findWarehouse).toHaveBeenCalledWith(W1, TENANT, TX);
-    expect(findWarehouse).toHaveBeenCalledWith(W2, TENANT, TX);
+    expect(namesOf).toHaveBeenCalledTimes(1);
+    expect(namesOf).toHaveBeenCalledWith(TENANT, [W1, W2], TX);
+  });
+
+  it("no bulk lookup at all when no candidate is published (exhausted, absent, review, pending lines)", async () => {
+    const { producer, namesOf } = build({
+      snapshot: [
+        { lineRef: LINE_A, poolState: "exhausted", candidates: [] },
+        { lineRef: LINE_B, poolState: "absent", candidates: [] },
+      ],
+    });
+    await producer.preview(request(), TX);
+    const pending = build({ pendingByLine: { [LINE_A]: [id(0x501)], [LINE_B]: [id(0x501)] } });
+    await pending.producer.preview(request(), TX);
+    expect(namesOf).not.toHaveBeenCalled();
+    expect(pending.namesOf).not.toHaveBeenCalled();
   });
 
   it("a warehouse the tenant has no registry row for, or with a blank name, falls back to null — never an invented label", async () => {
@@ -348,7 +368,7 @@ describe("ReturnAcceptPreviewProducer.preview — what staff sees before an irre
     failing.pendingFor.mockRejectedValueOnce(new Error("settlement down"));
     await expect(failing.producer.preview(request(), TX)).rejects.toThrow("settlement down");
     const noWarehouse = build();
-    noWarehouse.findWarehouse.mockRejectedValueOnce(new Error("warehouse read down"));
+    noWarehouse.namesOf.mockRejectedValueOnce(new Error("warehouse read down"));
     await expect(noWarehouse.producer.preview(request(), TX)).rejects.toThrow(
       "warehouse read down",
     );
@@ -357,13 +377,7 @@ describe("ReturnAcceptPreviewProducer.preview — what staff sees before an irre
   it("reads in a fixed order: order lines, pool snapshot, settlement, warehouse names, then the advisory", async () => {
     const { producer, calls } = build();
     await producer.preview(request(), TX);
-    expect(calls).toEqual([
-      "order",
-      "snapshot",
-      "pending",
-      `warehouse:${W1}`,
-      `manual:${P1}:${V1}`,
-    ]);
+    expect(calls).toEqual(["order", "snapshot", "pending", `names:${W1}`, `manual:${P1}:${V1}`]);
   });
 
   it("never invents a known value for a snapshot that does not cover the lines: a short or reordered snapshot rejects", async () => {

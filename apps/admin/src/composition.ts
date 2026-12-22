@@ -231,6 +231,11 @@ import {
 import { ReturnAcceptPreviewProducer } from "./infrastructure/cross-context/return-accept-preview";
 import { createInMemoryManualOverlapReader } from "./infrastructure/cross-context/return-manual-overlap";
 import { ReturnRestockCoordinator } from "./infrastructure/cross-context/return-restock-coordinator";
+import {
+  InMemoryWarehouseNameReader,
+  PrismaWarehouseNameReader,
+  type WarehouseNameReader,
+} from "./infrastructure/cross-context/warehouse-names";
 import { OrdersStockReleaseAdapter } from "./infrastructure/cross-context/orders-stock-release.adapter";
 import {
   CheckoutOrderCancellationAdapter,
@@ -1624,6 +1629,12 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
         ? new PrismaOrderShipmentSettlementReader()
         : new LedgerOnlySettlementReader(inventory.adjustmentLog),
   });
+  // Tenant warehouse names for the preview and the location refusal: one bulk read in the caller's transaction (Prisma),
+  // its twin over the in-memory registry otherwise.
+  const returnsWarehouseNames: WarehouseNameReader =
+    deps.prisma !== undefined
+      ? new PrismaWarehouseNameReader()
+      : new InMemoryWarehouseNameReader(inventory.warehouseRepository);
   const realReturnStock = new ReturnRestockCoordinator({
     lockOrder,
     restock: returnsRestock,
@@ -1631,7 +1642,7 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
       restock: returnsRestock,
       settlement: returnsSettlement,
       orders: returnsOrderReads,
-      warehouses: inventory.warehouseRepository,
+      warehouseNames: returnsWarehouseNames,
       // The Prisma default reads the ledger with raw SQL in the caller's tx; the in-memory graph's tx is a rollback
       // journal with no SQL client, so its twin reads the SAME adjustment log the graph's stock changes write to.
       ...(deps.prisma === undefined
@@ -1640,7 +1651,7 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
     }),
     orders: returnsOrderReads,
     settlement: returnsSettlement,
-    warehouses: inventory.warehouseRepository,
+    warehouseNames: returnsWarehouseNames,
   });
   const returns = wireReturns({
     ...returnsBaseDeps,
