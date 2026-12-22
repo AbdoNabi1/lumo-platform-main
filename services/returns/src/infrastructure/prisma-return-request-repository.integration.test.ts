@@ -59,7 +59,12 @@ describe.runIf(Boolean(databaseUrl))("PrismaReturnRequestRepository (integration
       run: <T>(work: (tx: TransactionClient) => Promise<T>) =>
         scoped.run(tenantId, (tx) => work(tx as TransactionClient)),
     };
-    return { prisma, repository, unitOfWork, outboxStore };
+    // a scoped unit of work for ANOTHER tenant (the wrapper above is bound to `tenantId`)
+    const unitOfWorkFor = (tenant: string) => ({
+      run: <T>(work: (tx: TransactionClient) => Promise<T>) =>
+        scoped.run(tenant, (tx) => work(tx as TransactionClient)),
+    });
+    return { prisma, repository, unitOfWork, unitOfWorkFor, outboxStore };
   }
 
   function returnItem(orderItemRef: string): ReturnItem {
@@ -358,7 +363,7 @@ describe.runIf(Boolean(databaseUrl))("PrismaReturnRequestRepository (integration
   });
 
   it("enforces unique (tenant, submission_key): the duplicate insert surfaces ConcurrencyError, another tenant may reuse the key, unkeyed rows never collide", async () => {
-    const { prisma, repository, unitOfWork } = wire();
+    const { prisma, repository, unitOfWork, unitOfWorkFor } = wire();
     const key = `key-${ids.generate()}`;
     const original = keyedReturn(crypto.randomUUID(), key, clock.now());
     await unitOfWork.run((tx) => repository.save(original, tenantId, tx));
@@ -371,7 +376,9 @@ describe.runIf(Boolean(databaseUrl))("PrismaReturnRequestRepository (integration
       original.id.toString(),
     );
 
-    await unitOfWork.run((tx) => repository.save(duplicate, `${tenantId}-b`, tx));
+    await unitOfWorkFor(`${tenantId}-b`).run((tx) =>
+      repository.save(duplicate, `${tenantId}-b`, tx),
+    );
     expect((await repository.findBySubmissionKey(key, `${tenantId}-b`))?.id.toString()).toBe(
       duplicate.id.toString(),
     );

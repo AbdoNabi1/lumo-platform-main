@@ -5,6 +5,7 @@ import {
   ensureRlsProbeRole,
   runWithRlsEnforced,
   runWithRlsRoleUnscoped,
+  setRlsProbeRole,
 } from "@platform/db/testing";
 import { ProductRef, UniqueEntityId } from "@platform/domain";
 import { InMemoryEventSerializer } from "@platform/domain-events/testing";
@@ -73,22 +74,34 @@ describe.runIf(Boolean(databaseUrl))(
     const asTenant = <T>(tenantId: string, fn: (tx: TransactionClient) => Promise<T>): Promise<T> =>
       runWithRlsEnforced(prisma, tenantId, TABLES, fn);
 
-    it("a write and a read through PrismaTenantUnitOfWork run in tenant A's scope; the scope is applied before the work", async () => {
+    /** The role/scope the work really runs under, read inside the same transaction. */
+    const whoAmI = (tx: TransactionClient) =>
+      tx.$queryRaw<
+        { role: string; tenant: string | null }[]
+      >`SELECT current_user::text AS role, current_setting('app.tenant_id', true) AS tenant`;
+
+    it("the production unit of work run under the NOBYPASSRLS role: the work sees role + tenant GUC, saves and reads back in the SAME transaction, and the row is visible after commit", async () => {
       expect.hasAssertions();
       const repo = repositoryFor(prisma);
       const uow = new PrismaTenantUnitOfWork(prisma);
       const rr = aReturn();
-      await uow.run(tenantA, (tx) => repo.save(rr, tenantA, tx));
-      const seen = await asTenant(tenantA, (tx) => repo.findById(rr.id.toString(), tenantA, tx));
-      expect(seen?.id.toString()).toBe(rr.id.toString());
-      const scope = await uow.run(
-        tenantA,
-        (tx) =>
-          (tx as TransactionClient).$queryRaw<
-            { t: string }[]
-          >`SELECT current_setting('app.tenant_id', true) AS t`,
-      );
-      expect(scope[0]?.t).toBe(tenantA);
+      const inside = await uow.run(tenantA, async (raw) => {
+        const tx = raw as TransactionClient;
+        // the tenant scope is already applied by the unit of work; ONLY the role is switched here (tenant NOT set again)
+        await setRlsProbeRole(tx);
+        const identity = (await whoAmI(tx))[0];
+        await repo.save(rr, tenantA, tx);
+        const readBack = await repo.findById(rr.id.toString(), tenantA, tx);
+        return { identity, readBack: readBack?.id.toString() };
+      });
+      expect(inside.identity).toEqual({ role: "rls_probe", tenant: tenantA });
+      expect(inside.readBack).toBe(rr.id.toString());
+      // committed: visible to a fresh enforced transaction of the same tenant, invisible to another tenant
+      const after = await asTenant(tenantA, (tx) => repo.findById(rr.id.toString(), tenantA, tx));
+      expect(after?.id.toString()).toBe(rr.id.toString());
+      expect(
+        await asTenant(tenantB, (tx) => repo.findById(rr.id.toString(), tenantA, tx)),
+      ).toBeNull();
     });
 
     it("tenant B cannot read or update tenant A's rows, even naming A's id and tenant", async () => {
@@ -129,38 +142,47 @@ describe.runIf(Boolean(databaseUrl))(
       ).rejects.toThrow();
     });
 
-    it("a thrown failure rolls back everything: no return row, no attempt row, no outbox row", async () => {
+    it("a failure under the NOBYPASSRLS role rolls back the row, its attempt and its outbox event, each of which provably existed inside the transaction", async () => {
       expect.hasAssertions();
       const repo = repositoryFor(prisma);
       const uow = new PrismaTenantUnitOfWork(prisma);
       const rr = aReturn();
-      const count = (tx: TransactionClient) =>
+      const id = rr.id.toString();
+      const outboxCount = (tx: TransactionClient) =>
         tx.$queryRaw<
           { n: bigint }[]
         >`SELECT count(*) AS n FROM "platform"."outbox" WHERE "tenant_id" = ${tenantA}`;
-      const outboxBefore = Number((await asTenant(tenantA, count))[0]?.n);
+      const attemptCount = (tx: TransactionClient) =>
+        tx.$queryRaw<
+          { n: bigint }[]
+        >`SELECT count(*) AS n FROM "returns"."return_attempts" WHERE "return_id" = ${id}::uuid AND "tenant_id" = ${tenantA}`;
+      const outboxBefore = Number((await asTenant(tenantA, outboxCount))[0]?.n);
+      let inside: { row: boolean; attempts: number; outboxDelta: number } | undefined;
       await expect(
-        uow.run(tenantA, async (tx) => {
+        uow.run(tenantA, async (raw) => {
+          const tx = raw as TransactionClient;
+          await setRlsProbeRole(tx);
           await repo.save(rr, tenantA, tx);
           // a state change appends an attempt row and an outbox event in the same transaction
-          const fresh = await repo.findById(rr.id.toString(), tenantA, tx);
+          const fresh = await repo.findById(id, tenantA, tx);
           fresh?.approve(crypto.randomUUID(), new Date());
           if (fresh !== null) await repo.save(fresh, tenantA, tx);
+          inside = {
+            row: (await repo.findById(id, tenantA, tx)) !== null,
+            attempts: Number((await attemptCount(tx))[0]?.n),
+            outboxDelta: Number((await outboxCount(tx))[0]?.n) - outboxBefore,
+          };
           throw new Error("boom");
         }),
       ).rejects.toThrow("boom");
-      expect(
-        await asTenant(tenantA, (tx) => repo.findById(rr.id.toString(), tenantA, tx)),
-      ).toBeNull();
-      const attempts = await asTenant(
-        tenantA,
-        (tx) =>
-          tx.$queryRaw<
-            { n: bigint }[]
-          >`SELECT count(*) AS n FROM "returns"."return_attempts" WHERE "return_id" = ${rr.id.toString()}::uuid`,
-      );
-      expect(Number(attempts[0]?.n)).toBe(0);
-      expect(Number((await asTenant(tenantA, count))[0]?.n)).toBe(outboxBefore);
+      // the three writes existed BEFORE the failure (otherwise "absent afterwards" proves nothing)
+      expect(inside?.row).toBe(true);
+      expect(inside?.attempts).toBeGreaterThan(0);
+      expect(inside?.outboxDelta).toBeGreaterThan(0);
+      // ... and none of them survived it
+      expect(await asTenant(tenantA, (tx) => repo.findById(id, tenantA, tx))).toBeNull();
+      expect(Number((await asTenant(tenantA, attemptCount))[0]?.n)).toBe(0);
+      expect(Number((await asTenant(tenantA, outboxCount))[0]?.n)).toBe(outboxBefore);
     });
   },
 );
