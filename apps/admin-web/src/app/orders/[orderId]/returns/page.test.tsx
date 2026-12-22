@@ -42,6 +42,7 @@ const mocks = vi.hoisted(() => ({
   fetchOrder: vi.fn(),
   readSession: vi.fn(),
   refresh: vi.fn(),
+  revalidatePath: vi.fn(),
 }));
 
 vi.mock("@/lib/api/returns", () => api);
@@ -52,7 +53,7 @@ vi.mock("@/lib/auth/session", () => ({
     ["admin", "operator", "viewer"].find((role) => roles.includes(role)),
 }));
 vi.mock("@/lib/auth/current-user", () => ({ getCurrentUser: async () => null }));
-vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
 vi.mock("next/headers", () => ({ cookies: async () => ({ get: () => ({ value: "en" }) }) }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: mocks.refresh }) }));
 vi.mock("@/components/app-shell", () => ({
@@ -250,6 +251,20 @@ describe("a create whose reply was lost", () => {
     expect(storage.data.size).toBe(0);
   });
 
+  it("treats a thrown action as a lost reply: the record is kept and the form stays", async () => {
+    api.submitCreateReturn.mockResolvedValue({ outcome: "unknown" });
+    mocks.revalidatePath.mockImplementation(() => {
+      throw new Error("the response never arrived");
+    });
+    await show();
+    fill();
+    await press(createButton());
+    expect(await screen.findByText(en.returnGuard.unknownResult)).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: ops.recoveryTitle })).toBeInTheDocument();
+    expect(onlyRecord(storage).key).toBe(creates()[0]![1]);
+    expect(createButton()).toBeEnabled();
+  });
+
   it("says when what was re-entered does not match, and sends nothing", async () => {
     await loseOne();
     await show();
@@ -291,6 +306,40 @@ describe("a create whose reply was lost", () => {
     expect(await screen.findByText(en.returnGuard.unknownResult)).toBeInTheDocument();
     expect(creates()[1]![1]).not.toBe(key);
   });
+
+  it("never mints a new key for Send the same again once the saved attempt is gone", async () => {
+    await loseOne();
+    await show();
+    fill({ note: "chipped" });
+    // an earlier owner of this tab has since had its answer and settled the slot
+    storage.clear();
+    const panel = screen.getByRole("region", { name: ops.recoveryTitle });
+    await press(within(panel).getByRole("button", { name: ops.sendAgain }));
+    expect(await screen.findByText(ops.settledElsewhere)).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: ops.recoveryTitle })).toBeNull();
+    expect(creates()).toHaveLength(1);
+    expect(storage.data.size).toBe(0);
+  });
+
+  it.each([ops.startOver, ops.checkAgain])(
+    "keeps the panel when storage fails at %s, and says so",
+    async (name) => {
+      await loseOne();
+      await show();
+      await press(screen.getByRole("button", { name }));
+      storage.broken = true;
+      const dialog = screen.queryByRole("dialog");
+      await press(
+        dialog
+          ? within(dialog).getByRole("button", { name: ops.startOver })
+          : screen.getByRole("button", { name }),
+      );
+      expect(await screen.findByText(ops.storage)).toBeInTheDocument();
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(screen.getByRole("region", { name: ops.recoveryTitle })).toBeInTheDocument();
+      expect(storage.data.size).toBe(1);
+    },
+  );
 
   it("asks again when the attempt changed while the dialog was open", async () => {
     await loseOne();

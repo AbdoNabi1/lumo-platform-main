@@ -1097,6 +1097,8 @@ export const en = {
       "The earlier request may still finish. If you send a new one, it could happen twice. Check the returns first.",
     cancel: "Cancel",
     changed: "The attempt changed while you were reading. Check again, then confirm.",
+    settledElsewhere:
+      "That attempt is no longer saved here, so nothing was sent. Check the returns before you try again.",
   },
   /**
    * Gated by `lib/return-lifecycle.ts`'s transition table: one dedicated action per status with a

@@ -136,10 +136,23 @@ export function useReturnOperation(options: ReturnOperationOptions) {
       });
     });
 
-  const perform = async (at: PendingScope, choose: () => Promise<ReturnIntent | null>) => {
+  /** `expected` is the key a resend is for: with that record gone, a new key must not be minted in its place. */
+  const perform = async (
+    at: PendingScope,
+    choose: () => Promise<ReturnIntent | null>,
+    expected: string | null,
+  ) => {
     const intent = await choose();
     if (intent === null) return failed(t.returnOps.mismatch);
     const storage = tabStorage();
+    if (expected !== null) {
+      const now = await readPending(storage, at);
+      if (now.status === "unavailable") return failed(t.returnOps.storage);
+      if (unsettledOf(now)?.observed !== expected) {
+        setUnsettled(unsettledOf(now));
+        return failed(t.returnOps.settledElsewhere);
+      }
+    }
     const held = await beginPending(storage, at, await intent.fingerprint());
     if (held.status === "unavailable") return failed(t.returnOps.storage);
     if (held.status === "mismatch") {
@@ -183,12 +196,12 @@ export function useReturnOperation(options: ReturnOperationOptions) {
     }
   };
 
-  const run = (choose: () => Promise<ReturnIntent | null>) => {
+  const run = (choose: () => Promise<ReturnIntent | null>, expected: string | null = null) => {
     if (scope === null || lock.current || discarding !== null) return;
     lock.current = true;
     setBusy(true);
     setNotice(null);
-    void perform(scope, choose).finally(() => {
+    void perform(scope, choose, expected).finally(() => {
       lock.current = false;
       setBusy(false);
     });
@@ -197,18 +210,24 @@ export function useReturnOperation(options: ReturnOperationOptions) {
   /** The same intent again, under the same key: what was last sent, else whichever candidate matches the record. */
   const resend = (candidates: readonly ReturnIntent[]) => {
     const wanted = unsettled?.fingerprint ?? null;
-    if (wanted === null) return;
+    if (unsettled === null || wanted === null) return;
     const all = lastIntent.current === null ? candidates : [lastIntent.current, ...candidates];
     run(async () => {
       for (const candidate of all) {
         if ((await candidate.fingerprint()) === wanted) return candidate;
       }
       return null;
-    });
+    }, unsettled.observed);
   };
 
-  const read = async () =>
-    scope === null ? null : unsettledOf(await readPending(tabStorage(), scope));
+  /** The slot now; `undefined` when it cannot be read, which is not the same as nothing saved. */
+  const read = async (): Promise<Unsettled | null | undefined> => {
+    if (scope === null) return undefined;
+    const now = await readPending(tabStorage(), scope);
+    if (now.status !== "unavailable") return unsettledOf(now);
+    failed(t.returnOps.storage);
+    return undefined;
+  };
 
   return {
     busy,
@@ -222,12 +241,15 @@ export function useReturnOperation(options: ReturnOperationOptions) {
     resend,
     check: () => {
       router.refresh();
-      void read().then(setUnsettled);
+      void read().then((now) => {
+        if (now !== undefined) setUnsettled(now);
+      });
     },
     dismiss: () => setNotice(null),
     openDiscard: async () => {
       if (lock.current) return;
       const now = await read();
+      if (now === undefined) return;
       setUnsettled(now);
       if (now === null) return;
       shown.current = now;
@@ -238,6 +260,10 @@ export function useReturnOperation(options: ReturnOperationOptions) {
     confirmDiscard: async (): Promise<boolean> => {
       if (scope === null || shown.current === null) return false;
       const now = await read();
+      if (now === undefined) {
+        setDiscarding(null);
+        return false;
+      }
       const seen = shown.current;
       if (now !== null && (now.observed !== seen.observed || now.starts !== seen.starts)) {
         shown.current = now;
