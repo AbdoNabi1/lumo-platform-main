@@ -8,6 +8,7 @@ import {
   type ReturnIdInput,
   type ReturnLifecycleDeps,
 } from "./return-lifecycle.use-cases";
+import { requireActorId } from "./require-actor";
 import { staleReturn } from "./return-stale";
 import { withTransactionRetry } from "./transaction-retry";
 
@@ -36,6 +37,8 @@ export class RejectItems implements UseCase<RejectItemsInput, RejectItemsOutput,
   }
 
   execute(input: RejectItemsInput): Promise<Result<RejectItemsOutput, DomainError>> {
+    const actor = requireActorId(input.actorId);
+    if (!actor.ok) return Promise.resolve(err(actor.error));
     return withTransactionRetry(5, () =>
       this.deps.unitOfWork.run<Result<RejectItemsOutput, DomainError>>(
         input.tenantId,
@@ -66,7 +69,7 @@ export class RejectItems implements UseCase<RejectItemsInput, RejectItemsOutput,
               input.note,
               this.deps.idGenerator.generate(),
               this.deps.clock.now(),
-              input.actorId,
+              actor.value,
             );
           } catch (error) {
             if (isDomainError(error)) return err(error);

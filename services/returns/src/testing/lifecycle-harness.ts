@@ -120,6 +120,8 @@ export function lifecycleHarness(options: { readonly unitOfWork?: TenantScopedUn
         readonly note?: string;
       }[];
       readonly legacyReceipt?: boolean;
+      /** The raw stored `decision` column (a stray `reject` key, say). */
+      readonly decision?: Readonly<Record<string, unknown>>;
       /** Raw `warehouse_callback` attempt references exactly as the pre-wave code wrote them (`source:callbackId`). */
       readonly callbackReferences?: readonly string[];
     } = {},
@@ -153,6 +155,7 @@ export function lifecycleHarness(options: { readonly unitOfWork?: TenantScopedUn
       0,
       {
         createdAt: clock.now(),
+        ...(legacy.decision === undefined ? {} : { decision: legacy.decision }),
         attempts: (legacy.callbackReferences ?? []).map((reference, index) =>
           ReturnAttempt.create(
             UniqueEntityId.from(attemptIdFor(returnId, index)),

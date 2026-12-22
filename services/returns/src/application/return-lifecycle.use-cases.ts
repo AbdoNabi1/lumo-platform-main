@@ -254,7 +254,7 @@ export interface ReceivePackageDeps extends ReturnLifecycleDeps {
 /**
  * The LEGACY `/receive` route (kept for older clients): records an unverified staff receipt — the evidence kind is
  * `legacy_staff_receipt`, which can never satisfy a restock and can never be turned into manual evidence by any input
- * (`mark-received` is the only writer of manual receipts). The dedup namespace is its own (`legacy_staff:`), replay is a
+ * (`mark-received` is the only writer of manual receipts). The dedup namespace is its own (`legacy_staff_v2:` + a JSON tuple), replay is a
  * 200 `duplicate` that rewrites nothing, then the return transitions to `package_received`.
  *
  * Phase A.18 (Task 7/9, dedup-store transaction-boundary hardening): the dedup check used to be a

@@ -365,6 +365,7 @@ export class ReturnRequest extends AggregateRoot<ReturnRequestProps> {
     const note = normalizeNote(input.note);
     return (
       note.ok &&
+      typeof input.actorId === "string" &&
       NON_BLANK.test(input.actorId) &&
       this.props.receipt?.hasSameManualFacts(note.value) === true
     );
@@ -771,8 +772,23 @@ export class ReturnRequest extends AggregateRoot<ReturnRequestProps> {
   /** Whether a rejection with this (trimmed) note is already recorded (checked BEFORE a stale `expectedVersion` is refused). */
   isRejectionReplay(note?: string): boolean {
     const normalized = normalizeNote(note);
+    if (
+      !normalized.ok ||
+      this.rejection === undefined ||
+      this.rejection.note !== normalized.value
+    ) {
+      return false;
+    }
+    // A stored `reject` key alone proves nothing (a stray key in a non-rejected state is not a rejection). It is a
+    // recorded rejection only when the return really is rejected, or was closed after the rejection happened (the failed
+    // accept attempt is that evidence).
+    const status = this.props.status.value;
+    if (status === "items_rejected") return true;
     return (
-      normalized.ok && this.rejection !== undefined && this.rejection.note === normalized.value
+      status === "closed" &&
+      this.props.attempts.some(
+        (attempt) => attempt.kind === "accept" && attempt.outcome === "failed",
+      )
     );
   }
 

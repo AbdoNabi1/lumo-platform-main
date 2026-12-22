@@ -8,6 +8,7 @@ import {
   type ReturnIdInput,
   type ReturnLifecycleDeps,
 } from "./return-lifecycle.use-cases";
+import { requireActorId } from "./require-actor";
 import { staleReturn } from "./return-stale";
 import { withTransactionRetry } from "./transaction-retry";
 
@@ -44,6 +45,8 @@ export class MarkReturnReceived implements UseCase<
   }
 
   execute(input: MarkReceivedInput): Promise<Result<MarkReceivedOutput, DomainError>> {
+    const actor = requireActorId(input.actorId);
+    if (!actor.ok) return Promise.resolve(err(actor.error));
     return withTransactionRetry(5, () =>
       this.deps.unitOfWork.run<Result<MarkReceivedOutput, DomainError>>(
         input.tenantId,
@@ -72,7 +75,7 @@ export class MarkReturnReceived implements UseCase<
           let outcome;
           try {
             outcome = returnRequest.markReceived(
-              { actorId: input.actorId, ...(input.note === undefined ? {} : { note: input.note }) },
+              { actorId: actor.value, ...(input.note === undefined ? {} : { note: input.note }) },
               this.deps.idGenerator.generate(),
               this.deps.clock.now(),
             );

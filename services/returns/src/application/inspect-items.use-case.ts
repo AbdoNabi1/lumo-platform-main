@@ -8,6 +8,7 @@ import {
   type ReturnIdInput,
   type ReturnLifecycleDeps,
 } from "./return-lifecycle.use-cases";
+import { requireActorId } from "./require-actor";
 import { staleReturn } from "./return-stale";
 import { withTransactionRetry } from "./transaction-retry";
 
@@ -47,6 +48,8 @@ export class InspectItems implements UseCase<InspectItemsInput, InspectItemsOutp
   async execute(input: InspectItemsInput): Promise<Result<InspectItemsOutput, DomainError>> {
     const itemRef = Guard.againstEmpty(input.itemRef, "itemRef");
     if (!itemRef.ok) return err(itemRef.error);
+    const actor = requireActorId(input.actorId);
+    if (!actor.ok) return err(actor.error);
 
     return withTransactionRetry(5, () =>
       this.deps.unitOfWork.run<Result<InspectItemsOutput, DomainError>>(
@@ -82,7 +85,7 @@ export class InspectItems implements UseCase<InspectItemsInput, InspectItemsOutp
                 itemRef: input.itemRef,
                 passed: input.passed,
                 confirmedQuantity: input.confirmedQuantity,
-                actorId: input.actorId,
+                actorId: actor.value,
                 ...(input.note === undefined ? {} : { note: input.note }),
               },
               this.deps.idGenerator.generate(),
