@@ -1,0 +1,84 @@
+/**
+ * Wave 3b-1b-3 — what the returns screen tests share: a tab storage that survives unmount (and can be made to fail), a
+ * deferred server answer, and an order with two lines. Test-only.
+ */
+import { LINE_A, LINE_B, ORDER_ID } from "@/lib/returns/test-fixtures";
+
+export interface FakeStorage {
+  readonly data: Map<string, string>;
+  /** When true every access throws, as a browser that refuses storage does. */
+  broken: boolean;
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+  clear(): void;
+}
+
+/** Puts a fresh fake behind `window.sessionStorage`; it lives until the next call, whatever unmounts. */
+export function installStorage(): FakeStorage {
+  const data = new Map<string, string>();
+  const guard = () => {
+    if (storage.broken) throw new Error("storage refused");
+  };
+  const storage: FakeStorage = {
+    data,
+    broken: false,
+    getItem: (key) => (guard(), data.get(key) ?? null),
+    setItem: (key, value) => (guard(), void data.set(key, value)),
+    removeItem: (key) => (guard(), void data.delete(key)),
+    clear: () => data.clear(),
+  };
+  Object.defineProperty(window, "sessionStorage", { configurable: true, get: () => storage });
+  return storage;
+}
+
+/** The single pending record, parsed. */
+export function onlyRecord(storage: FakeStorage): { key: string; starts: number } {
+  const all = [...storage.data.values()];
+  if (all.length !== 1) throw new Error(`expected one record, found ${all.length}`);
+  return JSON.parse(all[0]!) as { key: string; starts: number };
+}
+
+export interface Deferred<T> {
+  readonly promise: Promise<T>;
+  /** Resolves once the server call has taken this answer. */
+  readonly taken: Promise<void>;
+  take(): Promise<T>;
+  resolve(value: T): void;
+  reject(reason: unknown): void;
+}
+
+export function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  let took!: () => void;
+  const promise = new Promise<T>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  const taken = new Promise<void>((yes) => {
+    took = yes;
+  });
+  return { promise, taken, take: () => (took(), promise), resolve, reject };
+}
+
+export const ORDER = {
+  id: ORDER_ID,
+  orderNumber: "1001",
+  items: [
+    { id: LINE_A, productId: "product-a", name: "Mug", variantTitle: null, quantity: 2 },
+    { id: LINE_B, productId: "product-b", name: "Plate", variantTitle: null, quantity: 1 },
+  ],
+};
+
+export function returnableLine(ref: string, available: number, ordered = 2, blocked = false) {
+  return {
+    orderItemRef: ref,
+    productRef: ref === LINE_A ? "product-a" : "product-b",
+    variantRef: null,
+    ordered,
+    committed: ordered - available,
+    available,
+    blocked,
+  };
+}

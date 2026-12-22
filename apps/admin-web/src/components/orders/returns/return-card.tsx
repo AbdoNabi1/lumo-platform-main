@@ -1,0 +1,155 @@
+"use client";
+
+import { Fragment, useState, type ReactNode } from "react";
+import { Card, CardContent, CardHeader, CardTitle } from "@platform/ui";
+import { ReturnStatusBadge } from "@/components/orders/order-status-badge";
+import { ReturnLifecycleActions } from "@/components/orders/return-lifecycle-actions";
+import { formatCurrency, formatDateTime } from "@/lib/format";
+import type { Locale } from "@/lib/i18n";
+import type { ReturnLineDto, ReturnV2Dto } from "@/lib/returns/list-dto";
+import type { Dictionary } from "@/messages/en";
+import type { ReturnIdentity } from "./use-return-operation";
+
+export const returnHeadingId = (returnId: string) => `return-${returnId}-heading`;
+
+/** A sentence with a name and a date in it, the name isolated for its own direction. */
+function sentence(template: string, values: Readonly<Record<string, ReactNode>>): ReactNode {
+  return template.split(/(\{\w+\})/).map((part, index) => {
+    const name = part.startsWith("{") ? part.slice(1, -1) : "";
+    return <Fragment key={index}>{name in values ? values[name] : part}</Fragment>;
+  });
+}
+
+function inspectionText(line: ReturnLineDto, t: Dictionary): string {
+  const copy = t.returnScreen;
+  const inspection = line.inspection;
+  if (inspection === null) return copy.notInspected;
+  if (inspection.state === "review") return copy.inspectionReview;
+  if (inspection.state === "legacy") {
+    return inspection.passed === true ? copy.inspectionOldPassed : copy.inspectionOldFailed;
+  }
+  return inspection.passed === true ? copy.inspectionPassed : copy.inspectionFailed;
+}
+
+/** One return: its stored facts, and the owners of what may be done to it. */
+export function ReturnCard({
+  orderId,
+  returnRequest,
+  number,
+  names,
+  identity,
+  locale,
+  t,
+}: {
+  readonly orderId: string;
+  readonly returnRequest: ReturnV2Dto;
+  /** Its place among the order's returns, oldest first. */
+  readonly number: number;
+  /** Order line ref (canonical) -> product name. */
+  readonly names: Readonly<Record<string, string>>;
+  readonly identity: ReturnIdentity;
+  readonly locale: Locale;
+  readonly t: Dictionary;
+}) {
+  const copy = t.returnScreen;
+  const { id, status, receipt, rejection, rmaNumber, approved, approvalNote } = returnRequest;
+  // the recovery panels of this return's operations are placed here, above its card
+  const [, setPanelHost] = useState<HTMLDivElement | null>(null);
+
+  const staff = (actorId: string) =>
+    actorId === identity.principalId ? copy.you : <bdi dir="auto">{actorId}</bdi>;
+  const by = (template: string, actorId: string, at: string) =>
+    sentence(template, { name: staff(actorId), date: formatDateTime(locale, at) });
+
+  const amount =
+    returnRequest.refundAmountMinor !== null && returnRequest.refundCurrency !== null
+      ? formatCurrency(locale, returnRequest.refundAmountMinor, returnRequest.refundCurrency)
+      : null;
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div ref={setPanelHost} className="flex flex-col gap-3 empty:hidden" />
+      <Card>
+        <CardHeader>
+          <CardTitle as="h2" id={returnHeadingId(id)} tabIndex={-1}>
+            {copy.returnTitle.replace("{number}", String(number))}
+          </CardTitle>
+          <ReturnStatusBadge status={status} t={t} />
+        </CardHeader>
+        <CardContent className="flex flex-col gap-4 text-sm">
+          <div className="flex flex-col gap-1">
+            {rmaNumber !== null && (
+              <p>
+                {t.orderDetail.returnRma}:{" "}
+                <bdi dir="auto" className="font-mono text-xs">
+                  {rmaNumber}
+                </bdi>
+              </p>
+            )}
+            {approved !== null && (
+              <p>
+                {t.orderDetail.returnApproval}:{" "}
+                {approved ? t.orderDetail.returnApproved : t.orderDetail.returnRejected}
+              </p>
+            )}
+            {approvalNote !== null && (
+              <p className="text-muted-foreground">
+                {copy.decisionNote}: <bdi dir="auto">{approvalNote}</bdi>
+              </p>
+            )}
+            {receipt !== null && (
+              <p>
+                {by(
+                  receipt.kind === "manual" ? copy.receivedBy : copy.legacyReceipt,
+                  receipt.actorId,
+                  receipt.receivedAt,
+                )}
+              </p>
+            )}
+            {returnRequest.receiptEvidence === "missing" && <p>{copy.receiptMissing}</p>}
+            {rejection !== null && (
+              <p>{by(copy.rejectedBy, rejection.actorId, rejection.decidedAt)}</p>
+            )}
+            {returnRequest.refundOutcome === "refund" && (
+              <p>
+                {amount === null
+                  ? copy.refundDecisionNoAmount
+                  : copy.refundDecision.replace("{amount}", amount)}
+              </p>
+            )}
+            {returnRequest.refundOutcome === "replacement" && <p>{copy.replacementDecision}</p>}
+            {returnRequest.refundOutcome === "repair" && <p>{copy.repairDecision}</p>}
+          </div>
+          <ul className="flex flex-col gap-2">
+            {returnRequest.items.map((line) => (
+              <li key={line.orderItemRef} className="border-border rounded-xl border p-3">
+                <p className="font-medium">
+                  <bdi dir="auto">{names[line.orderItemRef.toLowerCase()] ?? line.productRef}</bdi>{" "}
+                  <span className="tabular-nums">× {line.quantity}</span>
+                </p>
+                <p className="text-muted-foreground">
+                  {sentence(copy.reason, { reason: <bdi dir="auto">{line.reasonCode}</bdi> })}
+                </p>
+                {line.reasonNote !== null && (
+                  <p className="text-muted-foreground">
+                    <bdi dir="auto">{line.reasonNote}</bdi>
+                  </p>
+                )}
+                {status !== "requested" && status !== "approved" && status !== "rejected" && (
+                  <p className="text-muted-foreground">{inspectionText(line, t)}</p>
+                )}
+              </li>
+            ))}
+          </ul>
+        </CardContent>
+      </Card>
+      <ReturnLifecycleActions
+        orderId={orderId}
+        returnId={id}
+        status={status}
+        items={returnRequest.items}
+        t={t}
+      />
+    </div>
+  );
+}

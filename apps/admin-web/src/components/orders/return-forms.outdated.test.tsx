@@ -2,7 +2,6 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LINE_A, ORDER_ID, RETURN_ID } from "@/lib/returns/test-fixtures";
 import { en } from "@/messages/en";
-import { ReturnCreateForm } from "./return-create-form";
 import { ReturnLifecycleActions } from "./return-lifecycle-actions";
 
 /**
@@ -77,17 +76,5 @@ describe("outdated return forms fail closed", () => {
     );
     if (field !== undefined) type(field, "restock");
     await refusedWithoutACall(button);
-  });
-
-  it("the create form too", async () => {
-    render(
-      <ReturnCreateForm
-        orderId={ORDER_ID}
-        items={[{ id: LINE_A, productId: "product-a", name: "Mug", quantity: 2 } as never]}
-        t={en}
-      />,
-    );
-    fireEvent.click(screen.getByRole("checkbox"));
-    await refusedWithoutACall(en.returnCreateForm.submit);
   });
 });
