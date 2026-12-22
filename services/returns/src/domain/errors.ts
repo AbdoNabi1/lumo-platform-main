@@ -2,7 +2,7 @@ import { DomainError, type FieldIssue } from "@platform/utils";
 
 /**
  * Refusals Returns answers with their own code (never a bare 422/409): the HTTP status each maps to. Later tasks add
- * their codes here (T2b `USE_NAMED_ACTION`, `RETURN_STALE`…, T3 `RETURN_DECISION_CONFLICT`…).
+ * their codes here (T3 `RETURN_DECISION_CONFLICT`…).
  */
 export const RETURN_REFUSAL_STATUS = {
   RETURN_LINE_INVALID: 422,
@@ -10,6 +10,17 @@ export const RETURN_REFUSAL_STATUS = {
   RETURN_REVIEW_REQUIRED: 409,
   RETURN_SUBMISSION_CONFLICT: 409,
   RETURN_ORDER_NOT_SHIPPED: 409,
+  // T2b: a graph-valid edge that only its named action may walk (`details`: fromStatus, toStatus, action)
+  USE_NAMED_ACTION: 409,
+  // T2b: the removed legacy accept path (`details`: requiredUiVersion, endpoint)
+  UPDATE_REQUIRED: 409,
+  // T2b: the caller's `expectedVersion` is behind the stored return (`details`: currentVersion, currentStatus)
+  RETURN_STALE: 409,
+  // T2b: a stored inspection result of one line disagrees with the request (`details`: itemRef, stored)
+  RETURN_INSPECTION_CONFLICT: 409,
+  // T2b (declared here because the strict domain accept needs it; T3 owns the endpoint): required receipt/inspection
+  // evidence is absent (`details`: missing)
+  RETURN_EVIDENCE_MISSING: 409,
 } as const;
 export type ReturnRefusalCode = keyof typeof RETURN_REFUSAL_STATUS;
 

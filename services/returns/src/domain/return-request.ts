@@ -1,11 +1,16 @@
 import { createHash } from "node:crypto";
 import { AggregateRoot, BusinessRuleError, UniqueEntityId } from "@platform/domain";
+import { ValidationError, type FieldIssue } from "@platform/utils";
+import { ReturnRefusalError } from "./errors";
 import { ReturnTransitioned } from "./events/return-transitioned.event";
+import { canonicalRef } from "./return-capacity";
 import { ReturnAttempt, type ReturnAttemptKind, type ReturnAttemptOutcome } from "./return-attempt";
 import { ReturnInspection } from "./return-inspection";
 import type { ReturnItem } from "./value-objects/return-item";
 import { ReturnApproval } from "./value-objects/return-approval";
 import type { ReturnDisposition } from "./value-objects/return-disposition";
+import { normalizeNote, ReturnReceipt } from "./value-objects/return-receipt";
+import { ReturnRejection } from "./value-objects/return-rejection";
 import {
   canTransitionReturn,
   ReturnStatus,
@@ -105,8 +110,62 @@ interface ReturnRequestProps {
   refundDecision?: RefundDecision;
   readonly createdAt?: Date;
   readonly submission?: ReturnSubmission;
-  readonly storedDecision: StoredJsonObject;
-  readonly storedReceiptEvidence: StoredJsonObject;
+  /** The raw `decision` column: T2b writes `reject`; the accept decision (`accept`) is T3's. Replaced, never mutated. */
+  storedDecision: StoredJsonObject;
+  /** The receipt evidence (`receipt_evidence`); `undefined` = none (a legacy / bypassed state). */
+  receipt?: ReturnReceipt;
+}
+
+/** What the inspection evidence of ONE stored line amounts to (see {@link ReturnRequest.inspectionCoverage}). */
+export type InspectionLineState = "full" | "legacy" | "missing" | "conflict";
+
+export interface InspectionLineEvidence {
+  /** The stored line's own `orderItemRef`. */
+  readonly itemRef: string;
+  readonly state: InspectionLineState;
+  /** The agreed result (`full`/`legacy`) or the first stored entry's (`conflict`); absent when `missing`. */
+  readonly passed?: boolean;
+  readonly note?: string;
+}
+
+export interface InspectionCoverage {
+  /** One entry per stored line, in stored order. */
+  readonly lines: readonly InspectionLineEvidence[];
+  /** Stored entries naming no line of this return: history that is reviewed, never counted as coverage. */
+  readonly unknownRefs: readonly string[];
+  /** Every line carries exactly one canonical full (actor + exact quantity) entry and no sibling disagrees. */
+  readonly complete: boolean;
+}
+
+export interface RecordInspectionInput {
+  readonly itemRef: string;
+  readonly passed: boolean;
+  readonly confirmedQuantity: number;
+  readonly actorId: string;
+  readonly note?: string;
+}
+
+export type ReceiptOutcome = "recorded" | "replayed" | "reattested";
+
+export type MissingEvidence =
+  { readonly kind: "receipt" } | { readonly kind: "inspection"; readonly itemRef: string };
+
+const NON_BLANK = /\S/;
+
+function invalid(field: string, message: string): ValidationError {
+  return new ValidationError("Invalid return request", [{ field, message }]);
+}
+
+function requireActor(actorId: unknown): string {
+  if (typeof actorId !== "string" || !NON_BLANK.test(actorId))
+    throw invalid("actorId", "must not be blank");
+  return actorId;
+}
+
+function requireNote(note: string | undefined): string | undefined {
+  const normalized = normalizeNote(note);
+  if (!normalized.ok) throw normalized.error;
+  return normalized.value;
 }
 
 /**
@@ -135,7 +194,6 @@ export class ReturnRequest extends AggregateRoot<ReturnRequestProps> {
         createdAt: extra.createdAt,
         submission: extra.submission,
         storedDecision: {},
-        storedReceiptEvidence: {},
       },
       id,
     );
@@ -160,7 +218,7 @@ export class ReturnRequest extends AggregateRoot<ReturnRequestProps> {
       readonly createdAt?: Date;
       readonly submission?: ReturnSubmission;
       readonly decision?: StoredJsonObject;
-      readonly receiptEvidence?: StoredJsonObject;
+      readonly receipt?: ReturnReceipt;
     } = {},
   ): ReturnRequest {
     return new ReturnRequest(
@@ -177,7 +235,7 @@ export class ReturnRequest extends AggregateRoot<ReturnRequestProps> {
         createdAt: extra.createdAt,
         submission: extra.submission,
         storedDecision: extra.decision ?? {},
-        storedReceiptEvidence: extra.receiptEvidence ?? {},
+        receipt: extra.receipt,
       },
       id,
       version,
@@ -222,33 +280,290 @@ export class ReturnRequest extends AggregateRoot<ReturnRequestProps> {
     this.recordAttempt("rma", "succeeded", occurredAt, rmaNumber);
   }
 
-  receivePackage(eventId: string, occurredAt: Date): void {
+  /**
+   * Staff attest, by name and time, that the returned package physically arrived. The ONLY writer of manual receipt
+   * evidence (`receipt_evidence`), the only evidence that may back a restock.
+   *
+   * - `rma_generated` -> `package_received` with a fresh manual receipt: `"recorded"`;
+   * - a manual receipt already stored with the same facts (same trimmed note), in ANY status: `"replayed"` (nothing is
+   *   written, no event, no attempt); a different note conflicts (409);
+   * - `package_received` / `inspection_completed` whose receipt is legacy or missing (a pre-wave or bypassed state):
+   *   `"reattested"` (evidence only, no transition, `attestedFor: "legacy_state"`). A legacy receipt is never rewritten
+   *   into proof by itself: only this explicit staff attestation produces manual evidence.
+   */
+  markReceived(
+    input: { readonly actorId: string; readonly note?: string },
+    eventId: string,
+    occurredAt: Date,
+  ): ReceiptOutcome {
+    const actorId = requireActor(input.actorId);
+    const note = requireNote(input.note);
+    const existing = this.props.receipt;
+    if (existing?.isManual === true) {
+      if (existing.hasSameManualFacts(note)) return "replayed";
+      throw new BusinessRuleError(
+        "A manual receipt with a different note is already recorded for this return",
+      );
+    }
+    const status = this.props.status.value;
+    if (status === "rma_generated") {
+      const receipt = ReturnReceipt.manual({ actorId, at: occurredAt, note });
+      if (!receipt.ok) throw receipt.error;
+      this.transition("package_received", eventId, occurredAt);
+      this.props.receipt = receipt.value;
+      this.recordAttempt("receive", "succeeded", occurredAt, `manual:${this.id.toString()}`);
+      return "recorded";
+    }
+    if (status === "package_received" || status === "inspection_completed") {
+      const receipt = ReturnReceipt.manual({
+        actorId,
+        at: occurredAt,
+        note,
+        attestedFor: "legacy_state",
+      });
+      if (!receipt.ok) throw receipt.error;
+      this.props.receipt = receipt.value;
+      this.recordAttempt(
+        "receive",
+        "succeeded",
+        occurredAt,
+        `manual-reattest:${this.id.toString()}`,
+      );
+      return "reattested";
+    }
+    throw new BusinessRuleError(`Cannot record a receipt for a return in status "${status}"`);
+  }
+
+  /** Whether this exact manual receipt request is already recorded (checked BEFORE a stale `expectedVersion` is refused). */
+  isReceiptReplay(input: { readonly actorId: string; readonly note?: string }): boolean {
+    const note = normalizeNote(input.note);
+    return (
+      note.ok &&
+      NON_BLANK.test(input.actorId) &&
+      this.props.receipt?.hasSameManualFacts(note.value) === true
+    );
+  }
+
+  /**
+   * The kept `/receive` route: an UNVERIFIED staff callback. Writes a `legacy_staff_receipt` (never manual evidence,
+   * never satisfies a restock) and walks `rma_generated` -> `package_received`. The dedup attempt lives in its own
+   * `legacy_staff:` namespace.
+   */
+  receiveLegacy(
+    actorId: string,
+    source: string,
+    callbackId: string,
+    eventId: string,
+    occurredAt: Date,
+  ): void {
+    const receipt = ReturnReceipt.legacyStaff({ actorId, at: occurredAt, source, callbackId });
+    if (!receipt.ok) throw receipt.error;
+    const status = this.props.status.value;
+    if (status !== "rma_generated") {
+      throw new BusinessRuleError(
+        `Cannot transition return from "${status}" to "package_received"`,
+      );
+    }
+    this.recordAttempt(
+      "warehouse_callback",
+      "succeeded",
+      occurredAt,
+      `legacy_staff:${source}:${callbackId}`,
+    );
     this.transition("package_received", eventId, occurredAt);
+    this.props.receipt = receipt.value;
     this.recordAttempt("receive", "succeeded", occurredAt);
   }
 
-  /** Idempotent by `itemRef` — recording a second inspection for the same item is a no-op (no new `ReturnInspection`, no attempt). */
-  inspectItem(itemRef: string, passed: boolean, occurredAt: Date, note?: string): void {
-    if (this.props.inspections.some((inspection) => inspection.itemRef === itemRef)) {
-      return;
+  /** Whether this legacy callback was already processed (its own namespace, or the plain `source:callbackId` of old rows). */
+  hasLegacyCallback(source: string, callbackId: string): boolean {
+    const references = new Set([`legacy_staff:${source}:${callbackId}`, `${source}:${callbackId}`]);
+    return this.props.attempts.some(
+      (attempt) =>
+        attempt.kind === "warehouse_callback" &&
+        attempt.outcome === "succeeded" &&
+        attempt.reference !== undefined &&
+        references.has(attempt.reference),
+    );
+  }
+
+  /**
+   * What the stored inspections amount to, per stored line (never per array length). A line is `full` only when it has
+   * EXACTLY ONE entry carrying an authenticated actor and the line's whole quantity and every sibling entry agrees on the
+   * result; `legacy` = entries exist but none is full (pre-wave); `conflict` = duplicate full entries, disagreeing
+   * results or a duplicated stored line; `missing` = no entry. Entries naming no line are `unknownRefs`: reviewed, never
+   * coverage. Entries match a line by canonical (case-insensitive uuid) reference.
+   */
+  inspectionCoverage(): InspectionCoverage {
+    const keys = this.props.items.map((line) => canonicalRef(line.orderItemRef));
+    const lines = this.props.items.map((line, index): InspectionLineEvidence => {
+      const key = keys[index] as string;
+      return this.lineEvidence(line, keys.filter((other) => other === key).length > 1);
+    });
+    const known = new Set(keys);
+    const unknownRefs = [
+      ...new Set(
+        this.props.inspections
+          .filter((entry) => !known.has(canonicalRef(entry.itemRef)))
+          .map((entry) => entry.itemRef),
+      ),
+    ];
+    return { lines, unknownRefs, complete: lines.every((line) => line.state === "full") };
+  }
+
+  private lineEvidence(line: ReturnItem, duplicatedLine: boolean): InspectionLineEvidence {
+    const key = canonicalRef(line.orderItemRef);
+    const entries = this.props.inspections.filter((entry) => canonicalRef(entry.itemRef) === key);
+    const first = entries[0];
+    if (first === undefined) {
+      return duplicatedLine
+        ? { itemRef: line.orderItemRef, state: "conflict" }
+        : { itemRef: line.orderItemRef, state: "missing" };
     }
+    const full = entries.filter((entry) => ReturnRequest.isFullEvidence(entry, line));
+    const disagree = entries.some((entry) => entry.passed !== first.passed);
+    if (duplicatedLine || full.length > 1 || disagree) {
+      return {
+        itemRef: line.orderItemRef,
+        passed: first.passed,
+        note: first.note,
+        state: "conflict",
+      };
+    }
+    // the authenticated entry is the line's evidence; a pre-wave sibling only contributes its (agreeing) result
+    const basis = full[0] ?? first;
+    return {
+      itemRef: line.orderItemRef,
+      passed: basis.passed,
+      note: basis.note,
+      state: full.length === 1 ? "full" : "legacy",
+    };
+  }
+
+  private static isFullEvidence(entry: ReturnInspection, line: ReturnItem): boolean {
+    return (
+      entry.actorId !== undefined &&
+      NON_BLANK.test(entry.actorId) &&
+      entry.confirmedQuantity === line.quantity
+    );
+  }
+
+  /** Validates one inspection request against this return: the stored line it names and the facts it asserts. */
+  private checkedInspection(input: RecordInspectionInput): {
+    readonly line: ReturnItem;
+    readonly note: string | undefined;
+  } {
+    const wanted = canonicalRef(typeof input.itemRef === "string" ? input.itemRef : "");
+    const line = this.props.items.find(
+      (candidate) => canonicalRef(candidate.orderItemRef) === wanted,
+    );
+    if (line === undefined) {
+      throw invalid("itemRef", "is not a line of this return");
+    }
+    if (
+      typeof input.confirmedQuantity !== "number" ||
+      !Number.isSafeInteger(input.confirmedQuantity) ||
+      input.confirmedQuantity !== line.quantity
+    ) {
+      throw invalid(
+        "confirmedQuantity",
+        `must equal the full requested quantity of the line (${line.quantity})`,
+      );
+    }
+    requireActor(input.actorId);
+    return { line, note: requireNote(input.note) };
+  }
+
+  /** Whether this exact inspection is already recorded in full (checked BEFORE a stale `expectedVersion` is refused). */
+  isInspectionReplay(input: RecordInspectionInput): boolean {
+    try {
+      const { line, note } = this.checkedInspection(input);
+      const evidence = this.lineEvidence(line, this.isDuplicatedLine(line));
+      return (
+        evidence.state === "full" && evidence.passed === input.passed && evidence.note === note
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  private isDuplicatedLine(line: ReturnItem): boolean {
+    const key = canonicalRef(line.orderItemRef);
+    return this.props.items.filter((other) => canonicalRef(other.orderItemRef) === key).length > 1;
+  }
+
+  /**
+   * Records ONE line's inspection: the full requested quantity physically received and assessed by the named staff
+   * member (`confirmedQuantity` must equal the line quantity; a partial or mixed line is never recorded as a whole).
+   *
+   * - the same complete facts again (same result and trimmed note): `{changed:false}`, nothing written, in any status
+   *   (also after auto-completion); changed facts conflict (`RETURN_INSPECTION_CONFLICT`, carrying what is stored);
+   * - a stored entry lacking actor or full quantity (pre-wave) is re-attested by appending a NEW authenticated entry with
+   *   its own time; the prior entry is preserved and the result may not differ (a stored fail is never flipped to pass);
+   * - a line with no entry is entered, in `package_received` AND in a bypassed `inspection_completed`;
+   * - when every stored line then carries unique full evidence and the return is still `package_received`, it moves to
+   *   `inspection_completed` exactly once, in this same change (`completed: true`).
+   */
+  recordInspection(
+    input: RecordInspectionInput,
+    eventId: string,
+    occurredAt: Date,
+  ): { readonly changed: boolean; readonly completed: boolean } {
+    const { line, note } = this.checkedInspection(input);
+    const evidence = this.lineEvidence(line, this.isDuplicatedLine(line));
+    const stored = { passed: evidence.passed, note: evidence.note ?? null };
+    const conflict = (): ReturnRefusalError =>
+      new ReturnRefusalError(
+        "RETURN_INSPECTION_CONFLICT",
+        "this line already has a different inspection result",
+        { details: { itemRef: line.orderItemRef, stored } },
+      );
+
+    if (evidence.state === "conflict") throw conflict();
+    if (evidence.state === "full") {
+      if (evidence.passed === input.passed && evidence.note === note) {
+        return { changed: false, completed: false };
+      }
+      throw conflict();
+    }
+    if (evidence.state === "legacy" && evidence.passed !== input.passed) throw conflict();
+
+    const status = this.props.status.value;
+    if (status !== "package_received" && status !== "inspection_completed") {
+      throw new BusinessRuleError(`Cannot record an inspection for a return in status "${status}"`);
+    }
+
+    const suffix = evidence.state === "legacy" ? ":attested" : "";
     this.props.inspections.push(
       ReturnInspection.create(
-        UniqueEntityId.from(deterministicUuid(`${this.id.toString()}:inspection:${itemRef}`)),
-        itemRef,
-        passed,
+        UniqueEntityId.from(
+          deterministicUuid(
+            `${this.id.toString()}:inspection:${canonicalRef(line.orderItemRef)}${suffix}`,
+          ),
+        ),
+        line.orderItemRef,
+        input.passed,
         occurredAt,
         note,
+        { actorId: input.actorId, confirmedQuantity: input.confirmedQuantity },
       ),
     );
-    this.recordAttempt("inspection", "succeeded", occurredAt, itemRef);
+    this.recordAttempt("inspection", "succeeded", occurredAt, line.orderItemRef);
+
+    if (status === "package_received" && this.inspectionCoverage().complete) {
+      this.transition("inspection_completed", eventId, occurredAt);
+      return { changed: true, completed: true };
+    }
+    return { changed: true, completed: false };
   }
 
-  completeInspection(eventId: string, occurredAt: Date): void {
-    this.transition("inspection_completed", eventId, occurredAt);
-  }
-
-  /** Records each accepted item's disposition and transitions to `items_accepted`. */
+  /**
+   * Records each accepted line's disposition and moves to `items_accepted`. STRICT, and nothing changes on a refusal:
+   * status `inspection_completed`; exactly one disposition per stored line by canonical reference (no unknown, no
+   * duplicate, none missing: 422 `items.<i>`); every line carries full inspection evidence, and a `restock` line also
+   * needs a MANUAL receipt (`RETURN_EVIDENCE_MISSING`, `details.missing`; a legacy receipt never counts, and an
+   * acceptance without any restock does not need a receipt); a `restock` line must have passed inspection (422).
+   */
   acceptItems(
     dispositions: readonly {
       readonly orderItemRef: string;
@@ -257,17 +572,101 @@ export class ReturnRequest extends AggregateRoot<ReturnRequestProps> {
     eventId: string,
     occurredAt: Date,
   ): void {
-    for (const { orderItemRef, disposition } of dispositions) {
-      const item = this.props.items.find((candidate) => candidate.orderItemRef === orderItemRef);
-      item?.setDisposition(disposition);
+    const status = this.props.status.value;
+    if (status !== "inspection_completed") {
+      throw new BusinessRuleError(`Cannot transition return from "${status}" to "items_accepted"`);
+    }
+
+    const issues: FieldIssue[] = [];
+    const lineKeys = this.props.items.map((line) => canonicalRef(line.orderItemRef));
+    const chosen = new Map<
+      string,
+      { readonly disposition: ReturnDisposition; readonly index: number }
+    >();
+    dispositions.forEach((entry, index) => {
+      const key = canonicalRef(entry.orderItemRef);
+      if (!lineKeys.includes(key)) {
+        issues.push({ field: `items.${index}`, message: "is not a line of this return" });
+      } else if (chosen.has(key)) {
+        issues.push({
+          field: `items.${index}`,
+          message: "repeats a line that already has a disposition",
+        });
+      } else {
+        chosen.set(key, { disposition: entry.disposition, index });
+      }
+    });
+    this.props.items.forEach((line, position) => {
+      if (!chosen.has(lineKeys[position] as string)) {
+        issues.push({
+          field: "items",
+          message: `missing a disposition for line ${line.orderItemRef}`,
+        });
+      }
+    });
+    if (issues.length > 0) throw new ValidationError("Invalid accept decision", issues);
+
+    const restocks = this.props.items.filter(
+      (line) => chosen.get(canonicalRef(line.orderItemRef))?.disposition.value === "restock",
+    );
+    const coverage = this.inspectionCoverage();
+    const missing: MissingEvidence[] = [];
+    if (restocks.length > 0 && this.props.receipt?.isManual !== true)
+      missing.push({ kind: "receipt" });
+    for (const line of coverage.lines) {
+      if (line.state !== "full") missing.push({ kind: "inspection", itemRef: line.itemRef });
+    }
+    if (missing.length > 0) {
+      throw new ReturnRefusalError(
+        "RETURN_EVIDENCE_MISSING",
+        "the receipt or inspection evidence this decision needs is missing",
+        { details: { missing } },
+      );
+    }
+
+    for (const line of restocks) {
+      const key = canonicalRef(line.orderItemRef);
+      const evidence = coverage.lines.find((entry) => canonicalRef(entry.itemRef) === key);
+      if (evidence?.passed !== true) {
+        issues.push({
+          field: `items.${chosen.get(key)?.index ?? 0}`,
+          message: "a line that failed inspection cannot be restocked",
+        });
+      }
+    }
+    if (issues.length > 0) throw new ValidationError("Invalid accept decision", issues);
+
+    for (const line of this.props.items) {
+      const entry = chosen.get(canonicalRef(line.orderItemRef));
+      if (entry !== undefined) line.setDisposition(entry.disposition);
     }
     this.transition("items_accepted", eventId, occurredAt);
     this.recordAttempt("accept", "succeeded", occurredAt);
   }
 
-  rejectItems(reason: string, eventId: string, occurredAt: Date): void {
+  /**
+   * Rejects the inspected items (`inspection_completed` -> `items_rejected`, no stock effect). With an `actorId` the
+   * rejection (who, when, the trimmed note) is stored in `decision.reject`. Never invents receipt or inspection evidence.
+   */
+  rejectItems(note: string | undefined, eventId: string, occurredAt: Date, actorId?: string): void {
+    const text = requireNote(note);
+    const rejectedBy = actorId === undefined ? undefined : requireActor(actorId);
     this.transition("items_rejected", eventId, occurredAt);
-    this.recordAttempt("accept", "failed", occurredAt, reason);
+    if (rejectedBy !== undefined) {
+      this.props.storedDecision = {
+        ...this.props.storedDecision,
+        reject: ReturnRejection.create(rejectedBy, occurredAt, text).toStored(),
+      };
+    }
+    this.recordAttempt("accept", "failed", occurredAt, text);
+  }
+
+  /** Whether a rejection with this (trimmed) note is already recorded (checked BEFORE a stale `expectedVersion` is refused). */
+  isRejectionReplay(note?: string): boolean {
+    const normalized = normalizeNote(note);
+    return (
+      normalized.ok && this.rejection !== undefined && this.rejection.note === normalized.value
+    );
   }
 
   /** Records the chosen resolution (refund/replacement/repair) and transitions accordingly. */
@@ -279,11 +678,6 @@ export class ReturnRequest extends AggregateRoot<ReturnRequestProps> {
 
   close(eventId: string, occurredAt: Date): void {
     this.transition("closed", eventId, occurredAt);
-  }
-
-  /** Records a warehouse callback receipt as an append-only attempt — replay-safety is enforced by the application layer checking `attempts` for this same `reference` (Phase A.18) before this is ever called twice for the same callback. */
-  recordWarehouseCallback(occurredAt: Date, reference?: string): void {
-    this.recordAttempt("warehouse_callback", "succeeded", occurredAt, reference);
   }
 
   private recordAttempt(
@@ -347,13 +741,23 @@ export class ReturnRequest extends AggregateRoot<ReturnRequestProps> {
     return this.props.submission;
   }
 
-  /** Raw stored `decision` column (`{}` = unset). Storage round-trip only; its domain meaning lands with T3. */
+  /** Raw stored `decision` column (`{}` = unset). T2b reads/writes only its `reject` key; the accept decision is T3's. */
   get storedDecision(): StoredJsonObject {
     return this.props.storedDecision;
   }
 
-  /** Raw stored `receipt_evidence` column (`{}` = none). Storage round-trip only; its domain meaning lands with T2b. */
+  /** The recorded receipt (`manual_receipt` or the unverified `legacy_staff_receipt`); `undefined` = no evidence. */
+  get receipt(): ReturnReceipt | undefined {
+    return this.props.receipt;
+  }
+
+  /** The `receipt_evidence` column as stored (`{}` = none). */
   get storedReceiptEvidence(): StoredJsonObject {
-    return this.props.storedReceiptEvidence;
+    return (this.props.receipt?.toStored() ?? {}) as StoredJsonObject;
+  }
+
+  /** Who rejected the items and why; `undefined` when absent or when the stored `reject` key is not a well-formed rejection. */
+  get rejection(): ReturnRejection | undefined {
+    return ReturnRejection.fromStored(this.props.storedDecision["reject"]);
   }
 }
