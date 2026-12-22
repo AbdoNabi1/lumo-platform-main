@@ -9,7 +9,12 @@ import { InMemoryEventSerializer } from "@platform/domain-events/testing";
 import { PrismaFulfillmentOrderRepository } from "@platform/fulfillment";
 import { PrismaInventoryAdjustmentLog } from "@platform/inventory";
 import { PrismaOrderRepository } from "@platform/orders";
-import { wireReturns } from "@platform/returns";
+import {
+  CreateReturnRequest,
+  ReturnRefusalError,
+  wireReturns,
+  type ReturnRequestRepository,
+} from "@platform/returns";
 import { PrismaOrderRefAliasReader, ReturnOrderFactsAdapter } from "./returns-order-facts.adapter";
 
 /**
@@ -42,8 +47,8 @@ describe.runIf(Boolean(databaseUrl))("create return on a real database (concurre
     await prisma.$disconnect();
   });
 
-  function wire() {
-    const orders = new ReturnOrderFactsAdapter({
+  function factsAdapter(): ReturnOrderFactsAdapter {
+    return new ReturnOrderFactsAdapter({
       lockOrder: (tx, tenant, orderId) =>
         lockOrderForStock(tx as TransactionClient, tenant, orderId),
       orders: new PrismaOrderRepository({
@@ -59,6 +64,16 @@ describe.runIf(Boolean(databaseUrl))("create return on a real database (concurre
       ledger: new PrismaInventoryAdjustmentLog({ prisma }),
       aliases: new PrismaOrderRefAliasReader(),
     });
+  }
+
+  /** every run: one tenant-scoped RLS-enforced transaction, as production */
+  const rlsUnitOfWork = {
+    run: <T>(tenant: string, work: (tx: unknown) => Promise<T>): Promise<T> =>
+      runWithRlsEnforced(prisma, tenant, TABLES, (tx) => work(tx)),
+  };
+
+  function wire() {
+    const orders = factsAdapter();
     return wireReturns({
       prisma,
       serializer: new InMemoryEventSerializer(),
@@ -153,5 +168,138 @@ describe.runIf(Boolean(databaseUrl))("create return on a real database (concurre
     );
     const listed = await app.returns.listByOrder({ tenantId, orderRef: orderId });
     expect((listed.body as { returns: unknown[] }).returns).toHaveLength(1);
+  });
+
+  /** A bounded two-party barrier: releases both waiters once both arrive, rejects (never hangs) after `timeoutMs`. */
+  class Barrier {
+    arrivals = 0;
+    private readonly release: (() => void)[] = [];
+    constructor(
+      private readonly parties: number,
+      private readonly timeoutMs: number,
+    ) {}
+    wait(): Promise<void> {
+      this.arrivals += 1;
+      if (this.arrivals >= this.parties) {
+        for (const resolve of this.release) resolve();
+        return Promise.resolve();
+      }
+      return new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(
+          () =>
+            reject(new Error(`barrier timed out with ${this.arrivals}/${this.parties} arrivals`)),
+          this.timeoutMs,
+        );
+        this.release.push(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+    }
+  }
+
+  it("two ORDERS of one tenant racing the same key: both miss the key, one insert wins the unique index, the loser re-reads on a fresh transaction and is told 409 RETURN_SUBMISSION_CONFLICT naming the winner", async () => {
+    expect.hasAssertions();
+    const first = await seedOrder(3);
+    const second = await seedOrder(3);
+    const key = `key-race-${crypto.randomUUID()}`;
+    const barrier = new Barrier(2, 20_000);
+
+    interface Probe {
+      lookups: number;
+      saves: number;
+      readonly lookupTxs: unknown[];
+    }
+    const makeRequest = (order: { orderId: string; lineId: string }, returnId: string) => {
+      const probe: Probe = { lookups: 0, saves: 0, lookupTxs: [] };
+      // REAL repository (real inserts against the real unique index) exactly as the controller wires it; only the two
+      // seams below observe/pace it
+      const real: ReturnRequestRepository = wire().repository;
+      const paced = Object.assign(Object.create(real) as ReturnRequestRepository, {
+        findBySubmissionKey: async (
+          ...args: Parameters<ReturnRequestRepository["findBySubmissionKey"]>
+        ) => {
+          const found = await real.findBySubmissionKey(...args);
+          probe.lookups += 1;
+          probe.lookupTxs.push(args[2]);
+          if (probe.lookups === 1) {
+            // initial miss: wait until BOTH requests have read "no such key", then let either insert
+            expect(found).toBeNull();
+            await barrier.wait();
+          }
+          return found;
+        },
+        save: (...args: Parameters<ReturnRequestRepository["save"]>) => {
+          probe.saves += 1;
+          return real.save(...args);
+        },
+      });
+      const useCase = new CreateReturnRequest({
+        returns: paced,
+        unitOfWork: rlsUnitOfWork,
+        orders: factsAdapter(),
+        idGenerator: { generate: () => returnId },
+        clock: { now: () => new Date() },
+      });
+      return {
+        probe,
+        returnId,
+        run: () =>
+          useCase.execute({
+            tenantId,
+            orderRef: order.orderId,
+            submissionKey: key,
+            items: [{ orderItemRef: order.lineId, quantity: 1, reasonCode: "defective" }],
+          }),
+      };
+    };
+
+    const a = makeRequest(first, crypto.randomUUID());
+    const b = makeRequest(second, crypto.randomUUID());
+    const [ra, rb] = await Promise.all([a.run(), b.run()]);
+
+    expect(barrier.arrivals).toBe(2); // both really read the key as missing before either inserted
+    const outcomes = [
+      { request: a, result: ra },
+      { request: b, result: rb },
+    ];
+    const winner = outcomes.find((o) => o.result.ok);
+    const loser = outcomes.find((o) => !o.result.ok);
+    expect(winner).toBeDefined();
+    expect(loser).toBeDefined();
+    if (winner === undefined || loser === undefined) return;
+    expect(winner.result.ok && winner.result.value).toMatchObject({
+      returnId: winner.request.returnId,
+      replay: false,
+    });
+    const refusal = !loser.result.ok ? loser.result.error : undefined;
+    expect(refusal).toBeInstanceOf(ReturnRefusalError);
+    expect(refusal instanceof ReturnRefusalError && refusal.refusalCode).toBe(
+      "RETURN_SUBMISSION_CONFLICT",
+    );
+    expect(refusal instanceof ReturnRefusalError && refusal.details).toEqual({
+      returnId: winner.request.returnId,
+    });
+
+    // the loser attempted ONE insert (it collided), then re-read the key on a FRESH transaction
+    expect(loser.request.probe.saves).toBe(1);
+    expect(loser.request.probe.lookups).toBe(2);
+    expect(loser.request.probe.lookupTxs[0]).not.toBe(loser.request.probe.lookupTxs[1]);
+    expect(winner.request.probe.saves).toBe(1);
+
+    // exactly one request holds the key; nothing of the loser was written anywhere
+    expect(await prisma.returnRequest.count({ where: { tenantId, submissionKey: key } })).toBe(1);
+    expect(
+      await prisma.returnRequest.count({ where: { tenantId, id: loser.request.returnId } }),
+    ).toBe(0);
+    expect(
+      await prisma.returnAttempt.count({ where: { tenantId, returnId: loser.request.returnId } }),
+    ).toBe(0);
+    expect(
+      await prisma.outboxEntry.count({ where: { tenantId, key: loser.request.returnId } }),
+    ).toBe(0);
+    expect(
+      await prisma.outboxEntry.count({ where: { tenantId, key: winner.request.returnId } }),
+    ).toBeGreaterThan(0);
   });
 });

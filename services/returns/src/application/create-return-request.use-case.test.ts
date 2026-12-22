@@ -455,6 +455,83 @@ describe("CreateReturnRequest", () => {
   });
 });
 
+describe("CreateReturnRequest: losing a concurrent key race (forced save collision)", () => {
+  /**
+   * The stale-miss double: the key is created by a concurrent winner AFTER this request's first key lookup but BEFORE
+   * its insert. The repository therefore answers the FIRST lookup with "no such key" (what the database said before
+   * the winner committed) and the loser's `save` collides on the unique index exactly as the real repository reports
+   * it (`ConcurrencyError`); every later lookup is the real one.
+   */
+  async function lostRace(loserItems: ReturnType<typeof line>[]) {
+    const txs: unknown[] = [];
+    let lookups = 0;
+    let saves = 0;
+    let locks = 0;
+    const h = harness({
+      wrapOrders: (inner) => ({
+        lockAndReadInTx: (...args) => {
+          locks += 1;
+          return inner.lockAndReadInTx(...args);
+        },
+        readInTx: (...args) => inner.readInTx(...args),
+      }),
+      wrapRepo: (inner) =>
+        Object.assign(Object.create(inner) as InMemoryReturnRequestRepository, {
+          findBySubmissionKey: async (
+            ...args: Parameters<InMemoryReturnRequestRepository["findBySubmissionKey"]>
+          ) => {
+            lookups += 1;
+            txs.push(args[2]);
+            return lookups === 1 ? null : inner.findBySubmissionKey(...args);
+          },
+          save: (...args: Parameters<InMemoryReturnRequestRepository["save"]>) => {
+            saves += 1;
+            // the winner already holds the key: the unique index rejects this insert
+            return inner.save(...args);
+          },
+        }),
+    });
+    const winner = await h.useCase.execute(
+      input({ submissionKey: "key-race", items: [line(LINE_1, 1)] }),
+    );
+    expect(winner.ok && winner.value.replay).toBe(false);
+    // the winner's own key lookup was the first one; re-arm the double for the loser
+    lookups = 0;
+    saves = 0;
+    locks = 0;
+    txs.length = 0;
+    const loser = await h.useCase.execute(input({ submissionKey: "key-race", items: loserItems }));
+    return { h, winner, loser, lookups, saves, locks, txs };
+  }
+
+  it("equal digest: the loser's fresh transaction re-reads the key and REPLAYS the winner (200 shape), writing nothing", async () => {
+    expect.hasAssertions();
+    const { h, winner, loser, lookups, saves, locks, txs } = await lostRace([line(LINE_1, 1)]);
+    expect(loser.ok && loser.value).toMatchObject({
+      replay: true,
+      returnId: winner.ok ? winner.value.returnId : "",
+    });
+    // attempt 1: stale miss + colliding save; attempt 2 (fresh tx): the real lookup finds the winner, no save
+    expect({ lookups, saves, locks }).toEqual({ lookups: 2, saves: 1, locks: 2 });
+    expect(txs[0]).not.toBe(txs[1]);
+    expect(await stored(h)).toBe(1);
+  });
+
+  it("different digest: the loser's fresh re-read names the winner in RETURN_SUBMISSION_CONFLICT, and only the winner is persisted", async () => {
+    expect.hasAssertions();
+    const { h, winner, loser, lookups, saves } = await lostRace([line(LINE_1, 2)]);
+    expect(!loser.ok && loser.error).toBeInstanceOf(ReturnRefusalError);
+    expect(!loser.ok && loser.error instanceof ReturnRefusalError && loser.error.refusalCode).toBe(
+      "RETURN_SUBMISSION_CONFLICT",
+    );
+    expect(!loser.ok && loser.error instanceof ReturnRefusalError && loser.error.details).toEqual({
+      returnId: winner.ok ? winner.value.returnId : "",
+    });
+    expect({ lookups, saves }).toEqual({ lookups: 2, saves: 1 });
+    expect(await stored(h)).toBe(1);
+  });
+});
+
 function line(ref: string, quantity: number) {
   return { orderItemRef: ref, quantity, reasonCode: "defective" };
 }
