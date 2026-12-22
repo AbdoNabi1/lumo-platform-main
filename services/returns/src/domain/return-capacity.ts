@@ -1,3 +1,4 @@
+import { hasAffirmativeRejection } from "./accept-conflict";
 import type { ReturnRequest } from "./return-request";
 
 /**
@@ -77,11 +78,8 @@ function isPositiveSafeInteger(value: unknown): value is number {
 }
 
 function hasRejectionEvidence(rr: ReturnRequest): boolean {
-  return (
-    rr.approval?.approved === false ||
-    // the stored decision is opaque in T2a: the PRESENCE of a `reject` key is not an affirmative rejection
-    rr.attempts.some((a) => a.kind === "accept" && a.outcome === "failed")
-  );
+  // the stored decision is opaque in T2a: the PRESENCE of a `reject` key is not an affirmative rejection
+  return hasAffirmativeRejection(rr);
 }
 
 function hasAcceptanceEvidence(rr: ReturnRequest): boolean {

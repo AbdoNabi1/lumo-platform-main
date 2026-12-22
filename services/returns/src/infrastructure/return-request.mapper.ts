@@ -6,6 +6,7 @@ import {
   type ReturnAttemptKind,
   type ReturnAttemptOutcome,
 } from "../domain/return-attempt";
+import { hasAcceptConflict } from "../domain/accept-conflict";
 import { canonicalRef } from "../domain/return-capacity";
 import { ReturnInspection } from "../domain/return-inspection";
 import { isCoherentStockOutcomes, type StockOutcomeLine } from "../domain/stock-outcome-validation";
@@ -218,7 +219,13 @@ const ACCEPTED_STATUSES = [
 
 function storedAccept(
   value: StoredJsonObject,
-  context: { readonly status: string; readonly items: readonly ReturnItemJson[] },
+  context: {
+    readonly status: string;
+    readonly items: readonly ReturnItemJson[];
+    /** The row's ACTUAL approval and its tenant-scoped attempt log (the repository reads them tenant-predicated). */
+    readonly approval: ReturnApproval | undefined;
+    readonly attempts: readonly ReturnAttempt[];
+  },
 ): AcceptDecision | undefined {
   if (value["v"] !== undefined && value["v"] !== 1)
     throw new UnexpectedError("Corrupt return row: unsupported decision version");
@@ -292,9 +299,18 @@ function storedAccept(
   )
     return invalid();
   // The digest only authenticates the intent. The evidence must also be exactly what the return itself says: an
-  // accept-compatible status with no rejection beside it, one stored line per intent line with the same disposition,
-  // and outcomes that are semantically possible for those lines (the same validator that guards the live port answer).
-  if (!ACCEPTED_STATUSES.includes(context.status) || value["reject"] !== undefined)
+  // accept-compatible status with no rejection beside it (a stored reject key, a rejected approval or any failed accept
+  // attempt: the same predicate that refuses a fresh decision on such a return), one stored line per intent line with the
+  // same disposition, and outcomes that are semantically possible for those lines (the validator that guards the live
+  // port answer). A row with no accept proof never reaches this point, so legacy rows are not judged by it.
+  if (
+    !ACCEPTED_STATUSES.includes(context.status) ||
+    hasAcceptConflict({
+      storedDecision: value,
+      approval: context.approval,
+      attempts: context.attempts,
+    })
+  )
     return invalid();
   if (context.items.length === 0 || context.items.length !== decision.intent.length)
     return invalid();
@@ -335,6 +351,17 @@ export class ReturnRequestMapper {
         ? must(ReturnSubmission.create(row.submissionKey, row.submissionDigest), "submission")
         : undefined;
 
+    const attemptLog = attempts.map((a) =>
+      ReturnAttempt.create(
+        UniqueEntityId.from(a.id),
+        a.kind as ReturnAttemptKind,
+        a.outcome as ReturnAttemptOutcome,
+        a.occurredAt,
+        a.reference ?? undefined,
+      ),
+    );
+    const approval = storedApproval(row.approval);
+
     return ReturnRequest.reconstitute(
       UniqueEntityId.from(row.id),
       row.orderRef,
@@ -354,15 +381,7 @@ export class ReturnRequestMapper {
       ReturnStatus.from(row.status as ReturnStatusValue),
       row.version,
       {
-        attempts: attempts.map((a) =>
-          ReturnAttempt.create(
-            UniqueEntityId.from(a.id),
-            a.kind as ReturnAttemptKind,
-            a.outcome as ReturnAttemptOutcome,
-            a.occurredAt,
-            a.reference ?? undefined,
-          ),
-        ),
+        attempts: attemptLog,
         inspections: storedInspections(row.inspections).map((i) =>
           ReturnInspection.create(
             UniqueEntityId.from(i.id),
@@ -373,7 +392,7 @@ export class ReturnRequestMapper {
             { actorId: i.actorId, confirmedQuantity: i.confirmedQuantity },
           ),
         ),
-        approval: storedApproval(row.approval),
+        approval,
         rmaNumber: row.rmaNumber ?? undefined,
         refundDecision: isSet(row.refundDecision)
           ? must(
@@ -391,6 +410,8 @@ export class ReturnRequestMapper {
         acceptDecision: storedAccept(storedObject(row.decision, "decision"), {
           status: row.status,
           items: storedItems(row.items),
+          approval,
+          attempts: attemptLog,
         }),
         receipt: storedReceipt(row.receiptEvidence),
       },

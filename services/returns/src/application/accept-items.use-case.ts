@@ -8,6 +8,7 @@ import {
   ValidationError,
 } from "@platform/utils";
 import { ReturnRefusalError } from "../domain/errors";
+import { hasAcceptConflict } from "../domain/accept-conflict";
 import { isCoherentStockOutcomes } from "../domain/stock-outcome-validation";
 import { assessStockDecisionCapacity, canonicalRef } from "../domain/return-capacity";
 import {
@@ -173,6 +174,19 @@ export class AcceptItems {
               return err(staleReturn(rr, input.expectedVersion));
             if (rr.status.value !== "inspection_completed")
               return err(new BusinessRuleError("Return is not ready for acceptance"));
+            // The same predicate that makes a stored accept unreadable on hydration: an inspected target that already
+            // carries rejection evidence (a stored reject key, a rejected approval or a failed accept attempt) would
+            // commit a decision the very next read refuses. Refused before any stock call, save or outbox, stock or not;
+            // the history is left exactly as it is.
+            if (hasAcceptConflict(rr))
+              return err(
+                new ReturnRefusalError("RETURN_REVIEW_REQUIRED", "return evidence needs review", {
+                  details: {
+                    orderRef: facts.canonicalRef,
+                    reasons: [{ code: "CONTRADICTORY_STATUS", returnId: rr.id.toString() }],
+                  },
+                }),
+              );
             try {
               rr.validateAcceptance(dispositions);
             } catch (error) {

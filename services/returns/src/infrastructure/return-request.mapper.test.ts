@@ -11,7 +11,11 @@ import { ReturnReason } from "../domain/value-objects/return-reason";
 import { ReturnStatus } from "../domain/value-objects/return-status";
 import { ReturnSubmission } from "../domain/value-objects/return-submission";
 import { InMemoryReturnRequestRepository } from "./in-memory-return-request-repository";
-import { ReturnRequestMapper, type ReturnRequestRow } from "./return-request.mapper";
+import {
+  ReturnRequestMapper,
+  type AttemptRow,
+  type ReturnRequestRow,
+} from "./return-request.mapper";
 import { ReturnsEventTranslator } from "./returns-event-translator";
 
 const TENANT = "tenant-a";
@@ -85,6 +89,8 @@ describe("ReturnRequestMapper", () => {
       readonly intent?: readonly Line[];
       readonly outcomes?: readonly Line[];
       readonly extra?: Record<string, unknown>;
+      readonly approval?: ReturnRequestRow["approval"];
+      readonly attempts?: readonly AttemptRow[];
     }
     function persistedLine(overrides: Line = {}): Line {
       return {
@@ -123,7 +129,17 @@ describe("ReturnRequestMapper", () => {
         status: fixture.status ?? "items_accepted",
         items: (fixture.items ?? [persistedLine()]) as never,
         decision: { accept: decision.toStored(), ...fixture.extra },
+        ...(fixture.approval === undefined ? {} : { approval: fixture.approval }),
       });
+    }
+    function attempt(kind: string, outcome: string): AttemptRow {
+      return {
+        id: `00000000-0000-4000-8000-0000000000e${kind === "accept" ? (outcome === "failed" ? 2 : 1) : 3}`,
+        kind,
+        outcome,
+        reference: null,
+        occurredAt: CREATED,
+      };
     }
 
     it.each([
@@ -162,12 +178,20 @@ describe("ReturnRequestMapper", () => {
           ],
         },
       ],
+      [
+        "a closed return with an approved approval and clean attempts",
+        {
+          status: "closed",
+          approval: { approved: true, decidedAt: CREATED.toISOString() },
+          attempts: [attempt("accept", "succeeded"), attempt("resolution", "succeeded")],
+        },
+      ],
     ] as [string, Fixture][])("hydrates %s", async (_name, fixture) => {
       expect.hasAssertions();
       const row = acceptedRow(fixture);
       const repo = repository();
-      repo.seedRawRow(TENANT, row);
-      expect(ReturnRequestMapper.toDomain(row).acceptDecision).toBeDefined();
+      repo.seedRawRow(TENANT, row, fixture.attempts);
+      expect(ReturnRequestMapper.toDomain(row, fixture.attempts).acceptDecision).toBeDefined();
       const listing = await repo.listByOrderTolerant(ORDER, TENANT);
       expect(listing.unreadable).toEqual([]);
       expect(listing.returns).toHaveLength(1);
@@ -177,6 +201,18 @@ describe("ReturnRequestMapper", () => {
       expect.hasAssertions();
       const row = legacyRow({ status: "items_accepted", decision: {} });
       expect(ReturnRequestMapper.toDomain(row).acceptDecision).toBeUndefined();
+    });
+
+    it("does not invalidate legacy rows without accept proof for carrying rejection evidence", () => {
+      expect.hasAssertions();
+      const row = legacyRow({
+        status: "closed",
+        approval: { approved: false, decidedAt: CREATED.toISOString() },
+        decision: { reject: {} },
+      });
+      const read = ReturnRequestMapper.toDomain(row, [attempt("accept", "failed")]);
+      expect(read.acceptDecision).toBeUndefined();
+      expect(read.status.value).toBe("closed");
     });
 
     it.each([
@@ -231,12 +267,31 @@ describe("ReturnRequestMapper", () => {
         "a stored rejection beside the accept",
         { extra: { reject: { actorId: "staff", at: "2026-12-01T10:00:00.000Z" } } },
       ],
+      ["an opaque reject key beside the accept", { extra: { reject: {} } }],
+      [
+        "a closed accept with a rejected approval",
+        { status: "closed", approval: { approved: false, decidedAt: CREATED.toISOString() } },
+      ],
+      [
+        "an accept with a rejected approval and no reject key",
+        { approval: { approved: false, decidedAt: CREATED.toISOString() } },
+      ],
+      [
+        "a closed accept with a failed accept attempt and no reject key",
+        { status: "closed", attempts: [attempt("accept", "failed")] },
+      ],
+      [
+        "an accepted return with a failed accept attempt",
+        { attempts: [attempt("accept", "succeeded"), attempt("accept", "failed")] },
+      ],
     ] as [string, Fixture][])("marks %s unreadable, never replayable", async (_name, fixture) => {
       expect.hasAssertions();
       const row = acceptedRow(fixture);
       const repo = repository();
-      repo.seedRawRow(TENANT, row);
-      expect(() => ReturnRequestMapper.toDomain(row)).toThrow(/Corrupt return row/);
+      repo.seedRawRow(TENANT, row, fixture.attempts);
+      expect(() => ReturnRequestMapper.toDomain(row, fixture.attempts)).toThrow(
+        /Corrupt return row/,
+      );
       const listing = await repo.listByOrderTolerant(ORDER, TENANT);
       expect(listing.returns).toEqual([]);
       expect(listing.unreadable).toEqual([{ returnId: RETURN_ID, orderRef: ORDER }]);

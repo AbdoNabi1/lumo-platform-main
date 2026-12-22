@@ -619,6 +619,94 @@ describe("AcceptItems", () => {
     await expect(x.useCase.execute(restockInput)).rejects.toThrow(/Corrupt return row/);
     expect(x.stock.apply).toHaveBeenCalledTimes(1);
   });
+  /** The evidence T2a treats as an affirmative rejection (plus the opaque reject key beside an accept). */
+  const contradictions = [
+    ["a rejected approval", "approval"],
+    ["a failed accept attempt without any reject key", "attempt"],
+    ["a stored reject key", "reject"],
+  ] as const;
+  async function seedContradiction(
+    x: Awaited<ReturnType<typeof setup>>,
+    mode: (typeof contradictions)[number][1],
+    status?: string,
+  ) {
+    const rr = await x.h.load();
+    const row = ReturnRequestMapper.toRow(rr, HARNESS_TENANT);
+    const attempts = ReturnRequestMapper.toAttemptRows(rr, HARNESS_TENANT);
+    x.h.repository.seedRawRow(
+      HARNESS_TENANT,
+      {
+        ...row,
+        status: status ?? row.status,
+        createdAt: new Date(),
+        approval:
+          mode === "approval"
+            ? { approved: false, decidedAt: new Date().toISOString() }
+            : row.approval,
+        decision: mode === "reject" ? { ...row.decision, reject: {} } : row.decision,
+      } as never,
+      mode === "attempt"
+        ? [
+            ...attempts,
+            {
+              id: HARNESS_LINE_B,
+              kind: "accept",
+              outcome: "failed",
+              occurredAt: new Date(),
+              reference: null,
+            },
+          ]
+        : attempts,
+    );
+  }
+  it.each(contradictions)(
+    "never replays a closed accept that also carries %s: corrupt row, unreadable when listed",
+    async (_name, mode) => {
+      const x = await setup();
+      x.stock.apply.mockResolvedValueOnce({ ok: true, lines: mixedOutcomes } as never);
+      expect((await x.useCase.execute(restockInput)).ok).toBe(true);
+      await seedContradiction(x, mode, "closed");
+      await expect(x.useCase.execute(restockInput)).rejects.toThrow(/Corrupt return row/);
+      await expect(x.h.load()).rejects.toThrow(/Corrupt return row/);
+      const listing = await x.h.repository.listByOrderTolerant(HARNESS_ORDER, HARNESS_TENANT);
+      expect(listing.returns).toEqual([]);
+      expect(listing.unreadable).toEqual([{ returnId: HARNESS_RETURN, orderRef: HARNESS_ORDER }]);
+      expect(x.stock.apply).toHaveBeenCalledTimes(1);
+    },
+  );
+  it.each(
+    contradictions.flatMap(([name, mode]) => [
+      ["restock", name, mode] as const,
+      ["non-stock", name, mode] as const,
+    ]),
+  )(
+    "refuses a fresh %s decision on an inspected return with %s: no stock call, save or outbox",
+    async (kind, _name, mode) => {
+      const x = await setup();
+      await seedContradiction(x, mode);
+      const save = vi.spyOn(x.h.repository, "save");
+      const outbox = x.h.outboxStore.snapshot().length;
+      const o = observed(x);
+      const result = await o.useCase.execute(kind === "restock" ? restockInput : input);
+      expect(code(result)).toBe("RETURN_REVIEW_REQUIRED");
+      expect(x.stock.apply).not.toHaveBeenCalled();
+      expect(save).not.toHaveBeenCalled();
+      expect(x.h.outboxStore.snapshot()).toHaveLength(outbox);
+      expect(o.fired).toEqual([]);
+      const after = await x.h.load();
+      expect(after.status.value).toBe("inspection_completed");
+      expect(after.acceptDecision).toBeUndefined();
+    },
+  );
+  it("refuses RETURN_REVIEW_REQUIRED naming the contradictory target", async () => {
+    const x = await setup();
+    await seedContradiction(x, "reject");
+    const result = await x.useCase.execute(input);
+    expect(!result.ok && (result.error as ReturnRefusalError).details).toEqual({
+      orderRef: HARNESS_ORDER,
+      reasons: [{ code: "CONTRADICTORY_STATUS", returnId: HARNESS_RETURN }],
+    });
+  });
   it("refuses restock for failed inspection before calling stock", async () => {
     const h = lifecycleHarness();
     await h.seed("package_received");
