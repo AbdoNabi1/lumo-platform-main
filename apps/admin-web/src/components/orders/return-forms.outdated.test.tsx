@@ -53,8 +53,6 @@ async function refusedWithoutACall(button: string): Promise<void> {
 
 describe("outdated return forms fail closed", () => {
   it.each([
-    ["requested", en.returnLifecycle.approve, undefined],
-    ["approved", en.returnLifecycle.generateRma, en.returnLifecycle.rmaNumberLabel],
     ["rma_generated", en.returnLifecycle.recordReceipt, en.returnLifecycle.receiveSourceLabel],
     ["package_received", en.returnLifecycle.inspectionPass, undefined],
     [
@@ -63,7 +61,6 @@ describe("outdated return forms fail closed", () => {
       en.returnLifecycle.acceptDispositionLabel,
     ],
     ["items_accepted", en.returnLifecycle.resolve, undefined],
-    ["items_rejected", en.returnLifecycle.advance, undefined],
   ])("at %s", async (status, button, field) => {
     render(
       <ReturnLifecycleActions

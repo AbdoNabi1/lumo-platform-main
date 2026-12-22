@@ -100,6 +100,8 @@ export function ReturnsBoard({
           number={index + 1}
           names={names}
           identity={identity}
+          permissions={permissions}
+          fresh={list !== null}
           locale={locale}
           t={t}
         />

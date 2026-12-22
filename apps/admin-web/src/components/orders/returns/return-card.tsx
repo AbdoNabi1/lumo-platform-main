@@ -6,8 +6,12 @@ import { ReturnStatusBadge } from "@/components/orders/order-status-badge";
 import { ReturnLifecycleActions } from "@/components/orders/return-lifecycle-actions";
 import { formatCurrency, formatDateTime } from "@/lib/format";
 import type { Locale } from "@/lib/i18n";
+import type { ReturnActionPermissions } from "@/lib/orders/order-views";
 import type { ReturnLineDto, ReturnV2Dto } from "@/lib/returns/list-dto";
 import type { Dictionary } from "@/messages/en";
+import { CloseForm } from "./close-form";
+import { DecisionForm } from "./decision-form";
+import { RmaForm } from "./rma-form";
 import type { ReturnIdentity } from "./use-return-operation";
 
 export const returnHeadingId = (returnId: string) => `return-${returnId}-heading`;
@@ -38,6 +42,8 @@ export function ReturnCard({
   number,
   names,
   identity,
+  permissions,
+  fresh,
   locale,
   t,
 }: {
@@ -48,13 +54,25 @@ export function ReturnCard({
   /** Order line ref (canonical) -> product name. */
   readonly names: Readonly<Record<string, string>>;
   readonly identity: ReturnIdentity;
+  readonly permissions: ReturnActionPermissions;
+  /** The list on screen is the latest read. */
+  readonly fresh: boolean;
   readonly locale: Locale;
   readonly t: Dictionary;
 }) {
   const copy = t.returnScreen;
   const { id, status, receipt, rejection, rmaNumber, approved, approvalNote } = returnRequest;
   // the recovery panels of this return's operations are placed here, above its card
-  const [, setPanelHost] = useState<HTMLDivElement | null>(null);
+  const [panelHost, setPanelHost] = useState<HTMLDivElement | null>(null);
+  const owner = {
+    orderId,
+    returnRequest,
+    identity,
+    fresh,
+    headingId: returnHeadingId(id),
+    panelHost,
+    t,
+  };
 
   const staff = (actorId: string) =>
     actorId === identity.principalId ? copy.you : <bdi dir="auto">{actorId}</bdi>;
@@ -67,7 +85,7 @@ export function ReturnCard({
       : null;
 
   return (
-    <div className="flex flex-col gap-3">
+    <div data-return={id} className="flex flex-col gap-3">
       <div ref={setPanelHost} className="flex flex-col gap-3 empty:hidden" />
       <Card>
         <CardHeader>
@@ -141,6 +159,9 @@ export function ReturnCard({
               </li>
             ))}
           </ul>
+          <DecisionForm {...owner} permitted={permissions.canDecide} />
+          <RmaForm {...owner} permitted={permissions.canIssueRma} />
+          <CloseForm {...owner} permitted={permissions.canClose} />
         </CardContent>
       </Card>
       <ReturnLifecycleActions

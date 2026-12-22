@@ -3,16 +3,12 @@
 import { useActionState, useId, type ReactNode } from "react";
 import { Button, Card, CardContent, CardHeader, CardTitle, Input, Label } from "@platform/ui";
 import {
-  advanceReturnAction,
-  decideReturnAction,
-  generateRmaAction,
   outdatedReturnFormAction,
   recordInspectionAction,
   resolveReturnAction,
 } from "@/app/orders/[orderId]/returns/actions";
 import type { FormState } from "@/lib/api/mutation";
 import type { ReturnItemDto } from "@/lib/api/returns";
-import { advanceableReturnStatusesFrom } from "@/lib/return-lifecycle";
 import type { ReturnActionState } from "@/lib/returns/action-state";
 import type { Dictionary } from "@/messages/en";
 
@@ -24,100 +20,6 @@ function FormError({ state }: { readonly state: FormState }) {
     <p role="alert" className="text-destructive text-xs">
       {state.message}
     </p>
-  );
-}
-
-/**
- * The requested → approved/rejected decision (`POST /returns/:returnId/decision`). Two submit
- * buttons share one form — each sets `approved` via its own `name`/`value` per the standard HTML
- * "submitter's name/value pair" behavior, so no separate action per outcome is needed.
- */
-function DecisionForm({
-  orderId,
-  returnId,
-  t,
-}: {
-  readonly orderId: string;
-  readonly returnId: string;
-  readonly t: Dictionary;
-}) {
-  const [state, formAction, isPending] = useActionState(decideReturnAction, INITIAL_STATE);
-  const formId = useId();
-
-  return (
-    <form action={formAction} className="flex flex-col items-start gap-2">
-      <input type="hidden" name="orderId" value={orderId} />
-      <input type="hidden" name="returnId" value={returnId} />
-      <div className="flex flex-col gap-1">
-        <Label htmlFor={`${formId}-note`} className="text-muted-foreground text-xs">
-          {t.returnLifecycle.decisionNoteLabel}
-        </Label>
-        <Input id={`${formId}-note`} name="note" className="h-8 text-xs" />
-      </div>
-      <div className="flex gap-2">
-        <Button
-          type="submit"
-          name="approved"
-          value="true"
-          size="sm"
-          loading={isPending}
-          disabled={isPending}
-        >
-          {isPending ? t.returnLifecycle.approving : t.returnLifecycle.approve}
-        </Button>
-        <Button
-          type="submit"
-          name="approved"
-          value="false"
-          size="sm"
-          variant="destructive"
-          loading={isPending}
-          disabled={isPending}
-        >
-          {isPending ? t.returnLifecycle.rejecting : t.returnLifecycle.reject}
-        </Button>
-      </div>
-      <FormError state={state} />
-    </form>
-  );
-}
-
-/** approved → rma_generated (`POST /returns/:returnId/rma`). */
-function RmaForm({
-  orderId,
-  returnId,
-  t,
-}: {
-  readonly orderId: string;
-  readonly returnId: string;
-  readonly t: Dictionary;
-}) {
-  const [state, formAction, isPending] = useActionState(generateRmaAction, INITIAL_STATE);
-  const formId = useId();
-  const fieldErrors = state.status === "error" ? state.fieldErrors : {};
-
-  return (
-    <form action={formAction} className="flex flex-col items-start gap-1">
-      <input type="hidden" name="orderId" value={orderId} />
-      <input type="hidden" name="returnId" value={returnId} />
-      <div className="flex items-end gap-2">
-        <div className="flex flex-col gap-1">
-          <Label htmlFor={`${formId}-rmaNumber`} className="text-muted-foreground text-xs">
-            {t.returnLifecycle.rmaNumberLabel}
-          </Label>
-          <Input
-            id={`${formId}-rmaNumber`}
-            name="rmaNumber"
-            className="h-8 text-xs"
-            aria-invalid={fieldErrors["rmaNumber"] !== undefined || undefined}
-          />
-        </div>
-        <Button type="submit" size="sm" loading={isPending} disabled={isPending}>
-          {isPending ? t.returnLifecycle.generatingRma : t.returnLifecycle.generateRma}
-        </Button>
-      </div>
-      <FormError state={state} />
-    </form>
   );
 }
 
@@ -362,56 +264,6 @@ function ResolutionForm({
 }
 
 /**
- * The generic "advance to…" fallback (`POST /returns/:returnId/transitions`) — only rendered by
- * the caller for a status with no dedicated action, where the transition table's only target is
- * always `closed` (`lib/return-lifecycle.ts`). Same shape as `OrderLifecycleActions`'
- * `AdvanceOrderForm`.
- */
-function AdvanceForm({
-  orderId,
-  returnId,
-  statuses,
-  t,
-}: {
-  readonly orderId: string;
-  readonly returnId: string;
-  readonly statuses: readonly string[];
-  readonly t: Dictionary;
-}) {
-  const [state, formAction, isPending] = useActionState(advanceReturnAction, INITIAL_STATE);
-  const formId = useId();
-
-  return (
-    <form action={formAction} className="flex flex-col items-start gap-1">
-      <input type="hidden" name="orderId" value={orderId} />
-      <input type="hidden" name="returnId" value={returnId} />
-      <div className="flex items-end gap-2">
-        <div className="flex flex-col gap-1">
-          <Label htmlFor={`${formId}-toStatus`} className="text-muted-foreground text-xs">
-            {t.returnLifecycle.advanceToLabel}
-          </Label>
-          <select
-            id={`${formId}-toStatus`}
-            name="toStatus"
-            className="border-input bg-card text-foreground hover:border-foreground/40 duration-(--duration-fast) h-9 rounded-xl border px-3.5 text-sm transition-colors ease-out"
-          >
-            {statuses.map((status) => (
-              <option key={status} value={status}>
-                {(t.returnStatus as Record<string, string>)[status] ?? status}
-              </option>
-            ))}
-          </select>
-        </div>
-        <Button type="submit" size="sm" variant="outline" loading={isPending} disabled={isPending}>
-          {isPending ? t.returnLifecycle.advancing : t.returnLifecycle.advance}
-        </Button>
-      </div>
-      <FormError state={state} />
-    </form>
-  );
-}
-
-/**
  * The returns detail screen's gated write actions (T5.3) — exactly one control set per current
  * status, per the brief: a dedicated action for every status that has one, falling back to the
  * generic "advance to…" dropdown only for the five statuses with none (`rejected`,
@@ -432,11 +284,7 @@ export function ReturnLifecycleActions({
   readonly t: Dictionary;
 }) {
   let body: ReactNode = null;
-  if (status === "requested") {
-    body = <DecisionForm orderId={orderId} returnId={returnId} t={t} />;
-  } else if (status === "approved") {
-    body = <RmaForm orderId={orderId} returnId={returnId} t={t} />;
-  } else if (status === "rma_generated") {
+  if (status === "rma_generated") {
     body = <ReceiveForm orderId={orderId} returnId={returnId} t={t} />;
   } else if (status === "package_received") {
     body = (
@@ -456,11 +304,6 @@ export function ReturnLifecycleActions({
     body = <AcceptForm orderId={orderId} returnId={returnId} items={items} t={t} />;
   } else if (status === "items_accepted") {
     body = <ResolutionForm orderId={orderId} returnId={returnId} t={t} />;
-  } else {
-    const advanceTargets = advanceableReturnStatusesFrom(status);
-    if (advanceTargets.length > 0) {
-      body = <AdvanceForm orderId={orderId} returnId={returnId} statuses={advanceTargets} t={t} />;
-    }
   }
 
   if (body === null) return null;
