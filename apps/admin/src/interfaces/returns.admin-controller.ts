@@ -106,6 +106,19 @@ export class ReturnsAdminController {
     return this.returns.accept(input);
   }
 
+  /**
+   * The versioned accept decision (`returns:accept`). The actor is the authenticated principal; replay is durable in the
+   * domain (by return and canonical intent), so the transport needs no idempotency key.
+   */
+  async acceptDecision(
+    principal: Principal,
+    input: WithoutActor<Parameters<ReturnsController["acceptDecision"]>[0]>,
+  ): Promise<AdminResponse> {
+    const denied = await this.guard.ensure(principal, "returns:accept");
+    if (denied) return denied;
+    return this.returns.acceptDecision({ ...input, actorId: principal.id });
+  }
+
   async advance(
     principal: Principal,
     input: Parameters<ReturnsController["advance"]>[0],
@@ -127,11 +140,12 @@ export class ReturnsAdminController {
   /** Every return of one order plus what is still returnable (the complete answer; `getByOrder` is the newest only). */
   async listByOrder(
     principal: Principal,
-    input: Parameters<ReturnsController["listByOrder"]>[0],
+    input: Omit<Parameters<ReturnsController["listByOrder"]>[0], "actorId">,
   ): Promise<AdminResponse> {
     const denied = await this.guard.ensure(principal, "returns:read");
     if (denied) return denied;
-    return this.returns.listByOrder(input);
+    // the authenticated reader is the actor of the accept preview (never a caller-supplied one)
+    return this.returns.listByOrder({ ...input, actorId: principal.id });
   }
 
   async resolution(

@@ -758,4 +758,128 @@ describe("returns routes (wave 3b-1b-3 T2b: evidence, inspection, reject, bypass
       expect(find(path)?.idempotent, path).not.toBe(true);
     }
   });
+
+  it("registers accept-decision under returns:accept, off the transport cache; identities are stripped and the body shape is strict", () => {
+    expect.hasAssertions();
+    const routes = returnsRoutes(buildOrdersAdmin());
+    const path = "/returns/:returnId/accept-decision";
+    const route = routes.find((r) => r.method === "POST" && r.path === path);
+    expect(route).toMatchObject({ permission: "returns:accept", version: 1 });
+    expect(route?.idempotent).not.toBe(true);
+    const line = { orderItemRef: "l1", disposition: "restock" };
+    const parsed = parseBody(routes, path, { items: [line], actorId: "forged", tenantId: "t" });
+    expect(parsed.success && parsed.data).toEqual({ items: [line] });
+    for (const bad of [
+      { items: [] },
+      { items: Array.from({ length: 101 }, () => line) },
+      { items: [{ ...line, disposition: "burn" }] },
+      { items: [{ ...line, itemId: "row-1" }] },
+      { items: [line], expectedVersion: 1.5 },
+    ]) {
+      expect(parseBody(routes, path, bad).success).toBe(false);
+    }
+  });
+});
+
+/** A quantity-4 line with two fully inspected returns (1 and 2 units) and, unless `trailing` is false, a requested one. */
+async function twoInspected(options: Parameters<typeof buildOrdersAdmin>[0] = {}, trailing = true) {
+  const admin = buildOrdersAdmin(options);
+  const { orderId, lineRefs } = await placeTestOrderWithLines(admin, [
+    { productId: PRODUCT, quantity: 4, variantRef: "variant-1" },
+  ]);
+  const routes = returnsRoutes(admin);
+  const line = lineRefs[0] ?? "";
+  const inspectedIds: string[] = [];
+  const post = async (returnId: string, action: string, body: unknown) => {
+    const reply = await callRoute(
+      routes,
+      "POST",
+      `/returns/:returnId/${action}`,
+      { params: { returnId }, body },
+      adminStaff,
+    );
+    expect([action, reply.status]).toEqual([action, 200]);
+  };
+  for (const quantity of [1, 2]) {
+    const created = await create(routes, orderId, line, quantity);
+    const returnId = (created.body as { returnId: string }).returnId;
+    await post(returnId, "decision", { approved: true });
+    await post(returnId, "rma", { rmaNumber: `RMA-${quantity}` });
+    await post(returnId, "mark-received", {});
+    await post(returnId, "inspection", {
+      itemRef: line,
+      passed: true,
+      confirmedQuantity: quantity,
+    });
+    inspectedIds.push(returnId);
+  }
+  if (trailing) await create(routes, orderId, line, 1);
+  const list = async () => {
+    const listed = await callRoute(
+      routes,
+      "GET",
+      "/orders/:orderId/returns",
+      { params: { orderId } },
+      viewerStaff,
+    );
+    expect(listed.status).toBe(200);
+    return (listed.body as { items: (Record<string, unknown> & { id: string })[] }).items;
+  };
+  return { routes, orderId, line, inspectedIds, list };
+}
+
+describe("returns routes (accept preview projection)", () => {
+  it("each inspection_completed return carries ITS OWN preview, previewed as the authenticated reader; other statuses carry none", async () => {
+    expect.hasAssertions();
+    const actors: string[] = [];
+    const f = await twoInspected({
+      wrapReturnStockPort: (real) => ({
+        apply: (request, tx) => real.apply(request, tx),
+        preview: (request, tx) => {
+          actors.push(request.actorId);
+          return real.preview(request, tx);
+        },
+      }),
+    });
+    const items = await f.list();
+    const byId = new Map(items.map((item) => [item.id, item]));
+    for (const [index, quantity] of [1, 2].entries()) {
+      expect(byId.get(f.inspectedIds[index] ?? "")?.acceptPreview).toMatchObject({
+        lines: [{ orderItemRef: f.line, requestedQuantity: quantity, shipmentPending: false }],
+      });
+    }
+    const others = items.filter((item) => !f.inspectedIds.includes(item.id));
+    expect(others).toHaveLength(1);
+    expect(others[0]).not.toHaveProperty("acceptPreview");
+    expect(actors).toEqual(["staff-viewer", "staff-viewer"]);
+  });
+
+  it("a preview that cannot be read is explicitly { unavailable: true }, on the list and on the singular read, never omitted", async () => {
+    expect.hasAssertions();
+    const f = await twoInspected(
+      {
+        wrapReturnStockPort: (real) => ({
+          apply: (request, tx) => real.apply(request, tx),
+          preview: () => Promise.reject(new Error("stock read failed")),
+        }),
+      },
+      false,
+    );
+    const items = await f.list();
+    for (const id of f.inspectedIds) {
+      expect(items.find((item) => item.id === id)?.acceptPreview).toEqual({ unavailable: true });
+    }
+    // the singular read computes no preview: for an inspection_completed return it says so instead of omitting it
+    const single = await callRoute(
+      f.routes,
+      "GET",
+      "/orders/:orderId/return",
+      { params: { orderId: f.orderId } },
+      viewerStaff,
+    );
+    expect(single.body).toMatchObject({
+      status: "inspection_completed",
+      acceptPreview: { unavailable: true },
+    });
+  });
 });

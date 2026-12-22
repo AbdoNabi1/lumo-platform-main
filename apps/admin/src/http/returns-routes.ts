@@ -1,6 +1,12 @@
 import { z } from "zod";
 import { defineRoute, type RouteDefinition } from "@platform/http";
-import type { ReturnListResult, ReturnRequest } from "@platform/returns";
+import {
+  canonicalRef,
+  type AcceptDecisionOutput,
+  type AcceptPreviewDto,
+  type ReturnListResult,
+  type ReturnRequest,
+} from "@platform/returns";
 import type { WiredAdmin } from "../composition";
 import type { AdminResponse } from "../interfaces/admin-response";
 
@@ -47,6 +53,20 @@ const acceptBody = z.object({
     .array(z.object({ orderItemRef: z.string().min(1), disposition: z.string().min(1) }))
     .min(1),
 });
+const acceptDecisionBody = z.object({
+  items: z
+    .array(
+      z.object({
+        orderItemRef: z.string().min(1),
+        disposition: z.enum(["restock", "discard", "refurbish", "return_to_vendor"]),
+        // the stock row the staff member chose when more than one location can take the units back
+        itemId: z.string().uuid().optional(),
+      }),
+    )
+    .min(1)
+    .max(100),
+  expectedVersion: z.number().int().min(0).optional(),
+});
 const advanceBody = z.object({ toStatus: z.string().min(1) });
 const resolutionBody = z.object({
   outcome: z.enum(["refund", "replacement", "repair"]),
@@ -85,6 +105,8 @@ export interface ReturnDetailDto {
       readonly actorId: string | null;
       readonly at: string | null;
     } | null;
+    /** Additive (T3b): what the stored accept decision did with this line; `null` when no decision is stored. */
+    readonly outcome: ReturnLineStockDto | null;
   }[];
   /** True when any stored inspection history is ambiguous (a line in `review` or an entry naming no line). */
   readonly inspectionReview: boolean;
@@ -108,15 +130,80 @@ export interface ReturnDetailDto {
   readonly refundOutcome: string | null;
   readonly refundAmountMinor: number | null;
   readonly refundCurrency: string | null;
+  /**
+   * Additive (T3b): present ONLY while the return is `inspection_completed` — the candidates and advisory facts shown
+   * before the irreversible accept. `{ unavailable: true }` when it was not or could not be read, never an empty answer.
+   */
+  readonly acceptPreview?: AcceptPreviewDto | { readonly unavailable: true };
+  /**
+   * Additive (T3b): who accepted and when, so the result survives a reload. The submitted intent is never projected.
+   * `null` = no stored decision (not accepted, or accepted before decisions were recorded).
+   */
+  readonly acceptDecision: { readonly actorId: string; readonly decidedAt: string } | null;
+}
+
+type AcceptLine = AcceptDecisionOutput["lines"][number];
+
+/** The stock result of one accepted line, as stored; the same numbers the accept answer carried. */
+export type ReturnLineStockDto = Pick<
+  AcceptLine,
+  "requestedQuantity" | "appliedQuantity" | "outcome" | "itemId" | "warehouseId"
+> & { readonly shortfall: number };
+
+/** `requested − applied` of a restock line (L-A6); 0 for a line that asked for no stock. */
+function shortfallOf(line: AcceptLine): number {
+  return line.disposition === "restock" ? line.requestedQuantity - line.appliedQuantity : 0;
+}
+
+/** The accept answer, fresh or replayed, with the units a restock did not put back stated per line. */
+export interface AcceptDecisionDto {
+  readonly returnId: string;
+  readonly status: string;
+  readonly version: number;
+  readonly replay: boolean;
+  readonly lines: readonly (AcceptDecisionOutput["lines"][number] & {
+    /** `requested − applied` of a restock line (L-A6); 0 for a line that asked for no stock. */
+    readonly shortfall: number;
+  })[];
+}
+
+function toAcceptDecisionDto(output: AcceptDecisionOutput): AcceptDecisionDto {
+  return {
+    returnId: output.returnId,
+    status: output.status,
+    version: output.version,
+    replay: output.replay,
+    lines: output.lines.map((line) => ({
+      orderItemRef: line.orderItemRef,
+      disposition: line.disposition,
+      requestedQuantity: line.requestedQuantity,
+      appliedQuantity: line.appliedQuantity,
+      shortfall: shortfallOf(line),
+      outcome: line.outcome,
+      itemId: line.itemId,
+      warehouseId: line.warehouseId,
+    })),
+  };
 }
 
 const BEFORE_RECEIPT = new Set(["requested", "approved", "rejected", "rma_generated"]);
 
-function toReturnDetailDto(returnRequest: ReturnRequest): ReturnDetailDto {
+function toReturnDetailDto(
+  returnRequest: ReturnRequest,
+  acceptPreviews?: ReturnListResult["acceptPreviews"],
+): ReturnDetailDto {
   const receipt = returnRequest.receipt;
   const rejection = returnRequest.rejection;
   const coverage = returnRequest.inspectionCoverage();
+  const decision = returnRequest.acceptDecision;
+  const outcomes = new Map(
+    decision?.outcomes.map((line) => [canonicalRef(line.orderItemRef), line]),
+  );
   return {
+    acceptDecision:
+      decision === undefined
+        ? null
+        : { actorId: decision.actorId, decidedAt: decision.decidedAt.toISOString() },
     receipt:
       receipt === undefined
         ? null
@@ -149,7 +236,19 @@ function toReturnDetailDto(returnRequest: ReturnRequest): ReturnDetailDto {
     items: returnRequest.items.map((item, index) => {
       // the domain's own reading of the history: an ambiguous line is `review` and projects NO pass/fail, never the last entry
       const evidence = coverage.lines[index];
+      const stock = outcomes.get(canonicalRef(item.orderItemRef));
       return {
+        outcome:
+          stock === undefined
+            ? null
+            : {
+                requestedQuantity: stock.requestedQuantity,
+                appliedQuantity: stock.appliedQuantity,
+                shortfall: shortfallOf(stock),
+                outcome: stock.outcome,
+                itemId: stock.itemId,
+                warehouseId: stock.warehouseId,
+              },
         orderItemRef: item.orderItemRef,
         inspection:
           evidence === undefined || evidence.state === "missing"
@@ -176,6 +275,13 @@ function toReturnDetailDto(returnRequest: ReturnRequest): ReturnDetailDto {
     refundOutcome: returnRequest.refundDecision?.outcome ?? null,
     refundAmountMinor: returnRequest.refundDecision?.amountMinor ?? null,
     refundCurrency: returnRequest.refundDecision?.currency ?? null,
+    ...(returnRequest.status.value === "inspection_completed"
+      ? {
+          acceptPreview: acceptPreviews?.[returnRequest.id.toString()] ?? {
+            unavailable: true as const,
+          },
+        }
+      : {}),
   };
 }
 
@@ -206,7 +312,7 @@ function toReturnListDto(result: ReturnListResult): ReturnListDto {
   return {
     returnsUiVersion: "w3b1b3",
     orderRef: result.orderRef,
-    items: result.returns.map(toReturnDetailDto),
+    items: result.returns.map((r) => toReturnDetailDto(r, result.acceptPreviews)),
     returnable: result.returnable.map((line) => ({
       orderItemRef: line.orderItemRef,
       productRef: line.productRef,
@@ -370,6 +476,34 @@ export function returnsRoutes(admin: WiredAdmin): readonly RouteDefinition[] {
           returnId: params.returnId,
           tenantId: context.tenantId,
         }),
+    }),
+    defineRoute({
+      method: "POST",
+      path: "/returns/:returnId/accept-decision",
+      version: 1,
+      permission: "returns:accept",
+      // Deliberately NOT transport-idempotent: that cache keys on tenant + key only, so it would replay a 200 for a
+      // changed decision and pin a retryable refusal to the key. The domain owns replay (same return, same canonical
+      // intent -> the stored outcomes, even after close), and the `Idempotency-Key` header is ignored.
+      summary:
+        "Accept the inspected items: restock or discard per line (replay-safe; needs no Idempotency-Key)",
+      schema: { params: returnIdParams, body: acceptDecisionBody },
+      handle: async ({ params, body, context }): Promise<AdminResponse> => {
+        const response = await admin.returns.acceptDecision(context.principal, {
+          returnId: params.returnId,
+          tenantId: context.tenantId,
+          items: body.items.map((item) => ({
+            orderItemRef: item.orderItemRef,
+            disposition: item.disposition,
+            ...(item.itemId === undefined ? {} : { itemId: item.itemId }),
+          })),
+          ...(body.expectedVersion === undefined ? {} : { expectedVersion: body.expectedVersion }),
+        });
+        if (response.status !== 200) {
+          return response;
+        }
+        return { status: 200, body: toAcceptDecisionDto(response.body as AcceptDecisionOutput) };
+      },
     }),
     defineRoute({
       method: "POST",
