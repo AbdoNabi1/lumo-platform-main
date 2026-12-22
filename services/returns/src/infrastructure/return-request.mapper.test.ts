@@ -75,6 +75,173 @@ function repository() {
 }
 
 describe("ReturnRequestMapper", () => {
+  describe("semantic validation of stored accept evidence against the return", () => {
+    const ITEM = "00000000-0000-4000-8000-0000000000c1";
+    const WAREHOUSE = "00000000-0000-4000-8000-0000000000d1";
+    type Line = Record<string, unknown>;
+    interface Fixture {
+      readonly status?: string;
+      readonly items?: readonly Line[];
+      readonly intent?: readonly Line[];
+      readonly outcomes?: readonly Line[];
+      readonly extra?: Record<string, unknown>;
+    }
+    function persistedLine(overrides: Line = {}): Line {
+      return {
+        orderItemRef: LINE_1,
+        productRef: "product-1",
+        quantity: 2,
+        reason: { code: "defective" },
+        disposition: "restock",
+        ...overrides,
+      };
+    }
+    function intentLine(overrides: Line = {}): Line {
+      return { orderItemRef: LINE_1, disposition: "restock", itemId: ITEM, ...overrides };
+    }
+    function outcomeLine(overrides: Line = {}): Line {
+      return {
+        orderItemRef: LINE_1,
+        disposition: "restock",
+        requestedQuantity: 2,
+        appliedQuantity: 2,
+        outcome: "restocked",
+        itemId: ITEM,
+        warehouseId: WAREHOUSE,
+        ...overrides,
+      };
+    }
+    /** A coherent accepted return unless a field is overridden; the stored digest always matches the stored intent. */
+    function acceptedRow(fixture: Fixture = {}): ReturnRequestRow {
+      const decision = AcceptDecision.create(
+        "staff",
+        CREATED,
+        (fixture.intent ?? [intentLine()]) as never,
+        (fixture.outcomes ?? [outcomeLine()]) as never,
+      );
+      return legacyRow({
+        status: fixture.status ?? "items_accepted",
+        items: (fixture.items ?? [persistedLine()]) as never,
+        decision: { accept: decision.toStored(), ...fixture.extra },
+      });
+    }
+
+    it.each([
+      ["a coherent accepted return", {}],
+      ["a resolved refund", { status: "refund_requested" }],
+      ["a resolved replacement", { status: "replacement_requested" }],
+      ["a resolved repair", { status: "repair_requested" }],
+      ["a closed return after an accepted resolution", { status: "closed" }],
+      [
+        "a legitimate unchosen exhausted null/null capped zero",
+        {
+          intent: [intentLine({ itemId: null })],
+          outcomes: [
+            outcomeLine({
+              appliedQuantity: 0,
+              outcome: "capped",
+              itemId: null,
+              warehouseId: null,
+            }),
+          ],
+        },
+      ],
+      [
+        "a non-stock-only accept",
+        {
+          items: [persistedLine({ disposition: "discard" })],
+          intent: [intentLine({ disposition: "discard", itemId: null })],
+          outcomes: [
+            outcomeLine({
+              disposition: "discard",
+              appliedQuantity: 0,
+              outcome: "no_stock_effect",
+              itemId: null,
+              warehouseId: null,
+            }),
+          ],
+        },
+      ],
+    ] as [string, Fixture][])("hydrates %s", async (_name, fixture) => {
+      expect.hasAssertions();
+      const row = acceptedRow(fixture);
+      const repo = repository();
+      repo.seedRawRow(TENANT, row);
+      expect(ReturnRequestMapper.toDomain(row).acceptDecision).toBeDefined();
+      const listing = await repo.listByOrderTolerant(ORDER, TENANT);
+      expect(listing.unreadable).toEqual([]);
+      expect(listing.returns).toHaveLength(1);
+    });
+
+    it("hydrates a legacy accepted return that carries no accept proof", () => {
+      expect.hasAssertions();
+      const row = legacyRow({ status: "items_accepted", decision: {} });
+      expect(ReturnRequestMapper.toDomain(row).acceptDecision).toBeUndefined();
+    });
+
+    it.each([
+      ["status inspection_completed", { status: "inspection_completed" }],
+      ["status items_rejected", { status: "items_rejected" }],
+      ["status package_received", { status: "package_received" }],
+      ["two empty arrays with a matching digest", { intent: [], outcomes: [] }],
+      [
+        "a changed requested quantity",
+        { outcomes: [outcomeLine({ requestedQuantity: 3, appliedQuantity: 3 })] },
+      ],
+      [
+        "an outcome kind that contradicts a discard line",
+        {
+          items: [persistedLine({ disposition: "discard" })],
+          intent: [intentLine({ disposition: "discard", itemId: null })],
+          outcomes: [outcomeLine({ disposition: "discard" })],
+        },
+      ],
+      [
+        "a persisted disposition that differs from the decision",
+        { items: [persistedLine({ disposition: "discard" })] },
+      ],
+      [
+        "a persisted line with no disposition",
+        { items: [persistedLine({ disposition: undefined })] },
+      ],
+      [
+        "evidence that covers fewer lines than the return",
+        {
+          items: [persistedLine(), persistedLine({ orderItemRef: LINE_2 })],
+        },
+      ],
+      [
+        "evidence for a line that is not in the return",
+        {
+          intent: [intentLine(), intentLine({ orderItemRef: LINE_2 })],
+          outcomes: [outcomeLine(), outcomeLine({ orderItemRef: LINE_2 })],
+        },
+      ],
+      [
+        "an explicit choice that the outcome ignored",
+        { outcomes: [outcomeLine({ itemId: WAREHOUSE })] },
+      ],
+      [
+        "absence carrying stock identities",
+        {
+          outcomes: [outcomeLine({ appliedQuantity: 0, outcome: "no_recorded_deduction" })],
+        },
+      ],
+      [
+        "a stored rejection beside the accept",
+        { extra: { reject: { actorId: "staff", at: "2026-12-01T10:00:00.000Z" } } },
+      ],
+    ] as [string, Fixture][])("marks %s unreadable, never replayable", async (_name, fixture) => {
+      expect.hasAssertions();
+      const row = acceptedRow(fixture);
+      const repo = repository();
+      repo.seedRawRow(TENANT, row);
+      expect(() => ReturnRequestMapper.toDomain(row)).toThrow(/Corrupt return row/);
+      const listing = await repo.listByOrderTolerant(ORDER, TENANT);
+      expect(listing.returns).toEqual([]);
+      expect(listing.unreadable).toEqual([{ returnId: RETURN_ID, orderRef: ORDER }]);
+    });
+  });
   it("rehydrates a durable accept decision through the in-memory repository and refuses malformed decisions", async () => {
     expect.hasAssertions();
     const decision = AcceptDecision.create(
@@ -96,7 +263,19 @@ describe("ReturnRequestMapper", () => {
     const repo = repository();
     repo.seedRawRow(
       TENANT,
-      legacyRow({ status: "items_accepted", decision: { accept: decision.toStored() } }),
+      legacyRow({
+        status: "items_accepted",
+        items: [
+          {
+            orderItemRef: LINE_1,
+            productRef: "product-1",
+            quantity: 1,
+            reason: { code: "defective" },
+            disposition: "discard",
+          },
+        ],
+        decision: { accept: decision.toStored() },
+      }),
     );
     const loaded = await repo.findById(RETURN_ID, TENANT);
     expect(loaded?.acceptDecision?.intentDigest).toBe(decision.intentDigest);

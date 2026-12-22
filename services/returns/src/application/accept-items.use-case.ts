@@ -8,6 +8,7 @@ import {
   ValidationError,
 } from "@platform/utils";
 import { ReturnRefusalError } from "../domain/errors";
+import { isCoherentStockOutcomes } from "../domain/stock-outcome-validation";
 import { assessStockDecisionCapacity, canonicalRef } from "../domain/return-capacity";
 import {
   AcceptDecision,
@@ -61,61 +62,9 @@ function validateOutcomes(
   request: ReturnStockRequest,
   outcomes: readonly ReturnLineOutcome[],
 ): void {
-  if (!Array.isArray(outcomes) || outcomes.length !== request.lines.length)
+  // The same semantic validator also guards the stored evidence on hydration (see the mapper).
+  if (!isCoherentStockOutcomes(request.lines, outcomes))
     throw new Error("Invalid stock port outcomes");
-  const seen = new Set<string>();
-  const warehouses = new Map<string, string>();
-  for (const outcome of outcomes as readonly ReturnLineOutcome[]) {
-    if (!outcome || typeof outcome.orderItemRef !== "string")
-      throw new Error("Invalid stock port outcome");
-    const key = canonicalRef(outcome.orderItemRef);
-    const line = request.lines.find((l) => canonicalRef(l.orderItemRef) === key);
-    if (
-      !line ||
-      seen.has(key) ||
-      outcome.disposition !== line.disposition ||
-      outcome.requestedQuantity !== line.quantity ||
-      !Number.isSafeInteger(outcome.appliedQuantity) ||
-      outcome.appliedQuantity < 0 ||
-      outcome.appliedQuantity > line.quantity ||
-      !["restocked", "capped", "no_recorded_deduction", "no_stock_effect"].includes(
-        outcome.outcome,
-      ) ||
-      (outcome.itemId !== null &&
-        (typeof outcome.itemId !== "string" || !UUID.test(outcome.itemId))) ||
-      (outcome.warehouseId !== null &&
-        (typeof outcome.warehouseId !== "string" || !UUID.test(outcome.warehouseId))) ||
-      (line.disposition !== "restock" &&
-        (outcome.outcome !== "no_stock_effect" || outcome.appliedQuantity !== 0)) ||
-      (line.disposition === "restock" && outcome.outcome === "no_stock_effect") ||
-      (outcome.outcome === "restocked" && outcome.appliedQuantity !== line.quantity) ||
-      (outcome.outcome === "capped" && outcome.appliedQuantity >= line.quantity) ||
-      (outcome.outcome === "no_recorded_deduction" && outcome.appliedQuantity !== 0) ||
-      (outcome.appliedQuantity > 0 && (!outcome.itemId || !outcome.warehouseId)) ||
-      (outcome.itemId === null) !== (outcome.warehouseId === null) ||
-      ((outcome.outcome === "no_recorded_deduction" || outcome.outcome === "no_stock_effect") &&
-        (outcome.itemId !== null || outcome.warehouseId !== null)) ||
-      (line.disposition === "restock" &&
-        line.itemId !== null &&
-        (outcome.itemId === null || canonicalRef(line.itemId) !== canonicalRef(outcome.itemId)))
-    )
-      throw new Error("Invalid stock port outcome");
-    if (
-      line &&
-      line.disposition !== "restock" &&
-      (outcome.itemId !== null || outcome.warehouseId !== null)
-    )
-      throw new Error("Invalid stock port outcome");
-    if (outcome.itemId !== null && outcome.warehouseId !== null) {
-      const item = canonicalRef(outcome.itemId);
-      const warehouse = canonicalRef(outcome.warehouseId);
-      const previous = warehouses.get(item);
-      if (previous !== undefined && previous !== warehouse)
-        throw new Error("Invalid stock port outcome");
-      warehouses.set(item, warehouse);
-    }
-    seen.add(key);
-  }
 }
 export class AcceptItems {
   constructor(private readonly deps: AcceptItemsDeps) {}

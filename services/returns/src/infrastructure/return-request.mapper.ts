@@ -6,7 +6,9 @@ import {
   type ReturnAttemptKind,
   type ReturnAttemptOutcome,
 } from "../domain/return-attempt";
+import { canonicalRef } from "../domain/return-capacity";
 import { ReturnInspection } from "../domain/return-inspection";
+import { isCoherentStockOutcomes, type StockOutcomeLine } from "../domain/stock-outcome-validation";
 import {
   AcceptDecision,
   type AcceptIntentLine,
@@ -206,7 +208,18 @@ function storedObject(value: unknown, what: string): StoredJsonObject {
   return value as StoredJsonObject;
 }
 
-function storedAccept(value: StoredJsonObject): AcceptDecision | undefined {
+const ACCEPTED_STATUSES = [
+  "items_accepted",
+  "refund_requested",
+  "replacement_requested",
+  "repair_requested",
+  "closed",
+];
+
+function storedAccept(
+  value: StoredJsonObject,
+  context: { readonly status: string; readonly items: readonly ReturnItemJson[] },
+): AcceptDecision | undefined {
   if (value["v"] !== undefined && value["v"] !== 1)
     throw new UnexpectedError("Corrupt return row: unsupported decision version");
   const raw = value["accept"];
@@ -275,15 +288,36 @@ function storedAccept(value: StoredJsonObject): AcceptDecision | undefined {
     ) ||
     new Set(intent.map((l) => l.orderItemRef)).size !== intent.length ||
     new Set(outcomes.map((l) => l.orderItemRef)).size !== outcomes.length ||
-    intent.length !== outcomes.length ||
-    intent.some(
-      (line) =>
-        !outcomes.some(
-          (o) => o.orderItemRef === line.orderItemRef && o.disposition === line.disposition,
-        ),
-    )
+    intent.length !== outcomes.length
   )
     return invalid();
+  // The digest only authenticates the intent. The evidence must also be exactly what the return itself says: an
+  // accept-compatible status with no rejection beside it, one stored line per intent line with the same disposition,
+  // and outcomes that are semantically possible for those lines (the same validator that guards the live port answer).
+  if (!ACCEPTED_STATUSES.includes(context.status) || value["reject"] !== undefined)
+    return invalid();
+  if (context.items.length === 0 || context.items.length !== decision.intent.length)
+    return invalid();
+  const lines: StockOutcomeLine[] = [];
+  for (const item of context.items) {
+    const ref = canonicalRef(item.orderItemRef);
+    const chosen = decision.intent.find((line) => line.orderItemRef === ref);
+    if (
+      !chosen ||
+      item.disposition === undefined ||
+      item.disposition !== chosen.disposition ||
+      !Number.isSafeInteger(item.quantity) ||
+      item.quantity <= 0
+    )
+      return invalid();
+    lines.push({
+      orderItemRef: ref,
+      quantity: item.quantity,
+      disposition: chosen.disposition,
+      itemId: chosen.itemId,
+    });
+  }
+  if (!isCoherentStockOutcomes(lines, decision.outcomes)) return invalid();
   return decision;
 }
 
@@ -354,7 +388,10 @@ export class ReturnRequestMapper {
         createdAt: row.createdAt,
         submission,
         decision: storedObject(row.decision, "decision"),
-        acceptDecision: storedAccept(storedObject(row.decision, "decision")),
+        acceptDecision: storedAccept(storedObject(row.decision, "decision"), {
+          status: row.status,
+          items: storedItems(row.items),
+        }),
         receipt: storedReceipt(row.receiptEvidence),
       },
     );

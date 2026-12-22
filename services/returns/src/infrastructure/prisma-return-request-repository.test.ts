@@ -131,7 +131,21 @@ describe("PrismaReturnRequestRepository (unit, fake client)", () => {
     );
     const { repo, client } = setup({
       ids: [RETURN_ID],
-      rows: [storedRow({ status: "items_accepted", decision: { accept: decision.toStored() } })],
+      rows: [
+        storedRow({
+          status: "items_accepted",
+          items: [
+            {
+              orderItemRef: LINE,
+              productRef: "product-1",
+              quantity: 1,
+              reason: { code: "defective" },
+              disposition: "discard",
+            },
+          ],
+          decision: { accept: decision.toStored() },
+        }),
+      ],
     });
     const loaded = await repo.findById(RETURN_ID, TENANT, client);
     expect(loaded?.acceptDecision?.intentDigest).toBe(decision.intentDigest);
@@ -143,6 +157,41 @@ describe("PrismaReturnRequestRepository (unit, fake client)", () => {
     expect(
       (await corrupt.repo.listByOrderTolerant(ORDER, TENANT, corrupt.client)).unreadable,
     ).toEqual([{ returnId: RETURN_ID, orderRef: ORDER }]);
+  });
+  it("lists an accept whose digest is valid but whose evidence contradicts the return as unreadable", async () => {
+    expect.hasAssertions();
+    const decision = AcceptDecision.create(
+      "staff",
+      T0,
+      [{ orderItemRef: LINE, disposition: "discard", itemId: null }],
+      [
+        {
+          orderItemRef: LINE,
+          disposition: "discard",
+          requestedQuantity: 2,
+          appliedQuantity: 0,
+          outcome: "no_stock_effect",
+          itemId: null,
+          warehouseId: null,
+        },
+      ],
+    );
+    const item = {
+      orderItemRef: LINE,
+      productRef: "product-1",
+      quantity: 1,
+      reason: { code: "defective" },
+      disposition: "discard",
+    };
+    for (const status of ["items_accepted", "inspection_completed"]) {
+      const { repo, client } = setup({
+        ids: [RETURN_ID],
+        rows: [storedRow({ status, items: [item], decision: { accept: decision.toStored() } })],
+      });
+      const listing = await repo.listByOrderTolerant(ORDER, TENANT, client);
+      expect(listing.returns).toEqual([]);
+      expect(listing.unreadable).toEqual([{ returnId: RETURN_ID, orderRef: ORDER }]);
+    }
   });
   it("create writes the four storage columns, createdAt and the items with their variantRef", async () => {
     expect.hasAssertions();
