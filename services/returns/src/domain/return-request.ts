@@ -116,16 +116,25 @@ interface ReturnRequestProps {
   receipt?: ReturnReceipt;
 }
 
-/** What the inspection evidence of ONE stored line amounts to (see {@link ReturnRequest.inspectionCoverage}). */
-export type InspectionLineState = "full" | "legacy" | "missing" | "conflict";
+/**
+ * What the inspection evidence of ONE stored line amounts to (see {@link ReturnRequest.inspectionCoverage}):
+ * `full` = unique authenticated full-quantity evidence; `legacy` = exactly one pre-wave entry still needing its
+ * attestation; `missing` = nothing recorded; `review` = ambiguous history (duplicates, a siblings disagreement, a
+ * recorded quantity that is not the line's, a duplicated stored line) that only a human may resolve.
+ */
+export type InspectionLineState = "full" | "legacy" | "missing" | "review";
 
 export interface InspectionLineEvidence {
   /** The stored line's own `orderItemRef`. */
   readonly itemRef: string;
   readonly state: InspectionLineState;
-  /** The agreed result (`full`/`legacy`) or the first stored entry's (`conflict`); absent when `missing`. */
+  /** The result of the entry that is the line's evidence (`full`/`legacy`); NEVER set for `review` (no clean pass is projected). */
   readonly passed?: boolean;
   readonly note?: string;
+  /** Facts of that same entry (`full`: the authenticated one; `legacy`: whatever the pre-wave entry carried). */
+  readonly actorId?: string;
+  readonly confirmedQuantity?: number;
+  readonly at?: Date;
 }
 
 export interface InspectionCoverage {
@@ -133,7 +142,9 @@ export interface InspectionCoverage {
   readonly lines: readonly InspectionLineEvidence[];
   /** Stored entries naming no line of this return: history that is reviewed, never counted as coverage. */
   readonly unknownRefs: readonly string[];
-  /** Every line carries exactly one canonical full (actor + exact quantity) entry and no sibling disagrees. */
+  /** Some line is in `review` or some entry names no line: nothing may complete, accept or enter more history. */
+  readonly review: boolean;
+  /** Every line carries unique full evidence AND nothing is under review. */
   readonly complete: boolean;
 }
 
@@ -408,36 +419,59 @@ export class ReturnRequest extends AggregateRoot<ReturnRequestProps> {
           .map((entry) => entry.itemRef),
       ),
     ];
-    return { lines, unknownRefs, complete: lines.every((line) => line.state === "full") };
+    const review = unknownRefs.length > 0 || lines.some((line) => line.state === "review");
+    return {
+      lines,
+      unknownRefs,
+      review,
+      complete: !review && lines.every((line) => line.state === "full"),
+    };
   }
 
+  /**
+   * The evidence of ONE line. Only three histories are unambiguous: nothing; ONE entry (full, or a pre-wave one missing
+   * its actor and/or quantity, to be attested); or such ONE missing-evidence predecessor followed by its matching
+   * (same result) explicit full attestation. Everything else — a duplicated stored line, more entries, two fulls, a
+   * sibling that disagrees, an entry whose recorded quantity is not the line's — is `review`: never coverage, and never
+   * a projected pass.
+   */
   private lineEvidence(line: ReturnItem, duplicatedLine: boolean): InspectionLineEvidence {
     const key = canonicalRef(line.orderItemRef);
     const entries = this.props.inspections.filter((entry) => canonicalRef(entry.itemRef) === key);
-    const first = entries[0];
-    if (first === undefined) {
-      return duplicatedLine
-        ? { itemRef: line.orderItemRef, state: "conflict" }
-        : { itemRef: line.orderItemRef, state: "missing" };
-    }
-    const full = entries.filter((entry) => ReturnRequest.isFullEvidence(entry, line));
-    const disagree = entries.some((entry) => entry.passed !== first.passed);
-    if (duplicatedLine || full.length > 1 || disagree) {
-      return {
-        itemRef: line.orderItemRef,
-        passed: first.passed,
-        note: first.note,
-        state: "conflict",
-      };
-    }
-    // the authenticated entry is the line's evidence; a pre-wave sibling only contributes its (agreeing) result
-    const basis = full[0] ?? first;
-    return {
+    const review: InspectionLineEvidence = { itemRef: line.orderItemRef, state: "review" };
+    if (duplicatedLine) return review;
+    if (entries.length === 0) return { itemRef: line.orderItemRef, state: "missing" };
+    const contradicts = entries.some(
+      (entry) => entry.confirmedQuantity !== undefined && entry.confirmedQuantity !== line.quantity,
+    );
+    if (contradicts || entries.length > 2) return review;
+
+    const [first, second] = entries as [ReturnInspection, ReturnInspection | undefined];
+    const basis = (entry: ReturnInspection, state: "full" | "legacy"): InspectionLineEvidence => ({
       itemRef: line.orderItemRef,
-      passed: basis.passed,
-      note: basis.note,
-      state: full.length === 1 ? "full" : "legacy",
-    };
+      state,
+      passed: entry.passed,
+      note: entry.note,
+      ...(entry.actorId === undefined ? {} : { actorId: entry.actorId }),
+      ...(entry.confirmedQuantity === undefined
+        ? {}
+        : { confirmedQuantity: entry.confirmedQuantity }),
+      at: entry.occurredAt,
+    });
+    if (second === undefined) {
+      return ReturnRequest.isFullEvidence(first, line)
+        ? basis(first, "full")
+        : basis(first, "legacy");
+    }
+    // the one allowed pair: a missing-evidence predecessor and its matching explicit full attestation
+    if (
+      !ReturnRequest.isFullEvidence(first, line) &&
+      ReturnRequest.isFullEvidence(second, line) &&
+      first.passed === second.passed
+    ) {
+      return basis(second, "full");
+    }
+    return review;
   }
 
   private static isFullEvidence(entry: ReturnInspection, line: ReturnItem): boolean {
@@ -445,6 +479,30 @@ export class ReturnRequest extends AggregateRoot<ReturnRequestProps> {
       entry.actorId !== undefined &&
       NON_BLANK.test(entry.actorId) &&
       entry.confirmedQuantity === line.quantity
+    );
+  }
+
+  /** The refusal for ambiguous inspection history: raised before anything is mutated. */
+  private reviewRefusal(coverage: InspectionCoverage): ReturnRefusalError {
+    const returnId = this.id.toString();
+    const reasons = [
+      ...coverage.lines
+        .filter((line) => line.state === "review")
+        .map((line) => ({
+          code: "INSPECTION_AMBIGUOUS" as const,
+          returnId,
+          orderItemRef: line.itemRef,
+        })),
+      ...coverage.unknownRefs.map((ref) => ({
+        code: "UNKNOWN_LINE" as const,
+        returnId,
+        orderItemRef: ref,
+      })),
+    ];
+    return new ReturnRefusalError(
+      "RETURN_REVIEW_REQUIRED",
+      "the inspection history of this return is ambiguous and needs a manual review",
+      { details: { orderRef: this.props.orderRef, reasons } },
     );
   }
 
@@ -478,6 +536,7 @@ export class ReturnRequest extends AggregateRoot<ReturnRequestProps> {
   isInspectionReplay(input: RecordInspectionInput): boolean {
     try {
       const { line, note } = this.checkedInspection(input);
+      if (this.inspectionCoverage().review) return false;
       const evidence = this.lineEvidence(line, this.isDuplicatedLine(line));
       return (
         evidence.state === "full" && evidence.passed === input.passed && evidence.note === note
@@ -510,6 +569,10 @@ export class ReturnRequest extends AggregateRoot<ReturnRequestProps> {
     occurredAt: Date,
   ): { readonly changed: boolean; readonly completed: boolean } {
     const { line, note } = this.checkedInspection(input);
+    // ambiguous history ANYWHERE on the return (this line, another line, an entry naming no line) is a review, refused
+    // before anything is written, so no confirmation can ever complete or extend it
+    const coverage = this.inspectionCoverage();
+    if (coverage.review) throw this.reviewRefusal(coverage);
     const evidence = this.lineEvidence(line, this.isDuplicatedLine(line));
     const stored = { passed: evidence.passed, note: evidence.note ?? null };
     const conflict = (): ReturnRefusalError =>
@@ -519,7 +582,6 @@ export class ReturnRequest extends AggregateRoot<ReturnRequestProps> {
         { details: { itemRef: line.orderItemRef, stored } },
       );
 
-    if (evidence.state === "conflict") throw conflict();
     if (evidence.state === "full") {
       if (evidence.passed === input.passed && evidence.note === note) {
         return { changed: false, completed: false };
@@ -577,6 +639,10 @@ export class ReturnRequest extends AggregateRoot<ReturnRequestProps> {
       throw new BusinessRuleError(`Cannot transition return from "${status}" to "items_accepted"`);
     }
 
+    // ambiguous inspection history (including a bypassed `inspection_completed`) is refused before anything is touched
+    const reviewCoverage = this.inspectionCoverage();
+    if (reviewCoverage.review) throw this.reviewRefusal(reviewCoverage);
+
     const issues: FieldIssue[] = [];
     const lineKeys = this.props.items.map((line) => canonicalRef(line.orderItemRef));
     const chosen = new Map<
@@ -609,7 +675,7 @@ export class ReturnRequest extends AggregateRoot<ReturnRequestProps> {
     const restocks = this.props.items.filter(
       (line) => chosen.get(canonicalRef(line.orderItemRef))?.disposition.value === "restock",
     );
-    const coverage = this.inspectionCoverage();
+    const coverage = reviewCoverage;
     const missing: MissingEvidence[] = [];
     if (restocks.length > 0 && this.props.receipt?.isManual !== true)
       missing.push({ kind: "receipt" });

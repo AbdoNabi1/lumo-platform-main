@@ -124,19 +124,6 @@ function legacyInspection(itemRef: string, passed: boolean, note?: string): Retu
   );
 }
 
-function fullInspection(
-  id: string,
-  itemRef: string,
-  passed: boolean,
-  confirmedQuantity: number,
-  actorId = STAFF,
-): ReturnInspection {
-  return ReturnInspection.create(UniqueEntityId.from(id), itemRef, passed, T1, undefined, {
-    actorId,
-    confirmedQuantity,
-  });
-}
-
 function legacyReceipt(): ReturnReceipt {
   const made = ReturnReceipt.legacyStaff({
     actorId: STAFF,
@@ -592,54 +579,247 @@ describe("ReturnRequest", () => {
       expect(rr.inspectionCoverage().complete).toBe(true);
     });
 
-    it("counts only unique canonical full evidence: legacy, unknown, duplicate and conflicting history never cover a line", () => {
-      const unknownRef = "00000000-0000-4000-8000-0000000000bb";
-      const rr = legacy("inspection_completed", {
-        inspections: [
-          legacyInspection(LINE_A, true),
-          legacyInspection(unknownRef, true),
-          fullInspection("00000000-0000-4000-8000-000000000301", LINE_B, true, 3),
-          fullInspection(
-            "00000000-0000-4000-8000-000000000302",
-            LINE_B.toUpperCase(),
-            true,
-            3,
-            STAFF_2,
-          ),
-        ],
-      });
-      const coverage = rr.inspectionCoverage();
-      expect(coverage.complete).toBe(false);
-      expect(coverage.lines.map((l) => [l.itemRef, l.state])).toEqual([
-        [LINE_A, "legacy"],
-        [LINE_B, "conflict"],
-      ]);
-      expect(coverage.unknownRefs).toEqual([unknownRef]);
-      expect(refusal(() => inspect(rr, LINE_B, true, 3)).refusalCode).toBe(
-        "RETURN_INSPECTION_CONFLICT",
-      );
-    });
+    describe("ambiguous inspection history is REVIEW, never coverage", () => {
+      const UNKNOWN = "0000000b-0000-4000-8000-0000000000bb";
+      const entry = (n: number) =>
+        `0000000c-0000-4000-8000-0000000003${String(n).padStart(2, "0")}`;
+      const manual = (): ReturnReceipt => {
+        const made = ReturnReceipt.manual({ actorId: STAFF, at: T1 });
+        if (!made.ok) throw new Error("invalid fixture");
+        return made.value;
+      };
+      const entryOf = (
+        n: number,
+        itemRef: string,
+        passed: boolean,
+        evidence?: { actorId?: string; confirmedQuantity?: number },
+      ) =>
+        ReturnInspection.create(
+          UniqueEntityId.from(entry(n)),
+          itemRef,
+          passed,
+          T1,
+          undefined,
+          evidence,
+        );
+      const fullA = (n: number, passed = true) =>
+        entryOf(n, LINE_A, passed, { actorId: STAFF, confirmedQuantity: 2 });
+      const fullB = (n: number, passed = true) =>
+        entryOf(n, LINE_B, passed, { actorId: STAFF, confirmedQuantity: 3 });
 
-    it("treats a full entry whose result disagrees with a sibling entry as a conflict, not coverage", () => {
-      const rr = legacy("inspection_completed", {
-        inspections: [
-          legacyInspection(LINE_A, false),
-          fullInspection("00000000-0000-4000-8000-000000000303", LINE_A, true, 2),
-          fullInspection("00000000-0000-4000-8000-000000000304", LINE_B, true, 3),
-        ],
-      });
-      expect(rr.inspectionCoverage().lines[0]?.state).toBe("conflict");
-      expect(rr.inspectionCoverage().complete).toBe(false);
-    });
+      /**
+       * ONE defect each; every other fact is valid (the other line carries unique full evidence). `lineState` is the
+       * state the defective line must report (absent for an unknown reference, which no line owns).
+       */
+      const defects: Array<{
+        name: string;
+        history: () => ReturnInspection[];
+        lineState?: string;
+      }> = [
+        {
+          name: "an extra unknown inspection",
+          history: () => [fullA(1), fullB(2), entryOf(3, UNKNOWN, true)],
+        },
+        {
+          name: "two agreeing legacy entries for one line",
+          history: () => [entryOf(1, LINE_A, true), entryOf(2, LINE_A, true), fullB(3)],
+          lineState: "review",
+        },
+        {
+          name: "a staff-confirmed quantity that is not the line quantity",
+          history: () => [
+            entryOf(1, LINE_A, true, { actorId: STAFF, confirmedQuantity: 1 }),
+            fullB(2),
+          ],
+          lineState: "review",
+        },
+        {
+          name: "two full entries for one line",
+          history: () => [fullA(1), fullA(2), fullB(3)],
+          lineState: "review",
+        },
+        {
+          name: "a legacy entry and a full attestation that disagree",
+          history: () => [entryOf(1, LINE_A, false), fullA(2, true), fullB(3)],
+          lineState: "review",
+        },
+        {
+          name: "a legacy entry, its attestation and a third sibling",
+          history: () => [entryOf(1, LINE_A, true), fullA(2), entryOf(3, LINE_A, true), fullB(4)],
+          lineState: "review",
+        },
+        {
+          name: "a full entry spelled in uppercase duplicating a lowercase one",
+          history: () => [
+            fullA(1),
+            entryOf(2, LINE_A.toUpperCase(), true, { actorId: STAFF_2, confirmedQuantity: 2 }),
+            fullB(3),
+          ],
+          lineState: "review",
+        },
+      ];
 
-    it("a full-looking entry with the wrong quantity is not full evidence", () => {
-      const rr = legacy("inspection_completed", {
-        inspections: [
-          fullInspection("00000000-0000-4000-8000-000000000305", LINE_A, true, 1),
-          legacyInspection(LINE_B, true),
-        ],
+      const snapshot = (rr: ReturnRequest) => ({
+        status: rr.status.value,
+        inspections: rr.inspections.length,
+        attempts: rr.attempts.length,
+        dispositions: rr.items.map((i) => i.disposition?.value ?? null),
       });
-      expect(rr.inspectionCoverage().lines.map((l) => l.state)).toEqual(["legacy", "legacy"]);
+
+      for (const defect of defects) {
+        it(`${defect.name}: reported as review, refused for inspection and for accept, nothing written (inspection_completed)`, () => {
+          const rr = legacy("inspection_completed", {
+            receipt: manual(),
+            inspections: defect.history(),
+          });
+          const coverage = rr.inspectionCoverage();
+          expect(coverage.review).toBe(true);
+          expect(coverage.complete).toBe(false);
+          if (defect.lineState !== undefined) {
+            expect(coverage.lines.some((l) => l.state === defect.lineState)).toBe(true);
+          } else {
+            expect(coverage.unknownRefs).toEqual([UNKNOWN]);
+          }
+          const before = snapshot(rr);
+          for (const act of [
+            () => inspect(rr, LINE_A, true, 2, STAFF_2),
+            () => inspect(rr, LINE_B, true, 3, STAFF_2),
+            () =>
+              rr.acceptItems(
+                [
+                  { orderItemRef: LINE_A, disposition: disposition("discard") },
+                  { orderItemRef: LINE_B, disposition: disposition("discard") },
+                ],
+                "evt-5",
+                T3,
+              ),
+            () =>
+              rr.acceptItems(
+                [
+                  { orderItemRef: LINE_A, disposition: disposition("restock") },
+                  { orderItemRef: LINE_B, disposition: disposition("restock") },
+                ],
+                "evt-5",
+                T3,
+              ),
+          ]) {
+            const error = refusal(act);
+            expect(error.refusalCode).toBe("RETURN_REVIEW_REQUIRED");
+            expect(error.details).toMatchObject({ orderRef: ORDER });
+          }
+          expect(snapshot(rr)).toEqual(before);
+          expect(rr.pullDomainEvents()).toHaveLength(0);
+          expect(
+            rr.isInspectionReplay({
+              itemRef: LINE_B,
+              passed: true,
+              confirmedQuantity: 3,
+              actorId: STAFF,
+            }),
+          ).toBe(false);
+        });
+
+        it(`${defect.name}: the last confirmation can never complete the inspection (package_received)`, () => {
+          const rr = legacy("package_received", {
+            receipt: manual(),
+            inspections: defect.history(),
+          });
+          const before = snapshot(rr);
+          for (const [ref, quantity] of [
+            [LINE_A, 2],
+            [LINE_B, 3],
+          ] as const) {
+            expect(refusal(() => inspect(rr, ref, true, quantity, STAFF_2)).refusalCode).toBe(
+              "RETURN_REVIEW_REQUIRED",
+            );
+          }
+          expect(snapshot(rr)).toEqual(before);
+          expect(rr.status.value).toBe("package_received");
+          expect(rr.pullDomainEvents()).toHaveLength(0);
+        });
+      }
+
+      it("the review reasons name the ambiguous line, or the unknown reference", () => {
+        const dup = legacy("inspection_completed", {
+          inspections: [fullA(1), fullA(2), fullB(3)],
+        });
+        const dupError = refusal(() => inspect(dup, LINE_B, true, 3));
+        expect(dupError.details).toEqual({
+          orderRef: ORDER,
+          reasons: [{ code: "INSPECTION_AMBIGUOUS", returnId: RETURN_ID, orderItemRef: LINE_A }],
+        });
+        const unknown = legacy("inspection_completed", {
+          inspections: [fullA(1), fullB(2), entryOf(3, UNKNOWN, true)],
+        });
+        const unknownError = refusal(() => inspect(unknown, LINE_B, true, 3));
+        expect(unknownError.details).toEqual({
+          orderRef: ORDER,
+          reasons: [{ code: "UNKNOWN_LINE", returnId: RETURN_ID, orderItemRef: UNKNOWN }],
+        });
+      });
+
+      it("still re-attests each legitimate legacy shape (missing actor only, missing quantity only, both missing) and then completes", () => {
+        const shapes: Array<
+          [string, { actorId?: string; confirmedQuantity?: number } | undefined]
+        > = [
+          ["missing actor only", { confirmedQuantity: 2 }],
+          ["missing quantity only", { actorId: STAFF }],
+          ["both missing", undefined],
+        ];
+        for (const [name, evidence] of shapes) {
+          const rr = legacy("package_received", {
+            receipt: manual(),
+            inspections: [entryOf(1, LINE_A, true, evidence), fullB(2)],
+          });
+          const coverage = rr.inspectionCoverage();
+          expect(coverage.review, name).toBe(false);
+          expect(
+            coverage.lines.map((l) => l.state),
+            name,
+          ).toEqual(["legacy", "full"]);
+          expect(inspect(rr, LINE_A, true, 2, STAFF_2), name).toEqual({
+            changed: true,
+            completed: true,
+          });
+          expect(rr.status.value, name).toBe("inspection_completed");
+          expect(rr.inspections, name).toHaveLength(3);
+          // the predecessor and its matching attestation are exactly the allowed pair
+          const after = rr.inspectionCoverage();
+          expect(
+            after.lines.map((l) => l.state),
+            name,
+          ).toEqual(["full", "full"]);
+          expect(after.review, name).toBe(false);
+          expect(after.complete, name).toBe(true);
+          rr.acceptItems(
+            [
+              { orderItemRef: LINE_A, disposition: disposition("restock") },
+              { orderItemRef: LINE_B, disposition: disposition("restock") },
+            ],
+            "evt-5",
+            T3,
+          );
+          expect(rr.status.value, name).toBe("items_accepted");
+        }
+      });
+
+      it("still rejects an ambiguous inspected return (rejection never needs inspection evidence)", () => {
+        const rr = legacy("inspection_completed", { inspections: [fullA(1), fullA(2), fullB(3)] });
+        rr.rejectItems("damaged", "evt-5", T3, STAFF);
+        expect(rr.status.value).toBe("items_rejected");
+        expect(rr.rejection?.note).toBe("damaged");
+      });
+
+      it("a wrong confirmed quantity on a stored entry is review, not a missing or legacy one", () => {
+        const rr = legacy("inspection_completed", {
+          inspections: [
+            entryOf(1, LINE_A, true, { actorId: STAFF, confirmedQuantity: 1 }),
+            entryOf(2, LINE_B, true),
+          ],
+        });
+        expect(rr.inspectionCoverage().lines.map((l) => l.state)).toEqual(["review", "legacy"]);
+        expect(rr.inspectionCoverage().review).toBe(true);
+      });
     });
   });
 

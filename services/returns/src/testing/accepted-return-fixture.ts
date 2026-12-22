@@ -1,5 +1,6 @@
 import type { Clock, IdGenerator } from "@platform/contracts";
 import { ProductRef, UniqueEntityId } from "@platform/domain";
+import { ReturnInspection } from "../domain/return-inspection";
 import { ReturnRequest } from "../domain/return-request";
 import type { ReturnRequestRepository } from "../domain/return-request-repository";
 import { ReturnDisposition } from "../domain/value-objects/return-disposition";
@@ -107,6 +108,49 @@ export async function seedAcceptedReturn(
   returnRequest.pullDomainEvents();
   await returns.save(returnRequest, options.tenantId);
   return options.returnId;
+}
+
+/**
+ * Appends raw inspection entries to a stored return, exactly as a pre-wave or corrupted history could hold them (no
+ * validation: that is the point), and saves it. Test wiring for the "ambiguous history" cases.
+ */
+export async function appendInspectionHistory(
+  returns: ReturnRequestRepository,
+  options: {
+    readonly tenantId: string;
+    readonly returnId: string;
+    readonly entries: readonly {
+      readonly itemRef: string;
+      readonly passed: boolean;
+      readonly actorId?: string;
+      readonly confirmedQuantity?: number;
+      readonly note?: string;
+    }[];
+    readonly ids: IdGenerator;
+    readonly at: Date;
+  },
+): Promise<void> {
+  const returnRequest = await returns.findById(options.returnId, options.tenantId);
+  if (returnRequest === null) throw new Error("fixture: return not found");
+  const history = returnRequest.inspections as ReturnInspection[];
+  for (const entry of options.entries) {
+    history.push(
+      ReturnInspection.create(
+        UniqueEntityId.from(options.ids.generate()),
+        entry.itemRef,
+        entry.passed,
+        options.at,
+        entry.note,
+        {
+          ...(entry.actorId === undefined ? {} : { actorId: entry.actorId }),
+          ...(entry.confirmedQuantity === undefined
+            ? {}
+            : { confirmedQuantity: entry.confirmedQuantity }),
+        },
+      ),
+    );
+  }
+  await returns.save(returnRequest, options.tenantId);
 }
 
 /** Loads a return that is at `inspection_completed` (reached through the real actions), accepts it strictly and saves it. */

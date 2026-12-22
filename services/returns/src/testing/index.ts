@@ -6,6 +6,7 @@ export {
   FIXTURE_ACTOR,
   acceptAll,
   acceptThroughRepository,
+  appendInspectionHistory,
   seedAcceptedReturn,
   walkToInspectionCompleted,
 } from "./accepted-return-fixture";

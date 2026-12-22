@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { appendInspectionHistory } from "@platform/returns/testing";
 import { returnsRoutes } from "./returns-routes";
 import {
   adminStaff,
@@ -7,6 +8,7 @@ import {
   HARNESS_TENANT,
   operatorStaff,
   placeTestOrderWithLines,
+  returnRequestRepositoryOf,
   viewerStaff,
 } from "./testing/orders-harness";
 
@@ -307,6 +309,21 @@ async function atRma() {
   return { routes, orderId, line, returnId };
 }
 
+/** {@link atRma} that also hands back the wired admin (for the test-only repository seam). */
+async function atRmaWithAdmin() {
+  const admin = buildOrdersAdmin();
+  const { orderId, lineRefs } = await placeTestOrderWithLines(admin, [
+    { productId: PRODUCT, quantity: 2, variantRef: "variant-1" },
+  ]);
+  const routes = returnsRoutes(admin);
+  const line = lineRefs[0] ?? "";
+  const created = await create(routes, orderId, line, 2);
+  const returnId = (created.body as { returnId: string }).returnId;
+  await post(routes, returnId, "decision", { approved: true }, adminStaff);
+  await post(routes, returnId, "rma", { rmaNumber: "RMA-1" }, adminStaff);
+  return { routes, orderId, line, returnId, admin };
+}
+
 async function newest(routes: Routes, orderId: string) {
   const response = await callRoute(
     routes,
@@ -320,10 +337,12 @@ async function newest(routes: Routes, orderId: string) {
     version: number;
     receipt: { kind: string; actorId: string; note: string | null } | null;
     receiptEvidence: string;
+    inspectionReview: boolean;
     rejection: { actorId: string; note: string | null } | null;
     items: {
       inspection: {
-        passed: boolean;
+        state: string;
+        passed: boolean | null;
         confirmedQuantity: number | null;
         actorId: string | null;
       } | null;
@@ -593,6 +612,49 @@ describe("returns routes (wave 3b-1b-3 T2b: evidence, inspection, reject, bypass
     expect(invalid.status).toBe(409);
     expect((invalid.body as { code: string }).code).not.toBe("USE_NAMED_ACTION");
     expect((await newest(routes, orderId)).status).toBe("inspection_completed");
+  });
+
+  it("surfaces ambiguous inspection history on read instead of projecting the last entry as a clean pass", async () => {
+    const { routes, orderId, line, returnId, admin } = await atRmaWithAdmin();
+    await post(routes, returnId, "mark-received", {});
+    await post(routes, returnId, "inspection", {
+      itemRef: line,
+      passed: true,
+      confirmedQuantity: 2,
+    });
+    const clean = await newest(routes, orderId);
+    expect(clean.inspectionReview).toBe(false);
+    expect(clean.items[0]?.inspection).toMatchObject({
+      state: "full",
+      passed: true,
+      actorId: "staff-op",
+    });
+
+    // a SECOND full entry that contradicts the first (history a pre-wave or hand-edited row can hold)
+    await appendInspectionHistory(returnRequestRepositoryOf(admin), {
+      tenantId: HARNESS_TENANT,
+      returnId,
+      entries: [{ itemRef: line, passed: false, actorId: "staff-admin", confirmedQuantity: 2 }],
+      ids: { generate: () => crypto.randomUUID() },
+      at: new Date("2026-07-06T10:00:00.000Z"),
+    });
+    const ambiguous = await newest(routes, orderId);
+    expect(ambiguous.inspectionReview).toBe(true);
+    expect(ambiguous.items[0]?.inspection).toMatchObject({
+      state: "review",
+      passed: null,
+      confirmedQuantity: null,
+      actorId: null,
+    });
+    // and the write side refuses it with the review code, changing nothing
+    const refused = await post(routes, returnId, "inspection", {
+      itemRef: line,
+      passed: true,
+      confirmedQuantity: 2,
+    });
+    expect(refused.status).toBe(409);
+    expect(refused.body).toMatchObject({ code: "RETURN_REVIEW_REQUIRED" });
+    expect((await newest(routes, orderId)).version).toBe(ambiguous.version);
   });
 
   it("registers the new routes under the existing permissions (no new permission string) and none of them as transport-idempotent", () => {

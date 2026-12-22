@@ -35,6 +35,8 @@ export type ReviewReasonCode =
   | "DUPLICATE_ENTRY_OVERCOMMIT"
   | "OVERCOMMITTED"
   | "CONTRADICTORY_STATUS"
+  /** T2b: a line whose stored inspection history is ambiguous (duplicates, disagreement, a wrong recorded quantity). */
+  | "INSPECTION_AMBIGUOUS"
   /** A stored row that cannot be hydrated at all: listed, never guessed at, never silently omitted. */
   | "MALFORMED_ROW"
   /** A stock decision named a return that is not among the order's returns. */

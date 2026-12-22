@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { defineRoute, type RouteDefinition } from "@platform/http";
-import { canonicalRef, type ReturnListResult, type ReturnRequest } from "@platform/returns";
+import type { ReturnListResult, ReturnRequest } from "@platform/returns";
 import type { WiredAdmin } from "../composition";
 import type { AdminResponse } from "../interfaces/admin-response";
 
@@ -72,15 +72,22 @@ export interface ReturnDetailDto {
     readonly reasonCode: string;
     readonly reasonNote: string | null;
     readonly disposition: string | null;
-    /** Additive (T2b): the line's latest recorded inspection; actor/quantity are null for a pre-wave entry. */
+    /**
+     * Additive (T2b): the line's inspection evidence as the domain reads it. `full` = authenticated full quantity;
+     * `legacy` = a pre-wave entry still needing attestation (actor/quantity may be null); `review` = ambiguous history:
+     * no result is projected (`passed` null). `null` = nothing recorded.
+     */
     readonly inspection: {
-      readonly passed: boolean;
+      readonly state: "full" | "legacy" | "review";
+      readonly passed: boolean | null;
       readonly note: string | null;
       readonly confirmedQuantity: number | null;
       readonly actorId: string | null;
-      readonly at: string;
+      readonly at: string | null;
     } | null;
   }[];
+  /** True when any stored inspection history is ambiguous (a line in `review` or an entry naming no line). */
+  readonly inspectionReview: boolean;
   /** Additive (T2b): the stored receipt evidence; `manual` alone can back a restock. */
   readonly receipt: {
     readonly kind: "manual" | "legacy_staff_receipt";
@@ -108,6 +115,7 @@ const BEFORE_RECEIPT = new Set(["requested", "approved", "rejected", "rma_genera
 function toReturnDetailDto(returnRequest: ReturnRequest): ReturnDetailDto {
   const receipt = returnRequest.receipt;
   const rejection = returnRequest.rejection;
+  const coverage = returnRequest.inspectionCoverage();
   return {
     receipt:
       receipt === undefined
@@ -137,23 +145,22 @@ function toReturnDetailDto(returnRequest: ReturnRequest): ReturnDetailDto {
     status: returnRequest.status.value,
     version: returnRequest.version,
     createdAt: returnRequest.createdAt?.toISOString() ?? null,
-    items: returnRequest.items.map((item) => {
-      const entry = returnRequest.inspections
-        .filter(
-          (inspection) => canonicalRef(inspection.itemRef) === canonicalRef(item.orderItemRef),
-        )
-        .at(-1);
+    inspectionReview: coverage.review,
+    items: returnRequest.items.map((item, index) => {
+      // the domain's own reading of the history: an ambiguous line is `review` and projects NO pass/fail, never the last entry
+      const evidence = coverage.lines[index];
       return {
         orderItemRef: item.orderItemRef,
         inspection:
-          entry === undefined
+          evidence === undefined || evidence.state === "missing"
             ? null
             : {
-                passed: entry.passed,
-                note: entry.note ?? null,
-                confirmedQuantity: entry.confirmedQuantity ?? null,
-                actorId: entry.actorId ?? null,
-                at: entry.occurredAt.toISOString(),
+                state: evidence.state,
+                passed: evidence.passed ?? null,
+                note: evidence.note ?? null,
+                confirmedQuantity: evidence.confirmedQuantity ?? null,
+                actorId: evidence.actorId ?? null,
+                at: evidence.at?.toISOString() ?? null,
               },
         productRef: item.productRef.value,
         variantRef: item.variantRef ?? null,
