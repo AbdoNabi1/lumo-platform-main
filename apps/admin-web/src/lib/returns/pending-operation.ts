@@ -1,5 +1,15 @@
 import type { ReturnActionState } from "./action-state";
-import { canonicalRef, count, filled, isRecord, listOf, nullable, oneOf, shape } from "./check";
+import {
+  canonicalRef,
+  count,
+  filled,
+  isRecord,
+  listOf,
+  nullable,
+  oneOf,
+  positive,
+  shape,
+} from "./check";
 import { RETURN_DISPOSITIONS, type ReturnDispositionValue } from "./list-dto";
 import type { SubmittedCreateLine } from "./write-proof";
 
@@ -7,7 +17,8 @@ import type { SubmittedCreateLine } from "./write-proof";
  * Wave 3b-1b-3 (R2.5, A6-1) — the operation a tab has submitted and not yet seen settled, so that a reload retries it
  * with the SAME key and, for an accept, the SAME version and choices. Partitioned by tenant, principal, order, return,
  * operation and line. It holds a key and a fingerprint (plus an accept's canonical choices): never notes, never
- * credentials. A storage that cannot be used is REPORTED; a new key is never minted in its place. Client-safe.
+ * credentials. A storage that cannot be used is REPORTED; a new key is never minted in its place. One slot holds one key:
+ * a start writes only over the slot it read, and a settlement touches only its own attempt's record. Client-safe.
  */
 
 export type ReturnOperation =
@@ -48,6 +59,8 @@ export interface PendingRecord {
   readonly scope: PendingScope;
   readonly key: string;
   readonly fingerprint: string;
+  /** How many submits have taken this record up; an unsent one may only drop it while it is still the last. */
+  readonly starts: number;
   readonly accept?: PendingAccept;
 }
 
@@ -140,17 +153,25 @@ export type PendingRead =
   | { readonly status: "invalid" }
   | { readonly status: "found"; readonly record: PendingRecord };
 
+/** The slot's text, `null` when empty, `undefined` when the storage cannot be read. */
+function readSlot(storage: PendingStorage, scope: PendingScope): string | null | undefined {
+  try {
+    return storage.getItem(storageKey(scope));
+  } catch {
+    return undefined;
+  }
+}
+
 export async function readPending(
   storage: PendingStorage | null,
   scope: PendingScope,
 ): Promise<PendingRead> {
   if (storage === null) return { status: "unavailable" };
-  let raw: string | null;
-  try {
-    raw = storage.getItem(storageKey(scope));
-  } catch {
-    return { status: "unavailable" };
-  }
+  const raw = readSlot(storage, scope);
+  return raw === undefined ? { status: "unavailable" } : parseSlot(raw, scope);
+}
+
+async function parseSlot(raw: string | null, scope: PendingScope): Promise<PendingRead> {
   if (raw === null) return { status: "none" };
   let record: unknown;
   try {
@@ -163,6 +184,7 @@ export async function readPending(
     record["v"] !== 1 ||
     !filled(record["key"]) ||
     !filled(record["fingerprint"]) ||
+    !positive(record["starts"]) ||
     !isRecord(record["scope"]) ||
     storageKey(record["scope"] as unknown as PendingScope) !== storageKey(scope)
   )
@@ -177,16 +199,28 @@ export async function readPending(
   return { status: "found", record: record as unknown as PendingRecord };
 }
 
+/** One submit's hold on a slot: what it posts, and what it may later settle. */
+export interface PendingAttempt {
+  readonly key: string;
+  /** The record existed before this submit. */
+  readonly reused: boolean;
+  /** This submit's place among the record's starts. */
+  readonly start: number;
+}
+
 export type PendingBegin =
-  | { readonly status: "ready"; readonly key: string; readonly reused: boolean }
+  | ({ readonly status: "ready" } & PendingAttempt)
   | { readonly status: "unavailable" }
   | { readonly status: "invalid" }
   /** A create or accept is still unsettled with another intent: discard it explicitly before a new one. */
   | { readonly status: "mismatch"; readonly record: PendingRecord };
 
+/** A slot that keeps changing under this many reads is left alone. */
+const SLOT_ATTEMPTS = 8;
+
 /**
- * The key to post for this intent, stored BEFORE the submit. The same intent keeps its key. Another intent rotates it,
- * except for a create or an accept, which only an explicit {@link clearPending} replaces.
+ * The key to post for this intent, stored BEFORE the submit. The same intent keeps its key, however many starts overlap.
+ * Another intent rotates it, except for a create or an accept, which only an explicit {@link discardPending} replaces.
  */
 export async function beginPending(
   storage: PendingStorage | null,
@@ -195,38 +229,88 @@ export async function beginPending(
   accept?: PendingAccept,
   mint: () => string = () => globalThis.crypto.randomUUID(),
 ): Promise<PendingBegin> {
-  if (fingerprint === null) return { status: "unavailable" };
-  const current = await readPending(storage, scope);
-  if (current.status === "unavailable" || current.status === "invalid") return current;
-  if (current.status === "found") {
-    if (current.record.fingerprint === fingerprint)
-      return { status: "ready", key: current.record.key, reused: true };
-    if (scope.operation === "create" || scope.operation === "accept-decision")
-      return { status: "mismatch", record: current.record };
+  if (fingerprint === null || storage === null) return { status: "unavailable" };
+  for (let turn = 0; turn < SLOT_ATTEMPTS; turn += 1) {
+    const raw = readSlot(storage, scope);
+    if (raw === undefined) return { status: "unavailable" };
+    const current = await parseSlot(raw, scope);
+    // no `await` from this comparison to the write: they are one step
+    if (readSlot(storage, scope) !== raw) continue;
+    return takeSlot(storage, scope, current, fingerprint, accept, mint);
   }
-  const record: PendingRecord = {
-    v: 1,
-    scope,
-    key: mint(),
-    fingerprint,
-    ...(accept === undefined
-      ? {}
-      : {
-          accept: {
-            expectedVersion: accept.expectedVersion,
-            lines: canonicalLines(accept.lines),
-          },
-        }),
-  };
+  return { status: "unavailable" };
+}
+
+function takeSlot(
+  storage: PendingStorage,
+  scope: PendingScope,
+  current: PendingRead,
+  fingerprint: string,
+  accept: PendingAccept | undefined,
+  mint: () => string,
+): PendingBegin {
+  if (current.status === "unavailable" || current.status === "invalid") return current;
+  const found = current.status === "found" ? current.record : null;
+  const same = found !== null && found.fingerprint === fingerprint;
+  if (found !== null && !same) {
+    if (scope.operation === "create" || scope.operation === "accept-decision")
+      return { status: "mismatch", record: found };
+  }
+  const record: PendingRecord = same
+    ? { ...found, starts: found.starts + 1 }
+    : {
+        v: 1,
+        scope,
+        key: mint(),
+        fingerprint,
+        starts: 1,
+        ...(accept === undefined
+          ? {}
+          : {
+              accept: {
+                expectedVersion: accept.expectedVersion,
+                lines: canonicalLines(accept.lines),
+              },
+            }),
+      };
   try {
-    storage!.setItem(storageKey(scope), JSON.stringify(record));
+    storage.setItem(storageKey(scope), JSON.stringify(record));
   } catch {
     return { status: "unavailable" };
   }
-  return { status: "ready", key: record.key, reused: false };
+  return { status: "ready", key: record.key, reused: same, start: record.starts };
 }
 
-export function clearPending(
+/**
+ * What an answer does to the slot, for the submit that started it. Success or a settling refusal drops the record only
+ * while it still holds that submit's key; an answer that settles nothing about other submits (nothing was sent) drops it
+ * only if no later start took it up — that one may be on the wire with the same key.
+ */
+export function settlePending(
+  storage: PendingStorage | null,
+  scope: PendingScope,
+  attempt: PendingAttempt,
+  state: ReturnActionState,
+): { readonly status: "cleared" | "kept" | "unavailable" } {
+  if (!shouldClearPending(state, attempt.reused)) return { status: "kept" };
+  if (storage === null) return { status: "unavailable" };
+  const raw = readSlot(storage, scope);
+  if (raw === undefined) return { status: "unavailable" };
+  let record: unknown = null;
+  try {
+    record = raw === null ? null : JSON.parse(raw);
+  } catch {
+    // unreadable: not provably this attempt's, so a person reconciles it
+  }
+  if (!isRecord(record) || record["key"] !== attempt.key) return { status: "kept" };
+  const settled =
+    state.status === "success" || (state.status === "error" && state.pending === "clear");
+  if (!settled && record["starts"] !== attempt.start) return { status: "kept" };
+  return discardPending(storage, scope);
+}
+
+/** The explicit discard: a person has reconciled the earlier operation and gives its key up. */
+export function discardPending(
   storage: PendingStorage | null,
   scope: PendingScope,
 ): { readonly status: "cleared" | "unavailable" } {

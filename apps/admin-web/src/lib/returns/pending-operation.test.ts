@@ -2,12 +2,14 @@ import { beforeEach, describe, expect, it } from "vitest";
 import {
   acceptFingerprint,
   beginPending,
-  clearPending,
   createFingerprint,
+  discardPending,
   intentFingerprint,
   readPending,
+  settlePending,
   shouldClearPending,
   storageKey,
+  type PendingAttempt,
   type PendingScope,
   type PendingStorage,
 } from "./pending-operation";
@@ -85,22 +87,24 @@ describe("fingerprints", () => {
   });
 });
 
-describe("beginPending / readPending / clearPending", () => {
+describe("beginPending / readPending / discardPending", () => {
   it("keeps ONE key for the same intent and restores it", async () => {
     const fingerprint = await print();
     expect(await beginPending(storage, scope, fingerprint, accept, mint)).toEqual({
       status: "ready",
       key: "key-1",
       reused: false,
+      start: 1,
     });
     expect(await beginPending(storage, scope, fingerprint, accept, mint)).toEqual({
       status: "ready",
       key: "key-1",
       reused: true,
+      start: 2,
     });
     expect(await readPending(storage, scope)).toEqual({
       status: "found",
-      record: { v: 1, scope, key: "key-1", fingerprint, accept },
+      record: { v: 1, scope, key: "key-1", fingerprint, starts: 2, accept },
     });
   });
 
@@ -163,7 +167,7 @@ describe("beginPending / readPending / clearPending", () => {
         record: { key: "key-1", fingerprint },
       });
       expect(keys).toBe(1);
-      expect(clearPending(storage, at)).toEqual({ status: "cleared" });
+      expect(discardPending(storage, at)).toEqual({ status: "cleared" });
       expect(await beginPending(storage, at, fingerprint, accept, mint)).toMatchObject({
         key: "key-2",
         reused: false,
@@ -178,6 +182,7 @@ describe("beginPending / readPending / clearPending", () => {
       status: "ready",
       key: "key-2",
       reused: false,
+      start: 1,
     });
   });
 
@@ -209,7 +214,7 @@ describe("beginPending / readPending / clearPending", () => {
 
   it("reports an unreadable or unclearable storage and a missing fingerprint", async () => {
     expect(await readPending(null, scope)).toEqual({ status: "unavailable" });
-    expect(clearPending(null, scope)).toEqual({ status: "unavailable" });
+    expect(discardPending(null, scope)).toEqual({ status: "unavailable" });
     expect(await beginPending(storage, scope, null, accept, mint)).toEqual({
       status: "unavailable",
     });
@@ -240,5 +245,138 @@ describe("shouldClearPending", () => {
 
   it("drops a record this very attempt wrote when nothing was sent", () => {
     expect(shouldClearPending(error("keep", false), false)).toBe(true);
+  });
+});
+
+/* -- fix round 1, F1: one slot, one key; a settlement belongs to the attempt that started it -------------------- */
+
+const createScope: PendingScope = { ...scope, returnId: null, operation: "create" };
+
+const DONE = { status: "success" } as const;
+const refusal = (pending: "keep" | "clear", sent: boolean) => ({
+  status: "error" as const,
+  message: "m",
+  fieldErrors: {},
+  kind: "refused" as const,
+  pending,
+  sent,
+});
+const UNSENT = refusal("keep", false);
+
+async function start(at: PendingScope, fingerprint: string): Promise<PendingAttempt> {
+  const begun = await beginPending(storage, at, fingerprint, undefined, mint);
+  if (begun.status !== "ready") throw new Error(begun.status);
+  return begun;
+}
+
+const storedKey = async (at: PendingScope = createScope): Promise<string | undefined> => {
+  const read = await readPending(storage, at);
+  return read.status === "found" ? read.record.key : undefined;
+};
+
+describe("simultaneous starts", () => {
+  it("of the same intent converge on ONE key", async () => {
+    const both = await Promise.all([
+      beginPending(storage, createScope, "f", undefined, mint),
+      beginPending(storage, createScope, "f", undefined, mint),
+    ]);
+    expect(both).toEqual([
+      { status: "ready", key: "key-1", reused: false, start: 1 },
+      { status: "ready", key: "key-1", reused: true, start: 2 },
+    ]);
+    expect(keys).toBe(1);
+    expect(await storedKey()).toBe("key-1");
+  });
+
+  it.each(["create", "accept-decision"] as const)(
+    "of two different %s intents give one key and one mismatch",
+    async (operation) => {
+      const at = { ...scope, operation };
+      const fingerprint = await print();
+      const other = { ...accept, expectedVersion: 4 };
+      const [first, second] = await Promise.all([
+        beginPending(storage, at, fingerprint, accept, mint),
+        beginPending(storage, at, await print(other), other, mint),
+      ]);
+      const winner = first.status === "ready" ? first : second;
+      const loser = first.status === "ready" ? second : first;
+      expect(winner).toMatchObject({ status: "ready", key: "key-1", reused: false });
+      expect(loser).toMatchObject({ status: "mismatch", record: { key: "key-1" } });
+      expect(keys).toBe(1);
+    },
+  );
+
+  it("give up, and write nothing, when the slot never stops changing", async () => {
+    let reads = 0;
+    let writes = 0;
+    const restless: PendingStorage = {
+      getItem: () => `{"v":1,"n":${++reads}}`,
+      setItem: () => void (writes += 1),
+      removeItem: () => undefined,
+    };
+    expect(await beginPending(restless, createScope, "f", undefined, mint)).toEqual({
+      status: "unavailable",
+    });
+    expect(writes).toBe(0);
+    expect(keys).toBe(0);
+    expect(reads).toBeLessThan(40);
+  });
+});
+
+describe("settlePending", () => {
+  it.each([
+    ["success", DONE],
+    ["a settling refusal", refusal("clear", true)],
+  ])("removes its own record on %s, even after a second start reused it", async (_n, state) => {
+    const first = await start(createScope, "f");
+    await start(createScope, "f");
+    expect(settlePending(storage, createScope, first, state)).toEqual({ status: "cleared" });
+    expect(await storedKey()).toBeUndefined();
+  });
+
+  it.each([
+    ["success", DONE],
+    ["a settling refusal", refusal("clear", true)],
+    ["an unsent completion", UNSENT],
+  ])("leaves a replacement alone on a late %s", async (_n, state) => {
+    const old = await start(createScope, "f");
+    discardPending(storage, createScope);
+    const next = await start(createScope, "g");
+    expect(next.key).not.toBe(old.key);
+    expect(settlePending(storage, createScope, old, state)).toEqual({ status: "kept" });
+    expect(await storedKey()).toBe(next.key);
+  });
+
+  it("keeps the record when the first start was never sent but a second one reused its key", async () => {
+    const first = await start(createScope, "f");
+    const second = await start(createScope, "f");
+    expect(settlePending(storage, createScope, first, UNSENT)).toEqual({ status: "kept" });
+    expect(settlePending(storage, createScope, second, UNSENT)).toEqual({ status: "kept" });
+    expect(await storedKey()).toBe("key-1");
+  });
+
+  it("drops an unsent record nobody else has taken up", async () => {
+    const only = await start(createScope, "f");
+    expect(settlePending(storage, createScope, only, UNSENT)).toEqual({ status: "cleared" });
+    expect(await storedKey()).toBeUndefined();
+  });
+
+  it("keeps the record after an unknown result, an unreadable slot or a storage that fails", async () => {
+    const only = await start(createScope, "f");
+    expect(settlePending(storage, createScope, only, refusal("keep", true))).toEqual({
+      status: "kept",
+    });
+    storage.setItem(storageKey(createScope), "not json");
+    expect(settlePending(storage, createScope, only, DONE)).toEqual({ status: "kept" });
+    expect(storage.getItem(storageKey(createScope))).toBe("not json");
+    expect(settlePending(null, createScope, only, DONE)).toEqual({ status: "unavailable" });
+  });
+
+  it("refuses a restored record that does not count its starts", async () => {
+    await start(createScope, "f");
+    const record = JSON.parse(storage.getItem(storageKey(createScope))!) as { starts?: number };
+    delete record.starts;
+    storage.setItem(storageKey(createScope), JSON.stringify(record));
+    expect(await readPending(storage, createScope)).toEqual({ status: "invalid" });
   });
 });
