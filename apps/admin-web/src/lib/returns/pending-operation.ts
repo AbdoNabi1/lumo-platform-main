@@ -3,6 +3,7 @@ import {
   canonicalRef,
   count,
   filled,
+  isIdempotencyKey,
   isRecord,
   listOf,
   nullable,
@@ -182,7 +183,7 @@ async function parseSlot(raw: string | null, scope: PendingScope): Promise<Pendi
   if (
     !isRecord(record) ||
     record["v"] !== 1 ||
-    !filled(record["key"]) ||
+    !isIdempotencyKey(record["key"]) ||
     !filled(record["fingerprint"]) ||
     !positive(record["starts"]) ||
     !isRecord(record["scope"]) ||
@@ -256,12 +257,14 @@ function takeSlot(
     if (scope.operation === "create" || scope.operation === "accept-decision")
       return { status: "mismatch", record: found };
   }
+  const key = same ? found.key : mint();
+  if (!isIdempotencyKey(key)) return { status: "unavailable" };
   const record: PendingRecord = same
     ? { ...found, starts: found.starts + 1 }
     : {
         v: 1,
         scope,
-        key: mint(),
+        key,
         fingerprint,
         starts: 1,
         ...(accept === undefined

@@ -380,3 +380,49 @@ describe("settlePending", () => {
     expect(await readPending(storage, createScope)).toEqual({ status: "invalid" });
   });
 });
+
+/* -- fix round 1, F2: one key format for posted, restored and minted keys ---------------------------------------- */
+
+const BAD_KEYS: [string, string][] = [
+  ["blank", "   "],
+  ["padded at the front", " key-1"],
+  ["padded at the end", "key-1 "],
+  ["an inner space", "key 1"],
+  ["a tab", "key\t1"],
+  ["a line break", "key-1\n"],
+  ["a control character", "key\u00001"],
+  ["not header-safe", "مفتاح"],
+  ["too long", "k".repeat(201)],
+];
+
+describe("the key format", () => {
+  it.each(BAD_KEYS)(
+    "calls a restored key that is %s invalid and never replaces it",
+    async (_n, key) => {
+      await start(createScope, "f");
+      const record = JSON.parse(storage.getItem(storageKey(createScope))!) as { key: string };
+      storage.setItem(storageKey(createScope), JSON.stringify({ ...record, key }));
+      expect(await readPending(storage, createScope)).toEqual({ status: "invalid" });
+      expect(await beginPending(storage, createScope, "f", undefined, mint)).toEqual({
+        status: "invalid",
+      });
+      expect(keys).toBe(1);
+    },
+  );
+
+  it.each(BAD_KEYS)("reports a minted key that is %s and writes nothing", async (_n, key) => {
+    expect(await beginPending(storage, createScope, "f", undefined, () => key)).toEqual({
+      status: "unavailable",
+    });
+    expect(storage.data.size).toBe(0);
+  });
+
+  it("takes 200 visible characters unchanged", async () => {
+    const key = `!~${"k".repeat(198)}`;
+    expect(await beginPending(storage, createScope, "f", undefined, () => key)).toMatchObject({
+      status: "ready",
+      key,
+    });
+    expect(await storedKey()).toBe(key);
+  });
+});

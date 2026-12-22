@@ -1,6 +1,6 @@
 import { fetchOrder } from "@/lib/api/orders";
 import { fetchReturnsByOrder } from "@/lib/api/returns";
-import { canonicalRef } from "./check";
+import { canonicalRef, isIdempotencyKey } from "./check";
 import type { ReturnListDto, ReturnV2Dto } from "./list-dto";
 import { acceptFingerprint, type PendingAcceptLine } from "./pending-operation";
 import type { RefusalDetails } from "./refusals";
@@ -34,7 +34,7 @@ export function readPosted(
   const key = field(formData, "idempotencyKey");
   const orderId = field(formData, "orderId");
   if (field(formData, RETURNS_UI_VERSION_FIELD) !== RETURNS_UI_VERSION) return null;
-  if (key.length === 0 || key.length > 200 || orderId.length === 0) return null;
+  if (!isIdempotencyKey(key) || orderId.length === 0) return null;
   return { key, orderId };
 }
 

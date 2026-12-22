@@ -783,3 +783,36 @@ describe("the other inputs and the retired actions", () => {
     expect(writeCalls()).toBe(0);
   });
 });
+
+/* -- fix round 1, F2: a key a header would change is an old page, not an unkeyed create --------------------------- */
+
+describe("the posted key", () => {
+  it.each([
+    ["blank", "   "],
+    ["padded at the front", " key-1"],
+    ["padded at the end", "key-1 "],
+    ["an inner space", "key 1"],
+    ["a tab", "key\t1"],
+    ["a line break", "key-1\n"],
+    ["a control character", "key\u00001"],
+    ["not header-safe", "مفتاح"],
+    ["too long", "k".repeat(201)],
+  ])("that is %s reaches no API", async (_name, key) => {
+    for (const [action, fields] of [
+      [actions.createReturnAction, { ...POSTED, ...CREATE_FIELDS }],
+      [actions.decideReturnAction, { ...TARGET, approved: "true" }],
+    ] as const) {
+      const state = await action(IDLE, form({ ...fields, idempotencyKey: key }));
+      expect(state).toMatchObject({ kind: "reload", sent: false });
+    }
+    expect(api.fetchReturnsByOrder).not.toHaveBeenCalled();
+    expect(writeCalls()).toBe(0);
+  });
+
+  it("that is valid is posted unchanged, at full length", async () => {
+    const idempotencyKey = `!~${"k".repeat(198)}`;
+    api.submitDecision.mockResolvedValue({ outcome: "unknown" });
+    await actions.decideReturnAction(IDLE, form({ ...TARGET, approved: "true", idempotencyKey }));
+    expect(api.submitDecision).toHaveBeenCalledWith(RETURN_ID, { approved: true }, idempotencyKey);
+  });
+});

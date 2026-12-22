@@ -463,6 +463,23 @@ describe("proven writes (wave 3b-1b-3): success is only what the server proved",
   });
 });
 
+describe("a write without a usable key", () => {
+  it.each(["", "   ", " key-1", "key-1\n", "k".repeat(201)])(
+    "is not sent at all (%j)",
+    async (key) => {
+      expect.hasAssertions();
+      const fetchMock = vi.fn();
+      vi.stubGlobal("fetch", fetchMock);
+      const { submitCreateReturn, submitDecision } = await import("./returns");
+      const line = { orderItemRef: LINE_A, quantity: 1, reasonCode: "d" };
+      const create = await submitCreateReturn({ orderRef: ORDER_ID, items: [line] }, key);
+      const decision = await submitDecision(RETURN_ID, { approved: true }, key);
+      for (const result of [create, decision]) expect(result).toMatchObject({ outcome: "invalid" });
+      expect(fetchMock).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe("the retired legacy routes", () => {
   it("names neither /accept nor /receive anywhere in the returns client", async () => {
     expect.hasAssertions();

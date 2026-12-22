@@ -1,4 +1,4 @@
-import { canonicalRef } from "@/lib/returns/check";
+import { canonicalRef, isIdempotencyKey } from "@/lib/returns/check";
 import { isReturnListDto, type ReturnListDto } from "@/lib/returns/list-dto";
 import { getAdminApi, mutateAdminApi, type MutationResult } from "./client";
 
@@ -128,6 +128,10 @@ async function proven<T>(
   idempotencyKey: string,
   isProof: (value: unknown) => value is T,
 ): Promise<ReturnWriteResult<T>> {
+  // a header would trim or drop a malformed key, and the API reads an empty one as "no key": refuse to send
+  if (!isIdempotencyKey(idempotencyKey)) {
+    return { outcome: "invalid", message: "Unusable idempotency key", fields: [] };
+  }
   const result = await mutateAdminApi(
     `/api/v1${path}`,
     { method: "POST", body, idempotencyKey },

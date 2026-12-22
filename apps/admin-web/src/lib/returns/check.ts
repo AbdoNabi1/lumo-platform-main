@@ -18,6 +18,15 @@ export const positive: Check = (value) => Number.isSafeInteger(value) && (value 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const uuid: Check = (value) => typeof value === "string" && UUID.test(value);
 
+/**
+ * A key that reaches the API byte for byte: 1-200 visible ASCII characters. A header would trim or refuse anything else,
+ * and a trimmed-away key turns a keyed create into an unkeyed one. Nothing is normalised here: a bad key is rejected.
+ */
+const IDEMPOTENCY_KEY = /^[\x21-\x7e]{1,200}$/;
+export function isIdempotencyKey(value: unknown): value is string {
+  return typeof value === "string" && IDEMPOTENCY_KEY.test(value);
+}
+
 /** Lowercases a UUID-shaped ref; any other text is unchanged (the domain's own `canonicalRef`). */
 export function canonicalRef(ref: string): string {
   return UUID.test(ref) ? ref.toLowerCase() : ref;
