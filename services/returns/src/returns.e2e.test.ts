@@ -3,7 +3,7 @@ import type { Clock, IdGenerator } from "@platform/contracts";
 import { InMemoryEventSerializer } from "@platform/domain-events/testing";
 import { wireReturns } from "./composition";
 import { InMemoryReturnOrders } from "./infrastructure/in-memory-return-orders";
-import { acceptThroughRepository } from "./testing/accepted-return-fixture";
+import type { ReturnStockPort } from "./application/ports";
 
 const TENANT = "tenant-a";
 const ORDER = "00000000-0000-4000-8000-000000000001";
@@ -27,14 +27,38 @@ function wire() {
     { orderItemRef: LINE, productRef: PRODUCT, variantRef: null, quantity: 2 },
   ]);
   const ids = sequentialIds();
+  const calls: string[] = [];
+  const stock: ReturnStockPort = {
+    preview: async () => {
+      throw new Error("unavailable");
+    },
+    apply: async (request) => {
+      calls.push(request.returnId);
+      return {
+        ok: true,
+        lines: request.lines.map((line) => ({
+          orderItemRef: line.orderItemRef,
+          disposition: line.disposition,
+          requestedQuantity: line.quantity,
+          appliedQuantity: line.disposition === "restock" ? line.quantity : 0,
+          outcome: line.disposition === "restock" ? "restocked" : "no_stock_effect",
+          itemId: line.disposition === "restock" ? "0000000a-0000-4000-8000-0000000000aa" : null,
+          warehouseId:
+            line.disposition === "restock" ? "0000000b-0000-4000-8000-0000000000bb" : null,
+        })),
+      };
+    },
+  };
   return {
     ...wireReturns({
       serializer: new InMemoryEventSerializer(),
       idGenerator: ids,
       clock,
       orders,
+      stock,
     }),
     ids,
+    stockCalls: calls,
   };
 }
 
@@ -133,19 +157,20 @@ describe("returns (end to end)", () => {
       status: "inspection_completed",
     });
 
-    // the public legacy accept never succeeds and changes nothing; the accepted aggregate is seeded through the SAME
-    // repository for the downstream resolution assertions only
+    // The public legacy accept still refuses; the following versioned decision owns the stock decision.
     const legacyAccept = await app.returns.accept({ tenantId: TENANT, returnId: id });
     expect(legacyAccept.status).toBe(409);
     expect(body<{ code: string }>(legacyAccept).code).toBe("UPDATE_REQUIRED");
     expect((await app.repository.findById(id, TENANT))?.status.value).toBe("inspection_completed");
-    await acceptThroughRepository(app.repository, {
+    const accepted = await app.returns.acceptDecision({
       tenantId: TENANT,
       returnId: id,
-      dispositions: [{ orderItemRef: LINE, disposition: "restock" }],
-      ids: app.ids,
-      clock,
+      actorId: STAFF,
+      items: [{ orderItemRef: LINE, disposition: "restock" }],
     });
+    expect(accepted.status).toBe(200);
+    expect(body<{ lines: unknown[] }>(accepted).lines).toHaveLength(1);
+    expect(app.stockCalls).toEqual([id]);
 
     const resolved = await app.returns.resolution({
       tenantId: TENANT,
@@ -298,13 +323,13 @@ describe("returns (end to end)", () => {
     const restock = {
       tenantId: TENANT,
       returnId: id,
-      dispositions: [{ orderItemRef: LINE, disposition: "restock" }],
-      ids: app.ids,
-      clock,
+      actorId: STAFF,
+      items: [{ orderItemRef: LINE, disposition: "restock" }],
     };
-    await expect(acceptThroughRepository(app.repository, restock)).rejects.toThrow(
-      /RETURN_EVIDENCE_MISSING/,
-    );
+    const refused = await app.returns.acceptDecision(restock);
+    expect(refused.status).toBe(409);
+    expect(refused.body).toMatchObject({ code: "RETURN_EVIDENCE_MISSING" });
+    expect(app.stockCalls).toEqual([]);
     expect((await app.repository.findById(id, TENANT))?.status.value).toBe("inspection_completed");
 
     const reattested = await app.returns.markReceived({
@@ -313,7 +338,8 @@ describe("returns (end to end)", () => {
       actorId: STAFF,
     });
     expect(reattested.status).toBe(200);
-    await acceptThroughRepository(app.repository, restock);
+    expect((await app.returns.acceptDecision(restock)).status).toBe(200);
+    expect(app.stockCalls).toEqual([id]);
     expect((await app.repository.findById(id, TENANT))?.status.value).toBe("items_accepted");
   });
 

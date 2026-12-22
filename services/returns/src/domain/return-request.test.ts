@@ -225,10 +225,39 @@ describe("ReturnRequest", () => {
       ],
       "evt-5",
       T3,
+      AcceptDecision.create(
+        STAFF,
+        T3,
+        [
+          { orderItemRef: LINE_A, disposition: "restock", itemId: null },
+          { orderItemRef: LINE_B, disposition: "discard", itemId: null },
+        ],
+        [
+          {
+            orderItemRef: LINE_A,
+            disposition: "restock",
+            requestedQuantity: 2,
+            appliedQuantity: 2,
+            outcome: "restocked",
+            itemId: LINE_A,
+            warehouseId: LINE_B,
+          },
+          {
+            orderItemRef: LINE_B,
+            disposition: "discard",
+            requestedQuantity: 3,
+            appliedQuantity: 0,
+            outcome: "no_stock_effect",
+            itemId: null,
+            warehouseId: null,
+          },
+        ],
+      ),
     );
     expect(rr.status.value).toBe("items_accepted");
     expect(rr.items[0]?.disposition?.value).toBe("restock");
     expect(rr.items[1]?.disposition?.value).toBe("discard");
+    expect(rr.acceptDecision?.outcomes).toHaveLength(2);
 
     const decision = RefundDecision.create("refund", 1999, "USD");
     if (!decision.ok) throw new Error("invalid fixture");
@@ -237,6 +266,7 @@ describe("ReturnRequest", () => {
     rr.close("evt-7", T3);
     expect(rr.status.value).toBe("closed");
     expect(rr.receipt?.kind).toBe("manual_receipt");
+    expect(rr.acceptDecision?.outcomes).toHaveLength(2);
     expect(rr.inspections).toHaveLength(2);
   });
 

@@ -5,7 +5,7 @@ import type { ReturnRequest } from "../domain/return-request";
 import type { ReturnListing, ReturnRequestRepository } from "../domain/return-request-repository";
 import { DecideResolution } from "./return-lifecycle.use-cases";
 import type { PaymentsPort } from "./ports";
-import { seedAcceptedReturn } from "../testing/accepted-return-fixture";
+import { seedDecisionAcceptedReturn } from "../testing/accepted-return-fixture";
 
 /**
  * Phase A.13.1 — Returns refund transaction-boundary closure.
@@ -131,11 +131,17 @@ async function buildAcceptedReturn(
   _unitOfWork: TenantScopedUnitOfWork,
 ): Promise<string> {
   const ids = idGenerator();
-  return seedAcceptedReturn(returns, {
+  return seedDecisionAcceptedReturn(returns, {
     tenantId: "tenant-a",
     returnId: ids.generate(),
     orderRef: "order-1",
-    lines: [{ orderItemRef: "order-item-1", productRef: "product-1", quantity: 1 }],
+    lines: [
+      {
+        orderItemRef: "0000000a-0000-4000-8000-0000000000aa",
+        productRef: "product-1",
+        quantity: 1,
+      },
+    ],
     ids,
     clock,
   });

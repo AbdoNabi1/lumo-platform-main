@@ -1,3 +1,5 @@
+import { AcceptItems } from "../application/accept-items.use-case";
+import { InMemoryTenantScopedUnitOfWork } from "../infrastructure/in-memory-unit-of-work";
 import type { Clock, IdGenerator } from "@platform/contracts";
 import { ProductRef, UniqueEntityId } from "@platform/domain";
 import { ReturnInspection } from "../domain/return-inspection";
@@ -107,6 +109,84 @@ export async function seedAcceptedReturn(
   );
   returnRequest.pullDomainEvents();
   await returns.save(returnRequest, options.tenantId);
+  return options.returnId;
+}
+
+/** TEST ONLY: build the downstream fixture through the real decision use case. */
+export async function seedDecisionAcceptedReturn(
+  returns: ReturnRequestRepository,
+  options: {
+    readonly tenantId: string;
+    readonly returnId: string;
+    readonly orderRef: string;
+    readonly lines: readonly AcceptedReturnLine[];
+    readonly ids: IdGenerator;
+    readonly clock: Clock;
+  },
+): Promise<string> {
+  const items = options.lines.map((line) =>
+    ReturnItem.create(
+      UniqueEntityId.from(line.orderItemRef),
+      line.orderItemRef,
+      required(ProductRef.create(line.productRef)),
+      line.quantity,
+      required(ReturnReason.create("defective")),
+    ),
+  );
+  const rr = ReturnRequest.create(UniqueEntityId.from(options.returnId), options.orderRef, items, {
+    createdAt: options.clock.now(),
+  });
+  walkToInspectionCompleted(rr, options.ids, options.clock);
+  rr.pullDomainEvents();
+  await returns.save(rr, options.tenantId);
+  const facts = {
+    canonicalRef: options.orderRef,
+    open: true,
+    cancelled: false,
+    hasShipmentEvidence: true,
+    orderRefAliases: [options.orderRef],
+    lines: options.lines.map((line) => ({
+      orderItemRef: line.orderItemRef,
+      productRef: line.productRef,
+      variantRef: null,
+      quantity: line.quantity,
+    })),
+  };
+  const read = () => Promise.resolve(facts);
+  const useCase = new AcceptItems({
+    returns,
+    unitOfWork: new InMemoryTenantScopedUnitOfWork(),
+    idGenerator: options.ids,
+    clock: options.clock,
+    orders: { readInTx: read, lockAndReadInTx: read },
+    stock: {
+      preview: () => Promise.reject(new Error("fixture preview unavailable")),
+      apply: (request) =>
+        Promise.resolve({
+          ok: true,
+          lines: request.lines.map((line) => ({
+            orderItemRef: line.orderItemRef,
+            disposition: line.disposition,
+            requestedQuantity: line.quantity,
+            appliedQuantity: line.disposition === "restock" ? line.quantity : 0,
+            outcome: line.disposition === "restock" ? "restocked" : "no_stock_effect",
+            itemId: line.disposition === "restock" ? "0000000b-0000-4000-8000-0000000000bb" : null,
+            warehouseId:
+              line.disposition === "restock" ? "0000000c-0000-4000-8000-0000000000cc" : null,
+          })),
+        }),
+    },
+  });
+  const result = await useCase.execute({
+    tenantId: options.tenantId,
+    returnId: options.returnId,
+    actorId: FIXTURE_ACTOR,
+    items: options.lines.map((line) => ({
+      orderItemRef: line.orderItemRef,
+      disposition: line.disposition ?? "restock",
+    })),
+  });
+  if (!result.ok) throw result.error;
   return options.returnId;
 }
 

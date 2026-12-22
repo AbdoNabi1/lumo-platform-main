@@ -5,7 +5,7 @@ import type { ReturnListing, ReturnRequestRepository } from "../domain/return-re
 import { DecideResolution } from "./return-lifecycle.use-cases";
 import type { PaymentsPort, RefundVerificationPort } from "./ports";
 import { InMemoryTenantScopedUnitOfWork } from "../infrastructure/in-memory-unit-of-work";
-import { seedAcceptedReturn } from "../testing/accepted-return-fixture";
+import { seedDecisionAcceptedReturn } from "../testing/accepted-return-fixture";
 
 /**
  * Phase A.2 — Task 4 exploit proof + Task 6 regression: exercises `DecideResolution` directly
@@ -82,11 +82,17 @@ class SpyPaymentsPort implements PaymentsPort {
  */
 async function buildAcceptedReturn(returns: ReturnRequestRepository): Promise<string> {
   const ids = idGenerator();
-  return seedAcceptedReturn(returns, {
+  return seedDecisionAcceptedReturn(returns, {
     tenantId: "tenant-a",
     returnId: ids.generate(),
     orderRef: "order-1",
-    lines: [{ orderItemRef: "order-item-1", productRef: "product-1", quantity: 1 }],
+    lines: [
+      {
+        orderItemRef: "0000000a-0000-4000-8000-0000000000aa",
+        productRef: "product-1",
+        quantity: 1,
+      },
+    ],
     ids,
     clock,
   });
