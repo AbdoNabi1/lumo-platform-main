@@ -7,7 +7,7 @@ import { ReturnItem } from "../domain/value-objects/return-item";
 import { ReturnReason } from "../domain/value-objects/return-reason";
 
 /**
- * TEST WIRING ONLY (never exported from the package): the public legacy accept is refused (`UPDATE_REQUIRED`), so a
+ * TEST WIRING ONLY (reachable only through the `@platform/returns/testing` subpath, never the package root): the public legacy accept is refused (`UPDATE_REQUIRED`), so a
  * downstream test that needs an ACCEPTED return seeds one through the SAME repository the code under test reads — built
  * with the strict domain methods (manual receipt, full inspection, a per-line disposition), never by forcing a status.
  */

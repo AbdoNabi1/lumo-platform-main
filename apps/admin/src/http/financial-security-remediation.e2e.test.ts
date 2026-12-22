@@ -8,7 +8,8 @@ import { adminRoutes } from "./admin-routes";
 import { cartRoutes } from "./cart-routes";
 import { checkoutRoutes } from "./checkout-routes";
 import { paymentsRoutes } from "./payments-routes";
-import { placeTestOrderWithLines } from "./testing/orders-harness";
+import { acceptThroughRepository } from "@platform/returns/testing";
+import { placeTestOrderWithLines, returnRequestRepositoryOf } from "./testing/orders-harness";
 import {
   controllerDriver,
   seedSingleVariantProduct,
@@ -531,14 +532,10 @@ describe("Phase A.1 — F-04: Returns refund amount is bounded when a refundable
       await admin.returns.rma(staff, { tenantId: "tenant-local", returnId, rmaNumber: "RMA-1" }),
       "rma",
     );
+    // the real named actions: a manual receipt, then the full-quantity inspection that completes it
     unwrap(
-      await admin.returns.receive(staff, {
-        tenantId: "tenant-local",
-        returnId,
-        source: "warehouse-1",
-        callbackId: "cb-1",
-      }),
-      "receive",
+      await admin.returns.markReceived(staff, { tenantId: "tenant-local", returnId }),
+      "mark-received",
     );
     unwrap(
       await admin.returns.inspection(staff, {
@@ -546,25 +543,23 @@ describe("Phase A.1 — F-04: Returns refund amount is bounded when a refundable
         returnId,
         itemRef: lineRef,
         passed: true,
+        confirmedQuantity: 1,
       }),
       "inspection",
     );
-    unwrap(
-      await admin.returns.advance(staff, {
-        tenantId: "tenant-local",
-        returnId,
-        toStatus: "inspection_completed",
-      }),
-      "advance to inspection_completed",
-    );
-    unwrap(
-      await admin.returns.accept(staff, {
-        tenantId: "tenant-local",
-        returnId,
-        items: [{ orderItemRef: lineRef, disposition: "restock" }],
-      }),
-      "accept",
-    );
+    // the public legacy accept is gone: it refuses and changes nothing ...
+    const legacy = await admin.returns.accept(staff, { tenantId: "tenant-local", returnId });
+    expect(legacy.status).toBe(409);
+    expect((legacy.body as { code: string }).code).toBe("UPDATE_REQUIRED");
+    // ... so the ACCEPTED aggregate the resolution assertions need is seeded through the SAME repository (test wiring
+    // only, strict domain methods: manual receipt + full inspection are already stored above)
+    await acceptThroughRepository(returnRequestRepositoryOf(admin), {
+      tenantId: "tenant-local",
+      returnId,
+      dispositions: [{ orderItemRef: lineRef, disposition: "restock" }],
+      ids: { generate: () => crypto.randomUUID() },
+      clock: { now: () => new Date() },
+    });
     return returnId;
   }
 

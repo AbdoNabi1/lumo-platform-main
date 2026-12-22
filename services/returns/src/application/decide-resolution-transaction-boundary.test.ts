@@ -1,14 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { Clock, IdGenerator } from "@platform/contracts";
-import { ProductRef, UniqueEntityId } from "@platform/domain";
 import type { TenantScopedUnitOfWork } from "./ports";
-import { ReturnRequest } from "../domain/return-request";
-import { ReturnItem } from "../domain/value-objects/return-item";
-import { ReturnReason } from "../domain/value-objects/return-reason";
+import type { ReturnRequest } from "../domain/return-request";
 import type { ReturnListing, ReturnRequestRepository } from "../domain/return-request-repository";
-import { AcceptItems, DecideResolution, InspectItems } from "./return-lifecycle.use-cases";
+import { DecideResolution } from "./return-lifecycle.use-cases";
 import type { PaymentsPort } from "./ports";
-import { InMemoryInventoryAdapter } from "../infrastructure/in-memory-port-adapters";
+import { seedAcceptedReturn } from "../testing/accepted-return-fixture";
 
 /**
  * Phase A.13.1 — Returns refund transaction-boundary closure.
@@ -124,67 +121,24 @@ function idGenerator(): IdGenerator {
   return { generate: () => `id-${(n += 1)}` };
 }
 
-/** Builds a return request already at `items_accepted` — the only status `decideResolution` accepts from. */
+/**
+ * A return already at `items_accepted` — the only status `decideResolution` accepts from. The public legacy accept is
+ * refused now, so the accepted aggregate is SEEDED through the same repository (strict domain walk: manual receipt, full
+ * inspection, a restock disposition) — test wiring only, for the downstream refund-boundary assertions below.
+ */
 async function buildAcceptedReturn(
   returns: ReturnRequestRepository,
-  unitOfWork: TenantScopedUnitOfWork,
+  _unitOfWork: TenantScopedUnitOfWork,
 ): Promise<string> {
   const ids = idGenerator();
-  const reason = ReturnReason.create("defective");
-  const productRef = ProductRef.create("product-1");
-  if (!reason.ok || !productRef.ok) throw new Error("invalid fixture");
-  const item = ReturnItem.create(
-    UniqueEntityId.from("order-item-1"),
-    "order-item-1",
-    productRef.value,
-    1,
-    reason.value,
-  );
-  const returnRequest = ReturnRequest.create(UniqueEntityId.from(ids.generate()), "order-1", [
-    item,
-  ]);
-  returnRequest.pullDomainEvents();
-  const returnId = returnRequest.id.toString();
-  await returns.save(returnRequest, "tenant-a");
-
-  const deps = { returns, unitOfWork, idGenerator: ids, clock };
-
-  const approve = returnRequest;
-  approve.approve(ids.generate(), clock.now());
-  approve.pullDomainEvents();
-  await returns.save(approve, "tenant-a");
-
-  approve.generateRma("RMA-1", ids.generate(), clock.now());
-  approve.pullDomainEvents();
-  await returns.save(approve, "tenant-a");
-
-  approve.recordWarehouseCallback(clock.now(), "cb-1");
-  approve.receivePackage(ids.generate(), clock.now());
-  approve.pullDomainEvents();
-  await returns.save(approve, "tenant-a");
-
-  const inspectItems = new InspectItems(deps);
-  const inspected = await inspectItems.execute({
+  return seedAcceptedReturn(returns, {
     tenantId: "tenant-a",
-    returnId,
-    itemRef: "order-item-1",
-    passed: true,
+    returnId: ids.generate(),
+    orderRef: "order-1",
+    lines: [{ orderItemRef: "order-item-1", productRef: "product-1", quantity: 1 }],
+    ids,
+    clock,
   });
-  if (!inspected.ok) throw new Error(`inspection failed: ${JSON.stringify(inspected.error)}`);
-
-  approve.transition("inspection_completed", ids.generate(), clock.now());
-  approve.pullDomainEvents();
-  await returns.save(approve, "tenant-a");
-
-  const acceptItems = new AcceptItems({ ...deps, inventoryPort: new InMemoryInventoryAdapter() });
-  const accepted = await acceptItems.execute({
-    tenantId: "tenant-a",
-    returnId,
-    items: [{ orderItemRef: "order-item-1", disposition: "restock" }],
-  });
-  if (!accepted.ok) throw new Error(`accept failed: ${JSON.stringify(accepted.error)}`);
-
-  return returnId;
 }
 
 describe("Task 2/12 — exploit + fix proof: PaymentsPort.requestRefund must run with zero Returns transactions open", () => {

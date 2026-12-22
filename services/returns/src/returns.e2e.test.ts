@@ -1,13 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import type { Clock, IdGenerator } from "@platform/contracts";
 import { InMemoryEventSerializer } from "@platform/domain-events/testing";
 import { wireReturns } from "./composition";
 import { InMemoryReturnOrders } from "./infrastructure/in-memory-return-orders";
+import { acceptThroughRepository } from "./testing/accepted-return-fixture";
 
 const TENANT = "tenant-a";
 const ORDER = "00000000-0000-4000-8000-000000000001";
 const LINE = "00000000-0000-4000-8000-000000000002";
 const PRODUCT = "00000000-0000-4000-8000-000000000003";
+const STAFF = "00000000-0000-4000-8000-000000000011";
 
 function sequentialIds(): IdGenerator {
   let counter = 0;
@@ -24,15 +26,21 @@ function wire() {
   orders.seed(TENANT, ORDER, [
     { orderItemRef: LINE, productRef: PRODUCT, variantRef: null, quantity: 2 },
   ]);
-  return wireReturns({
-    serializer: new InMemoryEventSerializer(),
-    idGenerator: sequentialIds(),
-    clock,
-    orders,
-  });
+  const ids = sequentialIds();
+  return {
+    ...wireReturns({
+      serializer: new InMemoryEventSerializer(),
+      idGenerator: ids,
+      clock,
+      orders,
+    }),
+    ids,
+  };
 }
 
-async function newReturnId(app: ReturnType<typeof wire>): Promise<string> {
+type App = ReturnType<typeof wire>;
+
+async function newReturnId(app: App): Promise<string> {
   const created = await app.returns.create({
     tenantId: TENANT,
     orderRef: ORDER,
@@ -49,55 +57,95 @@ async function newReturnId(app: ReturnType<typeof wire>): Promise<string> {
   return (created.body as { returnId: string }).returnId;
 }
 
+async function atRmaGenerated(app: App): Promise<string> {
+  const id = await newReturnId(app);
+  expect(
+    (await app.returns.decision({ tenantId: TENANT, returnId: id, approved: true })).status,
+  ).toBe(200);
+  expect(
+    (await app.returns.rma({ tenantId: TENANT, returnId: id, rmaNumber: "RMA-1" })).status,
+  ).toBe(200);
+  return id;
+}
+
+async function atInspectionCompleted(app: App): Promise<string> {
+  const id = await atRmaGenerated(app);
+  expect(
+    (await app.returns.markReceived({ tenantId: TENANT, returnId: id, actorId: STAFF })).status,
+  ).toBe(200);
+  const inspected = await app.returns.inspection({
+    tenantId: TENANT,
+    returnId: id,
+    actorId: STAFF,
+    itemRef: LINE,
+    passed: true,
+    confirmedQuantity: 1,
+  });
+  expect(inspected.status).toBe(200);
+  expect((inspected.body as { completed: boolean }).completed).toBe(true);
+  return id;
+}
+
+function body<T>(response: { body: unknown }): T {
+  return response.body as T;
+}
+
 describe("returns (end to end)", () => {
-  it("runs the full Sprint 4.11 RMA flow to refund, publishing canonical events", async () => {
+  beforeEach(() => {
+    expect.hasAssertions();
+  });
+
+  it("runs the full RMA flow to refund through the named actions, publishing canonical events", async () => {
     const app = wire();
     const id = await newReturnId(app);
 
-    const decided = await app.returns.decision({
-      tenantId: TENANT,
-      returnId: id,
-      approved: true,
-    });
+    const decided = await app.returns.decision({ tenantId: TENANT, returnId: id, approved: true });
     expect(decided.status).toBe(200);
-    expect((decided.body as { status: string }).status).toBe("approved");
+    expect(body<{ status: string }>(decided).status).toBe("approved");
 
     const rma = await app.returns.rma({ tenantId: TENANT, returnId: id, rmaNumber: "RMA-1" });
     expect(rma.status).toBe(200);
-    expect((rma.body as { status: string }).status).toBe("rma_generated");
+    expect(body<{ status: string }>(rma).status).toBe("rma_generated");
 
-    const received = await app.returns.receive({
+    const received = await app.returns.markReceived({
       tenantId: TENANT,
       returnId: id,
-      source: "warehouse-1",
-      callbackId: "cb-1",
+      actorId: STAFF,
+      note: "box intact",
     });
     expect(received.status).toBe(200);
-    expect((received.body as { duplicate: boolean }).duplicate).toBe(false);
-    expect((received.body as { status: string }).status).toBe("package_received");
+    expect(body<{ duplicate: boolean; status: string }>(received)).toMatchObject({
+      duplicate: false,
+      status: "package_received",
+    });
 
     const inspected = await app.returns.inspection({
       tenantId: TENANT,
       returnId: id,
+      actorId: STAFF,
       itemRef: LINE,
       passed: true,
+      confirmedQuantity: 1,
     });
     expect(inspected.status).toBe(200);
+    expect(body<{ completed: boolean; status: string }>(inspected)).toMatchObject({
+      completed: true,
+      status: "inspection_completed",
+    });
 
-    const inspectionDone = await app.returns.advance({
+    // the public legacy accept never succeeds and changes nothing; the accepted aggregate is seeded through the SAME
+    // repository for the downstream resolution assertions only
+    const legacyAccept = await app.returns.accept({ tenantId: TENANT, returnId: id });
+    expect(legacyAccept.status).toBe(409);
+    expect(body<{ code: string }>(legacyAccept).code).toBe("UPDATE_REQUIRED");
+    expect((await app.repository.findById(id, TENANT))?.status.value).toBe("inspection_completed");
+    await acceptThroughRepository(app.repository, {
       tenantId: TENANT,
       returnId: id,
-      toStatus: "inspection_completed",
+      dispositions: [{ orderItemRef: LINE, disposition: "restock" }],
+      ids: app.ids,
+      clock,
     });
-    expect(inspectionDone.status).toBe(200);
-
-    const accepted = await app.returns.accept({
-      tenantId: TENANT,
-      returnId: id,
-      items: [{ orderItemRef: LINE, disposition: "restock" }],
-    });
-    expect(accepted.status).toBe(200);
-    expect((accepted.body as { status: string }).status).toBe("items_accepted");
 
     const resolved = await app.returns.resolution({
       tenantId: TENANT,
@@ -107,7 +155,7 @@ describe("returns (end to end)", () => {
       currency: "USD",
     });
     expect(resolved.status).toBe(200);
-    expect((resolved.body as { status: string }).status).toBe("refund_requested");
+    expect(body<{ status: string }>(resolved).status).toBe("refund_requested");
 
     const closed = await app.returns.advance({
       tenantId: TENANT,
@@ -120,6 +168,7 @@ describe("returns (end to end)", () => {
     expect(app.deliveredEventTypes).toContain("returns.request.approved");
     expect(app.deliveredEventTypes).toContain("returns.package.rma_generated");
     expect(app.deliveredEventTypes).toContain("returns.package.received");
+    expect(app.deliveredEventTypes).toContain("returns.inspection.completed");
     expect(app.deliveredEventTypes).toContain("returns.items.accepted");
     expect(app.deliveredEventTypes).toContain("returns.refund.requested");
   });
@@ -130,7 +179,7 @@ describe("returns (end to end)", () => {
 
     const found = await app.returns.getByOrder({ tenantId: TENANT, orderRef: ORDER.toUpperCase() });
     expect(found.status).toBe(200);
-    expect((found.body as { id: { toString(): string } }).id.toString()).toBe(id);
+    expect(body<{ id: { toString(): string } }>(found).id.toString()).toBe(id);
 
     const missing = await app.returns.getByOrder({
       tenantId: TENANT,
@@ -141,57 +190,175 @@ describe("returns (end to end)", () => {
     expect(freeText.status).toBe(404);
   });
 
-  it("inspection is idempotent by itemRef — a repeat call doesn't change the recorded result", async () => {
+  it("inspection: an exact repeat replays, a changed result conflicts with what is stored, a wrong quantity or unknown line is a 422", async () => {
     const app = wire();
-    const id = await newReturnId(app);
-    await app.returns.decision({ tenantId: TENANT, returnId: id, approved: true });
-    await app.returns.rma({ tenantId: TENANT, returnId: id, rmaNumber: "RMA-2" });
+    const id = await atRmaGenerated(app);
+    await app.returns.markReceived({ tenantId: TENANT, returnId: id, actorId: STAFF });
+    const input = {
+      tenantId: TENANT,
+      returnId: id,
+      actorId: STAFF,
+      itemRef: LINE,
+      confirmedQuantity: 1,
+    };
+
+    const first = await app.returns.inspection({ ...input, passed: true });
+    expect(first.status).toBe(200);
+    const replay = await app.returns.inspection({ ...input, passed: true });
+    expect(replay.status).toBe(200);
+    expect(body<{ changed: boolean }>(replay).changed).toBe(false);
+
+    const changed = await app.returns.inspection({ ...input, passed: false });
+    expect(changed.status).toBe(409);
+    expect(body<{ code: string; details: unknown }>(changed)).toMatchObject({
+      code: "RETURN_INSPECTION_CONFLICT",
+      details: { itemRef: LINE, stored: { passed: true, note: null } },
+    });
+
+    expect(
+      (await app.returns.inspection({ ...input, passed: true, confirmedQuantity: 2 })).status,
+    ).toBe(422);
+    expect(
+      (
+        await app.returns.inspection({
+          ...input,
+          passed: true,
+          itemRef: "00000000-0000-4000-8000-0000000000ee",
+        })
+      ).status,
+    ).toBe(422);
+  });
+
+  it("mark-received: replays identical facts without rewriting, conflicts on a changed note; the legacy receive dedups by its own callback", async () => {
+    const app = wire();
+    const id = await atRmaGenerated(app);
+    const first = await app.returns.markReceived({
+      tenantId: TENANT,
+      returnId: id,
+      actorId: STAFF,
+      note: "a",
+    });
+    expect(body<{ duplicate: boolean }>(first).duplicate).toBe(false);
+    const replay = await app.returns.markReceived({
+      tenantId: TENANT,
+      returnId: id,
+      actorId: STAFF,
+      note: "a",
+    });
+    expect(replay.status).toBe(200);
+    expect(body<{ duplicate: boolean }>(replay).duplicate).toBe(true);
+    const changed = await app.returns.markReceived({
+      tenantId: TENANT,
+      returnId: id,
+      actorId: STAFF,
+      note: "b",
+    });
+    expect(changed.status).toBe(409);
+
+    const other = wire();
+    const otherId = await atRmaGenerated(other);
+    const legacy = {
+      tenantId: TENANT,
+      returnId: otherId,
+      actorId: STAFF,
+      source: "warehouse-1",
+      callbackId: "cb-3",
+    };
+    const firstLegacy = await other.returns.receive(legacy);
+    expect(body<{ duplicate: boolean; status: string }>(firstLegacy)).toMatchObject({
+      duplicate: false,
+      status: "package_received",
+    });
+    const replayLegacy = await other.returns.receive(legacy);
+    expect(replayLegacy.status).toBe(200);
+    expect(body<{ duplicate: boolean }>(replayLegacy).duplicate).toBe(true);
+    expect((await other.repository.findById(otherId, TENANT))?.receipt?.kind).toBe(
+      "legacy_staff_receipt",
+    );
+  });
+
+  it("a legacy receipt never backs a restock until staff re-attest it as manual", async () => {
+    const app = wire();
+    const id = await atRmaGenerated(app);
     await app.returns.receive({
       tenantId: TENANT,
       returnId: id,
+      actorId: STAFF,
       source: "warehouse-1",
-      callbackId: "cb-2",
+      callbackId: "cb-9",
     });
-
-    const first = await app.returns.inspection({
+    await app.returns.inspection({
       tenantId: TENANT,
       returnId: id,
+      actorId: STAFF,
       itemRef: LINE,
       passed: true,
+      confirmedQuantity: 1,
     });
-    expect(first.status).toBe(200);
-    const replay = await app.returns.inspection({
+    const restock = {
       tenantId: TENANT,
       returnId: id,
-      itemRef: LINE,
-      passed: false,
+      dispositions: [{ orderItemRef: LINE, disposition: "restock" }],
+      ids: app.ids,
+      clock,
+    };
+    await expect(acceptThroughRepository(app.repository, restock)).rejects.toThrow(
+      /RETURN_EVIDENCE_MISSING/,
+    );
+    expect((await app.repository.findById(id, TENANT))?.status.value).toBe("inspection_completed");
+
+    const reattested = await app.returns.markReceived({
+      tenantId: TENANT,
+      returnId: id,
+      actorId: STAFF,
     });
-    expect(replay.status).toBe(200);
-    expect((replay.body as { status: string }).status).toBe("package_received");
+    expect(reattested.status).toBe(200);
+    await acceptThroughRepository(app.repository, restock);
+    expect((await app.repository.findById(id, TENANT))?.status.value).toBe("items_accepted");
   });
 
-  it("warehouse-callback idempotency: first processed, replay deduped", async () => {
+  it("reject-items rejects the inspected items with the actor and note and never invents evidence", async () => {
+    const app = wire();
+    const id = await atInspectionCompleted(app);
+    const rejected = await app.returns.rejectItems({
+      tenantId: TENANT,
+      returnId: id,
+      actorId: STAFF,
+      note: "damaged",
+    });
+    expect(rejected.status).toBe(200);
+    expect(body<{ status: string }>(rejected).status).toBe("items_rejected");
+    const stored = await app.repository.findById(id, TENANT);
+    expect(stored?.rejection?.note).toBe("damaged");
+    const closed = await app.returns.advance({
+      tenantId: TENANT,
+      returnId: id,
+      toStatus: "closed",
+    });
+    expect(closed.status).toBe(200);
+  });
+
+  it("the generic transition refuses every named edge and only closes", async () => {
     const app = wire();
     const id = await newReturnId(app);
-    await app.returns.decision({ tenantId: TENANT, returnId: id, approved: true });
-    await app.returns.rma({ tenantId: TENANT, returnId: id, rmaNumber: "RMA-3" });
-
-    const first = await app.returns.receive({
+    const approve = await app.returns.advance({
       tenantId: TENANT,
       returnId: id,
-      source: "warehouse-1",
-      callbackId: "cb-3",
+      toStatus: "approved",
     });
-    expect((first.body as { duplicate: boolean }).duplicate).toBe(false);
-
-    const replay = await app.returns.receive({
+    expect(approve.status).toBe(409);
+    expect(body<{ code: string; details: unknown }>(approve)).toMatchObject({
+      code: "USE_NAMED_ACTION",
+      details: { fromStatus: "requested", toStatus: "approved", action: "decision" },
+    });
+    const bypass = await app.returns.advance({
       tenantId: TENANT,
       returnId: id,
-      source: "warehouse-1",
-      callbackId: "cb-3",
+      toStatus: "inspection_completed",
     });
-    expect(replay.status).toBe(200);
-    expect((replay.body as { duplicate: boolean }).duplicate).toBe(true);
+    expect(bypass.status).toBe(409);
+    expect(body<{ code: string }>(bypass).code).toBe("BUSINESS_RULE");
+    expect((await app.repository.findById(id, TENANT))?.status.value).toBe("requested");
   });
 
   it("rejects an illegal transition (409)", async () => {
@@ -241,6 +408,6 @@ describe("returns (end to end)", () => {
     expect(other.status).toBe(404);
     expect((await app.returns.listByOrder({ tenantId: TENANT, orderRef: ORDER })).status).toBe(200);
     const listed = await app.returns.listByOrder({ tenantId: TENANT, orderRef: ORDER });
-    expect((listed.body as { returns: unknown[] }).returns).toHaveLength(0);
+    expect(body<{ returns: unknown[] }>(listed).returns).toHaveLength(0);
   });
 });

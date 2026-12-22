@@ -11,6 +11,7 @@ import {
   type OrderRefundSource,
   type ShippingPort,
 } from "@platform/orders";
+import type { ReturnRequestRepository } from "@platform/returns";
 import { wireAdmin, type AdminWiringDeps, type WiredAdmin } from "../../composition";
 
 /** Order operations Part 1 — the real in-memory composition with the real role table. */
@@ -210,6 +211,20 @@ export async function callRoute(
       ...(input.headers === undefined ? {} : { headers: input.headers }),
     },
   });
+}
+
+/**
+ * The return repository the wired admin's lifecycle use cases read and write — the SAME instance, reached through the
+ * facade's private fields (test-only, like {@link recordTestRefund}). Downstream tests that need an ACCEPTED return seed
+ * it here with `@platform/returns/testing`, because the public legacy accept is gone (409 `UPDATE_REQUIRED`).
+ */
+export function returnRequestRepositoryOf(admin: WiredAdmin): ReturnRequestRepository {
+  const controller = (admin.returns as unknown as { readonly returns: object }).returns as {
+    readonly deps: {
+      readonly advanceReturn: { readonly deps: { readonly returns: ReturnRequestRepository } };
+    };
+  };
+  return controller.deps.advanceReturn.deps.returns;
 }
 
 let refundSeq = 0;
