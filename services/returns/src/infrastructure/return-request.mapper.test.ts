@@ -4,6 +4,7 @@ import { InMemoryEventSerializer } from "@platform/domain-events/testing";
 import { InMemoryOutboxStore, OutboxWriter, rootEventContext } from "@platform/messaging";
 import { UnexpectedError } from "@platform/utils";
 import { ReturnRequest } from "../domain/return-request";
+import { AcceptDecision } from "../domain/value-objects/accept-decision";
 import { ReturnDisposition } from "../domain/value-objects/return-disposition";
 import { ReturnItem } from "../domain/value-objects/return-item";
 import { ReturnReason } from "../domain/value-objects/return-reason";
@@ -74,6 +75,52 @@ function repository() {
 }
 
 describe("ReturnRequestMapper", () => {
+  it("rehydrates a durable accept decision through the in-memory repository and refuses malformed decisions", async () => {
+    expect.hasAssertions();
+    const decision = AcceptDecision.create(
+      "staff",
+      CREATED,
+      [{ orderItemRef: LINE_1, disposition: "discard", itemId: null }],
+      [
+        {
+          orderItemRef: LINE_1,
+          disposition: "discard",
+          requestedQuantity: 1,
+          appliedQuantity: 0,
+          outcome: "no_stock_effect",
+          itemId: null,
+          warehouseId: null,
+        },
+      ],
+    );
+    const repo = repository();
+    repo.seedRawRow(
+      TENANT,
+      legacyRow({ status: "items_accepted", decision: { accept: decision.toStored() } }),
+    );
+    const loaded = await repo.findById(RETURN_ID, TENANT);
+    expect(loaded?.acceptDecision?.intentDigest).toBe(decision.intentDigest);
+    expect(loaded?.acceptDecision?.decidedAt.toISOString()).toBe(CREATED.toISOString());
+    expect(loaded?.acceptDecision?.outcomes).toEqual(decision.outcomes);
+    expect(ReturnRequestMapper.toRow(loaded as ReturnRequest, TENANT).decision).toEqual({
+      accept: decision.toStored(),
+    });
+    if (loaded === null) throw new Error("missing fixture");
+    await repo.save(loaded, TENANT);
+    expect((await repo.findById(RETURN_ID, TENANT))?.acceptDecision?.intentDigest).toBe(
+      decision.intentDigest,
+    );
+    expect(ReturnRequestMapper.toDomain(legacyRow()).acceptDecision).toBeUndefined();
+    for (const bad of [
+      {},
+      { ...decision.toStored(), decidedAt: "2026-02-31T10:00:00.000Z" },
+      { ...decision.toStored(), intentDigest: "bad" },
+    ]) {
+      repo.seedRawRow(TENANT, legacyRow({ decision: { accept: bad } }));
+      const listing = await repo.listByOrderTolerant(ORDER, TENANT);
+      expect(listing.unreadable).toEqual([{ returnId: RETURN_ID, orderRef: ORDER }]);
+    }
+  });
   it("round-trips items with their variantRef and a disposition through the mapper-backed repository across an update (the omission regression)", async () => {
     expect.hasAssertions();
     const repo = repository();
@@ -157,7 +204,7 @@ describe("ReturnRequestMapper", () => {
 
   it("stores decision verbatim as an opaque JSON object and the receipt evidence as a validated receipt (defaults {})", async () => {
     expect.hasAssertions();
-    const decision = { v: 1, accept: { actorId: "u1", anything: [1, { two: 2 }] } };
+    const decision = { v: 1, other: { actorId: "u1", anything: [1, { two: 2 }] } };
     const receipt = { kind: "manual_receipt", actorId: "u1", at: "2026-12-01T10:00:00.000Z" };
     const loaded = ReturnRequestMapper.toDomain(legacyRow({ decision, receiptEvidence: receipt }));
     expect(loaded.storedDecision).toEqual(decision);

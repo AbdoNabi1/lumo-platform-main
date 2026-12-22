@@ -4,6 +4,7 @@ import { ProductRef, UniqueEntityId } from "@platform/domain";
 import type { EventContext, OutboxWriter } from "@platform/messaging";
 import { ConcurrencyError } from "@platform/utils";
 import { attemptIdFor, ReturnRequest } from "../domain/return-request";
+import { AcceptDecision } from "../domain/value-objects/accept-decision";
 import { ReturnItem } from "../domain/value-objects/return-item";
 import { ReturnReason } from "../domain/value-objects/return-reason";
 import { ReturnSubmission } from "../domain/value-objects/return-submission";
@@ -110,6 +111,39 @@ function setup(options: { rows?: Row[]; ids?: string[]; updateCount?: number } =
 }
 
 describe("PrismaReturnRequestRepository (unit, fake client)", () => {
+  it("round-trips a decision through the fake Prisma update and refuses malformed rows in tolerant lists", async () => {
+    expect.hasAssertions();
+    const decision = AcceptDecision.create(
+      "staff",
+      T0,
+      [{ orderItemRef: LINE, disposition: "discard", itemId: null }],
+      [
+        {
+          orderItemRef: LINE,
+          disposition: "discard",
+          requestedQuantity: 1,
+          appliedQuantity: 0,
+          outcome: "no_stock_effect",
+          itemId: null,
+          warehouseId: null,
+        },
+      ],
+    );
+    const { repo, client } = setup({
+      ids: [RETURN_ID],
+      rows: [storedRow({ status: "items_accepted", decision: { accept: decision.toStored() } })],
+    });
+    const loaded = await repo.findById(RETURN_ID, TENANT, client);
+    expect(loaded?.acceptDecision?.intentDigest).toBe(decision.intentDigest);
+    if (loaded === null) throw new Error("missing");
+    await repo.save(loaded, TENANT, client);
+    const args = client.returnRequest.updateMany.mock.calls[0] as unknown as [{ data: Row }];
+    expect(args[0].data["decision"]).toEqual({ accept: decision.toStored() });
+    const corrupt = setup({ ids: [RETURN_ID], rows: [storedRow({ decision: { accept: {} } })] });
+    expect(
+      (await corrupt.repo.listByOrderTolerant(ORDER, TENANT, corrupt.client)).unreadable,
+    ).toEqual([{ returnId: RETURN_ID, orderRef: ORDER }]);
+  });
   it("create writes the four storage columns, createdAt and the items with their variantRef", async () => {
     expect.hasAssertions();
     const { repo, client, outbox } = setup();

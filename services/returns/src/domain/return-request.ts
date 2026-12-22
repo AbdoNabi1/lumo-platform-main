@@ -679,14 +679,11 @@ export class ReturnRequest extends AggregateRoot<ReturnRequestProps> {
    * needs a MANUAL receipt (`RETURN_EVIDENCE_MISSING`, `details.missing`; a legacy receipt never counts, and an
    * acceptance without any restock does not need a receipt); a `restock` line must have passed inspection (422).
    */
-  acceptItems(
+  validateAcceptance(
     dispositions: readonly {
       readonly orderItemRef: string;
       readonly disposition: ReturnDisposition;
     }[],
-    eventId: string,
-    occurredAt: Date,
-    decision?: AcceptDecision,
   ): void {
     const status = this.props.status.value;
     if (status !== "inspection_completed") {
@@ -755,7 +752,19 @@ export class ReturnRequest extends AggregateRoot<ReturnRequestProps> {
       }
     }
     if (issues.length > 0) throw new ValidationError("Invalid accept decision", issues);
+  }
 
+  acceptItems(
+    dispositions: readonly {
+      readonly orderItemRef: string;
+      readonly disposition: ReturnDisposition;
+    }[],
+    eventId: string,
+    occurredAt: Date,
+    decision?: AcceptDecision,
+  ): void {
+    this.validateAcceptance(dispositions);
+    const chosen = new Map(dispositions.map((entry) => [canonicalRef(entry.orderItemRef), entry]));
     for (const line of this.props.items) {
       const entry = chosen.get(canonicalRef(line.orderItemRef));
       if (entry !== undefined) line.setDisposition(entry.disposition);

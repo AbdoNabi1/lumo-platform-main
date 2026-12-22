@@ -7,6 +7,11 @@ import {
   type ReturnAttemptOutcome,
 } from "../domain/return-attempt";
 import { ReturnInspection } from "../domain/return-inspection";
+import {
+  AcceptDecision,
+  type AcceptIntentLine,
+  type ReturnLineOutcome,
+} from "../domain/value-objects/accept-decision";
 import { ReturnItem } from "../domain/value-objects/return-item";
 import { ReturnRequest, type StoredJsonObject } from "../domain/return-request";
 import { RefundDecision, type ResolutionOutcome } from "../domain/value-objects/refund-decision";
@@ -201,6 +206,87 @@ function storedObject(value: unknown, what: string): StoredJsonObject {
   return value as StoredJsonObject;
 }
 
+function storedAccept(value: StoredJsonObject): AcceptDecision | undefined {
+  if (value["v"] !== undefined && value["v"] !== 1)
+    throw new UnexpectedError("Corrupt return row: unsupported decision version");
+  const raw = value["accept"];
+  if (raw === undefined) return undefined;
+  const invalid = (): never => {
+    throw new UnexpectedError("Corrupt return row: invalid accept decision");
+  };
+  if (
+    !isPlainObject(raw) ||
+    typeof raw["actorId"] !== "string" ||
+    !/\S/.test(raw["actorId"]) ||
+    !isExactIsoInstant(raw["decidedAt"]) ||
+    !Array.isArray(raw["intent"]) ||
+    !Array.isArray(raw["outcomes"]) ||
+    typeof raw["intentDigest"] !== "string"
+  )
+    return invalid();
+  const validRef = (ref: unknown): ref is string =>
+    typeof ref === "string" &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(ref);
+  const validNullableRef = (ref: unknown): boolean => ref === null || validRef(ref);
+  const validDisposition = (v: unknown): boolean =>
+    typeof v === "string" && ReturnDisposition.create(v).ok;
+  for (const line of raw["intent"] as unknown[]) {
+    if (
+      !isPlainObject(line) ||
+      !validRef(line["orderItemRef"]) ||
+      !validDisposition(line["disposition"]) ||
+      !validNullableRef(line["itemId"])
+    )
+      return invalid();
+  }
+  for (const line of raw["outcomes"] as unknown[]) {
+    if (
+      !isPlainObject(line) ||
+      !validRef(line["orderItemRef"]) ||
+      !validDisposition(line["disposition"]) ||
+      !Number.isSafeInteger(line["requestedQuantity"]) ||
+      !Number.isSafeInteger(line["appliedQuantity"]) ||
+      (line["requestedQuantity"] as number) <= 0 ||
+      (line["appliedQuantity"] as number) < 0 ||
+      (line["appliedQuantity"] as number) > (line["requestedQuantity"] as number) ||
+      !["restocked", "capped", "no_recorded_deduction", "no_stock_effect"].includes(
+        line["outcome"] as string,
+      ) ||
+      !validNullableRef(line["itemId"]) ||
+      !validNullableRef(line["warehouseId"])
+    )
+      return invalid();
+  }
+  const intent = raw["intent"] as AcceptIntentLine[];
+  const outcomes = raw["outcomes"] as ReturnLineOutcome[];
+  const decision = AcceptDecision.create(
+    raw["actorId"],
+    new Date(raw["decidedAt"]),
+    intent,
+    outcomes,
+  );
+  if (
+    decision.intentDigest !== raw["intentDigest"] ||
+    decision.intent.some(
+      (line, i) =>
+        line.orderItemRef !== intent[i]?.orderItemRef ||
+        line.disposition !== intent[i]?.disposition ||
+        line.itemId !== intent[i]?.itemId,
+    ) ||
+    new Set(intent.map((l) => l.orderItemRef)).size !== intent.length ||
+    new Set(outcomes.map((l) => l.orderItemRef)).size !== outcomes.length ||
+    intent.length !== outcomes.length ||
+    intent.some(
+      (line) =>
+        !outcomes.some(
+          (o) => o.orderItemRef === line.orderItemRef && o.disposition === line.disposition,
+        ),
+    )
+  )
+    return invalid();
+  return decision;
+}
+
 /** Persistence ↔ aggregate mapping for {@link ReturnRequest}. Mapping only — no I/O. */
 export class ReturnRequestMapper {
   static toDomain(row: ReturnRequestRow, attempts: readonly AttemptRow[] = []): ReturnRequest {
@@ -268,6 +354,7 @@ export class ReturnRequestMapper {
         createdAt: row.createdAt,
         submission,
         decision: storedObject(row.decision, "decision"),
+        acceptDecision: storedAccept(storedObject(row.decision, "decision")),
         receipt: storedReceipt(row.receiptEvidence),
       },
     );

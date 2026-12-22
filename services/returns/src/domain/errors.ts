@@ -21,6 +21,11 @@ export const RETURN_REFUSAL_STATUS = {
   // T2b (declared here because the strict domain accept needs it; T3 owns the endpoint): required receipt/inspection
   // evidence is absent (`details`: missing)
   RETURN_EVIDENCE_MISSING: 409,
+  RETURN_DECISION_CONFLICT: 409,
+  RESTOCK_LOCATION_REQUIRED: 409,
+  RESTOCK_REVIEW_REQUIRED: 409,
+  SHIPMENT_STOCK_PENDING: 409,
+  RESTOCK_UNAVAILABLE: 409,
 } as const;
 export type ReturnRefusalCode = keyof typeof RETURN_REFUSAL_STATUS;
 
@@ -35,7 +40,7 @@ export interface ReturnRefusalOptions {
  * key the transport carries to the client (`toErrorEnvelope` drops `AppError.context`).
  */
 export class ReturnRefusalError extends DomainError {
-  readonly retryable = false;
+  readonly retryable: boolean;
   readonly refusalCode: ReturnRefusalCode;
   readonly fields: readonly FieldIssue[];
   readonly details: Readonly<Record<string, unknown>> | undefined;
@@ -43,6 +48,7 @@ export class ReturnRefusalError extends DomainError {
   constructor(code: ReturnRefusalCode, text: string, options: ReturnRefusalOptions = {}) {
     super(`${code}: ${text}`, { code });
     this.refusalCode = code;
+    this.retryable = code === "SHIPMENT_STOCK_PENDING";
     this.fields = options.fields ?? [];
     this.details = options.details;
   }
