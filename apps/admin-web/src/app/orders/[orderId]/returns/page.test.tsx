@@ -325,6 +325,37 @@ describe("a create whose reply was lost", () => {
   });
 });
 
+describe("an unreadable saved attempt", () => {
+  const slot = `morbeh.returns.pending.v1:${JSON.stringify([
+    "tenant-1",
+    "staff-1",
+    ORDER_ID,
+    null,
+    "create",
+    null,
+  ])}`;
+
+  it("is shown without its text, sends nothing, and is given up only by a person", async () => {
+    storage.setItem(slot, "{garbled private words");
+    const view = await show();
+    const panel = screen.getByRole("region", { name: ops.recoveryTitle });
+    expect(panel).toHaveTextContent(ops.recoveryUnreadable.replace("{what}", ops.what.create));
+    expect(within(panel).queryByRole("button", { name: ops.sendAgain })).toBeNull();
+    expect(view.container.textContent).not.toContain("garbled");
+    fill();
+    await press(createButton());
+    expect(await screen.findByText(ops.unreadable)).toBeInTheDocument();
+    expect(creates()).toHaveLength(0);
+    expect(storage.data.get(slot)).toBe("{garbled private words");
+
+    await press(screen.getByRole("button", { name: ops.startOver }));
+    const dialog = await screen.findByRole("dialog");
+    await press(within(dialog).getByRole("button", { name: ops.startOver }));
+    expect(storage.data.size).toBe(0);
+    expect(screen.queryByRole("region", { name: ops.recoveryTitle })).toBeNull();
+  });
+});
+
 const CAPACITY = { outcome: "conflict", message: "m", code: "RETURN_QUANTITY_EXCEEDED" };
 
 describe("two owners overlapping on one create", () => {

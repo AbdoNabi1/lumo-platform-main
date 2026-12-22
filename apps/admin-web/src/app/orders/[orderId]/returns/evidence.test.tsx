@@ -353,6 +353,26 @@ describe("rejecting the inspected items", () => {
     await waitFor(() => expect(document.activeElement).toBe(button(ops.dismiss)));
   });
 
+  it.each([
+    ["a success", { outcome: "ok", data: { returnId: RETURN_ID } }, "items_rejected"],
+    ["a refusal", { outcome: "conflict", message: "m", code: "BUSINESS_RULE" }, "items_accepted"],
+  ])("leaves focus where the person moved it, after %s", async (_n, settled, status) => {
+    const view = await show();
+    const dialog = await sendAndWait();
+    await press(within(dialog).getByRole("button", { name: copy.rejectCancel }));
+    await waitFor(() => expect(document.activeElement).toHaveTextContent(copy.rejectingItems));
+    const elsewhere = screen.getByRole("link", { name: facts.back });
+    elsewhere.focus();
+    current = received(status, { version: 4 });
+    const refreshed = await page();
+    await act(async () => {
+      answer.resolve(settled);
+      view.rerender(refreshed);
+    });
+    expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    expect(document.activeElement).toBe(elsewhere);
+  });
+
   it("shows a refusal inside the open dialog and keeps the note", async () => {
     await show();
     const dialog = await sendAndWait();
