@@ -163,12 +163,17 @@ export type MissingEvidence =
 
 const NON_BLANK = /\S/;
 
-/** The namespace of every callback attempt written since T2b (the JSON tuple that follows can never be spelled by a plain `source:callbackId`). */
-const LEGACY_CALLBACK_PREFIX = "legacy_staff_v2:";
+/** The namespace of every callback attempt written since T2b. Its separator is `|`, never `:`. */
+const LEGACY_CALLBACK_PREFIX = "legacy_staff_v2|";
 
-/** `legacy_staff_v2:` + the JSON array `[source, callbackId]`: injective in the pair, so distinct pairs never collide. */
+/**
+ * `legacy_staff_v2|` + the JSON array `[source, callbackId]` with every colon written as the literal JSON escape `\u003a`.
+ * Injective in the pair (a literal backslash in the text is itself escaped by JSON as `\\`, so `\u003a` text and a real
+ * colon never alias), and it holds NO raw colon. Every pre-wave key (`${source}:${callbackId}`) holds at least one raw colon,
+ * so the new alphabet is disjoint from all old references whatever strings an old request carried.
+ */
 function legacyCallbackReference(source: string, callbackId: string): string {
-  return `${LEGACY_CALLBACK_PREFIX}${JSON.stringify([source, callbackId])}`;
+  return `${LEGACY_CALLBACK_PREFIX}${JSON.stringify([source, callbackId]).replaceAll(":", "\\u003a")}`;
 }
 
 function invalid(field: string, message: string): ValidationError {
@@ -416,7 +421,7 @@ export class ReturnRequest extends AggregateRoot<ReturnRequestProps> {
    * - `ambiguous`: a genuinely pre-wave `source:callbackId` attempt spells it, but that old encoding has several valid
    *   splits, so equality can never be inferred (the caller must refuse, not guess);
    * - `none`: neither.
-   * A new-format reference is never compared through the old spelling.
+   * The exact new key is compared first, then the old spelling with no prefix exclusion (the alphabets are disjoint).
    */
   legacyCallbackState(source: string, callbackId: string): "replayed" | "ambiguous" | "none" {
     const exact = legacyCallbackReference(source, callbackId);
@@ -431,7 +436,9 @@ export class ReturnRequest extends AggregateRoot<ReturnRequestProps> {
         continue;
       }
       if (attempt.reference === exact) return "replayed";
-      if (attempt.reference.startsWith(LEGACY_CALLBACK_PREFIX)) continue;
+      // The old spelling is compared with NO prefix exclusion: a pre-wave key was a raw `source:callbackId` of arbitrary
+      // strings, so it may itself begin with the new namespace's text. The alphabets are disjoint (every old key holds a
+      // raw colon, no new key does), so this can never match a new-format reference.
       if (attempt.reference === old) {
         if (old.split(":").length === 2) return "replayed"; // exactly one colon: one possible split, so exact
         ambiguous = true;

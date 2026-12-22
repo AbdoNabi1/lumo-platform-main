@@ -136,6 +136,11 @@ function legacyReceipt(): ReturnReceipt {
   return made.value;
 }
 
+/** The reference format of every callback attempt written since T2b, spelled independently of the production helper. */
+function newReference(source: string, callbackId: string): string {
+  return "legacy_staff_v2|" + JSON.stringify([source, callbackId]).replaceAll(":", "\\u003a");
+}
+
 function manualReceiptAt(at: Date): ReturnReceipt {
   const made = ReturnReceipt.manual({ actorId: STAFF, at });
   if (!made.ok) throw new Error("invalid fixture");
@@ -355,7 +360,7 @@ describe("ReturnRequest", () => {
       });
       expect(rr.receipt?.isManual).toBe(false);
       const callback = rr.attempts.find((a) => a.kind === "warehouse_callback");
-      expect(callback?.reference).toBe('legacy_staff_v2:["warehouse-1","cb-1"]');
+      expect(callback?.reference).toBe('legacy_staff_v2|["warehouse-1","cb-1"]');
     });
 
     it("cannot be used to forge a manual receipt, however the callback is spelled", () => {
@@ -418,12 +423,15 @@ describe("ReturnRequest", () => {
       const rr = atRmaGenerated();
       rr.receiveLegacy(STAFF, "a:b", "c", "evt-3", T1);
       const stored = rr.attempts.find((a) => a.kind === "warehouse_callback")?.reference;
-      expect(stored).toBe(JSON.stringify(["a:b", "c"]).replace(/^/, "legacy_staff_v2:"));
+      expect(stored).toBe(newReference("a:b", "c"));
+      expect(stored).toBe('legacy_staff_v2|["a\\u003ab","c"]');
+      expect(stored).not.toContain(":"); // every pre-wave key has a raw colon: the alphabets are disjoint
       expect(rr.legacyCallbackState("a:b", "c")).toBe("replayed");
       for (const [source, callback] of [
         ["a", "b:c"],
         ["legacy_staff:a:b", "c"],
         ["legacy_staff_v2:a:b", "c"],
+        ["legacy_staff_v2|a", "b"],
         ["a:b", "c "],
         ["A:B", "c"],
         ["a", "b"],
@@ -433,12 +441,66 @@ describe("ReturnRequest", () => {
       }
     });
 
-    it("a stored v2 reference can never be forged by a request whose raw concatenation spells it", () => {
+    it("a stored new-format reference can never be spelled by an old `source:callbackId` request (it holds no raw colon at all)", () => {
       const rr = atRmaGenerated();
       rr.receiveLegacy(STAFF, "x", "y", "evt-3", T1);
       const spelled = rr.attempts.find((a) => a.kind === "warehouse_callback")?.reference ?? "";
-      const [source, ...rest] = spelled.split(":");
-      expect(rr.legacyCallbackState(source as string, rest.join(":"))).toBe("none");
+      expect(spelled).not.toContain(":");
+      // whatever split of the spelling a request uses, `source:callbackId` carries a colon the stored key lacks
+      for (let cut = 1; cut < spelled.length; cut += 1) {
+        expect(
+          rr.legacyCallbackState(spelled.slice(0, cut), spelled.slice(cut)),
+          `cut ${cut}`,
+        ).toBe("none");
+      }
+    });
+
+    it("new pairs holding colons and literal backslash-u text stay distinct, before and after the manual upgrade", () => {
+      const pairs: ReadonlyArray<readonly [string, string]> = [
+        ["a:b", "c"],
+        ["a", "b:c"],
+        ["a\\u003ab", "c"], // literal backslash-u-0-0-3-a text, NOT a colon
+        ["a", "b\\u003ac"],
+        ["a\\", "u003ab"],
+        ["a:b\\u003a", "c"],
+      ];
+      for (const [stored, ...others] of pairs.map(
+        (pair, i, all) => [pair, ...all.filter((_, j) => j !== i)] as const,
+      )) {
+        const rr = atRmaGenerated();
+        rr.receiveLegacy(STAFF, stored[0], stored[1], "evt-3", T1);
+        const check = (label: string) => {
+          expect(rr.legacyCallbackState(stored[0], stored[1]), `${label} exact`).toBe("replayed");
+          for (const other of others) {
+            expect(
+              rr.legacyCallbackState(other[0], other[1]),
+              `${label} ${stored} vs ${other}`,
+            ).toBe("none");
+          }
+        };
+        check("before upgrade");
+        expect(rr.markReceived({ actorId: STAFF_2 }, "evt-4", T2)).toBe("reattested");
+        check("after upgrade");
+      }
+      // all the references differ pairwise
+      const references = pairs.map(([s, c]) => newReference(s, c));
+      expect(new Set(references).size).toBe(pairs.length);
+    });
+
+    it("keeps pre-wave keys that START with the new namespace as OLD keys: exact pairs replay, one-colon only, multi-colon is ambiguous", () => {
+      // (a) `legacy_staff_v2:cb-1` was the exact pre-wave key of (legacy_staff_v2, cb-1): one colon, a genuine replay
+      const one = preWave("package_received", ["legacy_staff_v2:cb-1"]);
+      expect(one.legacyCallbackState("legacy_staff_v2", "cb-1")).toBe("replayed");
+      expect(one.legacyCallbackState("a", "b")).toBe("none");
+      // (b) `legacy_staff_v2:a:b` has two splits: both are review, never skipped by a prefix rule
+      const two = preWave("package_received", ["legacy_staff_v2:a:b"]);
+      expect(two.legacyCallbackState("legacy_staff_v2", "a:b")).toBe("ambiguous");
+      expect(two.legacyCallbackState("legacy_staff_v2:a", "b")).toBe("ambiguous");
+      expect(two.legacyCallbackState("a", "b")).toBe("none");
+      // (c) the old key of (legacy_staff_v2, ["a","b"]) must not read as a duplicate of the unrelated (a, b)
+      const json = preWave("package_received", ['legacy_staff_v2:["a","b"]']);
+      expect(json.legacyCallbackState("legacy_staff_v2", '["a","b"]')).toBe("replayed");
+      expect(json.legacyCallbackState("a", "b")).toBe("none");
     });
 
     it("recognises a genuinely pre-wave row only by its exact, unambiguous `source:callbackId` reference", () => {
@@ -453,10 +515,8 @@ describe("ReturnRequest", () => {
       expect(rr.legacyCallbackState("a", "b:c")).toBe("ambiguous");
       expect(rr.legacyCallbackState("a:b", "c")).toBe("ambiguous");
       expect(rr.legacyCallbackState("x", "y")).toBe("none");
-      // a new-format attempt never matches through the old comparison either
-      const mixed = preWave("package_received", [
-        "legacy_staff_v2:" + JSON.stringify(["a", "b:c"]),
-      ]);
+      // a new-format attempt is its own exact key and never matches through the old comparison
+      const mixed = preWave("package_received", [newReference("a", "b:c")]);
       expect(mixed.legacyCallbackState("a", "b:c")).toBe("replayed");
       expect(mixed.legacyCallbackState("a:b", "c")).toBe("none");
     });
