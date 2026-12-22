@@ -8,6 +8,7 @@ import { ReturnAttempt, type ReturnAttemptKind, type ReturnAttemptOutcome } from
 import { ReturnInspection } from "./return-inspection";
 import type { ReturnItem } from "./value-objects/return-item";
 import { ReturnApproval } from "./value-objects/return-approval";
+import type { AcceptDecision } from "./value-objects/accept-decision";
 import type { ReturnDisposition } from "./value-objects/return-disposition";
 import { normalizeNote, ReturnReceipt } from "./value-objects/return-receipt";
 import { ReturnRejection } from "./value-objects/return-rejection";
@@ -112,6 +113,7 @@ interface ReturnRequestProps {
   readonly submission?: ReturnSubmission;
   /** The raw `decision` column: T2b writes `reject`; the accept decision (`accept`) is T3's. Replaced, never mutated. */
   storedDecision: StoredJsonObject;
+  acceptDecision?: AcceptDecision;
   /** The receipt evidence (`receipt_evidence`); `undefined` = none (a legacy / bypassed state). */
   receipt?: ReturnReceipt;
 }
@@ -242,6 +244,7 @@ export class ReturnRequest extends AggregateRoot<ReturnRequestProps> {
       readonly createdAt?: Date;
       readonly submission?: ReturnSubmission;
       readonly decision?: StoredJsonObject;
+      readonly acceptDecision?: AcceptDecision;
       readonly receipt?: ReturnReceipt;
     } = {},
   ): ReturnRequest {
@@ -259,6 +262,7 @@ export class ReturnRequest extends AggregateRoot<ReturnRequestProps> {
         createdAt: extra.createdAt,
         submission: extra.submission,
         storedDecision: extra.decision ?? {},
+        acceptDecision: extra.acceptDecision,
         receipt: extra.receipt,
       },
       id,
@@ -682,6 +686,7 @@ export class ReturnRequest extends AggregateRoot<ReturnRequestProps> {
     }[],
     eventId: string,
     occurredAt: Date,
+    decision?: AcceptDecision,
   ): void {
     const status = this.props.status.value;
     if (status !== "inspection_completed") {
@@ -756,6 +761,10 @@ export class ReturnRequest extends AggregateRoot<ReturnRequestProps> {
       if (entry !== undefined) line.setDisposition(entry.disposition);
     }
     this.transition("items_accepted", eventId, occurredAt);
+    if (decision !== undefined) {
+      this.props.acceptDecision = decision;
+      this.props.storedDecision = { ...this.props.storedDecision, accept: decision.toStored() };
+    }
     this.recordAttempt("accept", "succeeded", occurredAt);
   }
 
@@ -869,6 +878,10 @@ export class ReturnRequest extends AggregateRoot<ReturnRequestProps> {
   /** The durable create-replay key and digest; `undefined` for an unkeyed legacy create. */
   get submission(): ReturnSubmission | undefined {
     return this.props.submission;
+  }
+
+  get acceptDecision(): AcceptDecision | undefined {
+    return this.props.acceptDecision;
   }
 
   /** Raw stored `decision` column (`{}` = unset). T2b reads/writes only its `reject` key; the accept decision is T3's. */

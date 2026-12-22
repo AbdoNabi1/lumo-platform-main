@@ -7,6 +7,7 @@ import { ReturnInspection } from "./return-inspection";
 import { ReturnRequest } from "./return-request";
 import { RefundDecision } from "./value-objects/refund-decision";
 import { ReturnDisposition } from "./value-objects/return-disposition";
+import { AcceptDecision } from "./value-objects/accept-decision";
 import { ReturnItem } from "./value-objects/return-item";
 import { ReturnReason } from "./value-objects/return-reason";
 import { ReturnReceipt } from "./value-objects/return-receipt";
@@ -1020,6 +1021,29 @@ describe("ReturnRequest", () => {
   });
 
   describe("acceptItems (strict)", () => {
+    it("stores the decision only after strict acceptance succeeds", () => {
+      const rr = atInspectionCompleted();
+      const decision = AcceptDecision.create(
+        STAFF,
+        T3,
+        [
+          { orderItemRef: LINE_A, disposition: "restock", itemId: null },
+          { orderItemRef: LINE_B, disposition: "discard", itemId: null },
+        ],
+        [],
+      );
+      rr.acceptItems(
+        [
+          { orderItemRef: LINE_A, disposition: disposition("restock") },
+          { orderItemRef: LINE_B, disposition: disposition("discard") },
+        ],
+        "evt-5",
+        T3,
+        decision,
+      );
+      expect(rr.acceptDecision?.intentDigest).toBe(decision.intentDigest);
+      expect(rr.storedDecision).toHaveProperty("accept");
+    });
     const both = (a: string, b: string) => [
       { orderItemRef: LINE_A, disposition: disposition(a) },
       { orderItemRef: LINE_B, disposition: disposition(b) },

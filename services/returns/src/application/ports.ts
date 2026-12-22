@@ -1,3 +1,80 @@
+import type { ReturnDispositionValue } from "../domain/value-objects/return-disposition";
+import type { ReturnLineOutcome } from "../domain/value-objects/accept-decision";
+import type { ReturnRefusalError } from "../domain/errors";
+
+export interface ReturnStockLine {
+  readonly orderItemRef: string;
+  readonly productRef: string;
+  readonly variantRef: string | null;
+  readonly quantity: number;
+  readonly disposition: ReturnDispositionValue;
+  readonly itemId: string | null;
+}
+export interface ReturnStockRequest {
+  readonly tenantId: string;
+  readonly returnId: string;
+  readonly orderRef: string;
+  readonly orderRefAliases: readonly string[];
+  readonly actorId: string;
+  readonly lines: readonly ReturnStockLine[];
+  readonly orderLineIdentities: readonly {
+    readonly productId: string;
+    readonly variantId: string | null;
+  }[];
+}
+export interface AcceptPreviewDto {
+  readonly lines: readonly {
+    readonly orderItemRef: string;
+    readonly requestedQuantity: number;
+    readonly candidates: readonly {
+      readonly itemId: string;
+      readonly warehouseId: string;
+      readonly warehouseName: string | null;
+      readonly remaining: number;
+    }[];
+    readonly poolState: "eligible" | "exhausted" | "absent" | "review" | "pending";
+    readonly shipmentPending: boolean;
+    readonly manualReturnRestock:
+      | {
+          readonly state: "known";
+          readonly quantity: number;
+          readonly scope: "variant_since_first_shipment";
+        }
+      | { readonly state: "unavailable" };
+  }[];
+}
+export type ReturnStockRefusal =
+  | {
+      readonly code: "RESTOCK_LOCATION_REQUIRED";
+      readonly lines: readonly {
+        readonly orderItemRef: string;
+        readonly candidates: readonly {
+          readonly itemId: string;
+          readonly warehouseId: string;
+          readonly warehouseName: string | null;
+          readonly remaining: number;
+        }[];
+      }[];
+    }
+  | {
+      readonly code: "RESTOCK_REVIEW_REQUIRED";
+      readonly lines: readonly { readonly orderItemRef: string; readonly reason: string }[];
+    }
+  | { readonly code: "SHIPMENT_STOCK_PENDING"; readonly fulfilmentIds: readonly string[] }
+  | { readonly code: "RESTOCK_UNAVAILABLE" };
+export type ReturnStockResult =
+  | { readonly ok: true; readonly lines: readonly ReturnLineOutcome[] }
+  | { readonly ok: false; readonly refusal: ReturnStockRefusal };
+export interface ReturnStockPort {
+  preview(request: ReturnStockRequest, tx: unknown): Promise<AcceptPreviewDto>;
+  apply(request: ReturnStockRequest, tx: unknown): Promise<ReturnStockResult>;
+}
+export class ReturnStockRefusedError extends Error {
+  constructor(readonly refusal: ReturnRefusalError) {
+    super(refusal.message);
+  }
+}
+
 /** Reports a return outcome to Orders — reference-only, Returns never modifies orders itself. ADR-0014 (WP-10, T10.3): `tenantId` is an explicit per-call parameter. */
 export interface OrdersPort {
   reportReturnOutcome(orderRef: string, status: string, tenantId: string): Promise<void>;
