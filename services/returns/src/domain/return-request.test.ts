@@ -11,13 +11,15 @@ import { ReturnReason } from "./value-objects/return-reason";
 import { ReturnReceipt } from "./value-objects/return-receipt";
 import { ReturnStatus, type ReturnStatusValue } from "./value-objects/return-status";
 
-const RETURN_ID = "00000000-0000-4000-8000-000000000001";
-const ORDER = "00000000-0000-4000-8000-000000000002";
-const LINE_A = "00000000-0000-4000-8000-000000000003";
-const LINE_B = "00000000-0000-4000-8000-000000000004";
-const PRODUCT = "00000000-0000-4000-8000-000000000005";
-const STAFF = "00000000-0000-4000-8000-000000000011";
-const STAFF_2 = "00000000-0000-4000-8000-000000000012";
+// LETTERED uuids on purpose: an uppercase spelling of an all-digit uuid is the same string, which would make every
+// case-insensitivity case in this file vacuous (asserted by the first test).
+const RETURN_ID = "0000000a-0000-4000-8000-00000000000a";
+const ORDER = "0000000b-0000-4000-8000-00000000000b";
+const LINE_A = "0000000c-0000-4000-8000-00000000000c";
+const LINE_B = "0000000d-0000-4000-8000-00000000000d";
+const PRODUCT = "0000000e-0000-4000-8000-00000000000e";
+const STAFF = "0000000f-0000-4000-8000-0000000000a1";
+const STAFF_2 = "0000000f-0000-4000-8000-0000000000a2";
 
 const T0 = new Date("2026-07-12T10:00:00.000Z");
 const T1 = new Date("2026-07-12T11:00:00.000Z");
@@ -164,6 +166,13 @@ function refusal(work: () => unknown): ReturnRefusalError {
 describe("ReturnRequest", () => {
   beforeEach(() => {
     expect.hasAssertions();
+  });
+
+  it("uses fixture references whose uppercase spelling really differs (otherwise every case-insensitivity case proves nothing)", () => {
+    for (const ref of [LINE_A, LINE_B, RETURN_ID]) {
+      expect(ref.toUpperCase(), ref).not.toBe(ref);
+      expect(ref.toLowerCase(), ref).toBe(ref);
+    }
   });
 
   it("starts at requested and raises no events until the first transition", () => {
@@ -415,6 +424,30 @@ describe("ReturnRequest", () => {
       expect(inspect(rr, upper, true, 2).changed).toBe(true);
       expect(rr.inspections[0]?.itemRef).toBe(LINE_A);
       expect(inspect(rr, LINE_A, true, 2).changed).toBe(false);
+    });
+
+    it("replays and conflicts through a differently-cased spelling of the same line, and the stored history keeps the first spelling", () => {
+      const rr = atPackageReceived();
+      inspect(rr, LINE_A.toUpperCase(), true, 2, STAFF, "ok");
+      expect(rr.inspections[0]?.itemRef).toBe(LINE_A);
+      const attempts = rr.attempts.length;
+      const sameFacts = {
+        itemRef: LINE_A.toUpperCase(),
+        passed: true,
+        confirmedQuantity: 2,
+        actorId: STAFF,
+        note: "ok",
+      };
+      expect(rr.isInspectionReplay(sameFacts)).toBe(true);
+      expect(inspect(rr, LINE_A, true, 2, STAFF, "ok")).toEqual({
+        changed: false,
+        completed: false,
+      });
+      expect(
+        refusal(() => inspect(rr, LINE_A.toUpperCase(), false, 2, STAFF, "ok")).refusalCode,
+      ).toBe("RETURN_INSPECTION_CONFLICT");
+      expect(rr.inspections).toHaveLength(1);
+      expect(rr.attempts).toHaveLength(attempts);
     });
 
     it("treats an exact repeat as a no-op: no entry, no attempt, no event, no completion", () => {
