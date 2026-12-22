@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { InventoryAdjustmentEntry, InventoryAdjustmentQuery } from "@platform/inventory";
 import {
+  createInMemoryManualOverlapReader,
   MANUAL_OVERLAP_SCOPE,
   ManualOverlapUnavailableError,
   manualReturnRestockAdvisory,
@@ -61,9 +63,6 @@ describe("readManualOverlap — manual return_restock additions of one variant s
     expect(
       await readManualOverlap(TENANT, PRODUCT, VARIANT, SINCE, txReturning([{ total: 0 }]).tx),
     ).toBe(0);
-    expect(
-      await readManualOverlap(TENANT, PRODUCT, VARIANT, SINCE, txReturning([{ total: null }]).tx),
-    ).toBe(0);
   });
 
   it("accepts a safe integer number as well as a bigint", async () => {
@@ -78,6 +77,9 @@ describe("readManualOverlap — manual return_restock additions of one variant s
     ["NaN", [{ total: Number.NaN }]],
     ["beyond the safe range", [{ total: BigInt(Number.MAX_SAFE_INTEGER) + 1n }]],
     ["a string", [{ total: "7" }]],
+    // COALESCE makes SQL NULL impossible: a null (or a missing column) is malformed evidence, never a known zero.
+    ["a null total", [{ total: null }]],
+    ["a missing total", [{}]],
     ["no row", []],
     ["two rows", [{ total: 1n }, { total: 2n }]],
     ["not an array", undefined],
@@ -173,5 +175,130 @@ describe("manualReturnRestockAdvisory — the {unavailable | known} union the pr
         TX_MARK,
       ),
     ).rejects.toBe(failure);
+  });
+});
+
+describe("createInMemoryManualOverlapReader — the in-memory twin over the SAME adjustment log (never a synthetic zero)", () => {
+  const ANCHOR = SINCE.getTime();
+  let seq = 0;
+  const row = (over: Partial<InventoryAdjustmentEntry>): InventoryAdjustmentEntry => {
+    seq += 1;
+    return {
+      id: `00000000-0000-4000-8000-${seq.toString(16).padStart(12, "0")}`,
+      tenantId: TENANT,
+      itemId: "00000000-0000-4000-8000-0000000002ff",
+      productRef: PRODUCT,
+      variantRef: VARIANT,
+      warehouseId: "00000000-0000-4000-8000-000000000101",
+      kind: "receive",
+      reason: "return_restock",
+      delta: 2,
+      onHandAfter: 5,
+      reservedAfter: 0,
+      actorId: "staff-1",
+      note: null,
+      createdAt: new Date(ANCHOR + 1000 + seq),
+      ...over,
+    };
+  };
+  /** A log whose `list` answers newest-first, `first + 1` rows, honouring the cursor (the contract's own paging). */
+  const logOf = (rows: readonly InventoryAdjustmentEntry[]) => {
+    const list = vi.fn(async (query: InventoryAdjustmentQuery, tenantId: string, _tx?: unknown) => {
+      const sorted = rows
+        .filter((r) => r.tenantId === tenantId)
+        .filter((r) => query.productId === undefined || r.productRef === query.productId)
+        .filter((r) => query.variantId === undefined || r.variantRef === query.variantId)
+        .filter((r) => r.kind !== "order_shipment" || query.includeOrderShipments === true)
+        .filter((r) => r.kind !== "order_return" || query.includeOrderReturns === true)
+        .sort(
+          (a, b) =>
+            b.createdAt.getTime() - a.createdAt.getTime() ||
+            (a.id < b.id ? 1 : a.id > b.id ? -1 : 0),
+        )
+        .filter((r) => {
+          if (query.after === undefined) return true;
+          const t = new Date(query.after.createdAt).getTime();
+          return (
+            r.createdAt.getTime() < t || (r.createdAt.getTime() === t && r.id < query.after.id)
+          );
+        });
+      return sorted.slice(0, query.first + 1);
+    });
+    return { log: { list }, list };
+  };
+
+  it("sums positive receive and adjust deltas of this tenant, product and variant at or after the anchor, and nothing else", async () => {
+    const { log } = logOf([
+      row({ delta: 3 }),
+      row({ kind: "adjust", delta: 4 }),
+      row({ createdAt: new Date(ANCHOR), delta: 5 }),
+      row({ createdAt: new Date(ANCHOR - 1), delta: 100 }),
+      row({ delta: -6, kind: "adjust" }),
+      row({ tenantId: "tenant-b", delta: 100 }),
+      row({ productRef: "00000000-0000-4000-8000-0000000000aa", delta: 100 }),
+      row({ variantRef: "00000000-0000-4000-8000-0000000000bb", delta: 100 }),
+      row({ variantRef: null, delta: 100 }),
+      row({ reason: "correction", delta: 100 }),
+      row({ kind: "transfer_in", delta: 100 }),
+      row({ kind: "order_return", reason: "return_restock", delta: 100, returnRequestId: "r-1" }),
+      row({ kind: "order_shipment", reason: "correction", delta: -100, orderRef: "o" }),
+    ]);
+    const read = createInMemoryManualOverlapReader(log);
+    expect(await read(TENANT, PRODUCT, VARIANT, SINCE, TX_MARK)).toBe(12);
+  });
+
+  it("an empty log is a KNOWN zero (the log was read and holds nothing), not an absence", async () => {
+    const { log } = logOf([]);
+    expect(
+      await createInMemoryManualOverlapReader(log)(TENANT, PRODUCT, VARIANT, SINCE, TX_MARK),
+    ).toBe(0);
+  });
+
+  it("reads every page of the log (a long history is not truncated into a smaller number)", async () => {
+    const rows = Array.from({ length: 230 }, () => row({ delta: 1 }));
+    const { log, list } = logOf(rows);
+    expect(
+      await createInMemoryManualOverlapReader(log)(TENANT, PRODUCT, VARIANT, SINCE, TX_MARK),
+    ).toBe(230);
+    expect(list.mock.calls.length).toBeGreaterThan(1);
+  });
+
+  it("passes the caller's transaction to the log and refuses unusable arguments like the SQL reader (nothing is read)", async () => {
+    const { log, list } = logOf([row({})]);
+    const read = createInMemoryManualOverlapReader(log);
+    await read(TENANT, PRODUCT, VARIANT, SINCE, TX_MARK);
+    expect(list.mock.calls[0]?.[2]).toBe(TX_MARK);
+    list.mockClear();
+    for (const args of [
+      ["", PRODUCT, VARIANT, SINCE],
+      [TENANT, "", VARIANT, SINCE],
+      [TENANT, PRODUCT, "", SINCE],
+      [TENANT, PRODUCT, VARIANT, new Date(Number.NaN)],
+    ] as const) {
+      await expect(read(args[0], args[1], args[2], args[3], TX_MARK)).rejects.toBeInstanceOf(
+        ManualOverlapUnavailableError,
+      );
+    }
+    expect(list).not.toHaveBeenCalled();
+  });
+
+  it("a failing log read propagates untouched (never swallowed into a zero)", async () => {
+    const failure = new Error("log down");
+    const read = createInMemoryManualOverlapReader({
+      list: async () => {
+        throw failure;
+      },
+    });
+    await expect(read(TENANT, PRODUCT, VARIANT, SINCE, TX_MARK)).rejects.toBe(failure);
+  });
+
+  it("an unsafe in-memory sum is unavailable, never a number", async () => {
+    const { log } = logOf([
+      row({ delta: Number.MAX_SAFE_INTEGER }),
+      row({ delta: Number.MAX_SAFE_INTEGER }),
+    ]);
+    await expect(
+      createInMemoryManualOverlapReader(log)(TENANT, PRODUCT, VARIANT, SINCE, TX_MARK),
+    ).rejects.toBeInstanceOf(ManualOverlapUnavailableError);
   });
 });

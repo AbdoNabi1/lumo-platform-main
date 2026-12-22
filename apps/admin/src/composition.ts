@@ -229,6 +229,7 @@ import {
   PrismaOrderShipmentSettlementReader,
 } from "./infrastructure/cross-context/order-shipment-settlement";
 import { ReturnAcceptPreviewProducer } from "./infrastructure/cross-context/return-accept-preview";
+import { createInMemoryManualOverlapReader } from "./infrastructure/cross-context/return-manual-overlap";
 import { ReturnRestockCoordinator } from "./infrastructure/cross-context/return-restock-coordinator";
 import { OrdersStockReleaseAdapter } from "./infrastructure/cross-context/orders-stock-release.adapter";
 import {
@@ -1631,6 +1632,11 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
       settlement: returnsSettlement,
       orders: returnsOrderReads,
       warehouses: inventory.warehouseRepository,
+      // The Prisma default reads the ledger with raw SQL in the caller's tx; the in-memory graph's tx is a rollback
+      // journal with no SQL client, so its twin reads the SAME adjustment log the graph's stock changes write to.
+      ...(deps.prisma === undefined
+        ? { readManualOverlap: createInMemoryManualOverlapReader(inventory.adjustmentLog) }
+        : {}),
     }),
     orders: returnsOrderReads,
     settlement: returnsSettlement,

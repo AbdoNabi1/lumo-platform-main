@@ -260,6 +260,75 @@ describe("wireAdmin injects the REAL returns stock coordinator (no acceptance st
     });
   });
 
+  it("the list of a SHIPPED order publishes an eligible preview (candidate, name, known manual advisory) through the in-memory graph — not unavailable", async () => {
+    const { seen, wrap } = recordingSeam();
+    const admin = buildOrdersAdmin({ wrapReturnStockPort: wrap });
+    const { raw, orderId, line, returnId, product, warehouseId, row } = await inspectedReturn(
+      admin,
+      { shipped: true },
+    );
+    const manual = (delta: number, variantRef: string, n: number) =>
+      wiring.inventory.adjustmentLog.record(
+        [
+          {
+            id: id(0xb00 + n),
+            tenantId: HARNESS_TENANT,
+            itemId: row.id.toString(),
+            productRef: product.productId,
+            variantRef,
+            warehouseId,
+            kind: "receive",
+            reason: "return_restock",
+            delta,
+            onHandAfter: 10,
+            reservedAfter: 0,
+            actorId: "staff-1",
+            note: null,
+          },
+        ],
+        HARNESS_TENANT,
+        undefined,
+      );
+
+    const list = async () => {
+      const listed = await raw.listByOrder({
+        tenantId: HARNESS_TENANT,
+        orderRef: orderId,
+        actorId: "staff-1",
+      });
+      expect(listed.status).toBe(200);
+      return (listed.body as ReturnListResult).acceptPreviews[returnId];
+    };
+
+    const first = await list();
+    expect(first).not.toEqual({ unavailable: true });
+    expect(isValidAcceptPreview(first, seen.previewed[0]?.lines ?? [])).toBe(true);
+    expect(first).toMatchObject({
+      lines: [
+        {
+          orderItemRef: line,
+          poolState: "eligible",
+          shipmentPending: false,
+          candidates: [{ itemId: row.id.toString(), warehouseId, remaining: 2 }],
+          // nothing was added by hand: a KNOWN zero (the log was read), not an absence
+          manualReturnRestock: {
+            state: "known",
+            quantity: 0,
+            scope: "variant_since_first_shipment",
+          },
+        },
+      ],
+    });
+
+    // a manual return_restock addition of THIS variant counts; another variant's does not
+    await manual(3, product.variantId, 1);
+    await manual(7, id(0x999), 2);
+    const second = await list();
+    expect(second).toMatchObject({
+      lines: [{ manualReturnRestock: { state: "known", quantity: 3 } }],
+    });
+  });
+
   it("the coordinator is reachable in the composed returns graph and no object there carries a construction-time tenant (the multi-tenant boot guard walks it)", () => {
     const admin = buildOrdersAdmin();
     const stock = (
