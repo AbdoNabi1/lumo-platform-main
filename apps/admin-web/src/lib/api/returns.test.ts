@@ -457,3 +457,179 @@ describe("fetchReturnsByOrder (the strict, versioned plural read)", () => {
     expect(await fetchReturnsByOrder(ORDER_ID)).toMatchObject({ outcome: "error" });
   });
 });
+
+describe("proven writes (wave 3b-1b-3): success is only what the server proved", () => {
+  const api = () => import("./returns");
+  const OTHER = "00000000-0000-4000-8000-000000000003";
+  const lines = [
+    { orderItemRef: LINE_A, disposition: "restock", itemId: ITEM_1, quantity: 1 },
+  ] as const;
+  const acceptBody = {
+    returnId: RETURN_ID,
+    status: "items_accepted",
+    version: 4,
+    replay: false,
+    lines: [
+      {
+        orderItemRef: LINE_A,
+        disposition: "restock",
+        requestedQuantity: 1,
+        appliedQuantity: 1,
+        shortfall: 0,
+        outcome: "restocked",
+        itemId: ITEM_1,
+        warehouseId: WAREHOUSE_ID,
+      },
+    ],
+  };
+
+  type Writes = Awaited<ReturnType<typeof api>>;
+  /** name, run, the exact path, the exact body, a proven 2xx. */
+  const WRITES = [
+    [
+      "create",
+      (w: Writes) =>
+        w.submitCreateReturn(
+          { orderRef: ORDER_ID, items: [{ orderItemRef: LINE_A, quantity: 1, reasonCode: "d" }] },
+          "key-1",
+        ),
+      "/returns",
+      { orderRef: ORDER_ID, items: [{ orderItemRef: LINE_A, quantity: 1, reasonCode: "d" }] },
+      { returnId: RETURN_ID, status: "requested", replay: false },
+    ],
+    [
+      "decision",
+      (w: Writes) => w.submitDecision(RETURN_ID, { approved: false, note: "no" }, "key-1"),
+      `/returns/${RETURN_ID}/decision`,
+      { approved: false, note: "no" },
+      { returnId: RETURN_ID, status: "rejected" },
+    ],
+    [
+      "rma",
+      (w: Writes) => w.submitRma(RETURN_ID, "R-1", "key-1"),
+      `/returns/${RETURN_ID}/rma`,
+      { rmaNumber: "R-1" },
+      { returnId: RETURN_ID, status: "rma_generated" },
+    ],
+    [
+      "mark-received",
+      (w: Writes) => w.submitMarkReceived(RETURN_ID, { expectedVersion: 3 }, "key-1"),
+      `/returns/${RETURN_ID}/mark-received`,
+      { expectedVersion: 3 },
+      { returnId: RETURN_ID, status: "package_received", duplicate: false, version: 4 },
+    ],
+    [
+      "inspection",
+      (w: Writes) =>
+        w.submitInspection(
+          RETURN_ID,
+          { itemRef: LINE_A, passed: true, confirmedQuantity: 1, expectedVersion: 3 },
+          "key-1",
+        ),
+      `/returns/${RETURN_ID}/inspection`,
+      { itemRef: LINE_A, passed: true, confirmedQuantity: 1, expectedVersion: 3 },
+      {
+        returnId: RETURN_ID,
+        status: "package_received",
+        changed: true,
+        completed: false,
+        version: 4,
+      },
+    ],
+    [
+      "reject-items",
+      (w: Writes) => w.submitRejectItems(RETURN_ID, { note: "n", expectedVersion: 3 }, "key-1"),
+      `/returns/${RETURN_ID}/reject-items`,
+      { note: "n", expectedVersion: 3 },
+      { returnId: RETURN_ID, status: "items_rejected", version: 4 },
+    ],
+    [
+      "accept-decision",
+      (w: Writes) => w.submitAcceptDecision(RETURN_ID, { lines, expectedVersion: 3 }, "key-1"),
+      `/returns/${RETURN_ID}/accept-decision`,
+      {
+        items: [{ orderItemRef: LINE_A, disposition: "restock", itemId: ITEM_1 }],
+        expectedVersion: 3,
+      },
+      acceptBody,
+    ],
+    [
+      "close",
+      (w: Writes) => w.submitClose(RETURN_ID, "key-1"),
+      `/returns/${RETURN_ID}/transitions`,
+      { toStatus: "closed" },
+      { returnId: RETURN_ID, status: "closed" },
+    ],
+    [
+      "resolution",
+      (w: Writes) =>
+        w.submitResolution(
+          RETURN_ID,
+          { outcome: "refund", amountMinor: 500, currency: "EGP" },
+          "key-1",
+        ),
+      `/returns/${RETURN_ID}/resolution`,
+      { outcome: "refund", amountMinor: 500, currency: "EGP" },
+      { returnId: RETURN_ID, status: "refund_requested" },
+    ],
+  ] as const;
+
+  function answer(status: number, body: unknown): ReturnType<typeof vi.fn> {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(status, body));
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubEnv("RUNTIME_API_URL", "http://runtime.test");
+    return fetchMock;
+  }
+
+  describe.each(WRITES)("%s", (_name, run, path, body, proof) => {
+    it("sends the exact body with the given key and returns the proven answer", async () => {
+      expect.hasAssertions();
+      const fetchMock = answer(200, proof);
+
+      expect(await run(await api())).toEqual({ outcome: "ok", data: proof });
+      const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+      expect(url).toBe(`http://runtime.test/api/v1${path}`);
+      expect(init.method).toBe("POST");
+      expect(JSON.parse(init.body as string)).toEqual(body);
+      expect((init.headers as Record<string, string>)["idempotency-key"]).toBe("key-1");
+    });
+
+    it("is unknown for an unproven or wrong-target 2xx, a server failure and a lost reply", async () => {
+      expect.hasAssertions();
+      const writes = await api();
+      for (const unproven of [{}, { ...proof, returnId: _name === "create" ? "x" : OTHER }]) {
+        answer(200, unproven);
+        expect(await run(writes)).toEqual({ outcome: "unknown" });
+      }
+      answer(500, { code: "UNEXPECTED" });
+      expect(await run(writes)).toEqual({ outcome: "unknown" });
+      vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("socket hang up")));
+      expect(await run(writes)).toEqual({ outcome: "unknown" });
+    });
+
+    it("keeps a refusal a refusal, with its code and details", async () => {
+      expect.hasAssertions();
+      const writes = await api();
+      answer(409, { code: "RETURN_STALE", message: "m", details: { currentVersion: 9 } });
+      expect(await run(writes)).toEqual({
+        outcome: "conflict",
+        message: "m",
+        code: "RETURN_STALE",
+        details: { currentVersion: 9 },
+      });
+      answer(403, {});
+      expect(await run(writes)).toEqual({ outcome: "forbidden" });
+      answer(404, {});
+      expect(await run(writes)).toEqual({ outcome: "not_found" });
+    });
+
+    it("is unknown while the same key is still in flight (the first request may yet apply)", async () => {
+      expect.hasAssertions();
+      answer(409, {
+        code: "CONFLICT",
+        message: "A request with this Idempotency-Key is already in flight",
+      });
+      expect(await run(await api())).toEqual({ outcome: "unknown" });
+    });
+  });
+});
