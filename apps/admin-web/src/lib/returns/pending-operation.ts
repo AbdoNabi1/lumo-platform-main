@@ -314,14 +314,24 @@ function proofOf(state: ReturnActionState): "final" | "negative" | "none" {
   return !state.sent || state.pending === "clear_if_new" ? "negative" : "none";
 }
 
-export type PendingSettled = { readonly status: "cleared" | "kept" | "unavailable" };
+export interface PendingRemoval {
+  readonly status: "cleared" | "kept" | "unavailable";
+}
+
+export interface PendingSettled extends PendingRemoval {
+  /**
+   * Another start of the SAME key is known: this submit reused the record, was not its first start, or the record counts
+   * more than one. An absent, replaced or unreadable slot is not proof of another start. It only chooses the wording.
+   */
+  readonly shared: boolean;
+}
 
 /** Removes the slot's record when `matches` accepts it, in the same step as the read. */
 function removeIf(
   storage: PendingStorage | null,
   scope: PendingScope,
   matches: (record: Readonly<Record<string, unknown>> | null, raw: string) => boolean,
-): PendingSettled {
+): PendingRemoval {
   if (storage === null) return { status: "unavailable" };
   const raw = readSlot(storage, scope);
   if (raw === undefined) return { status: "unavailable" };
@@ -354,11 +364,16 @@ export function settlePending(
   state: ReturnActionState,
 ): PendingSettled {
   const proof = proofOf(state);
-  if (proof === "none") return { status: "kept" };
-  return removeIf(storage, scope, (record) => {
+  let shared = attempt.reused || attempt.start > 1;
+  const removal = removeIf(storage, scope, (record) => {
     if (record === null || record["key"] !== attempt.key) return false;
-    return proof === "final" || (!attempt.reused && attempt.start === 1 && record["starts"] === 1);
+    const starts = record["starts"];
+    if (positive(starts) && (starts as number) > 1) shared = true;
+    if (proof === "none") return false;
+    return proof === "final" || (!attempt.reused && attempt.start === 1 && starts === 1);
   });
+  // an answer that proves nothing removes nothing, whatever the storage did
+  return { status: proof === "none" ? "kept" : removal.status, shared };
 }
 
 /**
@@ -369,7 +384,7 @@ export function discardPending(
   storage: PendingStorage | null,
   scope: PendingScope,
   observed: string,
-): PendingSettled {
+): PendingRemoval {
   return removeIf(
     storage,
     scope,

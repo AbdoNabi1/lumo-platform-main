@@ -1103,6 +1103,8 @@ export const ar: Dictionary = {
     createUnconfirmed:
       "مقدرناش نتأكد من محاولتك اللي فاتت لفتح المرتجع ده. راجع قايمة المرتجعات قبل ما تبعته تاني.",
     attemptUnconfirmed: "مقدرناش نتأكد من محاولتك اللي فاتت. راجع المرتجع قبل ما تجرّب تاني.",
+    checkFirst: "راجع المرتجع قبل ما تجرّب تاني.",
+    checkListFirst: "راجع قايمة المرتجعات قبل ما تجرّب تاني.",
     /** The same reasons without the claim that nothing changed, for an attempt that is still open. */
     reasons: {
       reloadRequired: "الصفحة دي قديمة. حدّثها عشان تكمّل.",
@@ -1139,7 +1141,7 @@ export const ar: Dictionary = {
       RETURN_STALE: "المرتجع ده اتغيّر من ساعة ما فتحته. حدّث الصفحة — مفيش حاجة اتغيّرت.",
       RETURN_INSPECTION_CONFLICT: "الصنف ده متسجّل له نتيجة فحص مختلفة. مفيش حاجة اتغيّرت.",
       RETURN_EVIDENCE_MISSING: "ناقص تسجيل استلام أو فحص المرتجع. سجّله الأول — مفيش حاجة اتغيّرت.",
-      RETURN_DECISION_CONFLICT: "المرتجع ده متسجّل له قرار قبول مختلف. حدّث الصفحة عشان تشوفه.",
+      RETURN_DECISION_CONFLICT: "المرتجع ده مبقاش ينفع يتقبل بالطريقة دي. حدّث الصفحة عشان تشوفه.",
       RESTOCK_LOCATION_REQUIRED: "اختار المكان اللي القطع هترجع له. مفيش حاجة اتغيّرت.",
       RESTOCK_REVIEW_REQUIRED:
         "سجلات المخزون للقطع دي محتاجة مراجعة يدوي، فمش هينفع ترجع للمخزون. مفيش حاجة اتغيّرت.",

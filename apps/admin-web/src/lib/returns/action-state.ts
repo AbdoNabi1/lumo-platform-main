@@ -53,6 +53,8 @@ export type ReturnActionState =
       readonly sent: boolean;
       /** What the pending operation may do with this answer: see `settlementOf`. */
       readonly pending: PendingSettlement;
+      /** A 401, 403, 404 or concurrency refusal: says nothing about any attempt. Only chooses the wording. */
+      readonly plain?: true;
       readonly code?: string;
       readonly details?: RefusalDetails;
       /** With `check_payments`: the stored decision, when it could be read. */

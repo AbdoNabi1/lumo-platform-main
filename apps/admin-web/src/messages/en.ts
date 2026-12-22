@@ -1195,6 +1195,9 @@ export const en = {
       "We couldn't confirm your earlier attempt to open this return. Check the returns list before sending it again.",
     attemptUnconfirmed:
       "We couldn't confirm your earlier attempt. Check the return before trying again.",
+    /** The answer leaves the outcome open, and no earlier attempt is known. */
+    checkFirst: "Check the return before trying again.",
+    checkListFirst: "Check the returns list before trying again.",
     /** The same reasons without the claim that nothing changed, for an attempt that is still open. */
     reasons: {
       reloadRequired: "This page is out of date. Reload it to continue.",
@@ -1238,7 +1241,7 @@ export const en = {
       RETURN_EVIDENCE_MISSING:
         "The receipt or inspection for this return is missing. Record it first — nothing was changed.",
       RETURN_DECISION_CONFLICT:
-        "This return already has a different acceptance decision. Reload the page to see it.",
+        "This return can no longer be accepted this way. Reload the page to see it.",
       RESTOCK_LOCATION_REQUIRED: "Choose which location the units go back to. Nothing was changed.",
       RESTOCK_REVIEW_REQUIRED:
         "The stock records for these units need a manual review, so they can't be restocked. Nothing was changed.",

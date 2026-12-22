@@ -30,7 +30,7 @@ import {
   type PendingAcceptLine,
   type ReturnOperation,
 } from "@/lib/returns/pending-operation";
-import { unconfirmedMessage } from "@/lib/returns/open-attempt";
+import { isFinalAcceptConflict, unconfirmedMessage } from "@/lib/returns/open-attempt";
 import { parseRefusalDetails, refusalMessage, settlementOf } from "@/lib/returns/refusals";
 import {
   guardReturnWrite,
@@ -143,11 +143,11 @@ function failureState(failure: Failure, t: Dictionary, operation: ReturnOperatio
   } as const;
   switch (failure.outcome) {
     case "unauthorized":
-      return { ...refused, message: t.formErrors.unauthorized };
+      return { ...refused, message: t.formErrors.unauthorized, plain: true };
     case "forbidden":
-      return { ...refused, message: t.formErrors.forbidden };
+      return { ...refused, message: t.formErrors.forbidden, plain: true };
     case "not_found":
-      return { ...refused, message: t.returnGuard.notFound };
+      return { ...refused, message: t.returnGuard.notFound, plain: true };
     case "conflict":
     case "invalid": {
       const { code } = failure;
@@ -165,6 +165,7 @@ function failureState(failure: Failure, t: Dictionary, operation: ReturnOperatio
         ),
         ...(code === undefined ? {} : { code }),
         ...(details === undefined ? {} : { details }),
+        ...(failure.outcome === "conflict" && code === "CONCURRENCY" ? { plain: true } : {}),
       };
     }
   }
@@ -239,7 +240,8 @@ async function asTold(
   formData: FormData,
   state: ReturnActionState,
 ): Promise<ReturnActionState> {
-  if (state.status !== "error" || state.kind === "check_payments") return state;
+  if (state.status !== "error" || state.kind === "check_payments" || isFinalAcceptConflict(state))
+    return state;
   if (stringField(formData, PENDING_REUSED_FIELD) !== "true") return state;
   const t = await dictionary();
   return { ...state, message: unconfirmedMessage(operation, state.message, t.returnGuard) };

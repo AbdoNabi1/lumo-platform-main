@@ -1062,6 +1062,31 @@ describe("a lost create and its retries", () => {
   });
 });
 
+describe("a plain denial is marked, so no screen calls it an earlier attempt", () => {
+  it.each([
+    ["401", { outcome: "unauthorized" }],
+    ["403", { outcome: "forbidden" }],
+    ["404", { outcome: "not_found" }],
+    ["409 CONCURRENCY", { outcome: "conflict", message: "m", code: "CONCURRENCY" }],
+  ])("marks a %s", async (_n, refusal) => {
+    api.submitDecision.mockResolvedValue(refusal);
+    const state = await actions.decideReturnAction(IDLE, form({ ...TARGET, approved: "true" }));
+    expect(state).toMatchObject({ plain: true, pending: "keep" });
+  });
+
+  it.each([
+    ["422 CONCURRENCY", { outcome: "invalid", message: "m", code: "CONCURRENCY", fields: [] }],
+    ["409 without a code", { outcome: "conflict", message: "m" }],
+    ["409 BUSINESS_RULE", { outcome: "conflict", message: "m", code: "BUSINESS_RULE" }],
+    ["a lost reply", { outcome: "unknown" }],
+  ])("does not mark a %s", async (_n, refusal) => {
+    api.submitDecision.mockResolvedValue(refusal);
+    const state = await actions.decideReturnAction(IDLE, form({ ...TARGET, approved: "true" }));
+    expect(state).toHaveProperty("status", "error");
+    expect(state).not.toHaveProperty("plain");
+  });
+});
+
 describe("what settles a targeted write", () => {
   it.each([
     ["BUSINESS_RULE", "clear_if_new"],
@@ -1125,7 +1150,7 @@ describe.each([
     const again = await submitTarget(storage, operation, write, extra);
     expect(again.state).toMatchObject({ kind: "refused", pending: "clear_if_new" });
     expect(again.held).toMatchObject({ key: first.held.key, reused: true });
-    expect(again.settled).toEqual({ status: "kept" });
+    expect(again.settled).toMatchObject({ status: "kept" });
     expect(await readPending(storage, again.at)).toMatchObject({ status: "found" });
   });
 
@@ -1133,7 +1158,7 @@ describe.each([
     const write = named(name);
     const storage = tab();
     api[write.write].mockResolvedValue(refused);
-    expect((await submitTarget(storage, operation, write, extra)).settled).toEqual({
+    expect((await submitTarget(storage, operation, write, extra)).settled).toMatchObject({
       status: "cleared",
     });
   });
@@ -1154,7 +1179,43 @@ describe("an accept that was already decided", () => {
     const again = await submitTarget(storage, "accept-decision", write);
     expect(again.held.reused).toBe(true);
     expect(again.state).toMatchObject({ pending: "clear" });
-    expect(again.settled).toEqual({ status: "cleared" });
+    expect(again.settled).toMatchObject({ status: "cleared" });
+  });
+
+  it("adds no earlier-attempt warning to that final answer, reused or not", async () => {
+    serveReturn({ status: "inspection_completed", items: [returnItemJson()] });
+    api.submitAcceptDecision.mockResolvedValue({
+      outcome: "conflict",
+      message: "m",
+      code: "RETURN_DECISION_CONFLICT",
+      details: { returnId: RETURN_ID, stored: null },
+    });
+    const state = await actions.acceptDecisionAction(
+      IDLE,
+      form({ ...named("accept decision").fields, pendingReused: "true" }),
+    );
+    expect(state).toMatchObject({
+      message: en.returnGuard.codes.RETURN_DECISION_CONFLICT,
+      pending: "clear",
+    });
+  });
+
+  it("still warns a reused accept whose conflict came under the wrong status", async () => {
+    serveReturn({ status: "inspection_completed", items: [returnItemJson()] });
+    api.submitAcceptDecision.mockResolvedValue({
+      outcome: "invalid",
+      message: "m",
+      code: "RETURN_DECISION_CONFLICT",
+      fields: [],
+    });
+    const state = await actions.acceptDecisionAction(
+      IDLE,
+      form({ ...named("accept decision").fields, pendingReused: "true" }),
+    );
+    expect(state).toMatchObject({
+      message: expect.stringContaining(en.returnGuard.attemptUnconfirmed),
+      pending: "keep",
+    });
   });
 
   it("keeps a reused record on RETURN_STALE", async () => {
@@ -1168,7 +1229,7 @@ describe("an accept that was already decided", () => {
       message: "m",
       code: "RETURN_STALE",
     });
-    expect((await submitTarget(storage, "accept-decision", write)).settled).toEqual({
+    expect((await submitTarget(storage, "accept-decision", write)).settled).toMatchObject({
       status: "kept",
     });
   });
@@ -1252,7 +1313,10 @@ describe("two simultaneous creates with one key", () => {
         pendingReused: String(hold.reused),
       }),
     );
-    expect(settlePending(storage, createScope, hold, state)).toEqual({ status: "kept" });
+    expect(settlePending(storage, createScope, hold, state)).toMatchObject({
+      status: "kept",
+      shared: true,
+    });
     expect(await beginPending(storage, createScope, fingerprint)).toMatchObject({
       key: hold.key,
       reused: true,
