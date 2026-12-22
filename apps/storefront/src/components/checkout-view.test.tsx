@@ -80,7 +80,8 @@ const STANDARD = /Standard shipping/;
 const EXPRESS = /Express shipping/;
 
 beforeEach(() => {
-  vi.clearAllMocks();
+  // Reset, not clear: `mockClear` keeps unused `...Once` answers, so one failed test would feed them to the next ones.
+  vi.resetAllMocks();
   calls.length = 0;
   // Attempt keys outlive a test in sessionStorage and in memory: every test starts a fresh attempt.
   clearAttemptKey("complete", "checkout-1");
@@ -2060,7 +2061,10 @@ describe("CheckoutView — an unresolved completion never lets a preparation wri
 
     fireEvent.click(submit());
 
-    expect(await screen.findByRole("alert")).toHaveTextContent(en.checkout.outOfStock);
+    // The mount already shows the "unresolved" banner: wait for the refusal to replace it, not for any alert.
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(en.checkout.outOfStock),
+    );
     expect(peekAttemptKey("complete", "checkout-1")).toBeNull();
     expect(preparationWrites()).toEqual([]);
     await waitFor(() => expect(screen.getByLabelText(en.checkout.address.line1)).toBeEnabled());
