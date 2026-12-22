@@ -2,336 +2,565 @@
 
 import { cookies } from "next/headers";
 import { revalidatePath } from "next/cache";
-import { newIdempotencyKey, toFormState, type FormState } from "@/lib/api/mutation";
 import {
-  acceptReturnItems,
-  advanceReturn,
-  createReturn,
-  decideReturn,
-  generateReturnRma,
-  receiveReturnPackage,
-  recordReturnInspection,
-  resolveReturn,
-  type AcceptReturnItemInput,
-  type CreateReturnItemInput,
-  type ReturnResolutionOutcome,
+  submitAcceptDecision,
+  submitClose,
+  submitCreateReturn,
+  submitDecision,
+  submitInspection,
+  submitMarkReceived,
+  submitRejectItems,
+  submitResolution,
+  submitRma,
+  type ReturnWriteResult,
 } from "@/lib/api/returns";
 import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE } from "@/lib/i18n";
+import type { ReturnActionResult, ReturnActionState } from "@/lib/returns/action-state";
+import { canonicalRef } from "@/lib/returns/check";
+import {
+  RESOLUTION_OUTCOMES,
+  RETURN_DISPOSITIONS,
+  type ResolutionOutcomeValue,
+  type ReturnDispositionValue,
+  type ReturnV2Dto,
+} from "@/lib/returns/list-dto";
+import type { PendingAcceptLine } from "@/lib/returns/pending-operation";
+import { isDefinitiveRefusal, parseRefusalDetails, refusalMessage } from "@/lib/returns/refusals";
+import {
+  guardReturnWrite,
+  readPosted,
+  readReturns,
+  readTarget,
+  type AcceptRetry,
+  type ReturnGuard,
+} from "@/lib/returns/write-guard";
+import { createdReturnMatches, type SubmittedCreateLine } from "@/lib/returns/write-proof";
+import type { Dictionary } from "@/messages/en";
 
 /**
- * T5.3 — the Returns detail screen's write actions (`app/orders/[orderId]/returns/page.tsx`).
- * Same shape every write action in this app follows (`app/orders/actions.ts`'s own T5.2 doc
- * comment, `apps/admin-web/README.md`'s recipe): parse `FormData` defensively (never trust a
- * hidden field or a closure variable — re-derive `orderId`/`returnId` from the submission itself),
- * mint exactly one idempotency key per submit, call the typed `lib/api/returns.ts` function, and
- * project any non-`ok` outcome through `toFormState`.
- *
- * Kept in this route's own `actions.ts` (not `app/orders/actions.ts`) since Returns is its own
- * write surface with its own route segment, per the recipe's step 3 ("Add a `use server` action in
- * `apps/admin-web/src/app/<route>/actions.ts`") — `app/orders/actions.ts` is T5.2's file and stays
- * untouched by this task.
+ * Wave 3b-1b-3 — the returns screen's write actions. Every one of them: parse the form -> guard (the plural read is
+ * re-read and the return must belong to THAT order, at the version the page showed) -> call with the POSTED
+ * idempotency key -> accept only a proven answer. A form without the current UI version, key or target is an old page:
+ * it gets a "reload" answer and nothing is called; a key or version is never made up here. Every call that reached the
+ * API revalidates the order, returns and stock views, whatever the answer was.
  */
+
+type ErrorState = Extract<ReturnActionState, { readonly status: "error" }>;
+type FieldErrors = Readonly<Record<string, string>>;
+type Failure = Exclude<ReturnWriteResult<unknown>, { readonly outcome: "ok" }>;
 
 function stringField(formData: FormData, name: string): string {
   const value = formData.get(name);
   return typeof value === "string" ? value : "";
 }
 
-function optionalStringField(formData: FormData, name: string): string | undefined {
-  const value = stringField(formData, name);
-  return value.length > 0 ? value : undefined;
+function optionalNote(formData: FormData): { readonly note?: string } {
+  const note = stringField(formData, "note").trim();
+  return note.length > 0 ? { note } : {};
 }
 
-async function formErrorDictionary() {
+function wholeNumber(value: string): number | null {
+  const parsed = /^\d{1,15}$/.test(value) ? Number(value) : 0;
+  return parsed > 0 ? parsed : null;
+}
+
+async function dictionary(): Promise<Dictionary> {
   const stored = (await cookies()).get(LOCALE_COOKIE)?.value;
   const locale = isLocale(stored) ? stored : DEFAULT_LOCALE;
-  return dictionaryFor(locale).formErrors;
+  return dictionaryFor(locale);
 }
 
-/** Both screens that show return data — the Order Detail card and this route's own page. */
+/** The order, its returns screen, and every view of the stock a return can put back. */
 function revalidateReturnsScreens(orderId: string): void {
+  revalidatePath("/orders");
   revalidatePath(`/orders/${orderId}`);
   revalidatePath(`/orders/${orderId}/returns`);
+  revalidatePath("/inventory");
+  revalidatePath("/products");
+  revalidatePath("/products/[productId]", "page");
+}
+
+function reloadState(t: Dictionary): ErrorState {
+  return {
+    status: "error",
+    message: t.returnGuard.reloadRequired,
+    fieldErrors: {},
+    kind: "reload",
+    sent: false,
+    pending: "keep",
+  };
+}
+
+function inputState(t: Dictionary, fields: readonly string[]): ErrorState {
+  return {
+    status: "error",
+    message: t.formErrors.invalid,
+    fieldErrors: Object.fromEntries(fields.map((field) => [field, t.formErrors.invalid])),
+    kind: "input",
+    sent: false,
+    pending: "keep",
+  };
+}
+
+function guardState(guard: Extract<ReturnGuard, { ok: false }>, t: Dictionary): ErrorState {
+  return {
+    status: "error",
+    message: t.returnGuard[guard.refusal],
+    fieldErrors: {},
+    kind: "blocked",
+    sent: false,
+    pending: "keep",
+    ...(guard.details === undefined ? {} : { code: guard.details.code, details: guard.details }),
+  };
+}
+
+function unknownState(t: Dictionary): ErrorState {
+  return {
+    status: "error",
+    message: t.returnGuard.unknownResult,
+    fieldErrors: {},
+    kind: "unknown",
+    sent: true,
+    pending: "keep",
+  };
+}
+
+/** What an answer that is not a proven success shows: our sentence for the code, never the server's text. */
+function failureState(failure: Failure, t: Dictionary): ErrorState {
+  if (failure.outcome === "unknown") return unknownState(t);
+  const refused = {
+    status: "error",
+    fieldErrors: {} as FieldErrors,
+    kind: "refused",
+    sent: true,
+    pending: isDefinitiveRefusal(failure) ? "clear" : "keep",
+  } as const;
+  switch (failure.outcome) {
+    case "unauthorized":
+      return { ...refused, message: t.formErrors.unauthorized };
+    case "forbidden":
+      return { ...refused, message: t.formErrors.forbidden };
+    case "not_found":
+      return { ...refused, message: t.returnGuard.notFound };
+    case "conflict":
+    case "invalid": {
+      const { code } = failure;
+      const details = parseRefusalDetails(code, failure.details);
+      const fields = failure.outcome === "invalid" ? failure.fields : [];
+      const known = code !== undefined && Object.hasOwn(t.returnGuard.codes, code);
+      return {
+        ...refused,
+        message:
+          !known && failure.outcome === "invalid"
+            ? t.formErrors.invalid
+            : refusalMessage(code, t.returnGuard),
+        fieldErrors: Object.fromEntries(
+          fields.filter((f) => f.field !== "").map((f) => [f.field, t.formErrors.invalid]),
+        ),
+        ...(code === undefined ? {} : { code }),
+        ...(details === undefined ? {} : { details }),
+      };
+    }
+  }
+}
+
+/** Runs one write: a throw is an unknown result, and the screens are revalidated either way. */
+async function reach<T>(
+  orderId: string,
+  call: () => Promise<ReturnWriteResult<T>>,
+): Promise<ReturnWriteResult<T>> {
+  let result: ReturnWriteResult<T>;
+  try {
+    result = await call();
+  } catch {
+    result = { outcome: "unknown" };
+  }
+  revalidateReturnsScreens(orderId);
+  return result;
+}
+
+interface TargetContext {
+  readonly t: Dictionary;
+  readonly key: string;
+  readonly orderId: string;
+  readonly returnId: string;
+  readonly expectedVersion: number;
+}
+
+/** The posted key, order, return and version of a current form; else the `reload` answer. */
+async function targeted(formData: FormData): Promise<TargetContext | ErrorState> {
+  const t = await dictionary();
+  const posted = readPosted(formData);
+  const target = readTarget(formData);
+  if (posted === null || target === null) return reloadState(t);
+  return { t, ...posted, ...target };
+}
+
+function isError(value: TargetContext | ErrorState): value is ErrorState {
+  return "status" in value;
+}
+
+/** Guard, one call with the posted key, proven success or an honest failure. */
+async function write<T>(
+  context: TargetContext,
+  call: (returnRequest: ReturnV2Dto) => Promise<ReturnWriteResult<T>>,
+  success: (data: T, returnId: string) => ReturnActionResult,
+): Promise<ReturnActionState> {
+  const guard = await guardReturnWrite(context);
+  if (!guard.ok) return guardState(guard, context.t);
+  const result = await reach(context.orderId, () => call(guard.returnRequest));
+  return result.outcome === "ok"
+    ? { status: "success", result: success(result.data, guard.returnRequest.id) }
+    : failureState(result, context.t);
+}
+
+/** The answer for the old receive and accept forms: they can no longer do anything but ask for a reload. */
+export async function outdatedReturnFormAction(
+  _previous: ReturnActionState,
+  _formData: FormData,
+): Promise<ReturnActionState> {
+  return reloadState(await dictionary());
 }
 
 /**
- * Reads the checked order items off `ReturnCreateForm`'s `includeItem` checkboxes (their values
- * are the included `orderItemRef`s directly — no positional array alignment needed) and, for each
- * one, its companion `productRef_<ref>`/`quantity_<ref>`/`reasonCode_<ref>`/`reasonNote_<ref>`
- * fields, keyed explicitly by that same ref rather than by array position.
+ * Opens a return. Capacity is NOT judged here: a retry of a lost create must reach the server with its original key
+ * even when nothing is left to return, because the server replays before it checks. The new id counts only once the
+ * refreshed list shows that return on this order with the same lines.
  */
-function parseReturnCreateItems(formData: FormData): readonly CreateReturnItemInput[] | null {
-  const includedRefs = formData
-    .getAll("includeItem")
-    .map((value) => (typeof value === "string" ? value : ""));
-  if (includedRefs.length === 0) return null;
-
-  const items: CreateReturnItemInput[] = [];
-  for (const orderItemRef of includedRefs) {
-    if (orderItemRef.length === 0) return null;
-    const productRef = stringField(formData, `productRef_${orderItemRef}`);
-    const quantity = Number.parseInt(stringField(formData, `quantity_${orderItemRef}`), 10);
-    const reasonCode = stringField(formData, `reasonCode_${orderItemRef}`);
-    const reasonNote = optionalStringField(formData, `reasonNote_${orderItemRef}`);
-    if (
-      productRef.length === 0 ||
-      reasonCode.length === 0 ||
-      Number.isNaN(quantity) ||
-      quantity <= 0
-    ) {
-      return null;
-    }
-    items.push({ orderItemRef, productRef, quantity, reasonCode, reasonNote });
-  }
-  return items;
-}
-
-/** Opens a return request (`ReturnCreateForm`, shown when `fetchReturnByOrder` is `not_found`). */
 export async function createReturnAction(
-  _previous: FormState,
+  _previous: ReturnActionState,
   formData: FormData,
-): Promise<FormState> {
-  const t = await formErrorDictionary();
-  const orderRef = stringField(formData, "orderRef");
-  const items = parseReturnCreateItems(formData);
-  if (orderRef.length === 0 || items === null) {
-    return {
-      status: "error",
-      message: t.invalid,
-      fieldErrors: items === null ? { items: t.invalid } : {},
-    };
-  }
+): Promise<ReturnActionState> {
+  const t = await dictionary();
+  const posted = readPosted(formData);
+  if (posted === null) return reloadState(t);
+  const { orderId, key } = posted;
 
-  const result = await createReturn({ orderRef, items }, newIdempotencyKey());
-  if (result.outcome === "ok") {
-    revalidateReturnsScreens(orderRef);
-    return { status: "success" };
+  const refs = formData
+    .getAll("includeItem")
+    .filter((value): value is string => typeof value === "string" && value.length > 0);
+  if (refs.length === 0) return inputState(t, ["items"]);
+  const items: (SubmittedCreateLine & { readonly productRef?: string })[] = [];
+  const wrong: string[] = [];
+  for (const orderItemRef of refs) {
+    const quantity = wholeNumber(stringField(formData, `quantity_${orderItemRef}`));
+    const reasonCode = stringField(formData, `reasonCode_${orderItemRef}`).trim();
+    const reasonNote = stringField(formData, `reasonNote_${orderItemRef}`);
+    const productRef = stringField(formData, `productRef_${orderItemRef}`);
+    if (quantity === null) wrong.push(`quantity_${orderItemRef}`);
+    if (reasonCode === "") wrong.push(`reasonCode_${orderItemRef}`);
+    items.push({
+      orderItemRef,
+      ...(productRef === "" ? {} : { productRef }),
+      quantity: quantity ?? 0,
+      reasonCode,
+      ...(reasonNote === "" ? {} : { reasonNote }),
+    });
   }
-  return toFormState(result, t);
+  if (wrong.length > 0) return inputState(t, wrong);
+
+  const capability = await readReturns(orderId);
+  if (!capability.ok) return guardState({ ok: false, refusal: capability.refusal }, t);
+
+  const result = await reach(orderId, () => submitCreateReturn({ orderRef: orderId, items }, key));
+  if (result.outcome !== "ok") return failureState(result, t);
+  const { returnId, replay } = result.data;
+  const after = await readReturns(orderId);
+  if (!after.ok || !createdReturnMatches(after.list, orderId, returnId, items))
+    return unknownState(t);
+  return { status: "success", result: { operation: "create", returnId, replay } };
 }
 
-/** Approves or rejects the return (`DecisionForm`, only offered at `requested`). */
+/** Approves or rejects the return. */
 export async function decideReturnAction(
-  _previous: FormState,
+  _previous: ReturnActionState,
   formData: FormData,
-): Promise<FormState> {
-  const t = await formErrorDictionary();
-  const orderId = stringField(formData, "orderId");
-  const returnId = stringField(formData, "returnId");
-  const approvedRaw = stringField(formData, "approved");
-  if (
-    orderId.length === 0 ||
-    returnId.length === 0 ||
-    (approvedRaw !== "true" && approvedRaw !== "false")
-  ) {
-    return { status: "error", message: t.invalid, fieldErrors: {} };
-  }
-  const note = optionalStringField(formData, "note");
-
-  const result = await decideReturn(returnId, approvedRaw === "true", note, newIdempotencyKey());
-  if (result.outcome === "ok") {
-    revalidateReturnsScreens(orderId);
-    return { status: "success" };
-  }
-  return toFormState(result, t);
+): Promise<ReturnActionState> {
+  const context = await targeted(formData);
+  if (isError(context)) return context;
+  const approved = stringField(formData, "approved");
+  if (approved !== "true" && approved !== "false") return inputState(context.t, ["approved"]);
+  const input = { approved: approved === "true", ...optionalNote(formData) };
+  return write(
+    context,
+    (r) => submitDecision(r.id, input, context.key),
+    (_data, returnId) => ({ operation: "decision", returnId }),
+  );
 }
 
-/** Generates the RMA number (`RmaForm`, only offered at `approved`). */
 export async function generateRmaAction(
-  _previous: FormState,
+  _previous: ReturnActionState,
   formData: FormData,
-): Promise<FormState> {
-  const t = await formErrorDictionary();
-  const orderId = stringField(formData, "orderId");
-  const returnId = stringField(formData, "returnId");
-  const rmaNumber = stringField(formData, "rmaNumber");
-  if (orderId.length === 0 || returnId.length === 0 || rmaNumber.length === 0) {
-    return {
-      status: "error",
-      message: t.invalid,
-      fieldErrors: rmaNumber.length === 0 ? { rmaNumber: t.invalid } : {},
-    };
-  }
-
-  const result = await generateReturnRma(returnId, rmaNumber, newIdempotencyKey());
-  if (result.outcome === "ok") {
-    revalidateReturnsScreens(orderId);
-    return { status: "success" };
-  }
-  return toFormState(result, t);
+): Promise<ReturnActionState> {
+  const context = await targeted(formData);
+  if (isError(context)) return context;
+  const rmaNumber = stringField(formData, "rmaNumber").trim();
+  if (rmaNumber === "") return inputState(context.t, ["rmaNumber"]);
+  return write(
+    context,
+    (r) => submitRma(r.id, rmaNumber, context.key),
+    (_data, returnId) => ({ operation: "rma", returnId }),
+  );
 }
 
-/** Records the returned package's receipt (`ReceiveForm`, only offered at `rma_generated`). */
-export async function receiveReturnAction(
-  _previous: FormState,
+/** Staff attest that the package arrived (also the re-attestation of an unverified legacy receipt). */
+export async function markReceivedAction(
+  _previous: ReturnActionState,
   formData: FormData,
-): Promise<FormState> {
-  const t = await formErrorDictionary();
-  const orderId = stringField(formData, "orderId");
-  const returnId = stringField(formData, "returnId");
-  const source = stringField(formData, "source");
-  const callbackId = stringField(formData, "callbackId");
-  if (
-    orderId.length === 0 ||
-    returnId.length === 0 ||
-    source.length === 0 ||
-    callbackId.length === 0
-  ) {
-    const fieldErrors: Record<string, string> = {};
-    if (source.length === 0) fieldErrors["source"] = t.invalid;
-    if (callbackId.length === 0) fieldErrors["callbackId"] = t.invalid;
-    return { status: "error", message: t.invalid, fieldErrors };
-  }
-
-  const result = await receiveReturnPackage(returnId, source, callbackId, newIdempotencyKey());
-  if (result.outcome === "ok") {
-    revalidateReturnsScreens(orderId);
-    return { status: "success" };
-  }
-  return toFormState(result, t);
+): Promise<ReturnActionState> {
+  const context = await targeted(formData);
+  if (isError(context)) return context;
+  const input = { ...optionalNote(formData), expectedVersion: context.expectedVersion };
+  return write(
+    context,
+    (r) => submitMarkReceived(r.id, input, context.key),
+    (_data, returnId) => ({ operation: "mark-received", returnId }),
+  );
 }
 
-/** Records one item's inspection result (`InspectionForm`, only offered at `package_received`, one form per item). */
+/** One line's inspection with the full quantity the inspector confirmed. */
 export async function recordInspectionAction(
-  _previous: FormState,
+  _previous: ReturnActionState,
   formData: FormData,
-): Promise<FormState> {
-  const t = await formErrorDictionary();
-  const orderId = stringField(formData, "orderId");
-  const returnId = stringField(formData, "returnId");
+): Promise<ReturnActionState> {
+  const context = await targeted(formData);
+  if (isError(context)) return context;
   const itemRef = stringField(formData, "itemRef");
-  const passedRaw = stringField(formData, "passed");
-  if (
-    orderId.length === 0 ||
-    returnId.length === 0 ||
-    itemRef.length === 0 ||
-    (passedRaw !== "true" && passedRaw !== "false")
-  ) {
-    return { status: "error", message: t.invalid, fieldErrors: {} };
-  }
-  const note = optionalStringField(formData, "note");
-
-  const result = await recordReturnInspection(
-    returnId,
+  const passed = stringField(formData, "passed");
+  const confirmedQuantity = wholeNumber(stringField(formData, "confirmedQuantity"));
+  const wrong = [
+    ...(itemRef === "" ? ["itemRef"] : []),
+    ...(passed === "true" || passed === "false" ? [] : ["passed"]),
+    ...(confirmedQuantity === null ? ["confirmedQuantity"] : []),
+  ];
+  if (wrong.length > 0 || confirmedQuantity === null) return inputState(context.t, wrong);
+  const input = {
     itemRef,
-    passedRaw === "true",
-    note,
-    newIdempotencyKey(),
+    passed: passed === "true",
+    confirmedQuantity,
+    ...optionalNote(formData),
+    expectedVersion: context.expectedVersion,
+  };
+  return write(
+    context,
+    (r) => submitInspection(r.id, input, context.key),
+    (_data, returnId) => ({ operation: "inspection", returnId }),
+  );
+}
+
+export async function rejectItemsAction(
+  _previous: ReturnActionState,
+  formData: FormData,
+): Promise<ReturnActionState> {
+  const context = await targeted(formData);
+  if (isError(context)) return context;
+  const input = { ...optionalNote(formData), expectedVersion: context.expectedVersion };
+  return write(
+    context,
+    (r) => submitRejectItems(r.id, input, context.key),
+    (_data, returnId) => ({ operation: "reject-items", returnId }),
+  );
+}
+
+/** `lineRef` (one per line) with its `disposition_<ref>` and, when a row was confirmed, `itemId_<ref>`. */
+function parseAcceptLines(
+  formData: FormData,
+  refs: readonly string[],
+): { readonly lines: PendingAcceptLine[]; readonly wrong: string[] } {
+  const lines: PendingAcceptLine[] = [];
+  const wrong: string[] = [];
+  const seen = new Set<string>();
+  for (const ref of refs) {
+    const chosen = stringField(formData, `disposition_${ref}`);
+    const disposition = (RETURN_DISPOSITIONS as readonly string[]).includes(chosen)
+      ? (chosen as ReturnDispositionValue)
+      : null;
+    if (disposition === null || seen.has(canonicalRef(ref))) {
+      wrong.push(`disposition_${ref}`);
+      continue;
+    }
+    seen.add(canonicalRef(ref));
+    const itemId = stringField(formData, `itemId_${ref}`);
+    lines.push({ ref, disposition, itemId: itemId === "" ? null : itemId });
+  }
+  return { lines, wrong };
+}
+
+/**
+ * The accept decision. `reconcileFingerprint` marks the resubmission of an accept whose answer was lost: it goes out
+ * with the ORIGINAL version and choices, and only while they still match that fingerprint.
+ */
+export async function acceptDecisionAction(
+  _previous: ReturnActionState,
+  formData: FormData,
+): Promise<ReturnActionState> {
+  const context = await targeted(formData);
+  if (isError(context)) return context;
+  const { t, key, orderId, expectedVersion } = context;
+  const refs = formData
+    .getAll("lineRef")
+    .filter((value): value is string => typeof value === "string" && value.length > 0);
+  // no intent at all: not a form of this screen
+  if (refs.length === 0) return reloadState(t);
+  const { lines, wrong } = parseAcceptLines(formData, refs);
+  if (wrong.length > 0) return inputState(t, wrong);
+
+  const fingerprint = stringField(formData, "reconcileFingerprint");
+  const retry: AcceptRetry | undefined = fingerprint === "" ? undefined : { fingerprint, lines };
+  const guard = await guardReturnWrite(context, retry);
+  if (!guard.ok) return guardState(guard, t);
+
+  const { returnRequest } = guard;
+  const choices = new Map(lines.map((line) => [canonicalRef(line.ref), line]));
+  const unchosen = returnRequest.items.filter((i) => !choices.has(canonicalRef(i.orderItemRef)));
+  if (unchosen.length > 0 || lines.length !== returnRequest.items.length) {
+    return inputState(
+      t,
+      unchosen.length > 0 ? unchosen.map((i) => `disposition_${i.orderItemRef}`) : ["items"],
+    );
+  }
+  const submitted = returnRequest.items.map((item) => {
+    const choice = choices.get(canonicalRef(item.orderItemRef))!;
+    return {
+      orderItemRef: item.orderItemRef,
+      disposition: choice.disposition,
+      itemId: choice.itemId,
+      quantity: item.quantity,
+    };
+  });
+
+  const result = await reach(orderId, () =>
+    submitAcceptDecision(returnRequest.id, { lines: submitted, expectedVersion }, key),
+  );
+  if (result.outcome !== "ok") return failureState(result, t);
+  const { status, replay, lines: outcomes } = result.data;
+  return {
+    status: "success",
+    result: {
+      operation: "accept-decision",
+      returnId: returnRequest.id,
+      status,
+      replay,
+      lines: outcomes,
+    },
+  };
+}
+
+/** The generic transition: closing only. */
+export async function advanceReturnAction(
+  _previous: ReturnActionState,
+  formData: FormData,
+): Promise<ReturnActionState> {
+  const context = await targeted(formData);
+  if (isError(context)) return context;
+  if (stringField(formData, "toStatus") !== "closed") return inputState(context.t, ["toStatus"]);
+  return write(
+    context,
+    (r) => submitClose(r.id, context.key),
+    (_data, returnId) => ({ operation: "close", returnId }),
+  );
+}
+
+type StoredDecision = NonNullable<ErrorState["decision"]>;
+
+/** The stored refund decision of a return: the figures, `null` when there is none, `unread` when it cannot be read. */
+async function readRefundDecision(
+  orderId: string,
+  returnId: string,
+): Promise<StoredDecision | null | "unread"> {
+  const read = await readReturns(orderId);
+  if (!read.ok) return "unread";
+  const found = read.list.items.find((item) => canonicalRef(item.id) === canonicalRef(returnId));
+  if (found === undefined) return "unread";
+  return found.refundOutcome === "refund"
+    ? {
+        outcome: "refund",
+        amountMinor: found.refundAmountMinor,
+        currency: found.refundCurrency,
+      }
+    : null;
+}
+
+function checkPaymentsState(
+  t: Dictionary,
+  decision: StoredDecision | "unread",
+  sent: boolean,
+): ErrorState {
+  return {
+    status: "error",
+    message: t.returnGuard.refundCheckPayments,
+    fieldErrors: {},
+    kind: "check_payments",
+    sent,
+    pending: decision === "unread" ? "keep" : "clear",
+    ...(decision === "unread" ? {} : { decision }),
+  };
+}
+
+/**
+ * The resolution. A refund here is a DECISION; Payments moves the money after it commits, so a lost or refused answer
+ * is never retried: the return is re-read, and a stored (or unreadable) decision sends the merchant to Payments.
+ */
+export async function resolveReturnAction(
+  _previous: ReturnActionState,
+  formData: FormData,
+): Promise<ReturnActionState> {
+  const context = await targeted(formData);
+  if (isError(context)) return context;
+  const { t, key, orderId, returnId } = context;
+
+  const raw = stringField(formData, "outcome");
+  if (!(RESOLUTION_OUTCOMES as readonly string[]).includes(raw)) return inputState(t, ["outcome"]);
+  const outcome = raw as ResolutionOutcomeValue;
+  const amountMinor = wholeNumber(stringField(formData, "amountMinor"));
+  const currency = stringField(formData, "currency").trim();
+  if (outcome === "refund") {
+    const wrong = [
+      ...(amountMinor === null ? ["amountMinor"] : []),
+      ...(currency.length === 3 ? [] : ["currency"]),
+    ];
+    if (wrong.length > 0) return inputState(t, wrong);
+  }
+  const refund =
+    outcome === "refund" && amountMinor !== null ? { amountMinor, currency } : undefined;
+
+  const guard = await guardReturnWrite(context);
+  if (!guard.ok) {
+    if (guard.refusal !== "staleVersion") return guardState(guard, t);
+    const stored = await readRefundDecision(orderId, returnId);
+    return stored === null || stored === "unread"
+      ? guardState(guard, t)
+      : checkPaymentsState(t, stored, false);
+  }
+  const { returnRequest } = guard;
+  if (returnRequest.refundOutcome === "refund") {
+    const { refundAmountMinor, refundCurrency } = returnRequest;
+    const stored = {
+      outcome: "refund" as const,
+      amountMinor: refundAmountMinor,
+      currency: refundCurrency,
+    };
+    return checkPaymentsState(t, stored, false);
+  }
+
+  const result = await reach(orderId, () =>
+    submitResolution(returnRequest.id, { outcome, ...refund }, key),
   );
   if (result.outcome === "ok") {
-    revalidateReturnsScreens(orderId);
-    return { status: "success" };
-  }
-  return toFormState(result, t);
-}
-
-/**
- * Reads `AcceptForm`'s per-row disposition inputs. `candidateItemRef` (always present, one hidden
- * input per return item) supplies the full candidate set; a row is included only if its
- * `disposition_<ref>` field was filled in — rows left blank are simply not sent, rather than
- * forcing every item to be accepted in one submit.
- */
-function parseAcceptItems(formData: FormData): readonly AcceptReturnItemInput[] | null {
-  const candidates = formData
-    .getAll("candidateItemRef")
-    .map((value) => (typeof value === "string" ? value : ""));
-  const items: AcceptReturnItemInput[] = [];
-  for (const orderItemRef of candidates) {
-    if (orderItemRef.length === 0) continue;
-    const disposition = stringField(formData, `disposition_${orderItemRef}`);
-    if (disposition.length > 0) {
-      items.push({ orderItemRef, disposition });
-    }
-  }
-  return items.length > 0 ? items : null;
-}
-
-/** Accepts inspected items with their dispositions (`AcceptForm`, only offered at `inspection_completed`). */
-export async function acceptReturnItemsAction(
-  _previous: FormState,
-  formData: FormData,
-): Promise<FormState> {
-  const t = await formErrorDictionary();
-  const orderId = stringField(formData, "orderId");
-  const returnId = stringField(formData, "returnId");
-  const items = parseAcceptItems(formData);
-  if (orderId.length === 0 || returnId.length === 0 || items === null) {
     return {
-      status: "error",
-      message: t.invalid,
-      fieldErrors: items === null ? { items: t.invalid } : {},
+      status: "success",
+      result: {
+        operation: "resolution",
+        returnId: returnRequest.id,
+        outcome,
+        amountMinor: refund?.amountMinor ?? null,
+        currency: refund?.currency ?? null,
+      },
     };
   }
-
-  const result = await acceptReturnItems(returnId, items, newIdempotencyKey());
-  if (result.outcome === "ok") {
-    revalidateReturnsScreens(orderId);
-    return { status: "success" };
+  if (refund !== undefined) {
+    const stored = await readRefundDecision(orderId, returnRequest.id);
+    if (stored !== null) return checkPaymentsState(t, stored, true);
   }
-  return toFormState(result, t);
-}
-
-/**
- * Advances the return via the generic transitions route (`AdvanceForm`) — the fallback offered
- * only for a status with no dedicated action (`lib/return-lifecycle.ts`'s `hasDedicatedActionFrom`
- * / `advanceableReturnStatusesFrom`).
- */
-export async function advanceReturnAction(
-  _previous: FormState,
-  formData: FormData,
-): Promise<FormState> {
-  const t = await formErrorDictionary();
-  const orderId = stringField(formData, "orderId");
-  const returnId = stringField(formData, "returnId");
-  const toStatus = stringField(formData, "toStatus");
-  if (orderId.length === 0 || returnId.length === 0 || toStatus.length === 0) {
-    return {
-      status: "error",
-      message: t.invalid,
-      fieldErrors: toStatus.length === 0 ? { toStatus: t.invalid } : {},
-    };
-  }
-
-  const result = await advanceReturn(returnId, toStatus, newIdempotencyKey());
-  if (result.outcome === "ok") {
-    revalidateReturnsScreens(orderId);
-    return { status: "success" };
-  }
-  return toFormState(result, t);
-}
-
-function isResolutionOutcome(value: string): value is ReturnResolutionOutcome {
-  return value === "refund" || value === "replacement" || value === "repair";
-}
-
-/** Decides the resolution for accepted items (`ResolutionForm`, only offered at `items_accepted`). */
-export async function resolveReturnAction(
-  _previous: FormState,
-  formData: FormData,
-): Promise<FormState> {
-  const t = await formErrorDictionary();
-  const orderId = stringField(formData, "orderId");
-  const returnId = stringField(formData, "returnId");
-  const outcomeRaw = stringField(formData, "outcome");
-  if (orderId.length === 0 || returnId.length === 0 || !isResolutionOutcome(outcomeRaw)) {
-    return { status: "error", message: t.invalid, fieldErrors: { outcome: t.invalid } };
-  }
-
-  const amountRaw = stringField(formData, "amountMinor");
-  let amountMinor: number | undefined;
-  if (amountRaw.length > 0) {
-    const parsed = Number.parseInt(amountRaw, 10);
-    if (Number.isNaN(parsed) || parsed <= 0) {
-      return { status: "error", message: t.invalid, fieldErrors: { amountMinor: t.invalid } };
-    }
-    amountMinor = parsed;
-  }
-  const currency = optionalStringField(formData, "currency");
-
-  const result = await resolveReturn(returnId, outcomeRaw, amountMinor, currency, newIdempotencyKey());
-  if (result.outcome === "ok") {
-    revalidateReturnsScreens(orderId);
-    return { status: "success" };
-  }
-  return toFormState(result, t);
+  return failureState(result, t);
 }

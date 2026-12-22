@@ -1,0 +1,785 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { acceptFingerprint } from "@/lib/returns/pending-operation";
+import {
+  ITEM_1,
+  LINE_A,
+  LINE_B,
+  ORDER_ID,
+  OTHER_RETURN_ID,
+  RETURN_ID,
+  returnItemJson,
+  returnJson,
+  returnListJson,
+  WAREHOUSE_ID,
+} from "@/lib/returns/test-fixtures";
+import { ar } from "@/messages/ar";
+import { en } from "@/messages/en";
+
+const api = vi.hoisted(() => ({
+  fetchReturnsByOrder: vi.fn(),
+  submitAcceptDecision: vi.fn(),
+  submitClose: vi.fn(),
+  submitCreateReturn: vi.fn(),
+  submitDecision: vi.fn(),
+  submitInspection: vi.fn(),
+  submitMarkReceived: vi.fn(),
+  submitRejectItems: vi.fn(),
+  submitResolution: vi.fn(),
+  submitRma: vi.fn(),
+}));
+vi.mock("@/lib/api/returns", () => api);
+const orders = vi.hoisted(() => ({ fetchOrder: vi.fn() }));
+vi.mock("@/lib/api/orders", () => orders);
+const next = vi.hoisted(() => ({ revalidatePath: vi.fn(), locale: "en" }));
+vi.mock("next/cache", () => ({ revalidatePath: next.revalidatePath }));
+vi.mock("next/headers", () => ({
+  cookies: () => Promise.resolve({ get: () => ({ value: next.locale }) }),
+}));
+
+const actions = await import("./actions");
+
+type Fields = readonly (readonly [string, string])[];
+
+function form(fields: Record<string, string>, extra: Fields = []): FormData {
+  const data = new FormData();
+  for (const [key, value] of Object.entries(fields)) data.append(key, value);
+  for (const [key, value] of extra) data.append(key, value);
+  return data;
+}
+
+const IDLE = { status: "idle" } as const;
+const POSTED = { returnsUiVersion: "w3b1b3", idempotencyKey: "key-1", orderId: ORDER_ID };
+const TARGET = { ...POSTED, returnId: RETURN_ID, expectedVersion: "3" };
+const SCREENS = [
+  "/inventory",
+  "/orders",
+  `/orders/${ORDER_ID}`,
+  `/orders/${ORDER_ID}/returns`,
+  "/products",
+  "/products/[productId]",
+];
+
+function revalidated(): string[] {
+  return next.revalidatePath.mock.calls.map((call) => String(call[0])).sort();
+}
+
+const WRITE_NAMES = [
+  "submitAcceptDecision",
+  "submitClose",
+  "submitCreateReturn",
+  "submitDecision",
+  "submitInspection",
+  "submitMarkReceived",
+  "submitRejectItems",
+  "submitResolution",
+  "submitRma",
+] as const;
+
+/** Every write route call. A refusal before the API must leave this at zero. */
+function writeCalls(): number {
+  return WRITE_NAMES.reduce((total, name) => total + api[name].mock.calls.length, 0);
+}
+
+function serve(overrides: Record<string, unknown> = {}): void {
+  api.fetchReturnsByOrder.mockResolvedValue({ outcome: "ok", list: returnListJson(overrides) });
+}
+
+function serveReturn(overrides: Record<string, unknown> = {}): void {
+  serve({ items: [returnJson(overrides)] });
+}
+
+beforeEach(() => {
+  expect.hasAssertions();
+  vi.resetAllMocks();
+  next.locale = "en";
+  serve();
+  orders.fetchOrder.mockResolvedValue({ outcome: "ok", order: {} });
+});
+
+const CREATE_FIELDS = {
+  includeItem: LINE_A,
+  [`quantity_${LINE_A}`]: "2",
+  [`reasonCode_${LINE_A}`]: "damaged",
+};
+const ACCEPT_FIELDS = {
+  lineRef: LINE_A,
+  [`disposition_${LINE_A}`]: "restock",
+  [`itemId_${LINE_A}`]: ITEM_1,
+};
+const ACCEPT_LINES = [{ ref: LINE_A, disposition: "restock" as const, itemId: ITEM_1 }];
+
+const ACCEPTED_LINE = {
+  orderItemRef: LINE_A,
+  disposition: "restock",
+  requestedQuantity: 2,
+  appliedQuantity: 1,
+  shortfall: 1,
+  outcome: "capped",
+  itemId: ITEM_1,
+  warehouseId: WAREHOUSE_ID,
+};
+
+/**
+ * Every write: its action, the form of a current page, the api function, the arguments it must get (the POSTED key
+ * last), the proven answer and what success says.
+ */
+const WRITES = [
+  {
+    name: "create",
+    action: actions.createReturnAction,
+    fields: { ...POSTED, ...CREATE_FIELDS },
+    write: "submitCreateReturn",
+    args: [
+      {
+        orderRef: ORDER_ID,
+        items: [{ orderItemRef: LINE_A, quantity: 2, reasonCode: "damaged" }],
+      },
+      "key-1",
+    ],
+    answer: { returnId: RETURN_ID, status: "requested", replay: false },
+    result: { operation: "create", returnId: RETURN_ID, replay: false },
+  },
+  {
+    name: "decision",
+    action: actions.decideReturnAction,
+    fields: { ...TARGET, approved: "false", note: "no" },
+    write: "submitDecision",
+    args: [RETURN_ID, { approved: false, note: "no" }, "key-1"],
+    answer: { returnId: RETURN_ID, status: "rejected" },
+    result: { operation: "decision", returnId: RETURN_ID },
+  },
+  {
+    name: "rma",
+    action: actions.generateRmaAction,
+    fields: { ...TARGET, rmaNumber: "R-1" },
+    write: "submitRma",
+    args: [RETURN_ID, "R-1", "key-1"],
+    answer: { returnId: RETURN_ID, status: "rma_generated" },
+    result: { operation: "rma", returnId: RETURN_ID },
+  },
+  {
+    name: "mark received",
+    action: actions.markReceivedAction,
+    fields: TARGET,
+    write: "submitMarkReceived",
+    args: [RETURN_ID, { expectedVersion: 3 }, "key-1"],
+    answer: { returnId: RETURN_ID, status: "package_received", duplicate: false, version: 4 },
+    result: { operation: "mark-received", returnId: RETURN_ID },
+  },
+  {
+    name: "inspection",
+    action: actions.recordInspectionAction,
+    fields: { ...TARGET, itemRef: LINE_A, passed: "true", confirmedQuantity: "2" },
+    write: "submitInspection",
+    args: [
+      RETURN_ID,
+      { itemRef: LINE_A, passed: true, confirmedQuantity: 2, expectedVersion: 3 },
+      "key-1",
+    ],
+    answer: {
+      returnId: RETURN_ID,
+      status: "package_received",
+      changed: true,
+      completed: false,
+      version: 4,
+    },
+    result: { operation: "inspection", returnId: RETURN_ID },
+  },
+  {
+    name: "reject items",
+    action: actions.rejectItemsAction,
+    fields: { ...TARGET, note: "broken" },
+    write: "submitRejectItems",
+    args: [RETURN_ID, { note: "broken", expectedVersion: 3 }, "key-1"],
+    answer: { returnId: RETURN_ID, status: "items_rejected", version: 4 },
+    result: { operation: "reject-items", returnId: RETURN_ID },
+  },
+  {
+    name: "accept decision",
+    action: actions.acceptDecisionAction,
+    fields: { ...TARGET, ...ACCEPT_FIELDS },
+    write: "submitAcceptDecision",
+    args: [
+      RETURN_ID,
+      {
+        lines: [{ orderItemRef: LINE_A, disposition: "restock", itemId: ITEM_1, quantity: 2 }],
+        expectedVersion: 3,
+      },
+      "key-1",
+    ],
+    answer: {
+      returnId: RETURN_ID,
+      status: "items_accepted",
+      version: 4,
+      replay: false,
+      lines: [ACCEPTED_LINE],
+    },
+    result: {
+      operation: "accept-decision",
+      returnId: RETURN_ID,
+      status: "items_accepted",
+      replay: false,
+      lines: [ACCEPTED_LINE],
+    },
+  },
+  {
+    name: "close",
+    action: actions.advanceReturnAction,
+    fields: { ...TARGET, toStatus: "closed" },
+    write: "submitClose",
+    args: [RETURN_ID, "key-1"],
+    answer: { returnId: RETURN_ID, status: "closed" },
+    result: { operation: "close", returnId: RETURN_ID },
+  },
+  {
+    name: "resolution",
+    action: actions.resolveReturnAction,
+    fields: { ...TARGET, outcome: "replacement" },
+    write: "submitResolution",
+    args: [RETURN_ID, { outcome: "replacement" }, "key-1"],
+    answer: { returnId: RETURN_ID, status: "replacement_requested" },
+    result: {
+      operation: "resolution",
+      returnId: RETURN_ID,
+      outcome: "replacement",
+      amountMinor: null,
+      currency: null,
+    },
+  },
+] as const;
+
+const RELOAD = (message: string) => ({
+  status: "error",
+  message,
+  fieldErrors: {},
+  kind: "reload",
+  sent: false,
+  pending: "keep",
+});
+
+describe.each(WRITES)("$name", ({ action, fields, write, args, answer, result, name }) => {
+  const submit = (override: Record<string, string> = {}) =>
+    action(IDLE, form({ ...fields, ...override }));
+  const prove = () => api[write].mockResolvedValue({ outcome: "ok", data: answer });
+
+  it("sends the POSTED key, the same one on a retry, and revalidates every screen", async () => {
+    prove();
+    expect(await submit()).toEqual({ status: "success", result });
+    expect(api[write]).toHaveBeenLastCalledWith(...args);
+    expect(revalidated()).toEqual(SCREENS);
+
+    await submit();
+    expect(api[write]).toHaveBeenLastCalledWith(...args);
+    await submit({ idempotencyKey: "key-2" });
+    expect(api[write].mock.lastCall?.at(-1)).toBe("key-2");
+    expect(writeCalls()).toBe(3);
+  });
+
+  it("refuses an old page with a visible `reload` and calls nothing", async () => {
+    const needed = ["returnsUiVersion", "idempotencyKey"];
+    if (name !== "create") needed.push("expectedVersion", "returnId");
+    for (const missing of needed) {
+      expect(await submit({ [missing]: "" })).toEqual(RELOAD(en.returnGuard.reloadRequired));
+    }
+    next.locale = "ar";
+    expect(await submit({ returnsUiVersion: "w3b1b2" })).toEqual(
+      RELOAD(ar.returnGuard.reloadRequired),
+    );
+    expect(writeCalls()).toBe(0);
+    expect(api.fetchReturnsByOrder).not.toHaveBeenCalled();
+    expect(next.revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("fails closed when the capability read does, and on an old server", async () => {
+    const reads = [
+      [{ outcome: "error", message: "x" }, en.returnGuard.capabilityUnavailable],
+      [{ outcome: "unauthorized" }, en.returnGuard.capabilityUnavailable],
+      [{ outcome: "legacy" }, en.returnGuard.updateRequired],
+    ] as const;
+    for (const [read, message] of reads) {
+      api.fetchReturnsByOrder.mockResolvedValue(read);
+      expect(await submit()).toMatchObject({ kind: "blocked", sent: false, message });
+    }
+    expect(writeCalls()).toBe(0);
+    expect(next.revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("revalidates after a refusal, an unknown answer and a throw, keeping code and details", async () => {
+    const details = { currentVersion: 9, currentStatus: "closed" };
+    api[write].mockResolvedValue({
+      outcome: "conflict",
+      message: "RETURN_STALE: server english",
+      code: "RETURN_STALE",
+      details,
+    });
+    expect(await submit()).toEqual({
+      status: "error",
+      message: en.returnGuard.codes.RETURN_STALE,
+      fieldErrors: {},
+      kind: "refused",
+      sent: true,
+      pending: "clear",
+      code: "RETURN_STALE",
+      details: { code: "RETURN_STALE", ...details },
+    });
+    expect(revalidated()).toEqual(SCREENS);
+
+    const unknown = {
+      status: "error",
+      message: en.returnGuard.unknownResult,
+      kind: "unknown",
+      sent: true,
+      pending: "keep",
+    };
+    for (const lost of [
+      () => api[write].mockResolvedValue({ outcome: "unknown" }),
+      () => api[write].mockRejectedValue(new Error("socket hang up")),
+    ]) {
+      next.revalidatePath.mockClear();
+      lost();
+      expect(await submit()).toMatchObject(unknown);
+      expect(revalidated()).toEqual(SCREENS);
+    }
+
+    for (const [outcome, message] of [
+      ["unauthorized", en.formErrors.unauthorized],
+      ["forbidden", en.formErrors.forbidden],
+      ["not_found", en.returnGuard.notFound],
+    ] as const) {
+      next.revalidatePath.mockClear();
+      api[write].mockResolvedValue({ outcome });
+      expect(await submit()).toMatchObject({ message, kind: "refused", pending: "keep" });
+      expect(revalidated()).toEqual(SCREENS);
+    }
+  });
+});
+
+describe.each(WRITES.filter((w) => w.name !== "create"))(
+  "$name — ownership and staleness",
+  ({ action, fields }) => {
+    it("refuses a return of another order without a write", async () => {
+      expect(await action(IDLE, form({ ...fields, returnId: OTHER_RETURN_ID }))).toMatchObject({
+        kind: "blocked",
+        message: en.returnGuard.notFound,
+      });
+      expect(writeCalls()).toBe(0);
+      expect(next.revalidatePath).not.toHaveBeenCalled();
+    });
+
+    it("refuses a stale version before the call", async () => {
+      serveReturn({ version: 4 });
+      expect(await action(IDLE, form(fields))).toMatchObject({
+        kind: "blocked",
+        sent: false,
+        pending: "keep",
+        code: "RETURN_STALE",
+        message: en.returnGuard.staleVersion,
+        details: { currentVersion: 4 },
+      });
+      expect(writeCalls()).toBe(0);
+    });
+  },
+);
+
+describe("create", () => {
+  const submit = (override: Record<string, string> = {}, extra: Fields = []) =>
+    actions.createReturnAction(IDLE, form({ ...POSTED, ...CREATE_FIELDS, ...override }, extra));
+  const proven = { returnId: RETURN_ID, status: "requested", replay: false };
+
+  it("sends the product and note when the form has them", async () => {
+    api.submitCreateReturn.mockResolvedValue({ outcome: "unknown" });
+    await submit({ [`productRef_${LINE_A}`]: "product-a", [`reasonNote_${LINE_A}`]: "torn" });
+    expect(api.submitCreateReturn.mock.lastCall?.[0]).toEqual({
+      orderRef: ORDER_ID,
+      items: [
+        {
+          orderItemRef: LINE_A,
+          productRef: "product-a",
+          quantity: 2,
+          reasonCode: "damaged",
+          reasonNote: "torn",
+        },
+      ],
+    });
+  });
+
+  it.each([
+    ["nothing ticked", { includeItem: "" }, "items"],
+    ["a fractional quantity", { [`quantity_${LINE_A}`]: "1.5" }, `quantity_${LINE_A}`],
+    ["a zero quantity", { [`quantity_${LINE_A}`]: "0" }, `quantity_${LINE_A}`],
+    ["a blank reason", { [`reasonCode_${LINE_A}`]: "  " }, `reasonCode_${LINE_A}`],
+  ])("shows a field error for %s and calls nothing", async (_name, override, at) => {
+    expect(await submit(override)).toEqual({
+      status: "error",
+      message: en.formErrors.invalid,
+      fieldErrors: { [at]: en.formErrors.invalid },
+      kind: "input",
+      sent: false,
+      pending: "keep",
+    });
+    expect(api.fetchReturnsByOrder).not.toHaveBeenCalled();
+    expect(writeCalls()).toBe(0);
+  });
+
+  it("is proven only when the refreshed list shows that return on this order with those lines", async () => {
+    api.submitCreateReturn.mockResolvedValue({ outcome: "ok", data: proven });
+    const unproven = { kind: "unknown", sent: true, pending: "keep" };
+
+    serve({ items: [] });
+    expect(await submit()).toMatchObject(unproven);
+    serveReturn({ items: [returnItemJson({ quantity: 1 })] });
+    expect(await submit()).toMatchObject(unproven);
+    api.fetchReturnsByOrder
+      .mockResolvedValueOnce({ outcome: "ok", list: returnListJson() })
+      .mockResolvedValueOnce({ outcome: "error", message: "x" });
+    expect(await submit()).toMatchObject(unproven);
+    serve();
+    expect(await submit()).toMatchObject({ status: "success" });
+  });
+
+  it("accepts a replay of a return that has moved on", async () => {
+    api.submitCreateReturn.mockResolvedValue({
+      outcome: "ok",
+      data: { returnId: RETURN_ID, status: "closed", replay: true },
+    });
+    serveReturn({ status: "closed" });
+    expect(await submit()).toEqual({
+      status: "success",
+      result: { operation: "create", returnId: RETURN_ID, replay: true },
+    });
+  });
+
+  it("sends a re-entered request even when nothing is left to return (the server replays first)", async () => {
+    serve({
+      createRefusal: "RETURN_ORDER_NOT_SHIPPED",
+      returnable: [
+        {
+          orderItemRef: LINE_A,
+          productRef: "product-a",
+          variantRef: null,
+          ordered: 2,
+          committed: 2,
+          available: 0,
+          blocked: true,
+        },
+      ],
+    });
+    api.submitCreateReturn.mockResolvedValue({ outcome: "ok", data: { ...proven, replay: true } });
+    expect(await submit()).toMatchObject({ status: "success" });
+    expect(api.submitCreateReturn).toHaveBeenCalledTimes(1);
+  });
+
+  it("turns a capacity refusal into its sentence and the available figures", async () => {
+    const details = { lines: [{ orderItemRef: LINE_A, requested: 2, available: 1 }] };
+    api.submitCreateReturn.mockResolvedValue({
+      outcome: "conflict",
+      message: "RETURN_QUANTITY_EXCEEDED: english",
+      code: "RETURN_QUANTITY_EXCEEDED",
+      details,
+    });
+    expect(await submit()).toMatchObject({
+      message: en.returnGuard.codes.RETURN_QUANTITY_EXCEEDED,
+      pending: "clear",
+      details: { code: "RETURN_QUANTITY_EXCEEDED", ...details },
+    });
+  });
+
+  it("marks the fields a 422 names, in our words", async () => {
+    api.submitCreateReturn.mockResolvedValue({
+      outcome: "invalid",
+      message: "RETURN_LINE_INVALID: english",
+      code: "RETURN_LINE_INVALID",
+      fields: [{ field: "items.0.quantity", message: "english" }],
+    });
+    expect(await submit()).toMatchObject({
+      message: en.returnGuard.codes.RETURN_LINE_INVALID,
+      fieldErrors: { "items.0.quantity": en.formErrors.invalid },
+      pending: "clear",
+    });
+  });
+});
+
+describe("accept decision", () => {
+  const submit = (override: Record<string, string> = {}, extra: Fields = []) =>
+    actions.acceptDecisionAction(IDLE, form({ ...TARGET, ...ACCEPT_FIELDS, ...override }, extra));
+
+  it("an old accept form moves no stock: it is told to reload", async () => {
+    const old = form({ ...TARGET, candidateItemRef: LINE_A, [`disposition_${LINE_A}`]: "restock" });
+    expect(await actions.acceptDecisionAction(IDLE, old)).toEqual(
+      RELOAD(en.returnGuard.reloadRequired),
+    );
+    expect(writeCalls()).toBe(0);
+  });
+
+  it.each([
+    ["no choice", { [`disposition_${LINE_A}`]: "" }, []],
+    ["a made-up choice", { [`disposition_${LINE_A}`]: "burn" }, []],
+    ["the same line twice", {}, [["lineRef", LINE_A] as const]],
+  ])("shows a field error for %s and calls nothing", async (_name, override, extra) => {
+    expect(await submit(override, extra)).toMatchObject({
+      kind: "input",
+      fieldErrors: { [`disposition_${LINE_A}`]: en.formErrors.invalid },
+    });
+    expect(writeCalls()).toBe(0);
+  });
+
+  it("needs a choice for every line of the return, and none for other lines", async () => {
+    serveReturn({ items: [returnItemJson(), returnItemJson({ orderItemRef: LINE_B })] });
+    expect(await submit()).toMatchObject({
+      kind: "input",
+      fieldErrors: { [`disposition_${LINE_B}`]: en.formErrors.invalid },
+    });
+    serve();
+    expect(
+      await submit({ [`disposition_${LINE_B}`]: "discard" }, [["lineRef", LINE_B]]),
+    ).toMatchObject({ kind: "input" });
+    expect(writeCalls()).toBe(0);
+  });
+
+  it("reconciles a lost accept after the return closed with the ORIGINAL version and choices", async () => {
+    serveReturn({ status: "closed", version: 9 });
+    api.submitAcceptDecision.mockResolvedValue({
+      outcome: "ok",
+      data: {
+        returnId: RETURN_ID,
+        status: "closed",
+        version: 9,
+        replay: true,
+        lines: [ACCEPTED_LINE],
+      },
+    });
+    const reconcileFingerprint = (await acceptFingerprint(RETURN_ID, 3, ACCEPT_LINES))!;
+
+    expect(await submit({ reconcileFingerprint })).toMatchObject({
+      status: "success",
+      result: { replay: true, status: "closed" },
+    });
+    expect(api.submitAcceptDecision.mock.lastCall?.[1]).toMatchObject({ expectedVersion: 3 });
+    expect(api.submitAcceptDecision.mock.lastCall?.[2]).toBe("key-1");
+  });
+
+  it("never lets an edited draft use that exception", async () => {
+    serveReturn({ status: "closed", version: 9 });
+    const reconcileFingerprint = (await acceptFingerprint(RETURN_ID, 3, ACCEPT_LINES))!;
+    expect(
+      await submit({ reconcileFingerprint, [`disposition_${LINE_A}`]: "discard" }),
+    ).toMatchObject({ kind: "blocked", code: "RETURN_STALE" });
+    expect(await submit({ reconcileFingerprint, [`itemId_${LINE_A}`]: "" })).toMatchObject({
+      code: "RETURN_STALE",
+    });
+    expect(writeCalls()).toBe(0);
+  });
+
+  it("asks for a location with the candidates the server named", async () => {
+    const details = {
+      lines: [
+        {
+          orderItemRef: LINE_A,
+          candidates: [
+            { itemId: ITEM_1, warehouseId: WAREHOUSE_ID, warehouseName: "Main", remaining: 2 },
+          ],
+        },
+      ],
+    };
+    api.submitAcceptDecision.mockResolvedValue({
+      outcome: "conflict",
+      message: "m",
+      code: "RESTOCK_LOCATION_REQUIRED",
+      details,
+    });
+    expect(await submit({ [`itemId_${LINE_A}`]: "" })).toMatchObject({
+      message: en.returnGuard.codes.RESTOCK_LOCATION_REQUIRED,
+      details: { code: "RESTOCK_LOCATION_REQUIRED", ...details },
+    });
+    expect(api.submitAcceptDecision.mock.lastCall?.[1]).toMatchObject({
+      lines: [{ itemId: null }],
+    });
+  });
+});
+
+describe("resolution: a refund DECISION is not settled money (A6-3)", () => {
+  const REFUND = { ...TARGET, outcome: "refund", amountMinor: "500", currency: "EGP" };
+  const submit = (override: Record<string, string> = {}) =>
+    actions.resolveReturnAction(IDLE, form({ ...REFUND, ...override }));
+  const accepted = () => returnListJson({ items: [returnJson({ status: "items_accepted" })] });
+  const stored = (version = 4) =>
+    returnListJson({
+      items: [
+        returnJson({
+          status: "refund_requested",
+          version,
+          refundOutcome: "refund",
+          refundAmountMinor: 500,
+          refundCurrency: "EGP",
+        }),
+      ],
+    });
+  const CHECK = {
+    status: "error",
+    message: en.returnGuard.refundCheckPayments,
+    kind: "check_payments",
+  };
+  const decision = { outcome: "refund", amountMinor: 500, currency: "EGP" };
+
+  function reads(first: unknown, after: unknown): void {
+    api.fetchReturnsByOrder.mockReset();
+    api.fetchReturnsByOrder
+      .mockResolvedValueOnce({ outcome: "ok", list: first })
+      .mockResolvedValue(after);
+  }
+
+  it("reports a proven decision as a decision, with its amount", async () => {
+    reads(accepted(), { outcome: "ok", list: stored() });
+    api.submitResolution.mockResolvedValue({
+      outcome: "ok",
+      data: { returnId: RETURN_ID, status: "refund_requested" },
+    });
+    expect(await submit()).toEqual({
+      status: "success",
+      result: { operation: "resolution", returnId: RETURN_ID, ...decision },
+    });
+    expect(api.submitResolution).toHaveBeenCalledWith(RETURN_ID, decision, "key-1");
+  });
+
+  it.each([
+    ["a thrown call", () => api.submitResolution.mockRejectedValue(new Error("lost"))],
+    ["a lost reply", () => api.submitResolution.mockResolvedValue({ outcome: "unknown" })],
+    [
+      "a later 409",
+      () =>
+        api.submitResolution.mockResolvedValue({
+          outcome: "conflict",
+          message: "m",
+          code: "BUSINESS_RULE",
+        }),
+    ],
+    [
+      "a later 422 from the ceiling check",
+      () =>
+        api.submitResolution.mockResolvedValue({
+          outcome: "invalid",
+          message: "m",
+          code: "VALIDATION",
+          fields: [{ field: "amountMinor", message: "english" }],
+        }),
+    ],
+  ])("after %s, a stored decision says to check Payments, with one call only", async (_n, fail) => {
+    reads(accepted(), { outcome: "ok", list: stored() });
+    fail();
+    expect(await submit()).toMatchObject({ ...CHECK, sent: true, pending: "clear", decision });
+    expect(api.submitResolution).toHaveBeenCalledTimes(1);
+    expect(revalidated()).toEqual(SCREENS);
+  });
+
+  it.each([
+    ["unknown", { outcome: "unknown" }],
+    ["conflict", { outcome: "conflict", message: "m", code: "BUSINESS_RULE" }],
+  ])("after %s and a failed re-read it says the same and keeps the record", async (_n, answer) => {
+    reads(accepted(), { outcome: "error", message: "x" });
+    api.submitResolution.mockResolvedValue(answer);
+    const state = await submit();
+    expect(state).toMatchObject({ ...CHECK, pending: "keep" });
+    expect(state).not.toHaveProperty("decision");
+    expect(api.submitResolution).toHaveBeenCalledTimes(1);
+  });
+
+  it("with nothing stored, a refusal stays a refusal and a lost reply stays unknown", async () => {
+    reads(accepted(), { outcome: "ok", list: accepted() });
+    api.submitResolution.mockResolvedValue({
+      outcome: "invalid",
+      message: "m",
+      code: "VALIDATION",
+      fields: [{ field: "amountMinor", message: "english" }],
+    });
+    expect(await submit()).toMatchObject({
+      kind: "refused",
+      fieldErrors: { amountMinor: en.formErrors.invalid },
+    });
+    reads(accepted(), { outcome: "ok", list: accepted() });
+    api.submitResolution.mockResolvedValue({ outcome: "unknown" });
+    expect(await submit()).toMatchObject({ kind: "unknown", pending: "keep" });
+  });
+
+  it.each([
+    ["the same page", "4"],
+    ["a stale page", "3"],
+  ])("never submits again once a refund decision is stored (%s)", async (_name, seen) => {
+    api.fetchReturnsByOrder.mockResolvedValue({ outcome: "ok", list: stored(4) });
+    for (const outcome of ["refund", "replacement"]) {
+      expect(await submit({ expectedVersion: seen, outcome })).toMatchObject({
+        ...CHECK,
+        sent: false,
+        decision,
+      });
+    }
+    expect(writeCalls()).toBe(0);
+  });
+
+  it("does not talk about Payments for a lost replacement", async () => {
+    reads(accepted(), { outcome: "error", message: "x" });
+    api.submitResolution.mockResolvedValue({ outcome: "unknown" });
+    expect(await submit({ outcome: "replacement" })).toMatchObject({ kind: "unknown" });
+  });
+
+  it.each([
+    ["no outcome", { outcome: "" }, "outcome"],
+    ["a fractional amount", { amountMinor: "1.5" }, "amountMinor"],
+    ["a refund without an amount", { amountMinor: "" }, "amountMinor"],
+    ["a refund without a currency", { currency: "" }, "currency"],
+  ])("shows a field error for %s and calls nothing", async (_name, override, at) => {
+    expect(await submit(override)).toMatchObject({
+      kind: "input",
+      fieldErrors: { [at]: en.formErrors.invalid },
+    });
+    expect(writeCalls()).toBe(0);
+  });
+});
+
+describe("the other inputs and the retired actions", () => {
+  it("only closes through the generic transition", async () => {
+    expect(
+      await actions.advanceReturnAction(IDLE, form({ ...TARGET, toStatus: "approved" })),
+    ).toMatchObject({ kind: "input", fieldErrors: { toStatus: en.formErrors.invalid } });
+    expect(writeCalls()).toBe(0);
+  });
+
+  it.each([
+    ["decision", actions.decideReturnAction, {}, "approved"],
+    ["rma", actions.generateRmaAction, {}, "rmaNumber"],
+    [
+      "inspection",
+      actions.recordInspectionAction,
+      { itemRef: LINE_A, passed: "true" },
+      "confirmedQuantity",
+    ],
+    [
+      "inspection result",
+      actions.recordInspectionAction,
+      { itemRef: LINE_A, confirmedQuantity: "2" },
+      "passed",
+    ],
+  ])("%s without its intent shows a field error", async (_name, action, fields, at) => {
+    expect(await action(IDLE, form({ ...TARGET, ...fields }))).toMatchObject({
+      kind: "input",
+      fieldErrors: { [at]: en.formErrors.invalid },
+    });
+    expect(writeCalls()).toBe(0);
+  });
+
+  it("keeps no legacy receive or accept action, only a `reload` answer for their old forms", async () => {
+    const exported = actions as Record<string, unknown>;
+    expect(exported["receiveReturnAction"]).toBeUndefined();
+    expect(exported["acceptReturnItemsAction"]).toBeUndefined();
+    const receive = form({
+      orderId: ORDER_ID,
+      returnId: RETURN_ID,
+      source: "warehouse",
+      callbackId: "c",
+    });
+    expect(await actions.outdatedReturnFormAction(IDLE, receive)).toEqual(
+      RELOAD(en.returnGuard.reloadRequired),
+    );
+    expect(api.fetchReturnsByOrder).not.toHaveBeenCalled();
+    expect(writeCalls()).toBe(0);
+  });
+});

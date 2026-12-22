@@ -3,20 +3,20 @@
 import { useActionState, useId, type ReactNode } from "react";
 import { Button, Card, CardContent, CardHeader, CardTitle, Input, Label } from "@platform/ui";
 import {
-  acceptReturnItemsAction,
   advanceReturnAction,
   decideReturnAction,
   generateRmaAction,
-  receiveReturnAction,
+  outdatedReturnFormAction,
   recordInspectionAction,
   resolveReturnAction,
 } from "@/app/orders/[orderId]/returns/actions";
 import type { FormState } from "@/lib/api/mutation";
 import type { ReturnItemDto } from "@/lib/api/returns";
 import { advanceableReturnStatusesFrom } from "@/lib/return-lifecycle";
+import type { ReturnActionState } from "@/lib/returns/action-state";
 import type { Dictionary } from "@/messages/en";
 
-const INITIAL_STATE: FormState = { status: "idle" };
+const INITIAL_STATE: ReturnActionState = { status: "idle" };
 
 function FormError({ state }: { readonly state: FormState }) {
   if (state.status !== "error") return null;
@@ -55,7 +55,14 @@ function DecisionForm({
         <Input id={`${formId}-note`} name="note" className="h-8 text-xs" />
       </div>
       <div className="flex gap-2">
-        <Button type="submit" name="approved" value="true" size="sm" loading={isPending} disabled={isPending}>
+        <Button
+          type="submit"
+          name="approved"
+          value="true"
+          size="sm"
+          loading={isPending}
+          disabled={isPending}
+        >
           {isPending ? t.returnLifecycle.approving : t.returnLifecycle.approve}
         </Button>
         <Button
@@ -124,7 +131,7 @@ function ReceiveForm({
   readonly returnId: string;
   readonly t: Dictionary;
 }) {
-  const [state, formAction, isPending] = useActionState(receiveReturnAction, INITIAL_STATE);
+  const [state, formAction, isPending] = useActionState(outdatedReturnFormAction, INITIAL_STATE);
   const formId = useId();
   const fieldErrors = state.status === "error" ? state.fieldErrors : {};
 
@@ -201,7 +208,14 @@ function InspectionForm({
         <Input id={`${formId}-note`} name="note" className="h-8 text-xs" />
       </div>
       <div className="flex gap-2">
-        <Button type="submit" name="passed" value="true" size="sm" loading={isPending} disabled={isPending}>
+        <Button
+          type="submit"
+          name="passed"
+          value="true"
+          size="sm"
+          loading={isPending}
+          disabled={isPending}
+        >
           {t.returnLifecycle.inspectionPass}
         </Button>
         <Button
@@ -240,7 +254,7 @@ function AcceptForm({
   readonly items: readonly ReturnItemDto[];
   readonly t: Dictionary;
 }) {
-  const [state, formAction, isPending] = useActionState(acceptReturnItemsAction, INITIAL_STATE);
+  const [state, formAction, isPending] = useActionState(outdatedReturnFormAction, INITIAL_STATE);
   const formId = useId();
   const fieldErrors = state.status === "error" ? state.fieldErrors : {};
 
@@ -445,9 +459,7 @@ export function ReturnLifecycleActions({
   } else {
     const advanceTargets = advanceableReturnStatusesFrom(status);
     if (advanceTargets.length > 0) {
-      body = (
-        <AdvanceForm orderId={orderId} returnId={returnId} statuses={advanceTargets} t={t} />
-      );
+      body = <AdvanceForm orderId={orderId} returnId={returnId} statuses={advanceTargets} t={t} />;
     }
   }
 

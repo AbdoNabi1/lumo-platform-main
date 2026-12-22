@@ -5,10 +5,10 @@ import { AlertTriangleIcon } from "lucide-react";
 import { Button, Card, CardContent, CardHeader, CardTitle, Input, Label } from "@platform/ui";
 import { createReturnAction } from "@/app/orders/[orderId]/returns/actions";
 import type { OrderDetailItemDto } from "@/lib/api/orders";
-import type { FormState } from "@/lib/api/mutation";
+import type { ReturnActionState } from "@/lib/returns/action-state";
 import type { Dictionary } from "@/messages/en";
 
-const INITIAL_STATE: FormState = { status: "idle" };
+const INITIAL_STATE: ReturnActionState = { status: "idle" };
 
 /**
  * The "open a return request" form (T5.3), shown on `app/orders/[orderId]/returns/page.tsx`
@@ -67,7 +67,10 @@ export function ReturnCreateForm({
 
             <div className="flex flex-col gap-4">
               {items.map((item) => (
-                <div key={item.id} className="border-border grid gap-3 rounded-xl border p-4 sm:grid-cols-[auto_1fr_1fr_1fr]">
+                <div
+                  key={item.id}
+                  className="border-border grid gap-3 rounded-xl border p-4 sm:grid-cols-[auto_1fr_1fr_1fr]"
+                >
                   <div className="flex items-start gap-2 sm:col-span-4">
                     <input
                       type="checkbox"
