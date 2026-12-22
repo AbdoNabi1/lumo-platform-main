@@ -1,7 +1,7 @@
 import { fetchOrder } from "@/lib/api/orders";
 import { fetchReturnsByOrder } from "@/lib/api/returns";
-import { canonicalRef, isIdempotencyKey } from "./check";
-import type { ReturnListDto, ReturnV2Dto } from "./list-dto";
+import { isIdempotencyKey } from "./check";
+import { selectOwnReturn, type ReturnListDto, type ReturnV2Dto } from "./list-dto";
 import { acceptFingerprint, type PendingAcceptLine } from "./pending-operation";
 import type { RefusalDetails } from "./refusals";
 import { RETURNS_UI_VERSION, RETURNS_UI_VERSION_FIELD } from "./ui-version";
@@ -98,12 +98,17 @@ export async function guardReturnWrite(
 ): Promise<ReturnGuard> {
   const read = await readReturns(target.orderId);
   if (!read.ok) return read;
-  const wanted = canonicalRef(target.returnId);
-  const returnRequest = read.list.items.find((item) => canonicalRef(item.id) === wanted);
-  if (returnRequest === undefined) {
-    const unreadable = read.list.unreadable.some((row) => canonicalRef(row.returnId) === wanted);
-    return { ok: false, refusal: unreadable ? "unreadable" : "notFound" };
+  const own = selectOwnReturn(read.list, target.orderId, target.returnId);
+  if (own.status !== "found") {
+    const refusal =
+      own.status === "unreadable"
+        ? "unreadable"
+        : own.status === "absent"
+          ? "notFound"
+          : "capabilityUnavailable";
+    return { ok: false, refusal };
   }
+  const { returnRequest } = own;
   if (returnRequest.version !== target.expectedVersion) {
     const unchangedRetry =
       retry !== undefined &&

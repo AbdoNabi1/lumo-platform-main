@@ -13,6 +13,7 @@ import {
   returnJson,
   returnListJson,
   WAREHOUSE_ID,
+  CONTRADICTORY_LISTS,
 } from "./test-fixtures";
 import {
   acceptAnswer,
@@ -310,5 +311,23 @@ describe("acceptAnswer", () => {
     ["an empty body", {}],
   ])("refuses %s", (_name, body) => {
     expect(check(body)).toBe(false);
+  });
+});
+
+describe("createdReturnMatches: a contradictory list proves no create", () => {
+  const wanted = [{ orderItemRef: LINE_A, quantity: 2, reasonCode: "damaged" }];
+
+  it.each(CONTRADICTORY_LISTS)("not with %s", (_name, overrides) => {
+    const list = returnListJson(overrides) as unknown as ReturnListDto;
+    expect(createdReturnMatches(list, ORDER_ID, RETURN_ID, wanted)).toBe(false);
+  });
+
+  it("does under a historical spelling of the order", () => {
+    const orderId = "abcdef00-0000-4000-8000-00000000000a";
+    const list = returnListJson({
+      orderRef: orderId,
+      items: [returnJson({ orderRef: ` ${orderId.toUpperCase()} ` })],
+    }) as unknown as ReturnListDto;
+    expect(createdReturnMatches(list, orderId, RETURN_ID, wanted)).toBe(true);
   });
 });

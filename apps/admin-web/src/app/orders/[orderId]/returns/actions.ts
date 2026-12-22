@@ -20,6 +20,7 @@ import { canonicalRef } from "@/lib/returns/check";
 import {
   RESOLUTION_OUTCOMES,
   RETURN_DISPOSITIONS,
+  selectOwnReturn,
   type ResolutionOutcomeValue,
   type ReturnDispositionValue,
   type ReturnV2Dto,
@@ -470,8 +471,9 @@ async function readRefundDecision(
 ): Promise<StoredDecision | null | "unread"> {
   const read = await readReturns(orderId);
   if (!read.ok) return "unread";
-  const found = read.list.items.find((item) => canonicalRef(item.id) === canonicalRef(returnId));
-  if (found === undefined) return "unread";
+  const own = selectOwnReturn(read.list, orderId, returnId);
+  if (own.status !== "found") return "unread";
+  const found = own.returnRequest;
   return found.refundOutcome === "refund"
     ? {
         outcome: "refund",

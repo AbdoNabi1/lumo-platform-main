@@ -1,5 +1,5 @@
-import { canonicalRef, isIdempotencyKey } from "@/lib/returns/check";
-import { isReturnListDto, type ReturnListDto } from "@/lib/returns/list-dto";
+import { isIdempotencyKey } from "@/lib/returns/check";
+import { isReturnListDto, type ReturnListDto, sameOrderRef } from "@/lib/returns/list-dto";
 import { getAdminApi, mutateAdminApi, type MutationResult } from "./client";
 
 import {
@@ -103,7 +103,7 @@ export async function fetchReturnsByOrder(orderId: string): Promise<FetchReturns
     case "error":
       return { outcome: "error", message: result.message };
     case "ok":
-      return canonicalRef(result.data.orderRef) === canonicalRef(orderId)
+      return sameOrderRef(result.data.orderRef, orderId)
         ? { outcome: "ok", list: result.data }
         : { outcome: "error", message: "Admin API answered for another order" };
   }

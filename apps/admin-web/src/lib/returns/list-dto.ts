@@ -1,5 +1,6 @@
 import { RETURN_LIFECYCLE_TRANSITIONS } from "@/lib/return-lifecycle";
 import {
+  canonicalRef,
   count,
   filled,
   finite,
@@ -263,6 +264,40 @@ const returnList = shape({
   createRefusal: nullable(oneOf("RETURN_ORDER_NOT_SHIPPED")),
 });
 
+/** An order ref as the returns repository matches it: outer spaces and a UUID's letter case do not count. */
+export function sameOrderRef(a: string, b: string): boolean {
+  return canonicalRef(a.trim()) === canonicalRef(b.trim());
+}
+
+/**
+ * A list that says one thing about which return is whose: every readable return names the list's own order, and no id
+ * appears twice, readable or not. The order text of an unreadable row is whatever was stored and is not judged.
+ */
+function isUnambiguous(list: ReturnListDto): boolean {
+  const ids = [
+    ...list.items.map((item) => item.id),
+    ...list.unreadable.map((row) => row.returnId),
+  ].map(canonicalRef);
+  return (
+    new Set(ids).size === ids.length &&
+    list.items.every((item) => sameOrderRef(item.orderRef, list.orderRef))
+  );
+}
+
+export type OwnReturn =
+  | { readonly status: "found"; readonly returnRequest: ReturnV2Dto }
+  | { readonly status: "absent" | "unreadable" | "ambiguous" };
+
+/** The one way to pick a return of an order out of a list: nothing is picked from an ambiguous or foreign one. */
+export function selectOwnReturn(list: ReturnListDto, orderId: string, returnId: string): OwnReturn {
+  if (!sameOrderRef(list.orderRef, orderId) || !isUnambiguous(list)) return { status: "ambiguous" };
+  const wanted = canonicalRef(returnId);
+  const returnRequest = list.items.find((item) => canonicalRef(item.id) === wanted);
+  if (returnRequest !== undefined) return { status: "found", returnRequest };
+  const unreadable = list.unreadable.some((row) => canonicalRef(row.returnId) === wanted);
+  return { status: unreadable ? "unreadable" : "absent" };
+}
+
 export function isReturnListDto(value: unknown): value is ReturnListDto {
-  return returnList(value);
+  return returnList(value) && isUnambiguous(value as ReturnListDto);
 }

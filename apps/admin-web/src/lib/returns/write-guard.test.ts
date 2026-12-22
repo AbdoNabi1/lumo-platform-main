@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { acceptFingerprint } from "./pending-operation";
 import {
+  CONTRADICTORY_LISTS,
   ITEM_1,
   LINE_A,
   ORDER_ID,
@@ -162,5 +163,24 @@ describe("guardReturnWrite (ownership and staleness)", () => {
     expect(
       await guardReturnWrite({ ...TARGET, returnId: OTHER_RETURN_ID }, { fingerprint, lines }),
     ).toEqual({ ok: false, refusal: "notFound" });
+  });
+});
+
+describe("guardReturnWrite (a list that contradicts itself proves nothing)", () => {
+  it.each(CONTRADICTORY_LISTS)("refuses to target anything in a list with %s", async (_n, list) => {
+    serve(list);
+    expect(await guardReturnWrite(TARGET)).toEqual({
+      ok: false,
+      refusal: "capabilityUnavailable",
+    });
+  });
+
+  it("targets a return stored under a historical spelling of the order", async () => {
+    const orderId = "abcdef00-0000-4000-8000-00000000000a";
+    serve({
+      orderRef: orderId,
+      items: [returnJson({ orderRef: ` ${orderId.toUpperCase()}  ` })],
+    });
+    expect(await guardReturnWrite({ ...TARGET, orderId })).toMatchObject({ ok: true });
   });
 });

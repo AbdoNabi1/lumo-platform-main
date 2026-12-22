@@ -1,5 +1,6 @@
 import { canonicalRef, count, flag, isRecord, uuid } from "./check";
 import {
+  selectOwnReturn,
   isReturnStatus,
   RESTOCK_OUTCOMES,
   type ReturnDispositionValue,
@@ -108,9 +109,9 @@ export function createdReturnMatches(
   returnId: string,
   lines: readonly SubmittedCreateLine[],
 ): boolean {
-  if (!sameRef(list.orderRef, orderId)) return false;
-  const found = list.items.find((item) => sameRef(item.id, returnId));
-  if (found === undefined || found.items.length !== lines.length) return false;
+  const own = selectOwnReturn(list, orderId, returnId);
+  if (own.status !== "found" || own.returnRequest.items.length !== lines.length) return false;
+  const found = own.returnRequest;
   const key = (ref: string, quantity: number, code: string, note: string | null) =>
     JSON.stringify([canonicalRef(ref), quantity, code, note]);
   const stored = found.items

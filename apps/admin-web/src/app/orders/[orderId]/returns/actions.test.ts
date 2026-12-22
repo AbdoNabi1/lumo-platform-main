@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { acceptFingerprint } from "@/lib/returns/pending-operation";
 import {
+  CONTRADICTORY_LISTS,
   ITEM_1,
   LINE_A,
   LINE_B,
@@ -815,4 +816,30 @@ describe("the posted key", () => {
     await actions.decideReturnAction(IDLE, form({ ...TARGET, approved: "true", idempotencyKey }));
     expect(api.submitDecision).toHaveBeenCalledWith(RETURN_ID, { approved: true }, idempotencyKey);
   });
+});
+
+/* -- fix round 1, F3: membership ------------------------------------------------------------------------------- */
+
+describe("a list that contradicts itself", () => {
+  it.each(CONTRADICTORY_LISTS)("with %s reaches no targeted write", async (_name, overrides) => {
+    serve(overrides);
+    const state = await actions.decideReturnAction(IDLE, form({ ...TARGET, approved: "true" }));
+    expect(state).toMatchObject({ kind: "blocked", sent: false, pending: "keep" });
+    expect(writeCalls()).toBe(0);
+  });
+
+  it.each(CONTRADICTORY_LISTS)(
+    "with %s after a create leaves it unknown and keeps the key",
+    async (_name, overrides) => {
+      api.fetchReturnsByOrder
+        .mockResolvedValueOnce({ outcome: "ok", list: returnListJson() })
+        .mockResolvedValue({ outcome: "ok", list: returnListJson(overrides) });
+      api.submitCreateReturn.mockResolvedValue({
+        outcome: "ok",
+        data: { returnId: RETURN_ID, status: "requested", replay: false },
+      });
+      const state = await actions.createReturnAction(IDLE, form({ ...POSTED, ...CREATE_FIELDS }));
+      expect(state).toMatchObject({ kind: "unknown", pending: "keep" });
+    },
+  );
 });

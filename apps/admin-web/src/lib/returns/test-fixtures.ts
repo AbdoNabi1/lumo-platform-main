@@ -76,3 +76,23 @@ export function returnListJson(overrides: Json = {}): Json {
     ...overrides,
   };
 }
+
+/** Lists that contradict themselves about which return is whose: none of them may prove anything. */
+export const CONTRADICTORY_LISTS: readonly (readonly [string, Json])[] = [
+  ["a return of another order", { items: [returnJson({ orderRef: OTHER_ORDER_ID })] }],
+  ["a return with no order", { items: [returnJson({ orderRef: "" })] }],
+  ["one id on two returns", { items: [returnJson(), returnJson({ id: RETURN_ID.toUpperCase() })] }],
+  [
+    "one id both readable and unreadable",
+    { unreadable: [{ returnId: RETURN_ID.toUpperCase(), orderRef: ORDER_ID }] },
+  ],
+  [
+    "one id unreadable twice",
+    {
+      unreadable: [
+        { returnId: OTHER_RETURN_ID, orderRef: ORDER_ID },
+        { returnId: OTHER_RETURN_ID, orderRef: ORDER_ID },
+      ],
+    },
+  ],
+];

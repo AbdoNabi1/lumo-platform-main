@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   ITEM_1,
+  CONTRADICTORY_LISTS,
   LINE_A,
   ORDER_ID,
   OTHER_ORDER_ID,
@@ -191,7 +192,7 @@ describe("fetchReturnsByOrder (the strict, versioned plural read)", () => {
         code: "RETURN_REVIEW_REQUIRED",
         reasons: [{ code: "OVERCOMMITTED", returnId: RETURN_ID, orderItemRef: LINE_A }],
       },
-      unreadable: [{ returnId: RETURN_ID, orderRef: ORDER_ID }],
+      unreadable: [{ returnId: "00000000-0000-4000-8000-000000000004", orderRef: "junk" }],
       createRefusal: "RETURN_ORDER_NOT_SHIPPED",
     });
     answer(200, body);
@@ -460,6 +461,31 @@ describe("proven writes (wave 3b-1b-3): success is only what the server proved",
       });
       expect(await run(await api())).toEqual({ outcome: "unknown" });
     });
+  });
+});
+
+describe("fetchReturnsByOrder: unambiguous membership", () => {
+  const ORDER = "abcdef00-0000-4000-8000-00000000000a";
+
+  function serveList(body: unknown): void {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse(200, body)));
+  }
+
+  it.each(CONTRADICTORY_LISTS)("is an error, never a list, for %s", async (_name, overrides) => {
+    expect.hasAssertions();
+    serveList(returnListJson(overrides));
+    expect(await fetchReturnsByOrder(ORDER_ID)).toMatchObject({ outcome: "error" });
+  });
+
+  it("keeps a historical spelling of the order and a separate unreadable row", async () => {
+    expect.hasAssertions();
+    const body = returnListJson({
+      orderRef: ORDER,
+      items: [returnJson({ orderRef: `  ${ORDER.toUpperCase()} ` })],
+      unreadable: [{ returnId: "not-a-uuid", orderRef: "whatever was stored" }],
+    });
+    serveList(body);
+    expect(await fetchReturnsByOrder(ORDER)).toEqual({ outcome: "ok", list: body });
   });
 });
 
