@@ -30,6 +30,7 @@ import {
   type PendingAcceptLine,
   type ReturnOperation,
 } from "@/lib/returns/pending-operation";
+import { unconfirmedMessage } from "@/lib/returns/open-attempt";
 import { parseRefusalDetails, refusalMessage, settlementOf } from "@/lib/returns/refusals";
 import {
   guardReturnWrite,
@@ -229,16 +230,19 @@ export async function outdatedReturnFormAction(
 }
 
 /**
- * A create whose key was already used and is still held: whatever this submit was told, the earlier attempt may have
- * opened the return, so the message never says that nothing changed. A denial is kept beside the warning.
+ * A key that was used before may belong to a call that changed something, whatever this submit was answered: the message
+ * then keeps the reason, drops any "nothing was changed" and says the earlier attempt is not confirmed. A check-Payments
+ * answer already says exactly what is in doubt.
  */
-function unconfirmedCreate(state: ReturnActionState, t: Dictionary): ReturnActionState {
-  if (state.status !== "error" || state.kind === "input" || state.pending === "clear") return state;
-  const denial = [t.formErrors.unauthorized, t.formErrors.forbidden].find(
-    (sentence) => sentence === state.message,
-  );
-  const warning = t.returnGuard.createUnconfirmed;
-  return { ...state, message: denial === undefined ? warning : `${denial} ${warning}` };
+async function asTold(
+  operation: ReturnOperation,
+  formData: FormData,
+  state: ReturnActionState,
+): Promise<ReturnActionState> {
+  if (state.status !== "error" || state.kind === "check_payments") return state;
+  if (stringField(formData, PENDING_REUSED_FIELD) !== "true") return state;
+  const t = await dictionary();
+  return { ...state, message: unconfirmedMessage(operation, state.message, t.returnGuard) };
 }
 
 /** Opens a return: see {@link openReturn}. */
@@ -246,11 +250,7 @@ export async function createReturnAction(
   _previous: ReturnActionState,
   formData: FormData,
 ): Promise<ReturnActionState> {
-  const t = await dictionary();
-  const state = await openReturn(formData, t);
-  return stringField(formData, PENDING_REUSED_FIELD) === "true"
-    ? unconfirmedCreate(state, t)
-    : state;
+  return asTold("create", formData, await openReturn(formData, await dictionary()));
 }
 
 /**
@@ -301,6 +301,10 @@ export async function decideReturnAction(
   _previous: ReturnActionState,
   formData: FormData,
 ): Promise<ReturnActionState> {
+  return asTold("decision", formData, await decide(formData));
+}
+
+async function decide(formData: FormData): Promise<ReturnActionState> {
   const context = await targeted(formData);
   if (isError(context)) return context;
   const approved = stringField(formData, "approved");
@@ -318,6 +322,10 @@ export async function generateRmaAction(
   _previous: ReturnActionState,
   formData: FormData,
 ): Promise<ReturnActionState> {
+  return asTold("rma", formData, await issueRma(formData));
+}
+
+async function issueRma(formData: FormData): Promise<ReturnActionState> {
   const context = await targeted(formData);
   if (isError(context)) return context;
   const rmaNumber = stringField(formData, "rmaNumber").trim();
@@ -335,6 +343,10 @@ export async function markReceivedAction(
   _previous: ReturnActionState,
   formData: FormData,
 ): Promise<ReturnActionState> {
+  return asTold("mark-received", formData, await receive(formData));
+}
+
+async function receive(formData: FormData): Promise<ReturnActionState> {
   const context = await targeted(formData);
   if (isError(context)) return context;
   const input = { ...optionalNote(formData), expectedVersion: context.expectedVersion };
@@ -351,6 +363,10 @@ export async function recordInspectionAction(
   _previous: ReturnActionState,
   formData: FormData,
 ): Promise<ReturnActionState> {
+  return asTold("inspection", formData, await inspect(formData));
+}
+
+async function inspect(formData: FormData): Promise<ReturnActionState> {
   const context = await targeted(formData);
   if (isError(context)) return context;
   const itemRef = stringField(formData, "itemRef");
@@ -381,6 +397,10 @@ export async function rejectItemsAction(
   _previous: ReturnActionState,
   formData: FormData,
 ): Promise<ReturnActionState> {
+  return asTold("reject-items", formData, await rejectInspected(formData));
+}
+
+async function rejectInspected(formData: FormData): Promise<ReturnActionState> {
   const context = await targeted(formData);
   if (isError(context)) return context;
   const input = { ...optionalNote(formData), expectedVersion: context.expectedVersion };
@@ -424,6 +444,10 @@ export async function acceptDecisionAction(
   _previous: ReturnActionState,
   formData: FormData,
 ): Promise<ReturnActionState> {
+  return asTold("accept-decision", formData, await accept(formData));
+}
+
+async function accept(formData: FormData): Promise<ReturnActionState> {
   const context = await targeted(formData);
   if (isError(context)) return context;
   const { t, key, orderId, expectedVersion } = context;
@@ -481,6 +505,10 @@ export async function advanceReturnAction(
   _previous: ReturnActionState,
   formData: FormData,
 ): Promise<ReturnActionState> {
+  return asTold("close", formData, await close(formData));
+}
+
+async function close(formData: FormData): Promise<ReturnActionState> {
   const context = await targeted(formData);
   if (isError(context)) return context;
   if (stringField(formData, "toStatus") !== "closed") return inputState(context.t, ["toStatus"]);
@@ -540,6 +568,10 @@ export async function resolveReturnAction(
   _previous: ReturnActionState,
   formData: FormData,
 ): Promise<ReturnActionState> {
+  return asTold("resolution", formData, await resolve(formData));
+}
+
+async function resolve(formData: FormData): Promise<ReturnActionState> {
   const context = await targeted(formData);
   if (isError(context)) return context;
   const { t, key, orderId } = context;

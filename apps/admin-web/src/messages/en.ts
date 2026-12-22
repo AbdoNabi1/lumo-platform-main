@@ -1193,6 +1193,31 @@ export const en = {
       "We couldn't confirm what happened. Reload the page and check before trying again.",
     createUnconfirmed:
       "We couldn't confirm your earlier attempt to open this return. Check the returns list before sending it again.",
+    attemptUnconfirmed:
+      "We couldn't confirm your earlier attempt. Check the return before trying again.",
+    /** The same reasons without the claim that nothing changed, for an attempt that is still open. */
+    reasons: {
+      reloadRequired: "This page is out of date. Reload it to continue.",
+      capabilityUnavailable: "We couldn't read this order's returns.",
+      updateRequired: "This server needs an update before returns can be changed.",
+      notFound: "That return doesn't belong to this order or wasn't found.",
+      unreadable: "This return can't be read and needs a manual review.",
+      staleVersion: "This return changed since you opened it. Reload the page.",
+      refused: "The server refused this attempt.",
+      RETURN_LINE_INVALID: "Some lines don't match this order.",
+      RETURN_QUANTITY_EXCEEDED: "That is more units than are left to return.",
+      RETURN_REVIEW_REQUIRED: "Return records on this order need a manual review first.",
+      RETURN_STALE: "This return changed since you opened it. Reload the page.",
+      RETURN_INSPECTION_CONFLICT: "This line already has a different inspection result.",
+      RETURN_EVIDENCE_MISSING: "The receipt or inspection for this return is missing.",
+      RESTOCK_LOCATION_REQUIRED: "Choose which location the units go back to.",
+      RESTOCK_REVIEW_REQUIRED:
+        "The stock records for these units need a manual review, so they can't be restocked.",
+      RESTOCK_UNAVAILABLE: "Restocking isn't available right now.",
+      SHIPMENT_STOCK_PENDING: "The shipment's stock deduction is still being processed.",
+      USE_NAMED_ACTION: "This step has its own button.",
+      UPDATE_REQUIRED: "This page is out of date. Reload it to continue.",
+    },
     refundCheckPayments:
       "The refund decision may be recorded, but no money movement is confirmed. Check Payments before anyone tries again.",
     refundNotAllowedCheckPayments:

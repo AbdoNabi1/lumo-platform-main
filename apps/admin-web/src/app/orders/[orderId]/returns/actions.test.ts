@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { leftAttemptOpen, unconfirmedMessage } from "@/lib/returns/open-attempt";
 import {
   acceptFingerprint,
   beginPending,
@@ -1003,7 +1004,10 @@ describe("a lost create and its retries", () => {
       const { state } = await submitHeld(storage, locale);
       expect(state).toMatchObject({
         kind: "blocked",
-        message: (locale === "en" ? en : ar).returnGuard.createUnconfirmed,
+        message: [
+          (locale === "en" ? en : ar).returnGuard.reasons.capabilityUnavailable,
+          (locale === "en" ? en : ar).returnGuard.createUnconfirmed,
+        ].join(" "),
       });
     }
     expect(await readPending(storage, createScope)).toMatchObject({ status: "found" });
@@ -1253,5 +1257,135 @@ describe("two simultaneous creates with one key", () => {
       key: hold.key,
       reused: true,
     });
+  });
+});
+
+/* -- fix round 2, G3: what staff are told about an attempt that is still open ------------------------------------ */
+
+describe("a reused create, whatever it is answered", () => {
+  const reused = (override: Record<string, string> = {}) =>
+    actions.createReturnAction(
+      IDLE,
+      form({ ...POSTED, ...CREATE_FIELDS, pendingReused: "true", ...override }),
+    );
+
+  it("keeps the field errors of an input answer and adds the warning", async () => {
+    expect(await reused({ [`quantity_${LINE_A}`]: "0" })).toMatchObject({
+      kind: "input",
+      message: `${en.formErrors.invalid} ${en.returnGuard.createUnconfirmed}`,
+      fieldErrors: { [`quantity_${LINE_A}`]: en.formErrors.invalid },
+    });
+  });
+
+  it("keeps the reason and field errors of a refusal and adds the warning", async () => {
+    api.submitCreateReturn.mockResolvedValue(LINE_INVALID);
+    expect(await reused()).toMatchObject({
+      message: `${en.returnGuard.reasons.RETURN_LINE_INVALID} ${en.returnGuard.createUnconfirmed}`,
+      fieldErrors: { "items.0.productRef": en.formErrors.invalid },
+    });
+  });
+
+  it.each(["en", "ar"])("never says nothing changed (%s)", async (locale) => {
+    next.locale = locale;
+    const copy = (locale === "en" ? en : ar).returnGuard;
+    for (const code of [...CONFLICTS, "RETURN_LINE_INVALID", "UPDATE_REQUIRED", undefined]) {
+      api.submitCreateReturn.mockResolvedValue({ outcome: "conflict", message: "m", code });
+      const state = await reused();
+      if (state.status !== "error") throw new Error("expected an error");
+      expect(state.message).toContain(copy.createUnconfirmed);
+      expect(state.message).not.toMatch(NOTHING_CHANGED);
+    }
+    api.submitCreateReturn.mockResolvedValue({ outcome: "not_found" });
+    const missing = await reused();
+    expect(missing).toMatchObject({
+      message: `${copy.reasons.notFound} ${copy.createUnconfirmed}`,
+    });
+  });
+});
+
+describe("a reused targeted write", () => {
+  it("does not tell a stale retry that nothing changed", async () => {
+    serveReturn({ version: 4 });
+    const state = await actions.decideReturnAction(
+      IDLE,
+      form({ ...TARGET, approved: "true", pendingReused: "true" }),
+    );
+    expect(state).toMatchObject({
+      kind: "blocked",
+      message: `${en.returnGuard.reasons.staleVersion} ${en.returnGuard.attemptUnconfirmed}`,
+    });
+  });
+
+  it.each(WRITES.filter((w) => w.name !== "create"))(
+    "does not call a refused $name retry definitive",
+    async (write) => {
+      serveReturn(
+        write.name === "accept decision"
+          ? { status: "inspection_completed", items: [returnItemJson()] }
+          : {},
+      );
+      api[write.write].mockResolvedValue({
+        outcome: "conflict",
+        message: "m",
+        code: "BUSINESS_RULE",
+      });
+      const extra: Record<string, string> =
+        write.name === "resolution" ? { outcome: "replacement" } : {};
+      const state = await write.action(
+        IDLE,
+        form({ ...write.fields, ...extra, pendingReused: "true" }),
+      );
+      expect(state).toMatchObject({
+        message: `${en.returnGuard.reasons.refused} ${en.returnGuard.attemptUnconfirmed}`,
+      });
+    },
+  );
+
+  it("leaves a first attempt's sentence alone", async () => {
+    api.submitDecision.mockResolvedValue({ outcome: "conflict", message: "m" });
+    expect(
+      await actions.decideReturnAction(
+        IDLE,
+        form({ ...TARGET, approved: "true", pendingReused: "false" }),
+      ),
+    ).toMatchObject({ message: en.returnGuard.refused });
+  });
+
+  it("adds nothing to a check-Payments answer", async () => {
+    serveReturn({
+      status: "refund_requested",
+      refundOutcome: "refund",
+      refundAmountMinor: 500,
+      refundCurrency: "EGP",
+    });
+    const refund = { ...TARGET, outcome: "refund", amountMinor: "500", currency: "EGP" };
+    expect(
+      await actions.resolveReturnAction(IDLE, form({ ...refund, pendingReused: "true" })),
+    ).toMatchObject({ kind: "check_payments", message: en.returnGuard.refundCheckPayments });
+  });
+});
+
+/* the action of a first submit cannot know a second one took up its key; the screen learns it from the slot */
+describe("a refused first submit while a second one is still out", () => {
+  it("is shown as open once settled, without the claim that nothing changed", async () => {
+    const storage = tab();
+    const holds = [
+      await beginPending(storage, createScope, "f"),
+      await beginPending(storage, createScope, "f"),
+    ];
+    const first = holds[0]!;
+    if (first.status !== "ready") throw new Error(first.status);
+    api.submitCreateReturn.mockResolvedValue(CAPACITY);
+    const state = await actions.createReturnAction(
+      IDLE,
+      form({ ...POSTED, ...CREATE_FIELDS, idempotencyKey: first.key, pendingReused: "false" }),
+    );
+    expect(state).toMatchObject({ message: en.returnGuard.codes.RETURN_QUANTITY_EXCEEDED });
+    const settled = settlePending(storage, createScope, first, state);
+    expect(leftAttemptOpen(settled, state)).toBe(true);
+    if (state.status !== "error") throw new Error("expected an error");
+    expect(unconfirmedMessage("create", state.message, en.returnGuard)).toBe(
+      `${en.returnGuard.reasons.RETURN_QUANTITY_EXCEEDED} ${en.returnGuard.createUnconfirmed}`,
+    );
   });
 });
