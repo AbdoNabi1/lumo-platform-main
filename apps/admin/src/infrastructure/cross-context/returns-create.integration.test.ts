@@ -259,9 +259,10 @@ describe.runIf(Boolean(databaseUrl))("create return on a real database (concurre
     expect(await prisma.returnRequest.count({ where: { tenantId, submissionKey: key } })).toBe(1);
     expect(await prisma.returnRequest.count({ where: { tenantId, id: loserId } })).toBe(0);
     expect(await prisma.returnAttempt.count({ where: { tenantId, returnId: loserId } })).toBe(0);
+    // Creating a return emits no domain event (unchanged since before this wave: `ReturnRequest.create` raises none,
+    // `returns.request.requested` is declared but never emitted), so neither side may have an outbox row. A loser
+    // write would show up as its row or attempt above; this pins that the create path stays outbox-free.
     expect(await prisma.outboxEntry.count({ where: { tenantId, key: loserId } })).toBe(0);
-    expect(await prisma.outboxEntry.count({ where: { tenantId, key: winnerId } })).toBeGreaterThan(
-      0,
-    );
+    expect(await prisma.outboxEntry.count({ where: { tenantId, key: winnerId } })).toBe(0);
   });
 });
