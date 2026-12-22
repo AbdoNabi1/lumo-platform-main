@@ -263,6 +263,77 @@ describe("ReturnAcceptPreviewProducer.preview — what staff sees before an irre
     expect(absent.lines.map((l) => l.poolState)).toEqual(["absent", "absent"]);
   });
 
+  it("a line whose pool names a location Returns cannot represent (non-UUID warehouse id) is explicitly REVIEW with no candidates: never a fabricated id, never dropped and rerouted, never sent to the registry", async () => {
+    const { producer, namesOf } = build({
+      snapshot: [
+        eligible(LINE_A, [
+          { itemId: ITEM_1, warehouseId: W1, remaining: 2 },
+          { itemId: ITEM_2, warehouseId: "wh-legacy-1", remaining: 5 },
+        ]),
+        eligible(LINE_B, [{ itemId: ITEM_1, warehouseId: W1, remaining: 2 }]),
+      ],
+    });
+    const preview = await producer.preview(request(), TX);
+    // the REAL T3a validator accepts it (it would reject a non-UUID candidate or an eligible pool with none)
+    expect(isValidAcceptPreview(preview, request().lines)).toBe(true);
+    expect(preview.lines[0]).toMatchObject({
+      orderItemRef: LINE_A,
+      poolState: "review",
+      shipmentPending: false,
+      candidates: [],
+    });
+    // the neighbouring representable line is untouched, and only its UUID warehouse was looked up
+    expect(preview.lines[1]).toMatchObject({
+      poolState: "eligible",
+      candidates: [{ warehouseId: W1 }],
+    });
+    expect(namesOf).toHaveBeenCalledTimes(1);
+    expect(namesOf).toHaveBeenCalledWith(TENANT, [W1], TX);
+    expect(JSON.stringify(preview)).not.toContain("wh-legacy-1");
+  });
+
+  it("the preview a non-UUID candidate WOULD have produced is rejected by the real validator (why the guard exists); when it is the only pool nothing is looked up", async () => {
+    const unguarded = {
+      lines: [
+        {
+          orderItemRef: LINE_A,
+          requestedQuantity: 2,
+          candidates: [
+            { itemId: ITEM_1, warehouseId: "wh-legacy-1", warehouseName: null, remaining: 3 },
+          ],
+          poolState: "eligible",
+          shipmentPending: false,
+          manualReturnRestock: { state: "unavailable" },
+        },
+      ],
+    };
+    expect(isValidAcceptPreview(unguarded, request().lines.slice(0, 1))).toBe(false);
+
+    const { producer, namesOf } = build({
+      snapshot: [
+        eligible(LINE_A, [{ itemId: ITEM_1, warehouseId: "wh-legacy-1", remaining: 3 }]),
+        { lineRef: LINE_B, poolState: "absent", candidates: [] },
+      ],
+    });
+    const preview = await producer.preview(request(), TX);
+    expect(isValidAcceptPreview(preview, request().lines)).toBe(true);
+    expect(preview.lines.map((l) => l.poolState)).toEqual(["review", "absent"]);
+    expect(namesOf).not.toHaveBeenCalled();
+  });
+
+  it("a pending line stays pending even when its pool also names an unrepresentable location (settle first)", async () => {
+    const { producer } = build({
+      snapshot: [
+        eligible(LINE_A, [{ itemId: ITEM_1, warehouseId: "wh-legacy-1", remaining: 3 }]),
+        eligible(LINE_B, [{ itemId: ITEM_1, warehouseId: W1, remaining: 3 }]),
+      ],
+      pendingByLine: { [LINE_A]: [id(0x501)] },
+    });
+    const preview = await producer.preview(request(), TX);
+    expect(isValidAcceptPreview(preview, request().lines)).toBe(true);
+    expect(preview.lines[0]).toMatchObject({ poolState: "pending", shipmentPending: true });
+  });
+
   it("an unsettled dispatch that could feed a line makes THAT line pending with the flag, no candidates; the other line is untouched", async () => {
     const { producer } = build({ pendingByLine: { [LINE_A]: [id(0x501)] } });
     const preview = await producer.preview(request(), TX);

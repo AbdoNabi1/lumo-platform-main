@@ -4,18 +4,24 @@ import {
   type RestockReturnedItems,
 } from "@platform/inventory";
 import type { OrderRepository } from "@platform/orders";
-import type {
-  AcceptPreviewDto,
-  ReturnLineOutcome,
-  ReturnStockPort,
-  ReturnStockRefusal,
-  ReturnStockRequest,
-  ReturnStockResult,
+import {
+  ReturnRefusalError,
+  ReturnStockRefusedError,
+  type AcceptPreviewDto,
+  type ReturnLineOutcome,
+  type ReturnStockPort,
+  type ReturnStockRefusal,
+  type ReturnStockRequest,
+  type ReturnStockResult,
 } from "@platform/returns";
 import type { LockedOrderState } from "./order-stock-cleanup";
 import type { ReturnAcceptPreviewProducer } from "./return-accept-preview";
 import type { OrderShipmentSettlement } from "./order-shipment-settlement";
-import type { WarehouseNameReader } from "./warehouse-names";
+import {
+  hasUnrepresentableLocation,
+  UNREPRESENTABLE_LOCATION,
+  type WarehouseNameReader,
+} from "./warehouse-names";
 
 const canon = (ref: string): string => ref.trim().toLowerCase();
 
@@ -23,7 +29,7 @@ export interface ReturnRestockCoordinatorDeps {
   /** FIRST statement of every method. Production: `lockOrderForStock` (it scopes the transaction itself). */
   readonly lockOrder: (tx: unknown, tenantId: string, orderId: string) => Promise<LockedOrderState>;
   /** Inventory's `executeIn`: it never opens a transaction and never retries. */
-  readonly restock: Pick<RestockReturnedItems, "executeIn">;
+  readonly restock: Pick<RestockReturnedItems, "executeIn" | "snapshotIn">;
   readonly preview: Pick<ReturnAcceptPreviewProducer, "preview">;
   readonly orders: Pick<OrderRepository, "findById">;
   readonly settlement: Pick<OrderShipmentSettlement, "pendingFor">;
@@ -94,13 +100,64 @@ export class ReturnRestockCoordinator implements ReturnStockPort {
       };
     }
 
+    const planInput = {
+      tenantId: request.tenantId,
+      orderRef: request.orderRef,
+      orderRefAliases: request.orderRefAliases,
+      returnRequestId: request.returnId,
+      actorId: request.actorId,
+      orderLineIdentities: request.orderLineIdentities,
+    };
+
+    // PRE-WRITE location guard: Inventory may hold a stock row at ANY nonblank location string, but Returns (and the
+    // warehouse registry) speak UUIDs only. Classify an implicated unrepresentable location as a typed review BEFORE
+    // the first claim, save or registry query, from the planner's own read-only snapshot — never answer it (the
+    // port answer would fail the T3a validator after the write) and never drop the row and reroute the rest.
+    const snapshot = await deps.restock.snapshotIn(
+      {
+        ...planInput,
+        lines: restockLines.map((line) => ({
+          lineRef: line.orderItemRef,
+          productId: line.productRef,
+          variantId: line.variantRef,
+          quantity: line.quantity,
+          itemId: null,
+        })),
+      },
+      tx,
+    );
+    if (!snapshot.ok) throw snapshot.error;
+    if (snapshot.value.lines.length !== restockLines.length) {
+      throw new Error("the pool snapshot does not cover the restock lines");
+    }
+    const unrepresentable = restockLines.flatMap((line, i) => {
+      const pool = snapshot.value.lines[i];
+      if (pool === undefined || canon(pool.lineRef) !== canon(line.orderItemRef)) {
+        throw new Error("the pool snapshot does not cover the restock lines");
+      }
+      return pool.candidates.some(hasUnrepresentableLocation)
+        ? [
+            {
+              code: "UNREPRESENTABLE_LOCATION",
+              reason: UNREPRESENTABLE_LOCATION,
+              orderItemRef: line.orderItemRef,
+            },
+          ]
+        : [];
+    });
+    if (unrepresentable.length > 0) {
+      throw new ReturnStockRefusedError(
+        new ReturnRefusalError(
+          "RETURN_REVIEW_REQUIRED",
+          "a stock location of this order cannot be represented and needs review",
+          { details: { orderRef: request.orderRef, reasons: unrepresentable } },
+        ),
+      );
+    }
+
     const restocked = await deps.restock.executeIn(
       {
-        tenantId: request.tenantId,
-        orderRef: request.orderRef,
-        orderRefAliases: request.orderRefAliases,
-        returnRequestId: request.returnId,
-        actorId: request.actorId,
+        ...planInput,
         lines: restockLines.map((line) => ({
           lineRef: line.orderItemRef,
           productId: line.productRef,
@@ -108,7 +165,6 @@ export class ReturnRestockCoordinator implements ReturnStockPort {
           quantity: line.quantity,
           itemId: line.itemId,
         })),
-        orderLineIdentities: request.orderLineIdentities,
       },
       tx,
     );

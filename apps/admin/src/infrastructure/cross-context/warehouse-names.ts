@@ -6,6 +6,15 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** The registry's id type: a canonical UUID. Inventory stock rows may name a location by ANY nonblank string. */
 export const isRegistryId = (value: string): boolean => UUID.test(value);
 
+/** The typed reason a stock location that Returns / the registry cannot name is a review (never answered, never dropped). */
+export const UNREPRESENTABLE_LOCATION = "unrepresentable_location" as const;
+
+/** A restock candidate whose item or warehouse id is not a canonical UUID cannot be published or answered. */
+export const hasUnrepresentableLocation = (candidate: {
+  readonly itemId: string;
+  readonly warehouseId: string;
+}): boolean => !isRegistryId(candidate.warehouseId) || !isRegistryId(candidate.itemId);
+
 /**
  * Tenant warehouse names for a set of warehouse ids, in the caller's open transaction. Truthfulness over
  * convenience: every asked id is answered, `null` when the registry has no (non-blank) name for it — a missing,

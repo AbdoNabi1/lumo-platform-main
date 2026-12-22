@@ -329,6 +329,113 @@ describe("wireAdmin injects the REAL returns stock coordinator (no acceptance st
     });
   });
 
+  it("a legacy NON-UUID stock location: the list shows the line as REVIEW (publishable, no candidates) and the restock decision is a typed 409 RETURN_REVIEW_REQUIRED — never a 500, nothing written", async () => {
+    const admin = buildOrdersAdmin();
+    const product = await seedSingleVariantProduct(
+      controllerDriver(admin.publicReads.products, HARNESS_TENANT),
+      "SKU-LEGACY-WH",
+      1000,
+      "EGP",
+    );
+    // Inventory accepts any nonblank location string, so staff stock can sit at a text id the registry cannot hold
+    const received = await admin.inventory.receiveStock(adminStaff, {
+      tenantId: HARNESS_TENANT,
+      productId: product.productId,
+      variantId: product.variantId,
+      warehouseId: "wh-legacy-1",
+      quantity: 5,
+    });
+    expect(received.status).toBeLessThan(300);
+    const { orderId, lineRefs } = await placeTestOrderWithLines(admin, [
+      { productId: product.productId, quantity: 2, variantRef: product.variantId },
+    ]);
+    const line = lineRefs[0] ?? "";
+    const [row] = await wiring.inventory.inventoryItemRepository.findByProduct(
+      product.productId,
+      HARNESS_TENANT,
+    );
+    if (row === undefined) throw new Error("fixture: no stock row");
+    expect(row.warehouseId.toString()).toBe("wh-legacy-1");
+    await wiring.inventory.adjustmentLog.claimOrderShipment(
+      {
+        id: id(0xd7),
+        tenantId: HARNESS_TENANT,
+        itemId: row.id.toString(),
+        productRef: product.productId,
+        variantRef: product.variantId,
+        warehouseId: "wh-legacy-1",
+        kind: "order_shipment",
+        reason: "correction",
+        delta: -2,
+        onHandAfter: 3,
+        reservedAfter: 0,
+        actorId: null,
+        note: null,
+        orderRef: orderId,
+        fulfillmentOrderId: id(0xe7),
+      },
+      HARNESS_TENANT,
+      undefined,
+    );
+    const raw = returnsOf(admin);
+    const created = await raw.create({
+      tenantId: HARNESS_TENANT,
+      orderRef: orderId,
+      items: [{ orderItemRef: line, quantity: 2, reasonCode: "defective" }],
+    });
+    const returnId = (created.body as { returnId: string }).returnId;
+    const base = { tenantId: HARNESS_TENANT, returnId };
+    await raw.decision({ ...base, approved: true });
+    await raw.rma({ ...base, rmaNumber: "RMA-1" });
+    await raw.markReceived({ ...base, actorId: "staff-1" });
+    await raw.inspection({
+      ...base,
+      actorId: "staff-1",
+      itemRef: line,
+      confirmedQuantity: 2,
+      passed: true,
+    });
+
+    const listed = await raw.listByOrder({
+      tenantId: HARNESS_TENANT,
+      orderRef: orderId,
+      actorId: "staff-1",
+    });
+    const entry = (listed.body as ReturnListResult).acceptPreviews[returnId];
+    expect(entry).not.toEqual({ unavailable: true });
+    expect(isValidAcceptPreview(entry, [{ orderItemRef: line, quantity: 2 }])).toBe(true);
+    expect(entry).toMatchObject({
+      lines: [{ orderItemRef: line, poolState: "review", candidates: [], shipmentPending: false }],
+    });
+
+    const refused = await raw.acceptDecision({
+      tenantId: HARNESS_TENANT,
+      returnId,
+      actorId: "staff-1",
+      items: [{ orderItemRef: line, disposition: "restock" }],
+    });
+    expect(refused.status).toBe(409);
+    expect(refused.body).toMatchObject({
+      code: "RETURN_REVIEW_REQUIRED",
+      details: {
+        reasons: [
+          {
+            code: "UNREPRESENTABLE_LOCATION",
+            reason: "unrepresentable_location",
+            orderItemRef: line,
+          },
+        ],
+      },
+    });
+    expect(await onHandOf(product.productId)).toBe(5);
+    const ledger = await wiring.inventory.orderLedger.findOrderLedger(
+      HARNESS_TENANT,
+      [orderId],
+      undefined,
+    );
+    expect(ledger.map((entry) => entry.kind)).toEqual(["order_shipment"]);
+  });
+
   it("the coordinator is reachable in the composed returns graph and no object there carries a construction-time tenant (the multi-tenant boot guard walks it)", () => {
     const admin = buildOrdersAdmin();
     const stock = (

@@ -1,7 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { RestockRefusalError } from "@platform/inventory";
 import type { RestockReturnedItemsResult } from "@platform/inventory";
-import { isCoherentStockOutcomes, type ReturnStockRequest } from "@platform/returns";
+import {
+  isCoherentStockOutcomes,
+  ReturnStockRefusedError,
+  type ReturnStockRequest,
+} from "@platform/returns";
 import { ValidationError } from "@platform/utils";
 import { ReturnRestockCoordinator } from "./return-restock-coordinator";
 
@@ -79,6 +83,13 @@ interface Scenario {
     | { ok: true; value: RestockReturnedItemsResult }
     | { ok: false; error: Error };
   warehouseNames?: Record<string, string | null>;
+  snapshot?: (input: { lines: readonly { lineRef: string }[] }) => readonly {
+    lineRef: string;
+    poolState: "eligible" | "exhausted" | "absent" | "review";
+    candidates: readonly { itemId: string; warehouseId: string; remaining: number }[];
+    reason?: string;
+  }[];
+  snapshotError?: Error;
   preview?: (request: ReturnStockRequest) => Promise<unknown>;
 }
 
@@ -134,6 +145,27 @@ function build(scenario: Scenario = {}) {
       return resultOf(input.lines.map((line) => outcome(line.lineRef)));
     },
   );
+  // the planner's own read-only pool snapshot (what the pre-write location guard inspects)
+  const snapshotIn = vi.fn(
+    async (input: { lines: readonly { lineRef: string }[] }, _tx: unknown) => {
+      calls.push("snapshot");
+      if (scenario.snapshotError !== undefined)
+        return { ok: false as const, error: scenario.snapshotError };
+      return {
+        ok: true as const,
+        value: {
+          firstShipmentAt: null,
+          lines:
+            scenario.snapshot?.(input) ??
+            input.lines.map((line) => ({
+              lineRef: line.lineRef,
+              poolState: "eligible" as const,
+              candidates: [{ itemId: ITEM_1, warehouseId: W1, remaining: 5 }],
+            })),
+        },
+      };
+    },
+  );
   // the bulk name reader: every asked id is answered, null when the registry has no name
   const namesOf = vi.fn(async (_tenant: string, ids: readonly string[], _tx: unknown) => {
     calls.push(`names:${ids.join(",")}`);
@@ -148,7 +180,7 @@ function build(scenario: Scenario = {}) {
   });
   const coordinator = new ReturnRestockCoordinator({
     lockOrder,
-    restock: { executeIn } as never,
+    restock: { executeIn, snapshotIn } as never,
     preview: { preview } as never,
     orders: { findById: findOrder } as never,
     settlement: { pendingFor } as never,
@@ -161,6 +193,7 @@ function build(scenario: Scenario = {}) {
     findOrder,
     pendingFor,
     executeIn,
+    snapshotIn,
     namesOf,
     preview,
   };
@@ -171,7 +204,7 @@ describe("ReturnRestockCoordinator.apply — one locked tenant transaction", () 
     const { coordinator, calls, lockOrder } = build();
     await coordinator.apply(request([lineA]), TX);
     expect(lockOrder).toHaveBeenCalledWith(TX, TENANT, ORDER);
-    expect(calls).toEqual(["lock", "order", "pending", "executeIn"]);
+    expect(calls).toEqual(["lock", "order", "pending", "snapshot", "executeIn"]);
   });
 
   it("does NOT gate on the order being open (a delivered/closed order is the normal returnable state)", async () => {
@@ -448,6 +481,161 @@ describe("ReturnRestockCoordinator.apply — one locked tenant transaction", () 
       },
     });
     await expect(coordinator.apply(request([lineA]), TX)).rejects.toBe(lost);
+  });
+
+  describe("an implicated location Returns cannot represent (a legacy, non-UUID warehouse id) is a typed review BEFORE any claim, save or registry query", () => {
+    const legacy = (lineRef: string) => ({
+      lineRef,
+      poolState: "eligible" as const,
+      candidates: [{ itemId: ITEM_1, warehouseId: "wh-legacy-1", remaining: 5 }],
+    });
+
+    it("a SOLE non-UUID candidate refuses RETURN_REVIEW_REQUIRED (reason unrepresentable_location) and nothing past the read happens", async () => {
+      const { coordinator, executeIn, namesOf, calls } = build({
+        snapshot: (input) => input.lines.map((line) => legacy(line.lineRef)),
+      });
+      const refused = await coordinator.apply(request([lineA]), TX).then(
+        () => null,
+        (error: unknown) => error,
+      );
+      expect(refused).toBeInstanceOf(ReturnStockRefusedError);
+      const refusal = (refused as ReturnStockRefusedError).refusal;
+      expect(refusal.refusalCode).toBe("RETURN_REVIEW_REQUIRED");
+      expect(refusal.details).toEqual({
+        orderRef: ORDER,
+        reasons: [
+          {
+            code: "UNREPRESENTABLE_LOCATION",
+            reason: "unrepresentable_location",
+            orderItemRef: LINE_A,
+          },
+        ],
+      });
+      expect(executeIn).not.toHaveBeenCalled();
+      expect(namesOf).not.toHaveBeenCalled();
+      expect(calls).toEqual(["lock", "order", "pending", "snapshot"]);
+    });
+
+    it("the UUID guard is what protects T3a: the answer the sole non-UUID candidate WOULD have produced fails the real isCoherentStockOutcomes", () => {
+      const lines = request([lineA]).lines;
+      const wouldBe = [
+        {
+          orderItemRef: LINE_A,
+          disposition: "restock" as const,
+          requestedQuantity: 2,
+          appliedQuantity: 2,
+          outcome: "restocked" as const,
+          itemId: ITEM_1,
+          warehouseId: "wh-legacy-1",
+        },
+      ];
+      expect(isCoherentStockOutcomes(lines, wouldBe)).toBe(false);
+      expect(isCoherentStockOutcomes(lines, [{ ...wouldBe[0]!, warehouseId: W1 }])).toBe(true);
+    });
+
+    it("one non-UUID candidate among several (even beside an explicit UUID choice) still refuses: the row is never dropped and the rest rerouted", async () => {
+      const { coordinator, executeIn } = build({
+        snapshot: (input) =>
+          input.lines.map((line) => ({
+            lineRef: line.lineRef,
+            poolState: "eligible" as const,
+            candidates: [
+              { itemId: ITEM_1, warehouseId: W1, remaining: 2 },
+              { itemId: ITEM_2, warehouseId: "wh-legacy-1", remaining: 2 },
+            ],
+          })),
+      });
+      await expect(
+        coordinator.apply(request([{ ...lineA, itemId: ITEM_1 }]), TX),
+      ).rejects.toBeInstanceOf(ReturnStockRefusedError);
+      expect(executeIn).not.toHaveBeenCalled();
+    });
+
+    it("every implicated restock line is named, in request order; lines with no candidate (exhausted/absent/review) and non-restock lines are not implicated", async () => {
+      const { coordinator, executeIn } = build({
+        snapshot: (input) =>
+          input.lines.map((line) =>
+            line.lineRef === LINE_A
+              ? legacy(line.lineRef)
+              : { lineRef: line.lineRef, poolState: "exhausted" as const, candidates: [] },
+          ),
+      });
+      const refused = await coordinator
+        .apply(request([lineA, lineB, lineC]), TX)
+        .catch((error: unknown) => error);
+      expect((refused as ReturnStockRefusedError).refusal.details).toMatchObject({
+        reasons: [{ orderItemRef: LINE_A }],
+      });
+      expect(executeIn).not.toHaveBeenCalled();
+
+      const fine = build({
+        snapshot: (input) =>
+          input.lines.map((line) => ({
+            lineRef: line.lineRef,
+            poolState: "exhausted" as const,
+            candidates: [],
+          })),
+      });
+      expect((await fine.coordinator.apply(request([lineA, lineB]), TX)).ok).toBe(true);
+      expect(fine.executeIn).toHaveBeenCalledTimes(1);
+    });
+
+    it("a case-different UUID is representable; a blank or malformed id is not", async () => {
+      const upper = build({
+        snapshot: (input) =>
+          input.lines.map((line) => ({
+            lineRef: line.lineRef,
+            poolState: "eligible" as const,
+            candidates: [{ itemId: ITEM_1, warehouseId: W1.toUpperCase(), remaining: 2 }],
+          })),
+      });
+      await upper.coordinator.apply(request([lineA]), TX);
+      expect(upper.executeIn).toHaveBeenCalledTimes(1);
+      for (const bad of ["", " ", "00000000-0000-4000-8000-00000000010", "wh-1"]) {
+        const refused = build({
+          snapshot: (input) =>
+            input.lines.map((line) => ({
+              lineRef: line.lineRef,
+              poolState: "eligible" as const,
+              candidates: [{ itemId: ITEM_1, warehouseId: bad, remaining: 2 }],
+            })),
+        });
+        await expect(refused.coordinator.apply(request([lineA]), TX)).rejects.toBeInstanceOf(
+          ReturnStockRefusedError,
+        );
+        expect(refused.executeIn).not.toHaveBeenCalled();
+      }
+    });
+
+    it("a failed pool snapshot propagates untouched and nothing is restocked", async () => {
+      const failure = new ValidationError("Invalid returns restock", []);
+      const { coordinator, executeIn } = build({ snapshotError: failure });
+      await expect(coordinator.apply(request([lineA]), TX)).rejects.toBe(failure);
+      expect(executeIn).not.toHaveBeenCalled();
+    });
+
+    it("the snapshot asks the same plan input as the restock minus the choice: restock lines only, persisted order, every alias, every identity", async () => {
+      const { coordinator, snapshotIn } = build();
+      await coordinator.apply(request([lineC, { ...lineB, itemId: ITEM_2 }, lineA]), TX);
+      expect(snapshotIn).toHaveBeenCalledWith(
+        {
+          tenantId: TENANT,
+          orderRef: ORDER,
+          orderRefAliases: [ORDER],
+          returnRequestId: RETURN,
+          actorId: "staff-1",
+          lines: [
+            { lineRef: LINE_B, productId: P1, variantId: V1, quantity: 1, itemId: null },
+            { lineRef: LINE_A, productId: P1, variantId: V1, quantity: 2, itemId: null },
+          ],
+          orderLineIdentities: [
+            { productId: P1, variantId: V1 },
+            { productId: P2, variantId: null },
+          ],
+        },
+        TX,
+      );
+    });
   });
 
   it("a failed settlement read propagates (an unreadable settlement is never read as 'nothing pending')", async () => {

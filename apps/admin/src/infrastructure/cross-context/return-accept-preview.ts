@@ -2,7 +2,7 @@ import type { RestockReturnedItems } from "@platform/inventory";
 import type { OrderRepository } from "@platform/orders";
 import type { AcceptPreviewDto, ReturnStockRequest } from "@platform/returns";
 import type { OrderShipmentSettlement } from "./order-shipment-settlement";
-import type { WarehouseNameReader } from "./warehouse-names";
+import { hasUnrepresentableLocation, type WarehouseNameReader } from "./warehouse-names";
 import {
   manualReturnRestockAdvisory,
   readManualOverlap,
@@ -90,9 +90,14 @@ export class ReturnAcceptPreviewProducer {
 
     // Warehouse names: ONE bulk lookup of the distinct warehouses of every published candidate (none when none is).
     const isPending = (ref: string): boolean => (pending.byLine.get(canon(ref))?.length ?? 0) > 0;
+    // A line whose pool names a location Returns cannot represent (a legacy non-UUID warehouse/item id) is explicitly
+    // `review` with no candidates (pending still wins: settle first). Never a fabricated id, never the row dropped and
+    // the rest rerouted, never a UUID-typed registry query with that text.
+    const unrepresentable = (i: number, ref: string): boolean =>
+      !isPending(ref) && (pools[i]?.candidates ?? []).some(hasUnrepresentableLocation);
     const published = new Set<string>();
     for (const [i, line] of request.lines.entries()) {
-      if (isPending(line.orderItemRef)) continue;
+      if (isPending(line.orderItemRef) || unrepresentable(i, line.orderItemRef)) continue;
       for (const candidate of pools[i]?.candidates ?? []) published.add(candidate.warehouseId);
     }
     const names: ReadonlyMap<string, string | null> =
@@ -129,18 +134,20 @@ export class ReturnAcceptPreviewProducer {
       if (pool === undefined)
         throw new Error("the pool snapshot does not cover the returned lines");
       const blocked = isPending(line.orderItemRef);
+      const unreadable = unrepresentable(i, line.orderItemRef);
       out.push({
         orderItemRef: line.orderItemRef,
         requestedQuantity: line.quantity,
-        candidates: blocked
-          ? []
-          : pool.candidates.map((candidate) => ({
-              itemId: candidate.itemId,
-              warehouseId: candidate.warehouseId,
-              warehouseName: nameOrNull(names.get(candidate.warehouseId)),
-              remaining: candidate.remaining,
-            })),
-        poolState: blocked ? "pending" : pool.poolState,
+        candidates:
+          blocked || unreadable
+            ? []
+            : pool.candidates.map((candidate) => ({
+                itemId: candidate.itemId,
+                warehouseId: candidate.warehouseId,
+                warehouseName: nameOrNull(names.get(candidate.warehouseId)),
+                remaining: candidate.remaining,
+              })),
+        poolState: blocked ? "pending" : unreadable ? "review" : pool.poolState,
         shipmentPending: blocked,
         manualReturnRestock: await advisoryOf(line.productRef, line.variantRef),
       });
