@@ -481,7 +481,7 @@ describe("CreateReturnRequest: losing a concurrent key race (forced save collisi
             ...args: Parameters<InMemoryReturnRequestRepository["findBySubmissionKey"]>
           ) => {
             lookups += 1;
-            txs.push(args[2]);
+            txs.push((args as readonly unknown[])[2]);
             return lookups === 1 ? null : inner.findBySubmissionKey(...args);
           },
           save: (...args: Parameters<InMemoryReturnRequestRepository["save"]>) => {

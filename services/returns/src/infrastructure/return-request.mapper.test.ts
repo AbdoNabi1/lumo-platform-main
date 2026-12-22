@@ -291,6 +291,13 @@ describe("ReturnRequestMapper.toDomain: stored shapes are validated before domai
       { approved: "yes", decidedAt: "2026-12-01T10:00:00.000Z" },
       { approved: false },
       { approved: false, decidedAt: "not a date" },
+      // real calendar instants only: JS silently shifts these, the stored text must round-trip exactly
+      { approved: false, decidedAt: "2026-02-31T10:00:00.000Z" },
+      { approved: false, decidedAt: "2026-13-01T10:00:00.000Z" },
+      { approved: false, decidedAt: "2026-12-01T25:00:00.000Z" },
+      { approved: false, decidedAt: "0" },
+      { approved: false, decidedAt: "2026-12-01" },
+      { approved: false, decidedAt: "2026-12-01T10:00:00Z" },
       { approved: true, decidedAt: 5 },
       [1],
     ]) {

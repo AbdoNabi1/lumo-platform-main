@@ -183,6 +183,17 @@ const MALFORMED: readonly (readonly [string, Partial<ReturnRequestRow>])[] = [
     "a closed return with a rejection missing its decision time",
     { status: "closed", approval: { approved: false } as never },
   ],
+  [
+    "a closed return with an IMPOSSIBLE calendar decision time (2026-02-31) that JS would shift to March",
+    {
+      status: "closed",
+      approval: { approved: false, decidedAt: "2026-02-31T10:00:00.000Z" } as never,
+    },
+  ],
+  [
+    "a closed return whose decision time is a non-timestamp string",
+    { status: "closed", approval: { approved: false, decidedAt: "0" } as never },
+  ],
   ["a return with an empty items array", { status: "closed", items: [] as never }],
   ["a return whose items column is not an array", { status: "requested", items: {} as never }],
 ];

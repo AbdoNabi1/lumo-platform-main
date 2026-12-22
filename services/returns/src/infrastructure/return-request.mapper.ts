@@ -119,11 +119,16 @@ function storedApproval(value: unknown): ReturnApproval | undefined {
     throw new UnexpectedError("Corrupt return row: approval is not an object");
   if (Object.keys(value).length === 0) return undefined;
   const { approved, decidedAt, note } = value;
+  // The only writer is `toRow` (`Date#toISOString`), so a stored time must be exactly what that writes: a finite parse
+  // that round-trips unchanged. JS silently shifts impossible dates (2026-02-31 becomes March 3), which would fabricate
+  // a decision time for a row that never had one.
   const at = typeof decidedAt === "string" ? new Date(decidedAt) : undefined;
   if (
     typeof approved !== "boolean" ||
+    typeof decidedAt !== "string" ||
     at === undefined ||
     Number.isNaN(at.getTime()) ||
+    at.toISOString() !== decidedAt ||
     (note !== undefined && note !== null && typeof note !== "string")
   ) {
     throw new UnexpectedError("Corrupt return row: approval is not a valid decision");
