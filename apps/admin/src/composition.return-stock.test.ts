@@ -9,6 +9,8 @@ import type {
 } from "@platform/returns";
 import { isValidAcceptPreview } from "@platform/returns";
 import type { WiredAdmin } from "./composition";
+import { ReturnRestockCoordinator } from "./infrastructure/cross-context/return-restock-coordinator";
+import { findConstructionTimeTenants } from "./tenant-mode-guard";
 import {
   adminStaff,
   buildOrdersAdmin,
@@ -256,6 +258,17 @@ describe("wireAdmin injects the REAL returns stock coordinator (no acceptance st
       orderRefAliases: [orderId],
       actorId: "staff-1",
     });
+  });
+
+  it("the coordinator is reachable in the composed returns graph and no object there carries a construction-time tenant (the multi-tenant boot guard walks it)", () => {
+    const admin = buildOrdersAdmin();
+    const stock = (
+      returnsOf(admin) as unknown as {
+        readonly deps: { readonly acceptItems: { readonly deps: { readonly stock: unknown } } };
+      }
+    ).deps.acceptItems.deps.stock;
+    expect(stock).toBeInstanceOf(ReturnRestockCoordinator);
+    expect(findConstructionTimeTenants(admin.returns)).toEqual([]);
   });
 
   it("a replacement stock port really is used instead: its (distinguishable) refusal reaches the caller and nothing is accepted", async () => {
