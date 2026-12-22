@@ -1591,8 +1591,13 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
   const reporting = wireReporting(deps);
   // Wave 3b-1b-3: Returns reads the order's lines, history, aliases and shipment evidence itself, INSIDE the tenant
   // transaction that holds the order lock (one transaction machinery: Inventory's tenant unit of work).
+  // `deps.shippingPort` is ORDERS' port (a different interface). Returns' own optional `shippingPort` (the legacy
+  // `/receive` carrier verification) must never be satisfied by it, so it is dropped here; none exists in production, so
+  // the legacy receipt stays an explicitly unverified staff receipt.
+  const { shippingPort: _ordersShippingPort, ...returnsBaseDeps } = deps;
+  void _ordersShippingPort;
   const returns = wireReturns({
-    ...deps,
+    ...returnsBaseDeps,
     orders: new ReturnOrderFactsAdapter({
       lockOrder,
       orders: orders.orderRepository,

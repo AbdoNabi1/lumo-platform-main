@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { returnsRoutes } from "./returns-routes";
 import {
   adminStaff,
@@ -263,5 +263,360 @@ describe("returns routes (create / list / newest)", () => {
     const route = routes.find((r) => r.method === "POST" && r.path === "/returns");
     expect(route?.idempotent).not.toBe(true);
     expect(HARNESS_TENANT).toBe("shop-a");
+  });
+});
+
+// ---- wave 3b-1b-3 T2b: receipt evidence, inspection completion, reject, bypass guards ---------------------------------
+
+type Routes = ReturnType<typeof returnsRoutes>;
+type Staff = typeof adminStaff;
+
+const post = (
+  routes: Routes,
+  returnId: string,
+  action: string,
+  body: unknown,
+  principal: Staff = operatorStaff,
+) =>
+  callRoute(
+    routes,
+    "POST",
+    `/returns/:returnId/${action}`,
+    { params: { returnId }, body },
+    principal,
+  );
+
+/** Runs a body through the route's REAL zod schema (callRoute hands the handler parsed input, so validation is here). */
+function parseBody(routes: Routes, path: string, body: unknown) {
+  const route = routes.find((r) => r.method === "POST" && r.path === path);
+  if (route?.schema.body === undefined) throw new Error(`no body schema for ${path}`);
+  return route.schema.body.safeParse(body);
+}
+
+/** A two-unit return taken to `rma_generated` through the public routes. */
+async function atRma() {
+  const { routes, orderId, line } = await setup(2);
+  const created = await create(routes, orderId, line, 2);
+  const returnId = (created.body as { returnId: string }).returnId;
+  expect((await post(routes, returnId, "decision", { approved: true }, adminStaff)).status).toBe(
+    200,
+  );
+  expect((await post(routes, returnId, "rma", { rmaNumber: "RMA-1" }, adminStaff)).status).toBe(
+    200,
+  );
+  return { routes, orderId, line, returnId };
+}
+
+async function newest(routes: Routes, orderId: string) {
+  const response = await callRoute(
+    routes,
+    "GET",
+    "/orders/:orderId/return",
+    { params: { orderId } },
+    viewerStaff,
+  );
+  return response.body as {
+    status: string;
+    version: number;
+    receipt: { kind: string; actorId: string; note: string | null } | null;
+    receiptEvidence: string;
+    rejection: { actorId: string; note: string | null } | null;
+    items: {
+      inspection: {
+        passed: boolean;
+        confirmedQuantity: number | null;
+        actorId: string | null;
+      } | null;
+    }[];
+  };
+}
+
+describe("returns routes (wave 3b-1b-3 T2b: evidence, inspection, reject, bypass guards)", () => {
+  beforeEach(() => {
+    expect.hasAssertions();
+  });
+
+  it("mark-received: a viewer is 403, an operator records the manual receipt as THEMSELVES (200), the replay is 200 duplicate", async () => {
+    const { routes, orderId, returnId } = await atRma();
+    expect((await post(routes, returnId, "mark-received", {}, viewerStaff)).status).toBe(403);
+    expect((await newest(routes, orderId)).receipt).toBeNull();
+
+    const first = await post(routes, returnId, "mark-received", { note: "box intact" });
+    expect(first.status).toBe(200);
+    expect(first.body).toMatchObject({ status: "package_received", duplicate: false, version: 4 });
+    const replay = await post(
+      routes,
+      returnId,
+      "mark-received",
+      { note: "box intact" },
+      adminStaff,
+    );
+    expect(replay.status).toBe(200);
+    expect(replay.body).toMatchObject({ duplicate: true, version: 4 });
+
+    const view = await newest(routes, orderId);
+    expect(view.receipt).toMatchObject({ kind: "manual", actorId: "staff-op", note: "box intact" });
+    expect(view.receiptEvidence).toBe("recorded");
+    const changed = await post(routes, returnId, "mark-received", { note: "different" });
+    expect(changed.status).toBe(409);
+  });
+
+  it("mark-received and receive never take evidence facts from the body: a forged actor, time, kind, source or callback is stripped by the schema", () => {
+    const routes = returnsRoutes(buildOrdersAdmin());
+    const forged = {
+      note: "ok",
+      actorId: "someone-else",
+      at: "2020-01-01T00:00:00.000Z",
+      kind: "manual_receipt",
+      source: "manual",
+      callbackId: "manual_receipt",
+      attestedFor: "legacy_state",
+    };
+    const parsed = parseBody(routes, "/returns/:returnId/mark-received", forged);
+    expect(parsed.success).toBe(true);
+    expect(parsed.success && parsed.data).toEqual({ note: "ok" });
+    expect(
+      parseBody(routes, "/returns/:returnId/mark-received", { note: "x".repeat(501) }).success,
+    ).toBe(false);
+    expect(parseBody(routes, "/returns/:returnId/mark-received", { note: "" }).success).toBe(false);
+    expect(
+      parseBody(routes, "/returns/:returnId/mark-received", { expectedVersion: -1 }).success,
+    ).toBe(false);
+    const receive = parseBody(routes, "/returns/:returnId/receive", {
+      source: "warehouse-1",
+      callbackId: "cb-1",
+      actorId: "someone-else",
+      kind: "manual_receipt",
+    });
+    expect(receive.success && receive.data).toEqual({ source: "warehouse-1", callbackId: "cb-1" });
+  });
+
+  it("legacy /receive stores a LEGACY staff receipt attributed to the principal, however its source and callback are spelled; mark-received then re-attests it as manual", async () => {
+    const { routes, orderId, returnId } = await atRma();
+    const received = await post(routes, returnId, "receive", {
+      source: "manual",
+      callbackId: "manual_receipt",
+    });
+    expect(received.status).toBe(200);
+    expect(received.body).toMatchObject({ status: "package_received", duplicate: false });
+    const legacy = await newest(routes, orderId);
+    expect(legacy.receipt).toMatchObject({ kind: "legacy_staff_receipt", actorId: "staff-op" });
+
+    const again = await post(routes, returnId, "receive", {
+      source: "manual",
+      callbackId: "manual_receipt",
+    });
+    expect(again.body).toMatchObject({ duplicate: true });
+
+    const reattested = await post(routes, returnId, "mark-received", {}, adminStaff);
+    expect(reattested.status).toBe(200);
+    expect(reattested.body).toMatchObject({ status: "package_received", duplicate: false });
+    const view = await newest(routes, orderId);
+    expect(view.receipt).toMatchObject({ kind: "manual", actorId: "staff-admin" });
+    expect(view.status).toBe("package_received");
+  });
+
+  it("inspection REQUIRES confirmedQuantity (an old client is refused before the handler) and the actor is never a body field", () => {
+    const routes = returnsRoutes(buildOrdersAdmin());
+    const path = "/returns/:returnId/inspection";
+    expect(parseBody(routes, path, { itemRef: "l1", passed: true }).success).toBe(false);
+    for (const confirmedQuantity of [0, -1, 1.5, "2"]) {
+      expect(
+        parseBody(routes, path, { itemRef: "l1", passed: true, confirmedQuantity }).success,
+      ).toBe(false);
+    }
+    const parsed = parseBody(routes, path, {
+      itemRef: "l1",
+      passed: true,
+      confirmedQuantity: 2,
+      actorId: "forged",
+      expectedVersion: 3,
+    });
+    expect(parsed.success && parsed.data).toEqual({
+      itemRef: "l1",
+      passed: true,
+      confirmedQuantity: 2,
+      expectedVersion: 3,
+    });
+  });
+
+  it("inspection: a viewer is 403; the full quantity by an operator completes the return as THAT operator; a wrong quantity is 422; the replay is 200 unchanged; a changed result is 409", async () => {
+    const { routes, orderId, line, returnId } = await atRma();
+    await post(routes, returnId, "mark-received", {});
+    const body = { itemRef: line, passed: true, confirmedQuantity: 2 };
+    expect((await post(routes, returnId, "inspection", body, viewerStaff)).status).toBe(403);
+    expect(
+      (await post(routes, returnId, "inspection", { ...body, confirmedQuantity: 1 })).status,
+    ).toBe(422);
+    expect((await newest(routes, orderId)).status).toBe("package_received");
+
+    const done = await post(routes, returnId, "inspection", body);
+    expect(done.status).toBe(200);
+    expect(done.body).toMatchObject({
+      status: "inspection_completed",
+      changed: true,
+      completed: true,
+    });
+    const replay = await post(routes, returnId, "inspection", body, adminStaff);
+    expect(replay.body).toMatchObject({
+      status: "inspection_completed",
+      changed: false,
+      completed: false,
+    });
+    const flipped = await post(routes, returnId, "inspection", { ...body, passed: false });
+    expect(flipped.status).toBe(409);
+    expect(flipped.body).toMatchObject({
+      code: "RETURN_INSPECTION_CONFLICT",
+      details: { itemRef: line, stored: { passed: true, note: null } },
+    });
+    const view = await newest(routes, orderId);
+    expect(view.items[0]?.inspection).toMatchObject({
+      passed: true,
+      confirmedQuantity: 2,
+      actorId: "staff-op",
+    });
+  });
+
+  it("a stale expectedVersion on a new fact is 409 RETURN_STALE naming the current version; an exact replay still answers 200", async () => {
+    const { routes, returnId } = await atRma();
+    // an RMA-generated return is at version 3 (create, approve, rma): the first receipt names that version
+    const tooOld = await post(routes, returnId, "mark-received", { expectedVersion: 2 });
+    expect(tooOld.status).toBe(409);
+    expect(tooOld.body).toMatchObject({
+      code: "RETURN_STALE",
+      details: { currentVersion: 3, currentStatus: "rma_generated" },
+    });
+    expect((await post(routes, returnId, "mark-received", { expectedVersion: 3 })).status).toBe(
+      200,
+    );
+    const stale = await post(routes, returnId, "mark-received", {
+      note: "late",
+      expectedVersion: 3,
+    });
+    expect(stale.status).toBe(409);
+    expect(stale.body).toMatchObject({
+      code: "RETURN_STALE",
+      details: { currentVersion: 4, currentStatus: "package_received" },
+    });
+    const replay = await post(routes, returnId, "mark-received", { expectedVersion: 3 });
+    expect(replay.status).toBe(200);
+    expect(replay.body).toMatchObject({ duplicate: true, version: 4 });
+  });
+
+  it("reject-items: a viewer is 403, an operator rejects as themselves with the note (200), the replay is 200, another note is 409, and no receipt or inspection is invented", async () => {
+    const { routes, orderId, line, returnId } = await atRma();
+    await post(routes, returnId, "mark-received", {});
+    expect((await post(routes, returnId, "reject-items", {})).status).toBe(409); // not inspected yet
+    await post(routes, returnId, "inspection", {
+      itemRef: line,
+      passed: false,
+      confirmedQuantity: 2,
+    });
+    expect((await post(routes, returnId, "reject-items", {}, viewerStaff)).status).toBe(403);
+
+    const rejected = await post(routes, returnId, "reject-items", { note: "damaged" });
+    expect(rejected.status).toBe(200);
+    expect(rejected.body).toMatchObject({ status: "items_rejected" });
+    expect(
+      (await post(routes, returnId, "reject-items", { note: "damaged" }, adminStaff)).status,
+    ).toBe(200);
+    expect((await post(routes, returnId, "reject-items", { note: "other" })).status).toBe(409);
+    const view = await newest(routes, orderId);
+    expect(view.rejection).toMatchObject({ actorId: "staff-op", note: "damaged" });
+    expect(view.receipt).toMatchObject({ kind: "manual" });
+    // closing remains the generic transition's one job
+    expect((await post(routes, returnId, "transitions", { toStatus: "closed" })).status).toBe(200);
+  });
+
+  it("legacy /accept ALWAYS answers 409 UPDATE_REQUIRED (even for a fully inspected return and an old-shaped body) and changes nothing", async () => {
+    const { routes, orderId, line, returnId } = await atRma();
+    await post(routes, returnId, "mark-received", {});
+    await post(routes, returnId, "inspection", {
+      itemRef: line,
+      passed: true,
+      confirmedQuantity: 2,
+    });
+    const before = await newest(routes, orderId);
+    expect(before.status).toBe("inspection_completed");
+
+    const legacyBody = { items: [{ orderItemRef: line, disposition: "restock" }] };
+    expect(parseBody(routes, "/returns/:returnId/accept", legacyBody).success).toBe(true);
+    const refused = await post(routes, returnId, "accept", legacyBody);
+    expect(refused.status).toBe(409);
+    expect(refused.body).toMatchObject({
+      code: "UPDATE_REQUIRED",
+      details: { requiredUiVersion: "w3b1b3", endpoint: "accept-decision" },
+    });
+    const after = await newest(routes, orderId);
+    expect(after).toEqual(before);
+    expect(
+      after.items.every(
+        (i) => !("disposition" in i) || (i as { disposition?: unknown }).disposition === null,
+      ),
+    ).toBe(true);
+    // still authorized first: a viewer is 403, not 409
+    expect((await post(routes, returnId, "accept", legacyBody, viewerStaff)).status).toBe(403);
+    // and not transport-idempotent, so a cached response can never pin the refusal
+    const route = routes.find((r) => r.method === "POST" && r.path === "/returns/:returnId/accept");
+    expect(route?.idempotent).not.toBe(true);
+  });
+
+  it("the generic transition refuses a named edge with 409 USE_NAMED_ACTION and the owning action, changing nothing; an invalid edge is a plain 409", async () => {
+    const { routes, orderId, line, returnId } = await atRma();
+    const received = await post(routes, returnId, "transitions", { toStatus: "package_received" });
+    expect(received.status).toBe(409);
+    expect(received.body).toMatchObject({
+      code: "USE_NAMED_ACTION",
+      details: {
+        fromStatus: "rma_generated",
+        toStatus: "package_received",
+        action: "mark-received",
+      },
+    });
+    expect((await newest(routes, orderId)).status).toBe("rma_generated");
+
+    await post(routes, returnId, "mark-received", {});
+    await post(routes, returnId, "inspection", {
+      itemRef: line,
+      passed: true,
+      confirmedQuantity: 2,
+    });
+    for (const [toStatus, action] of [
+      ["items_accepted", "accept-decision"],
+      ["items_rejected", "reject-items"],
+    ] as const) {
+      const refused = await post(routes, returnId, "transitions", { toStatus });
+      expect(refused.status).toBe(409);
+      expect(refused.body).toMatchObject({ code: "USE_NAMED_ACTION", details: { action } });
+    }
+    const invalid = await post(routes, returnId, "transitions", { toStatus: "approved" });
+    expect(invalid.status).toBe(409);
+    expect((invalid.body as { code: string }).code).not.toBe("USE_NAMED_ACTION");
+    expect((await newest(routes, orderId)).status).toBe("inspection_completed");
+  });
+
+  it("registers the new routes under the existing permissions (no new permission string) and none of them as transport-idempotent", () => {
+    const routes = returnsRoutes(buildOrdersAdmin());
+    const find = (path: string) => routes.find((r) => r.method === "POST" && r.path === path);
+    expect(find("/returns/:returnId/mark-received")).toMatchObject({
+      permission: "returns:receive",
+      version: 1,
+    });
+    expect(find("/returns/:returnId/reject-items")).toMatchObject({
+      permission: "returns:accept",
+      version: 1,
+    });
+    expect(find("/returns/:returnId/inspection")).toMatchObject({
+      permission: "returns:inspection",
+    });
+    for (const path of [
+      "/returns/:returnId/mark-received",
+      "/returns/:returnId/reject-items",
+      "/returns/:returnId/inspection",
+      "/returns/:returnId/receive",
+      "/returns/:returnId/accept",
+    ]) {
+      expect(find(path)?.idempotent, path).not.toBe(true);
+    }
   });
 });

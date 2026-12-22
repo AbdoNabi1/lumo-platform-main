@@ -3,6 +3,12 @@ import type { ReturnsController } from "@platform/returns";
 import type { AdminGuard } from "./admin-guard";
 import type { AdminResponse } from "./admin-response";
 
+/**
+ * A controller input minus `actorId`: the facade — never the route or the body — is the only place that knows the
+ * principal, so it injects `actorId` and the caller cannot name one.
+ */
+type WithoutActor<T extends { readonly actorId: string }> = Omit<T, "actorId">;
+
 export interface ReturnsAdminControllerDeps {
   readonly returns: ReturnsController;
   readonly guard: AdminGuard;
@@ -51,24 +57,46 @@ export class ReturnsAdminController {
     return this.returns.rma(input);
   }
 
+  /** LEGACY `/receive`: records an unverified staff receipt (`legacy_staff_receipt`), never manual evidence. */
   async receive(
     principal: Principal,
-    input: Parameters<ReturnsController["receive"]>[0],
+    input: WithoutActor<Parameters<ReturnsController["receive"]>[0]>,
   ): Promise<AdminResponse> {
     const denied = await this.guard.ensure(principal, "returns:receive");
     if (denied) return denied;
-    return this.returns.receive(input);
+    return this.returns.receive({ ...input, actorId: principal.id });
+  }
+
+  /** The manual receipt attestation (`returns:receive`); the only writer of manual evidence. */
+  async markReceived(
+    principal: Principal,
+    input: WithoutActor<Parameters<ReturnsController["markReceived"]>[0]>,
+  ): Promise<AdminResponse> {
+    const denied = await this.guard.ensure(principal, "returns:receive");
+    if (denied) return denied;
+    return this.returns.markReceived({ ...input, actorId: principal.id });
   }
 
   async inspection(
     principal: Principal,
-    input: Parameters<ReturnsController["inspection"]>[0],
+    input: WithoutActor<Parameters<ReturnsController["inspection"]>[0]>,
   ): Promise<AdminResponse> {
     const denied = await this.guard.ensure(principal, "returns:inspection");
     if (denied) return denied;
-    return this.returns.inspection(input);
+    return this.returns.inspection({ ...input, actorId: principal.id });
   }
 
+  /** Rejects the inspected items. No new permission string (C-B12): it is an acceptance decision, so `returns:accept`. */
+  async rejectItems(
+    principal: Principal,
+    input: WithoutActor<Parameters<ReturnsController["rejectItems"]>[0]>,
+  ): Promise<AdminResponse> {
+    const denied = await this.guard.ensure(principal, "returns:accept");
+    if (denied) return denied;
+    return this.returns.rejectItems({ ...input, actorId: principal.id });
+  }
+
+  /** LEGACY accept: authorizes, then ALWAYS answers 409 `UPDATE_REQUIRED` — no state change, no stock. */
   async accept(
     principal: Principal,
     input: Parameters<ReturnsController["accept"]>[0],

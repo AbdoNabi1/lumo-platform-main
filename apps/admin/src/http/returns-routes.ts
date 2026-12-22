@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { defineRoute, type RouteDefinition } from "@platform/http";
-import type { ReturnListResult, ReturnRequest } from "@platform/returns";
+import { canonicalRef, type ReturnListResult, type ReturnRequest } from "@platform/returns";
 import type { WiredAdmin } from "../composition";
 import type { AdminResponse } from "../interfaces/admin-response";
 
@@ -23,11 +23,24 @@ const createReturnRequestBody = z.object({
 const returnIdParams = z.object({ returnId: z.string().min(1) });
 const decisionBody = z.object({ approved: z.boolean(), note: z.string().min(1).optional() });
 const rmaBody = z.object({ rmaNumber: z.string().min(1) });
+/** Legacy `/receive`: staff-typed strings that are STORED as an unverified `legacy_staff_receipt`, never as evidence kind. */
 const receiveBody = z.object({ source: z.string().min(1), callbackId: z.string().min(1) });
+const markReceivedBody = z.object({
+  note: z.string().min(1).max(500).optional(),
+  expectedVersion: z.number().int().min(0).optional(),
+});
+// `confirmedQuantity` is REQUIRED: an old client that omits it is refused 422 rather than recording a partial inspection.
+// The actor and the time are never body fields (zod strips an `actorId`/`at` an attacker adds).
 const inspectionBody = z.object({
   itemRef: z.string().min(1),
   passed: z.boolean(),
-  note: z.string().min(1).optional(),
+  confirmedQuantity: z.number().int().safe().positive(),
+  note: z.string().min(1).max(500).optional(),
+  expectedVersion: z.number().int().min(0).optional(),
+});
+const rejectItemsBody = z.object({
+  note: z.string().min(1).max(500).optional(),
+  expectedVersion: z.number().int().min(0).optional(),
 });
 const acceptBody = z.object({
   items: z
@@ -59,7 +72,29 @@ export interface ReturnDetailDto {
     readonly reasonCode: string;
     readonly reasonNote: string | null;
     readonly disposition: string | null;
+    /** Additive (T2b): the line's latest recorded inspection; actor/quantity are null for a pre-wave entry. */
+    readonly inspection: {
+      readonly passed: boolean;
+      readonly note: string | null;
+      readonly confirmedQuantity: number | null;
+      readonly actorId: string | null;
+      readonly at: string;
+    } | null;
   }[];
+  /** Additive (T2b): the stored receipt evidence; `manual` alone can back a restock. */
+  readonly receipt: {
+    readonly kind: "manual" | "legacy_staff_receipt";
+    readonly actorId: string;
+    readonly receivedAt: string;
+    readonly note: string | null;
+  } | null;
+  /** `missing` = past rma_generated with no stored receipt (a legacy bypass): re-attestation is required. */
+  readonly receiptEvidence: "recorded" | "missing" | "not_applicable";
+  readonly rejection: {
+    readonly actorId: string;
+    readonly decidedAt: string;
+    readonly note: string | null;
+  } | null;
   readonly rmaNumber: string | null;
   readonly approved: boolean | null;
   readonly approvalNote: string | null;
@@ -68,22 +103,66 @@ export interface ReturnDetailDto {
   readonly refundCurrency: string | null;
 }
 
+const BEFORE_RECEIPT = new Set(["requested", "approved", "rejected", "rma_generated"]);
+
 function toReturnDetailDto(returnRequest: ReturnRequest): ReturnDetailDto {
+  const receipt = returnRequest.receipt;
+  const rejection = returnRequest.rejection;
   return {
+    receipt:
+      receipt === undefined
+        ? null
+        : {
+            kind: receipt.isManual ? "manual" : "legacy_staff_receipt",
+            actorId: receipt.actorId,
+            receivedAt: receipt.at.toISOString(),
+            note: receipt.note ?? null,
+          },
+    receiptEvidence:
+      receipt !== undefined
+        ? "recorded"
+        : BEFORE_RECEIPT.has(returnRequest.status.value)
+          ? "not_applicable"
+          : "missing",
+    rejection:
+      rejection === undefined
+        ? null
+        : {
+            actorId: rejection.actorId,
+            decidedAt: rejection.decidedAt.toISOString(),
+            note: rejection.note ?? null,
+          },
     id: returnRequest.id.toString(),
     orderRef: returnRequest.orderRef,
     status: returnRequest.status.value,
     version: returnRequest.version,
     createdAt: returnRequest.createdAt?.toISOString() ?? null,
-    items: returnRequest.items.map((item) => ({
-      orderItemRef: item.orderItemRef,
-      productRef: item.productRef.value,
-      variantRef: item.variantRef ?? null,
-      quantity: item.quantity,
-      reasonCode: item.reason.code,
-      reasonNote: item.reason.note ?? null,
-      disposition: item.disposition?.value ?? null,
-    })),
+    items: returnRequest.items.map((item) => {
+      const entry = returnRequest.inspections
+        .filter(
+          (inspection) => canonicalRef(inspection.itemRef) === canonicalRef(item.orderItemRef),
+        )
+        .at(-1);
+      return {
+        orderItemRef: item.orderItemRef,
+        inspection:
+          entry === undefined
+            ? null
+            : {
+                passed: entry.passed,
+                note: entry.note ?? null,
+                confirmedQuantity: entry.confirmedQuantity ?? null,
+                actorId: entry.actorId ?? null,
+                at: entry.occurredAt.toISOString(),
+              },
+        productRef: item.productRef.value,
+        variantRef: item.variantRef ?? null,
+        quantity: item.quantity,
+        reasonCode: item.reason.code,
+        reasonNote: item.reason.note ?? null,
+        disposition: item.disposition?.value ?? null,
+      };
+    }),
     rmaNumber: returnRequest.rmaNumber ?? null,
     approved: returnRequest.approval?.approved ?? null,
     approvalNote: returnRequest.approval?.note ?? null,
@@ -208,13 +287,32 @@ export function returnsRoutes(admin: WiredAdmin): readonly RouteDefinition[] {
       path: "/returns/:returnId/receive",
       version: 1,
       permission: "returns:receive",
-      summary: "Record the returned package's receipt (verified with Shipping, replay-safe)",
+      summary:
+        "LEGACY: record an unverified staff receipt (legacy_staff_receipt, never manual evidence; replay-safe by callback)",
       schema: { params: returnIdParams, body: receiveBody },
       handle: ({ params, body, context }) =>
+        // the actor is the authenticated principal (injected by the facade); `source`/`callbackId` are stored as typed
         admin.returns.receive(context.principal, {
           returnId: params.returnId,
-          ...body,
+          source: body.source,
+          callbackId: body.callbackId,
           tenantId: context.tenantId,
+        }),
+    }),
+    defineRoute({
+      method: "POST",
+      path: "/returns/:returnId/mark-received",
+      version: 1,
+      permission: "returns:receive",
+      summary:
+        "Attest that the returned package arrived (manual receipt evidence; replay-safe; re-attests a legacy receipt)",
+      schema: { params: returnIdParams, body: markReceivedBody },
+      handle: ({ params, body, context }) =>
+        admin.returns.markReceived(context.principal, {
+          returnId: params.returnId,
+          tenantId: context.tenantId,
+          ...(body.note === undefined ? {} : { note: body.note }),
+          ...(body.expectedVersion === undefined ? {} : { expectedVersion: body.expectedVersion }),
         }),
     }),
     defineRoute({
@@ -222,13 +320,33 @@ export function returnsRoutes(admin: WiredAdmin): readonly RouteDefinition[] {
       path: "/returns/:returnId/inspection",
       version: 1,
       permission: "returns:inspection",
-      summary: "Record one item's inspection result (idempotent by itemRef)",
+      summary:
+        "Record one line's inspection with its full confirmed quantity (replay-safe; the last line completes the inspection)",
       schema: { params: returnIdParams, body: inspectionBody },
       handle: ({ params, body, context }) =>
         admin.returns.inspection(context.principal, {
           returnId: params.returnId,
-          ...body,
           tenantId: context.tenantId,
+          itemRef: body.itemRef,
+          passed: body.passed,
+          confirmedQuantity: body.confirmedQuantity,
+          ...(body.note === undefined ? {} : { note: body.note }),
+          ...(body.expectedVersion === undefined ? {} : { expectedVersion: body.expectedVersion }),
+        }),
+    }),
+    defineRoute({
+      method: "POST",
+      path: "/returns/:returnId/reject-items",
+      version: 1,
+      permission: "returns:accept",
+      summary: "Reject the inspected items (records who and why; no stock moves)",
+      schema: { params: returnIdParams, body: rejectItemsBody },
+      handle: ({ params, body, context }) =>
+        admin.returns.rejectItems(context.principal, {
+          returnId: params.returnId,
+          tenantId: context.tenantId,
+          ...(body.note === undefined ? {} : { note: body.note }),
+          ...(body.expectedVersion === undefined ? {} : { expectedVersion: body.expectedVersion }),
         }),
     }),
     defineRoute({
@@ -236,13 +354,13 @@ export function returnsRoutes(admin: WiredAdmin): readonly RouteDefinition[] {
       path: "/returns/:returnId/accept",
       version: 1,
       permission: "returns:accept",
-      idempotent: true,
-      summary: "Accept inspected items with their dispositions (restocks via InventoryPort)",
+      // Not transport-idempotent: a cached response must never pin the refusal to a key.
+      summary:
+        "LEGACY: always answers 409 UPDATE_REQUIRED (the old accept is gone; no state or stock change)",
       schema: { params: returnIdParams, body: acceptBody },
-      handle: ({ params, body, context }) =>
+      handle: ({ params, context }) =>
         admin.returns.accept(context.principal, {
           returnId: params.returnId,
-          ...body,
           tenantId: context.tenantId,
         }),
     }),
@@ -253,7 +371,7 @@ export function returnsRoutes(admin: WiredAdmin): readonly RouteDefinition[] {
       permission: "returns:advance",
       idempotent: true,
       summary:
-        "Advance a return request to any status its current status's transition table allows",
+        "Close a return request; every other transition is a named action (409 USE_NAMED_ACTION names it)",
       schema: { params: returnIdParams, body: advanceBody },
       handle: ({ params, body, context }) =>
         admin.returns.advance(context.principal, {
