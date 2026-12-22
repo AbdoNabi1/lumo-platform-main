@@ -2645,7 +2645,18 @@ const SCHEMA_VARIANTS: readonly SchemaVariant[] = [
 /** What the migration added, taken away again (the "migration not applied" state of a database holding queued rows). */
 const REGRESS: readonly string[] = [
   `DROP TABLE IF EXISTS ${WRONG_TABLE}`,
-  // the inventory half of 20261214 first (its objects name order_ref / return_request_id), so it can be re-applied
+  // section 4 of 20261214 (the returns columns) first, in reverse creation order: the migration is replayed whole after
+  // its _prisma_migrations row is deleted below, so every object it creates must be gone or the replay fails
+  // (`column "submission_key" ... already exists`, 42701)
+  `DROP INDEX IF EXISTS "returns"."return_requests_submission_key_idx"`,
+  `ALTER TABLE "returns"."return_requests" DROP CONSTRAINT IF EXISTS "return_requests_submission_digest_check"`,
+  `ALTER TABLE "returns"."return_requests" DROP CONSTRAINT IF EXISTS "return_requests_submission_key_len_check"`,
+  `ALTER TABLE "returns"."return_requests" DROP CONSTRAINT IF EXISTS "return_requests_submission_pair_check"`,
+  `ALTER TABLE "returns"."return_requests" DROP COLUMN IF EXISTS "receipt_evidence"`,
+  `ALTER TABLE "returns"."return_requests" DROP COLUMN IF EXISTS "decision"`,
+  `ALTER TABLE "returns"."return_requests" DROP COLUMN IF EXISTS "submission_digest"`,
+  `ALTER TABLE "returns"."return_requests" DROP COLUMN IF EXISTS "submission_key"`,
+  // the inventory half of 20261214 next (its objects name order_ref / return_request_id), so it can be re-applied
   `DROP INDEX IF EXISTS "inventory"."${ORDER_LEDGER_INDEX}"`,
   `DROP INDEX IF EXISTS "inventory"."${RETURN_ONCE_INDEX}"`,
   drop(RETURN_CHECK_NAME),
