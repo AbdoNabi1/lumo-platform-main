@@ -8,14 +8,14 @@ import {
   NotFoundError,
   ValidationError,
 } from "@platform/utils";
+import { ReturnRefusalError } from "../domain/errors";
 import type { ReturnRequest } from "../domain/return-request";
 import type { ReturnRequestRepository } from "../domain/return-request-repository";
+import { namedActionForEdge } from "../domain/value-objects/named-return-actions";
 import { RefundDecision, type ResolutionOutcome } from "../domain/value-objects/refund-decision";
-import { ReturnDisposition } from "../domain/value-objects/return-disposition";
 import type { ReturnStatusValue } from "../domain/value-objects/return-status";
 import type { ReturnStatusOutput } from "./create-return-request.use-case";
 import type {
-  InventoryPort,
   NotificationPort,
   OrdersPort,
   PaymentsPort,
@@ -91,7 +91,12 @@ export async function notifyBestEffort(
   }
 }
 
-/** Generic validated transition — moves a return request to any status its current status's transition table allows, then fans out Orders/Notifications best-effort. */
+/**
+ * Generic validated transition. It may only CLOSE a return (a graph-valid edge to `closed`): every other graph-valid edge
+ * carries evidence a bare status change cannot supply (a decision, an RMA, a receipt, a full inspection, a stock outcome),
+ * so it is refused with `USE_NAMED_ACTION` naming the action that owns it. A graph-INVALID edge keeps its 409
+ * `BusinessRuleError`. Fans out Orders/Notifications best-effort.
+ */
 export class AdvanceReturn implements UseCase<AdvanceReturnInput, ReturnStatusOutput, DomainError> {
   private readonly deps: ReturnLifecycleDeps;
 
@@ -106,6 +111,18 @@ export class AdvanceReturn implements UseCase<AdvanceReturnInput, ReturnStatusOu
         const returnRequest = await this.deps.returns.findById(input.returnId, input.tenantId, tx);
         if (returnRequest === null) {
           return err(new NotFoundError("Return request not found"));
+        }
+
+        const fromStatus = returnRequest.status.value;
+        const action = namedActionForEdge(fromStatus, input.toStatus);
+        if (action !== undefined) {
+          return err(
+            new ReturnRefusalError(
+              "USE_NAMED_ACTION",
+              `moving a return from "${fromStatus}" to "${input.toStatus}" is done with its own action (${action})`,
+              { details: { fromStatus, toStatus: input.toStatus, action } },
+            ),
+          );
         }
 
         try {
@@ -217,6 +234,8 @@ export class GenerateRma implements UseCase<GenerateRmaInput, ReturnStatusOutput
 export interface ReceivePackageInput extends ReturnIdInput {
   readonly source: string;
   readonly callbackId: string;
+  /** The authenticated staff member the facade names (never a caller-supplied callback string). */
+  readonly actorId: string;
 }
 
 export interface ReceivePackageOutput extends ReturnStatusOutput {
@@ -224,12 +243,19 @@ export interface ReceivePackageOutput extends ReturnStatusOutput {
 }
 
 export interface ReceivePackageDeps extends ReturnLifecycleDeps {
-  readonly shippingPort: ShippingPort;
+  /**
+   * OPTIONAL and never defaulted to a stub: the legacy receipt stays an explicitly UNVERIFIED staff receipt. When a real
+   * Shipping port is supplied it is asked (inside the transaction, as before) and may refuse; the receipt is
+   * `legacy_staff_receipt` either way and never claims carrier verification.
+   */
+  readonly shippingPort?: ShippingPort;
 }
 
 /**
- * Verifies the return shipment with Shipping (`ShippingPort.verifyReturnShipment`), then records a
- * replay-safe warehouse callback and transitions to `package_received`.
+ * The LEGACY `/receive` route (kept for older clients): records an unverified staff receipt — the evidence kind is
+ * `legacy_staff_receipt`, which can never satisfy a restock and can never be turned into manual evidence by any input
+ * (`mark-received` is the only writer of manual receipts). The dedup namespace is its own (`legacy_staff:`), replay is a
+ * 200 `duplicate` that rewrites nothing, then the return transitions to `package_received`.
  *
  * Phase A.18 (Task 7/9, dedup-store transaction-boundary hardening): the dedup check used to be a
  * separate `ProcessedWarehouseCallbackStore` whose `markProcessed()` write had no `tx` parameter —
@@ -267,7 +293,8 @@ export class ReceivePackage implements UseCase<
     const callbackId = Guard.againstEmpty(input.callbackId, "callbackId");
     if (!callbackId.ok) return err(callbackId.error);
 
-    const callbackReference = `${input.source}:${input.callbackId}`;
+    const actorId = Guard.againstEmpty(input.actorId, "actorId");
+    if (!actorId.ok) return err(actorId.error);
 
     return withConcurrencyRetry(ReceivePackage.MAX_CONCURRENCY_RETRIES, () =>
       this.deps.unitOfWork.run<Result<ReceivePackageOutput, DomainError>>(
@@ -282,13 +309,7 @@ export class ReceivePackage implements UseCase<
             return err(new NotFoundError("Return request not found"));
           }
 
-          const alreadyProcessed = returnRequest.attempts.some(
-            (a) =>
-              a.kind === "warehouse_callback" &&
-              a.outcome === "succeeded" &&
-              a.reference === callbackReference,
-          );
-          if (alreadyProcessed) {
+          if (returnRequest.hasLegacyCallback(input.source, input.callbackId)) {
             return ok({
               returnId: returnRequest.id.toString(),
               status: returnRequest.status.value,
@@ -296,17 +317,24 @@ export class ReceivePackage implements UseCase<
             });
           }
 
-          const verified = await this.deps.shippingPort.verifyReturnShipment(
-            returnRequest.orderRef,
-            input.tenantId,
-          );
-          if (!verified) {
-            return err(new ValidationError("Return shipment could not be verified", []));
+          if (this.deps.shippingPort !== undefined) {
+            const verified = await this.deps.shippingPort.verifyReturnShipment(
+              returnRequest.orderRef,
+              input.tenantId,
+            );
+            if (!verified) {
+              return err(new ValidationError("Return shipment could not be verified", []));
+            }
           }
 
           try {
-            returnRequest.recordWarehouseCallback(this.deps.clock.now(), callbackReference);
-            returnRequest.receivePackage(this.deps.idGenerator.generate(), this.deps.clock.now());
+            returnRequest.receiveLegacy(
+              input.actorId,
+              input.source,
+              input.callbackId,
+              this.deps.idGenerator.generate(),
+              this.deps.clock.now(),
+            );
           } catch (error) {
             if (isDomainError(error)) return err(error);
             throw error;
@@ -321,121 +349,6 @@ export class ReceivePackage implements UseCase<
           });
         },
       ),
-    );
-  }
-}
-
-export interface InspectItemsInput extends ReturnIdInput {
-  readonly itemRef: string;
-  readonly passed: boolean;
-  readonly note?: string;
-}
-
-/** Records one item's inspection result — idempotent by `itemRef` (the domain method itself is a no-op for a repeat itemRef; no re-transition once inspection is already completed). */
-export class InspectItems implements UseCase<InspectItemsInput, ReturnStatusOutput, DomainError> {
-  private readonly deps: ReturnLifecycleDeps;
-
-  constructor(deps: ReturnLifecycleDeps) {
-    this.deps = deps;
-  }
-
-  async execute(input: InspectItemsInput): Promise<Result<ReturnStatusOutput, DomainError>> {
-    const itemRef = Guard.againstEmpty(input.itemRef, "itemRef");
-    if (!itemRef.ok) return err(itemRef.error);
-
-    return this.deps.unitOfWork.run<Result<ReturnStatusOutput, DomainError>>(
-      input.tenantId,
-      async (tx) => {
-        const returnRequest = await this.deps.returns.findById(input.returnId, input.tenantId, tx);
-        if (returnRequest === null) {
-          return err(new NotFoundError("Return request not found"));
-        }
-        if (returnRequest.status.value === "inspection_completed") {
-          return ok({ returnId: returnRequest.id.toString(), status: returnRequest.status.value });
-        }
-
-        try {
-          returnRequest.inspectItem(input.itemRef, input.passed, this.deps.clock.now(), input.note);
-        } catch (error) {
-          if (isDomainError(error)) return err(error);
-          throw error;
-        }
-
-        await this.deps.returns.save(returnRequest, input.tenantId, tx);
-        return ok({ returnId: returnRequest.id.toString(), status: returnRequest.status.value });
-      },
-    );
-  }
-}
-
-export interface AcceptItemsItemInput {
-  readonly orderItemRef: string;
-  readonly disposition: string;
-}
-
-export interface AcceptItemsInput extends ReturnIdInput {
-  readonly items: readonly AcceptItemsItemInput[];
-}
-
-export interface AcceptItemsDeps extends ReturnLifecycleDeps {
-  readonly inventoryPort: InventoryPort;
-}
-
-/** Records each accepted item's disposition, transitions to `items_accepted`, then requests a restock for `restock`-dispositioned items via `InventoryPort` — Returns never moves inventory itself. */
-export class AcceptItems implements UseCase<AcceptItemsInput, ReturnStatusOutput, DomainError> {
-  private readonly deps: AcceptItemsDeps;
-
-  constructor(deps: AcceptItemsDeps) {
-    this.deps = deps;
-  }
-
-  async execute(input: AcceptItemsInput): Promise<Result<ReturnStatusOutput, DomainError>> {
-    const dispositions: { orderItemRef: string; disposition: ReturnDisposition }[] = [];
-    for (const itemInput of input.items) {
-      const disposition = ReturnDisposition.create(itemInput.disposition);
-      if (!disposition.ok) return err(disposition.error);
-      dispositions.push({ orderItemRef: itemInput.orderItemRef, disposition: disposition.value });
-    }
-
-    return this.deps.unitOfWork.run<Result<ReturnStatusOutput, DomainError>>(
-      input.tenantId,
-      async (tx) => {
-        const returnRequest = await this.deps.returns.findById(input.returnId, input.tenantId, tx);
-        if (returnRequest === null) {
-          return err(new NotFoundError("Return request not found"));
-        }
-
-        try {
-          returnRequest.acceptItems(
-            dispositions,
-            this.deps.idGenerator.generate(),
-            this.deps.clock.now(),
-          );
-        } catch (error) {
-          if (isDomainError(error)) return err(error);
-          throw error;
-        }
-
-        await this.deps.returns.save(returnRequest, input.tenantId, tx);
-
-        const restockItems = returnRequest.items
-          .filter((item) => item.disposition?.value === "restock")
-          .map((item) => ({ productRef: item.productRef.value, quantity: item.quantity }));
-        if (restockItems.length > 0) {
-          try {
-            await this.deps.inventoryPort.restock(
-              returnRequest.orderRef,
-              restockItems,
-              input.tenantId,
-            );
-          } catch {
-            // Best-effort: a reference-only restock failure never fails the acceptance's own result.
-          }
-        }
-
-        await notifyBestEffort(this.deps, returnRequest, input.tenantId);
-        return ok({ returnId: returnRequest.id.toString(), status: returnRequest.status.value });
-      },
     );
   }
 }

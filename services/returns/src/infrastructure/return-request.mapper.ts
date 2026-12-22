@@ -12,6 +12,7 @@ import { ReturnRequest, type StoredJsonObject } from "../domain/return-request";
 import { RefundDecision, type ResolutionOutcome } from "../domain/value-objects/refund-decision";
 import { ReturnApproval } from "../domain/value-objects/return-approval";
 import { ReturnDisposition } from "../domain/value-objects/return-disposition";
+import { ReturnReceipt } from "../domain/value-objects/return-receipt";
 import { ReturnReason } from "../domain/value-objects/return-reason";
 import { ReturnStatus, type ReturnStatusValue } from "../domain/value-objects/return-status";
 import { ReturnSubmission } from "../domain/value-objects/return-submission";
@@ -36,6 +37,9 @@ export interface ReturnInspectionJson {
   readonly passed: boolean;
   readonly note?: string;
   readonly occurredAt: string;
+  /** Absent on an entry written before wave 3b-1b-3 (it proves nothing about who inspected how much). */
+  readonly actorId?: string;
+  readonly confirmedQuantity?: number;
 }
 export interface RefundDecisionJson {
   readonly outcome: ResolutionOutcome;
@@ -137,6 +141,48 @@ function storedApproval(value: unknown): ReturnApproval | undefined {
   return approved ? ReturnApproval.approve(at, text) : ReturnApproval.reject(at, text);
 }
 
+/**
+ * The stored inspections must be an array of well-formed entries: text id and item reference, boolean result, a valid
+ * time, optional text note, and — only when present — a non-blank text `actorId` and a positive safe-integer
+ * `confirmedQuantity`. A wrongly TYPED evidence field is corrupt (never read as "no evidence" and never completed).
+ */
+function storedInspections(value: unknown): readonly ReturnInspectionJson[] {
+  if (!Array.isArray(value)) {
+    throw new UnexpectedError("Corrupt return row: inspections is not an array");
+  }
+  for (const entry of value as unknown[]) {
+    const valid =
+      isPlainObject(entry) &&
+      typeof entry["id"] === "string" &&
+      typeof entry["itemRef"] === "string" &&
+      typeof entry["passed"] === "boolean" &&
+      typeof entry["occurredAt"] === "string" &&
+      !Number.isNaN(new Date(entry["occurredAt"]).getTime()) &&
+      (entry["note"] === undefined ||
+        entry["note"] === null ||
+        typeof entry["note"] === "string") &&
+      (entry["actorId"] === undefined ||
+        (typeof entry["actorId"] === "string" && /\S/.test(entry["actorId"]))) &&
+      (entry["confirmedQuantity"] === undefined ||
+        (typeof entry["confirmedQuantity"] === "number" &&
+          Number.isSafeInteger(entry["confirmedQuantity"]) &&
+          entry["confirmedQuantity"] > 0));
+    if (!valid) throw new UnexpectedError("Corrupt return row: an inspection has an invalid shape");
+  }
+  return value as readonly ReturnInspectionJson[];
+}
+
+/** The receipt column: `{}` = none; otherwise exactly a manual or legacy staff receipt (see {@link ReturnReceipt.fromStored}). */
+function storedReceipt(value: unknown): ReturnReceipt | undefined {
+  const read = ReturnReceipt.fromStored(value);
+  if (!read.ok) {
+    throw new UnexpectedError(
+      `Corrupt return row: invalid receipt evidence (${read.error.message})`,
+    );
+  }
+  return read.value;
+}
+
 /** A stored JSON object column must be a plain object; anything else is a corrupt row (fail closed, never guess). */
 function storedObject(value: unknown, what: string): StoredJsonObject {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -187,13 +233,14 @@ export class ReturnRequestMapper {
             a.reference ?? undefined,
           ),
         ),
-        inspections: row.inspections.map((i) =>
+        inspections: storedInspections(row.inspections).map((i) =>
           ReturnInspection.create(
             UniqueEntityId.from(i.id),
             i.itemRef,
             i.passed,
             new Date(i.occurredAt),
-            i.note,
+            i.note ?? undefined,
+            { actorId: i.actorId, confirmedQuantity: i.confirmedQuantity },
           ),
         ),
         approval: storedApproval(row.approval),
@@ -211,7 +258,7 @@ export class ReturnRequestMapper {
         createdAt: row.createdAt,
         submission,
         decision: storedObject(row.decision, "decision"),
-        receiptEvidence: storedObject(row.receiptEvidence, "receipt evidence"),
+        receipt: storedReceipt(row.receiptEvidence),
       },
     );
   }
@@ -245,6 +292,8 @@ export class ReturnRequestMapper {
         passed: i.passed,
         note: i.note,
         occurredAt: i.occurredAt.toISOString(),
+        ...(i.actorId === undefined ? {} : { actorId: i.actorId }),
+        ...(i.confirmedQuantity === undefined ? {} : { confirmedQuantity: i.confirmedQuantity }),
       })),
       refundDecision:
         returnRequest.refundDecision === undefined

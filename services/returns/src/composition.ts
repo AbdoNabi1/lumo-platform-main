@@ -12,31 +12,31 @@ import {
 } from "@platform/messaging";
 import { CreateReturnRequest } from "./application/create-return-request.use-case";
 import { GetReturnByOrder } from "./application/get-return-by-order.use-case";
+import { InspectItems } from "./application/inspect-items.use-case";
 import { ListReturnsByOrder } from "./application/list-returns-by-order.use-case";
+import { MarkReturnReceived } from "./application/mark-return-received.use-case";
+import { RejectItems } from "./application/reject-items.use-case";
 import {
-  AcceptItems,
   AdvanceReturn,
   DecideApproval,
   DecideResolution,
   GenerateRma,
-  InspectItems,
   ReceivePackage,
 } from "./application/return-lifecycle.use-cases";
 import type {
   PaymentsPort,
   RefundVerificationPort,
   ReturnOrdersPort,
+  ShippingPort,
   TenantScopedUnitOfWork,
 } from "./application/ports";
 import type { ReturnRequestRepository } from "./domain/return-request-repository";
 import { InMemoryReturnRequestRepository } from "./infrastructure/in-memory-return-request-repository";
 import {
-  InMemoryInventoryAdapter,
   InMemoryNotificationAdapter,
   InMemoryOrdersAdapter,
   InMemoryPaymentsAdapter,
   InMemoryRefundVerificationAdapter,
-  InMemoryShippingAdapter,
 } from "./infrastructure/in-memory-port-adapters";
 import { InMemoryReturnOrders } from "./infrastructure/in-memory-return-orders";
 import { InMemoryTenantScopedUnitOfWork } from "./infrastructure/in-memory-unit-of-work";
@@ -92,6 +92,12 @@ export interface ReturnsWiringDeps {
    * transaction machinery; absent ⇒ Returns' own (`PrismaTenantUnitOfWork` / in-memory with scoped rollback).
    */
   readonly tenantUnitOfWork?: TenantScopedUnitOfWork;
+  /**
+   * Verifies a legacy `/receive` shipment with Shipping. OPTIONAL and NEVER defaulted to a stub: no production Shipping
+   * adapter exists, so by default the legacy receipt is an explicitly unverified staff receipt that claims no carrier
+   * verification (an always-true default would turn "nobody checked" into "verified").
+   */
+  readonly shippingPort?: ShippingPort;
 }
 
 export interface WiredReturns {
@@ -112,8 +118,6 @@ function buildController(
   const ordersPort = new InMemoryOrdersAdapter();
   const notifications = new InMemoryNotificationAdapter();
   const paymentsPort = deps.paymentsPort ?? new InMemoryPaymentsAdapter();
-  const inventoryPort = new InMemoryInventoryAdapter();
-  const shippingPort = new InMemoryShippingAdapter();
   const refundVerification = deps.refundVerification ?? new InMemoryRefundVerificationAdapter();
 
   const lifecycleDeps = {
@@ -137,10 +141,11 @@ function buildController(
     generateRma: new GenerateRma(lifecycleDeps),
     receivePackage: new ReceivePackage({
       ...lifecycleDeps,
-      shippingPort,
+      ...(deps.shippingPort === undefined ? {} : { shippingPort: deps.shippingPort }),
     }),
+    markReturnReceived: new MarkReturnReceived(lifecycleDeps),
     inspectItems: new InspectItems(lifecycleDeps),
-    acceptItems: new AcceptItems({ ...lifecycleDeps, inventoryPort }),
+    rejectItems: new RejectItems(lifecycleDeps),
     advanceReturn: new AdvanceReturn(lifecycleDeps),
     decideResolution: new DecideResolution({ ...lifecycleDeps, paymentsPort, refundVerification }),
     getReturnByOrder: new GetReturnByOrder({ returnRequests: returns, unitOfWork, orders }),

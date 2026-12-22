@@ -20,6 +20,12 @@ const LINE = "00000000-0000-4000-8000-0000000000a1";
 const ORDER = "00000000-0000-4000-8000-0000000000f1";
 const T0 = new Date("2026-12-01T10:00:00.000Z");
 const DIGEST = "c".repeat(64);
+const RECEIPT = {
+  kind: "manual_receipt",
+  actorId: "00000000-0000-4000-8000-0000000000b1",
+  at: "2026-12-01T09:00:00.000Z",
+  note: "box intact",
+};
 
 function ok<T>(result: { ok: boolean; value?: T }): T {
   if (!result.ok || result.value === undefined) throw new Error("test setup: invalid value object");
@@ -144,7 +150,7 @@ describe("PrismaReturnRequestRepository (unit, fake client)", () => {
     const base = ReturnRequestMapper.toDomain(
       persisted(aggregate({ key: "key-1" }), {
         decision: { v: 1, marker: "d" },
-        receiptEvidence: { kind: "manual_receipt" },
+        receiptEvidence: RECEIPT,
         version: 4,
       }),
     );
@@ -168,7 +174,7 @@ describe("PrismaReturnRequestRepository (unit, fake client)", () => {
       ].sort(),
     );
     expect(call[0].data["decision"]).toEqual({ v: 1, marker: "d" });
-    expect(call[0].data["receiptEvidence"]).toEqual({ kind: "manual_receipt" });
+    expect(call[0].data["receiptEvidence"]).toEqual(RECEIPT);
     expect((call[0].data["items"] as Row[])[0]).toMatchObject({ variantRef: "variant-1" });
     expect(call[0].data["version"]).toEqual({ increment: 1 });
   });
@@ -310,7 +316,11 @@ describe("PrismaReturnRequestRepository (unit, fake client)", () => {
     const loaded = await repo.findById(RETURN_ID, TENANT, client);
     expect(loaded?.attempts.map((a) => a.kind)).toEqual(["approval", "rma", "receive"]);
     // and the next attempt continues the recovered sequence, with an id that collides with none
-    loaded?.inspectItem(LINE, true, T0);
+    loaded?.recordInspection(
+      { itemRef: LINE, passed: true, confirmedQuantity: 1, actorId: "staff-1" },
+      "evt-9",
+      T0,
+    );
     expect(loaded?.attempts.map((a) => a.id.toString())).toEqual([
       attemptIdFor(RETURN_ID, 0),
       attemptIdFor(RETURN_ID, 1),

@@ -1,0 +1,130 @@
+import type { Clock, IdGenerator } from "@platform/contracts";
+import { ProductRef, UniqueEntityId } from "@platform/domain";
+import { ReturnRequest } from "../domain/return-request";
+import type { ReturnRequestRepository } from "../domain/return-request-repository";
+import { ReturnDisposition } from "../domain/value-objects/return-disposition";
+import { ReturnItem } from "../domain/value-objects/return-item";
+import { ReturnReason } from "../domain/value-objects/return-reason";
+
+/**
+ * TEST WIRING ONLY (never exported from the package): the public legacy accept is refused (`UPDATE_REQUIRED`), so a
+ * downstream test that needs an ACCEPTED return seeds one through the SAME repository the code under test reads — built
+ * with the strict domain methods (manual receipt, full inspection, a per-line disposition), never by forcing a status.
+ */
+
+export const FIXTURE_ACTOR = "00000000-0000-4000-8000-0000000000a1";
+
+export interface AcceptedReturnLine {
+  readonly orderItemRef: string;
+  readonly productRef: string;
+  readonly quantity: number;
+  /** Defaults to `restock`. */
+  readonly disposition?: string;
+}
+
+function required<T>(result: { readonly ok: true; readonly value: T } | { readonly ok: false }): T {
+  if (!result.ok) throw new Error("invalid fixture");
+  return result.value;
+}
+
+/** Walks an aggregate from `requested` to `inspection_completed` with real evidence: manual receipt + full passing inspection. */
+export function walkToInspectionCompleted(
+  returnRequest: ReturnRequest,
+  ids: IdGenerator,
+  clock: Clock,
+): void {
+  returnRequest.approve(ids.generate(), clock.now());
+  returnRequest.generateRma("RMA-1", ids.generate(), clock.now());
+  returnRequest.markReceived({ actorId: FIXTURE_ACTOR }, ids.generate(), clock.now());
+  for (const line of returnRequest.items) {
+    returnRequest.recordInspection(
+      {
+        itemRef: line.orderItemRef,
+        passed: true,
+        confirmedQuantity: line.quantity,
+        actorId: FIXTURE_ACTOR,
+      },
+      ids.generate(),
+      clock.now(),
+    );
+  }
+}
+
+/** Accepts (strictly) an aggregate that is at `inspection_completed`. */
+export function acceptAll(
+  returnRequest: ReturnRequest,
+  dispositions: readonly { readonly orderItemRef: string; readonly disposition: string }[],
+  ids: IdGenerator,
+  clock: Clock,
+): void {
+  returnRequest.acceptItems(
+    dispositions.map((entry) => ({
+      orderItemRef: entry.orderItemRef,
+      disposition: required(ReturnDisposition.create(entry.disposition)),
+    })),
+    ids.generate(),
+    clock.now(),
+  );
+}
+
+/** Builds a return at `items_accepted` from scratch and saves it through `returns`. Returns its id. */
+export async function seedAcceptedReturn(
+  returns: ReturnRequestRepository,
+  options: {
+    readonly tenantId: string;
+    readonly returnId: string;
+    readonly orderRef: string;
+    readonly lines: readonly AcceptedReturnLine[];
+    readonly ids: IdGenerator;
+    readonly clock: Clock;
+  },
+): Promise<string> {
+  const items = options.lines.map((line) =>
+    ReturnItem.create(
+      UniqueEntityId.from(line.orderItemRef),
+      line.orderItemRef,
+      required(ProductRef.create(line.productRef)),
+      line.quantity,
+      required(ReturnReason.create("defective")),
+    ),
+  );
+  const returnRequest = ReturnRequest.create(
+    UniqueEntityId.from(options.returnId),
+    options.orderRef,
+    items,
+    { createdAt: options.clock.now() },
+  );
+  walkToInspectionCompleted(returnRequest, options.ids, options.clock);
+  acceptAll(
+    returnRequest,
+    options.lines.map((line) => ({
+      orderItemRef: line.orderItemRef,
+      disposition: line.disposition ?? "restock",
+    })),
+    options.ids,
+    options.clock,
+  );
+  returnRequest.pullDomainEvents();
+  await returns.save(returnRequest, options.tenantId);
+  return options.returnId;
+}
+
+/** Loads a return that is at `inspection_completed` (reached through the real actions), accepts it strictly and saves it. */
+export async function acceptThroughRepository(
+  returns: ReturnRequestRepository,
+  options: {
+    readonly tenantId: string;
+    readonly returnId: string;
+    readonly dispositions: readonly {
+      readonly orderItemRef: string;
+      readonly disposition: string;
+    }[];
+    readonly ids: IdGenerator;
+    readonly clock: Clock;
+  },
+): Promise<void> {
+  const returnRequest = await returns.findById(options.returnId, options.tenantId);
+  if (returnRequest === null) throw new Error("fixture: return not found");
+  acceptAll(returnRequest, options.dispositions, options.ids, options.clock);
+  await returns.save(returnRequest, options.tenantId);
+}

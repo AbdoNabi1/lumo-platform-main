@@ -254,7 +254,7 @@ describe("InMemoryReturnRequestRepository", () => {
     if (a === null) throw new Error("setup failed");
     a.approve("evt-1", T0);
     a.generateRma("RMA-1", "evt-2", T0);
-    a.receivePackage("evt-3", T0);
+    a.markReceived({ actorId: "00000000-0000-4000-8000-0000000000b1" }, "evt-3", T0);
     await repo.save(a, TENANT_A);
 
     // the store hands its rows back in a different order (what an unordered SQL read may do): rebuild through a
@@ -271,10 +271,25 @@ describe("InMemoryReturnRequestRepository", () => {
       { attempts: [...reloaded.attempts].reverse(), createdAt: reloaded.createdAt },
     );
     expect(reversed.attempts.map((x) => x.kind)).toEqual(["approval", "rma", "receive"]);
-    reversed.completeInspection("evt-4", T0);
+    // the last (only) line's full inspection completes the inspection, and its attempt continues the recovered sequence
+    reversed.recordInspection(
+      {
+        itemRef: LINE,
+        passed: true,
+        confirmedQuantity: 1,
+        actorId: "00000000-0000-4000-8000-0000000000b1",
+      },
+      "evt-4",
+      T0,
+    );
     await repo.save(reversed, TENANT_A);
     const final = await repo.findById(id(1), TENANT_A);
-    expect(final?.attempts.map((x) => x.kind)).toEqual(["approval", "rma", "receive"]);
+    expect(final?.attempts.map((x) => x.kind)).toEqual([
+      "approval",
+      "rma",
+      "receive",
+      "inspection",
+    ]);
     expect(final?.status.value).toBe("inspection_completed");
     const ids = final?.attempts.map((x) => x.id.toString()) ?? [];
     expect(new Set(ids).size).toBe(ids.length);

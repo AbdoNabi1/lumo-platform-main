@@ -155,13 +155,14 @@ describe("ReturnRequestMapper", () => {
     ).toThrow(UnexpectedError);
   });
 
-  it("stores decision and receipt_evidence verbatim as opaque JSON objects (defaults {}), never interpreting them", async () => {
+  it("stores decision verbatim as an opaque JSON object and the receipt evidence as a validated receipt (defaults {})", async () => {
     expect.hasAssertions();
     const decision = { v: 1, accept: { actorId: "u1", anything: [1, { two: 2 }] } };
     const receipt = { kind: "manual_receipt", actorId: "u1", at: "2026-12-01T10:00:00.000Z" };
     const loaded = ReturnRequestMapper.toDomain(legacyRow({ decision, receiptEvidence: receipt }));
     expect(loaded.storedDecision).toEqual(decision);
     expect(loaded.storedReceiptEvidence).toEqual(receipt);
+    expect(loaded.receipt?.kind).toBe("manual_receipt");
     const row = ReturnRequestMapper.toRow(loaded, TENANT);
     expect(row.decision).toEqual(decision);
     expect(row.receiptEvidence).toEqual(receipt);
@@ -174,7 +175,7 @@ describe("ReturnRequestMapper", () => {
       [line(LINE_1)],
       ReturnStatus.requested(),
       0,
-      { createdAt: CREATED, decision, receiptEvidence: receipt },
+      { createdAt: CREATED, decision, receipt: loaded.receipt },
     );
     await repo.save(seeded, TENANT);
     const first = await repo.findById(RETURN_ID, TENANT);
@@ -228,7 +229,7 @@ describe("ReturnRequestMapper", () => {
     const rr = ReturnRequest.create(UniqueEntityId.from(RETURN_ID), ORDER, [line(LINE_1)]);
     rr.approve("evt-1", CREATED);
     rr.generateRma("RMA-1", "evt-2", CREATED);
-    rr.receivePackage("evt-3", CREATED);
+    rr.markReceived({ actorId: "00000000-0000-4000-8000-0000000000b1" }, "evt-3", CREATED);
     const rows = ReturnRequestMapper.toAttemptRows(rr, TENANT).map((a) => ({
       id: a.id,
       kind: a.kind,
@@ -316,5 +317,195 @@ describe("ReturnRequestMapper.toDomain: stored shapes are validated before domai
       legacyRow({ approval: { approved: true, decidedAt: "2026-12-01T10:00:00.000Z" } }),
     );
     expect(approved.approval?.approved).toBe(true);
+  });
+});
+
+describe("ReturnRequestMapper: receipt evidence and inspection evidence round-trip (wave 3b-1b-3 T2b)", () => {
+  const STAFF = "00000000-0000-4000-8000-0000000000b1";
+  const STAFF_2 = "00000000-0000-4000-8000-0000000000b2";
+  const LATER = new Date("2026-12-01T12:00:00.000Z");
+
+  it("round-trips a manual receipt, a re-attestation, a legacy staff receipt and full + legacy inspection entries through the mapper-backed repository", async () => {
+    expect.hasAssertions();
+    const repo = repository();
+    const rr = ReturnRequest.create(UniqueEntityId.from(RETURN_ID), ORDER, [line(LINE_1)], {
+      createdAt: CREATED,
+    });
+    rr.approve("evt-1", CREATED);
+    rr.generateRma("RMA-1", "evt-2", CREATED);
+    rr.markReceived({ actorId: STAFF, note: "box intact" }, "evt-3", CREATED);
+    await repo.save(rr, TENANT);
+
+    const first = await repo.findById(RETURN_ID, TENANT);
+    expect(first?.receipt?.toStored()).toEqual({
+      kind: "manual_receipt",
+      actorId: STAFF,
+      at: CREATED.toISOString(),
+      note: "box intact",
+    });
+    if (first === null) throw new Error("setup failed");
+    // the line quantity is 2: a full inspection by STAFF_2, with a note, completes the inspection
+    first.recordInspection(
+      { itemRef: LINE_1, passed: false, confirmedQuantity: 2, actorId: STAFF_2, note: "cracked" },
+      "evt-4",
+      LATER,
+    );
+    await repo.save(first, TENANT);
+
+    const second = await repo.findById(RETURN_ID, TENANT);
+    expect(second?.status.value).toBe("inspection_completed");
+    expect(second?.inspections).toHaveLength(1);
+    const entry = second?.inspections[0];
+    expect([entry?.actorId, entry?.confirmedQuantity, entry?.passed, entry?.note]).toEqual([
+      STAFF_2,
+      2,
+      false,
+      "cracked",
+    ]);
+    expect(entry?.occurredAt).toEqual(LATER);
+    expect(second?.inspectionCoverage().complete).toBe(true);
+    // the receipt survives later saves untouched
+    expect(second?.receipt?.actorId).toBe(STAFF);
+    const row = ReturnRequestMapper.toRow(second as ReturnRequest, TENANT);
+    expect(row.inspections[0]).toMatchObject({
+      actorId: STAFF_2,
+      confirmedQuantity: 2,
+      occurredAt: LATER.toISOString(),
+    });
+  });
+
+  it("writes no evidence keys for a pre-wave inspection and reads it back as legacy, not full", () => {
+    expect.hasAssertions();
+    const legacyInspection = {
+      id: "00000000-0000-4000-8000-000000000201",
+      itemRef: LINE_1,
+      passed: true,
+      occurredAt: CREATED.toISOString(),
+    };
+    const rr = ReturnRequestMapper.toDomain(
+      legacyRow({ status: "package_received", inspections: [legacyInspection] }),
+    );
+    expect(rr.inspections[0]?.actorId).toBeUndefined();
+    expect(rr.inspections[0]?.confirmedQuantity).toBeUndefined();
+    expect(rr.inspectionCoverage().lines[0]?.state).toBe("legacy");
+    const back = ReturnRequestMapper.toRow(rr, TENANT).inspections[0] ?? {};
+    expect("actorId" in back).toBe(false);
+    expect("confirmedQuantity" in back).toBe(false);
+  });
+
+  it("re-attesting a legacy receipt and a legacy inspection survives a save and reload with both entries kept", async () => {
+    expect.hasAssertions();
+    const repo = repository();
+    const legacyReceipt = {
+      kind: "legacy_staff_receipt",
+      actorId: STAFF,
+      at: CREATED.toISOString(),
+      source: "warehouse-1",
+      callbackId: "cb-1",
+    };
+    const legacyEntry = {
+      id: "00000000-0000-4000-8000-000000000201",
+      itemRef: LINE_1,
+      passed: true,
+      note: "old",
+      occurredAt: CREATED.toISOString(),
+    };
+    repo.seedRawRow(
+      TENANT,
+      legacyRow({
+        status: "package_received",
+        receiptEvidence: legacyReceipt,
+        inspections: [legacyEntry],
+      }),
+    );
+    const loaded = await repo.findById(RETURN_ID, TENANT);
+    if (loaded === null) throw new Error("setup failed");
+    expect(loaded.receipt?.kind).toBe("legacy_staff_receipt");
+    expect(loaded.markReceived({ actorId: STAFF_2 }, "evt-9", LATER)).toBe("reattested");
+    loaded.recordInspection(
+      { itemRef: LINE_1, passed: true, confirmedQuantity: 1, actorId: STAFF_2 },
+      "evt-10",
+      LATER,
+    );
+    await repo.save(loaded, TENANT);
+
+    const back = await repo.findById(RETURN_ID, TENANT);
+    expect(back?.receipt?.toStored()).toEqual({
+      kind: "manual_receipt",
+      actorId: STAFF_2,
+      at: LATER.toISOString(),
+      attestedFor: "legacy_state",
+    });
+    expect(back?.inspections).toHaveLength(2);
+    expect(back?.inspections[0]?.note).toBe("old");
+    expect(back?.inspections[0]?.actorId).toBeUndefined();
+    expect(back?.inspections[1]?.actorId).toBe(STAFF_2);
+    expect(back?.status.value).toBe("inspection_completed");
+  });
+
+  it("a receipt column that is not exactly a manual or legacy staff receipt is a corrupt row", () => {
+    expect.hasAssertions();
+    const base = { kind: "manual_receipt", actorId: STAFF, at: CREATED.toISOString() };
+    for (const bad of [
+      { kind: "manual_receipt" },
+      { ...base, kind: "carrier" },
+      { ...base, at: "2026-02-31T10:00:00.000Z" },
+      { ...base, extra: 1 },
+      { ...base, source: "carrier" },
+      { kind: "legacy_staff_receipt", actorId: STAFF, at: base.at },
+    ]) {
+      expect(
+        () => ReturnRequestMapper.toDomain(legacyRow({ receiptEvidence: bad as never })),
+        JSON.stringify(bad),
+      ).toThrow(UnexpectedError);
+    }
+  });
+
+  it("an inspection column that is not an array of well-formed entries (with well-typed evidence) is a corrupt row", () => {
+    expect.hasAssertions();
+    const valid = {
+      id: "00000000-0000-4000-8000-000000000201",
+      itemRef: LINE_1,
+      passed: true,
+      occurredAt: CREATED.toISOString(),
+    };
+    expect(
+      ReturnRequestMapper.toDomain(legacyRow({ inspections: [valid] })).inspections,
+    ).toHaveLength(1);
+    for (const bad of [
+      null,
+      {},
+      "x",
+      [null],
+      [{ ...valid, id: 7 }],
+      [{ ...valid, itemRef: undefined }],
+      [{ ...valid, passed: "yes" }],
+      [{ ...valid, occurredAt: "not a date" }],
+      [{ ...valid, note: 5 }],
+      [{ ...valid, actorId: 5 }],
+      [{ ...valid, actorId: "  " }],
+      [{ ...valid, confirmedQuantity: "2" }],
+      [{ ...valid, confirmedQuantity: 0 }],
+      [{ ...valid, confirmedQuantity: 1.5 }],
+    ]) {
+      expect(
+        () => ReturnRequestMapper.toDomain(legacyRow({ inspections: bad as never })),
+        JSON.stringify(bad),
+      ).toThrow(UnexpectedError);
+    }
+  });
+
+  it("a rejection stored in the decision column survives a reload; a malformed `reject` key hydrates as no rejection", () => {
+    expect.hasAssertions();
+    const reject = { actorId: STAFF, decidedAt: LATER.toISOString(), note: "no" };
+    const rr = ReturnRequestMapper.toDomain(
+      legacyRow({ status: "items_rejected", decision: { reject } }),
+    );
+    expect(rr.rejection?.note).toBe("no");
+    expect(ReturnRequestMapper.toRow(rr, TENANT).decision).toEqual({ reject });
+    const opaque = ReturnRequestMapper.toDomain(
+      legacyRow({ status: "closed", decision: { reject: {} } }),
+    );
+    expect(opaque.rejection).toBeUndefined();
   });
 });

@@ -34,17 +34,11 @@ export interface RefundVerificationPort {
   ): Promise<boolean>;
 }
 
-export interface RestockItem {
-  readonly productRef: string;
-  readonly quantity: number;
-}
-
-/** Requests a restock for accepted items — reference-only, Returns never moves inventory itself. ADR-0014 (WP-10, T10.3): `tenantId` is an explicit per-call parameter. */
-export interface InventoryPort {
-  restock(orderRef: string, items: readonly RestockItem[], tenantId: string): Promise<void>;
-}
-
-/** Verifies a return shipment with Shipping — reference-only, Returns never owns the shipment lifecycle itself. ADR-0014 (WP-10, T10.3): `tenantId` is an explicit per-call parameter. */
+/**
+ * Verifies a return shipment with Shipping — reference-only, Returns never owns the shipment lifecycle itself. ADR-0014
+ * (WP-10, T10.3): `tenantId` is an explicit per-call parameter. OPTIONAL everywhere and never defaulted to a stub: no
+ * production Shipping adapter exists, so the legacy receipt stays an unverified staff receipt.
+ */
 export interface ShippingPort {
   verifyReturnShipment(orderRef: string, tenantId: string): Promise<boolean>;
 }

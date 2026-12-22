@@ -40,6 +40,7 @@ describe.runIf(Boolean(databaseUrl))("PrismaReturnRequestRepository (integration
   const clock: Clock = { now: () => new Date("2026-08-14T00:00:00.000Z") };
   const ids: IdGenerator = { generate: () => crypto.randomUUID() };
   const tenantId = `tenant-a25-returns-${crypto.randomUUID().slice(0, 8)}`;
+  const staff = "00000000-0000-4000-8000-0000000000b1";
 
   function wire() {
     const prisma = createTestPrismaClient(databaseUrl);
@@ -135,13 +136,20 @@ describe.runIf(Boolean(databaseUrl))("PrismaReturnRequestRepository (integration
     await unitOfWork.run((tx) => repository.save(rr, tenantId, tx));
 
     rr = (await repository.findById(rr.id.toString(), tenantId))!;
-    rr.receivePackage(ids.generate(), clock.now());
-    rr.inspectItem(orderItemRef, true, clock.now());
-    rr.completeInspection(ids.generate(), clock.now());
+    rr.markReceived({ actorId: staff }, ids.generate(), clock.now());
+    rr.recordInspection(
+      { itemRef: orderItemRef, passed: true, confirmedQuantity: 1, actorId: staff },
+      ids.generate(),
+      clock.now(),
+    );
     await unitOfWork.run((tx) => repository.save(rr, tenantId, tx));
 
     rr = (await repository.findById(rr.id.toString(), tenantId))!;
-    rr.acceptItems([], ids.generate(), clock.now());
+    rr.acceptItems(
+      [{ orderItemRef, disposition: unwrap(ReturnDisposition.create("restock")) }],
+      ids.generate(),
+      clock.now(),
+    );
     const decision = unwrap(RefundDecision.create("refund", 2500, "USD"));
     rr.decideResolution(decision, ids.generate(), clock.now());
     await unitOfWork.run((tx) => repository.save(rr, tenantId, tx));
@@ -238,25 +246,39 @@ describe.runIf(Boolean(databaseUrl))("PrismaReturnRequestRepository (integration
 
   // --- Idempotency ------------------------------------------------------------------------------
 
-  it("is idempotent recording the same warehouse callback twice at the domain layer (idempotency)", async () => {
-    const { prisma, repository, unitOfWork } = wire();
+  /** A return at `package_received` with a manual receipt, saved; returns its id and its only line's ref. */
+  async function receivedReturn(
+    repository: PrismaReturnRequestRepository,
+    unitOfWork: { run: <T>(work: (tx: TransactionClient) => Promise<T>) => Promise<T> },
+  ): Promise<{ id: string; line: string }> {
     const rr = newReturnRequest();
+    const line = rr.items[0]!.orderItemRef;
+    rr.approve(ids.generate(), clock.now());
+    rr.generateRma(`RMA-${ids.generate()}`, ids.generate(), clock.now());
+    rr.markReceived({ actorId: staff, note: "box intact" }, ids.generate(), clock.now());
     await unitOfWork.run((tx) => repository.save(rr, tenantId, tx));
+    return { id: rr.id.toString(), line };
+  }
 
-    let loaded = (await repository.findById(rr.id.toString(), tenantId))!;
-    loaded.inspectItem("dup-item-ref", true, clock.now());
+  it("is idempotent recording the same inspection twice at the domain layer (idempotency)", async () => {
+    const { prisma, repository, unitOfWork } = wire();
+    const { id, line } = await receivedReturn(repository, unitOfWork);
+    const input = { itemRef: line, passed: true, confirmedQuantity: 1, actorId: staff };
+
+    let loaded = (await repository.findById(id, tenantId))!;
+    expect(loaded.recordInspection(input, ids.generate(), clock.now()).changed).toBe(true);
     await unitOfWork.run((tx) => repository.save(loaded, tenantId, tx));
-    const attemptsAfterFirst = (await repository.findById(rr.id.toString(), tenantId))!.attempts
-      .length;
+    const afterFirst = (await repository.findById(id, tenantId))!;
 
-    // Re-inspecting the same itemRef is documented as a no-op (no new inspection, no new attempt).
-    loaded = (await repository.findById(rr.id.toString(), tenantId))!;
-    loaded.inspectItem("dup-item-ref", true, clock.now());
+    // the same complete facts again are a replay: no new inspection entry, no new attempt, nothing to save
+    loaded = (await repository.findById(id, tenantId))!;
+    expect(loaded.isInspectionReplay(input)).toBe(true);
+    expect(loaded.recordInspection(input, ids.generate(), clock.now()).changed).toBe(false);
     await unitOfWork.run((tx) => repository.save(loaded, tenantId, tx));
-    const attemptsAfterSecond = (await repository.findById(rr.id.toString(), tenantId))!.attempts
-      .length;
+    const afterSecond = (await repository.findById(id, tenantId))!;
 
-    expect(attemptsAfterSecond).toBe(attemptsAfterFirst);
+    expect(afterSecond.attempts).toHaveLength(afterFirst.attempts.length);
+    expect(afterSecond.inspections).toHaveLength(1);
     await prisma.$disconnect();
   });
 
@@ -453,7 +475,7 @@ describe.runIf(Boolean(databaseUrl))("PrismaReturnRequestRepository (integration
     let loaded = (await repository.findById(rr.id.toString(), tenantId))!;
     loaded.approve(ids.generate(), clock.now());
     loaded.generateRma(`RMA-${ids.generate()}`, ids.generate(), clock.now());
-    loaded.receivePackage(ids.generate(), clock.now());
+    loaded.markReceived({ actorId: staff }, ids.generate(), clock.now());
     const rows = ReturnRequestMapper.toAttemptRows(loaded, tenantId);
     // the clock is fixed, so every occurred_at is equal; write the attempt rows in a shuffled order
     await unitOfWork.run(async (tx) => {
@@ -464,10 +486,163 @@ describe.runIf(Boolean(databaseUrl))("PrismaReturnRequestRepository (integration
     loaded = (await repository.findById(rr.id.toString(), tenantId))!;
     expect(loaded.attempts.map((a) => a.kind)).toEqual(["approval", "rma", "receive"]);
 
-    loaded.inspectItem(loaded.items[0]!.orderItemRef, true, clock.now());
+    loaded.recordInspection(
+      {
+        itemRef: loaded.items[0]!.orderItemRef,
+        passed: true,
+        confirmedQuantity: 1,
+        actorId: staff,
+      },
+      ids.generate(),
+      clock.now(),
+    );
     await unitOfWork.run((tx) => repository.save(loaded, tenantId, tx));
     const final = (await repository.findById(rr.id.toString(), tenantId))!;
     expect(final.attempts.map((a) => a.kind)).toEqual(["approval", "rma", "receive", "inspection"]);
+    await prisma.$disconnect();
+  });
+
+  // --- T2b storage: receipt evidence, inspection evidence, rejection --------------------------------
+
+  it("persists the manual receipt and the inspection actor, confirmed quantity, note and time through resolution and close", async () => {
+    const { prisma, repository, unitOfWork } = wire();
+    const { id, line } = await receivedReturn(repository, unitOfWork);
+
+    let loaded = (await repository.findById(id, tenantId))!;
+    expect(loaded.receipt?.toStored()).toMatchObject({
+      kind: "manual_receipt",
+      actorId: staff,
+      note: "box intact",
+    });
+    const at = new Date("2026-08-14T01:00:00.000Z");
+    const outcome = loaded.recordInspection(
+      { itemRef: line, passed: false, confirmedQuantity: 1, actorId: staff, note: "cracked" },
+      ids.generate(),
+      at,
+    );
+    expect(outcome.completed).toBe(true);
+    await unitOfWork.run((tx) => repository.save(loaded, tenantId, tx));
+
+    loaded = (await repository.findById(id, tenantId))!;
+    loaded.acceptItems(
+      [{ orderItemRef: line, disposition: unwrap(ReturnDisposition.create("discard")) }],
+      ids.generate(),
+      clock.now(),
+    );
+    loaded.decideResolution(
+      unwrap(RefundDecision.create("replacement")),
+      ids.generate(),
+      clock.now(),
+    );
+    loaded.close(ids.generate(), clock.now());
+    await unitOfWork.run((tx) => repository.save(loaded, tenantId, tx));
+
+    const final = (await repository.findById(id, tenantId))!;
+    expect(final.status.value).toBe("closed");
+    expect(final.receipt?.actorId).toBe(staff);
+    const entry = final.inspections[0]!;
+    expect([entry.actorId, entry.confirmedQuantity, entry.passed, entry.note]).toEqual([
+      staff,
+      1,
+      false,
+      "cracked",
+    ]);
+    expect(entry.occurredAt).toEqual(at);
+    const raw = await prisma.returnRequest.findFirst({ where: { id, tenantId } });
+    expect(raw?.receiptEvidence).toMatchObject({ kind: "manual_receipt", actorId: staff });
+    expect(raw?.inspections).toMatchObject([
+      { actorId: staff, confirmedQuantity: 1, passed: false, note: "cracked" },
+    ]);
+    await prisma.$disconnect();
+  });
+
+  it("re-attests a legacy receipt and a legacy inspection: the manual receipt replaces the legacy one, the legacy inspection entry is kept beside the attested one", async () => {
+    const { prisma, repository, unitOfWork } = wire();
+    const { id, line } = await receivedReturn(repository, unitOfWork);
+    // what the pre-wave code stored: a legacy staff receipt and an inspection without actor or quantity
+    await prisma.returnRequest.updateMany({
+      where: { id, tenantId },
+      data: {
+        receiptEvidence: {
+          kind: "legacy_staff_receipt",
+          actorId: staff,
+          at: clock.now().toISOString(),
+          source: "warehouse-1",
+          callbackId: "cb-1",
+        },
+        inspections: [
+          {
+            id: ids.generate(),
+            itemRef: line,
+            passed: true,
+            note: "old",
+            occurredAt: clock.now().toISOString(),
+          },
+        ],
+      },
+    });
+
+    const loaded = (await repository.findById(id, tenantId))!;
+    expect(loaded.receipt?.kind).toBe("legacy_staff_receipt");
+    expect(loaded.inspectionCoverage().lines[0]?.state).toBe("legacy");
+    const later = new Date("2026-08-14T02:00:00.000Z");
+    expect(loaded.markReceived({ actorId: staff }, ids.generate(), later)).toBe("reattested");
+    const outcome = loaded.recordInspection(
+      { itemRef: line, passed: true, confirmedQuantity: 1, actorId: staff },
+      ids.generate(),
+      later,
+    );
+    expect(outcome).toEqual({ changed: true, completed: true });
+    await unitOfWork.run((tx) => repository.save(loaded, tenantId, tx));
+
+    const back = (await repository.findById(id, tenantId))!;
+    expect(back.status.value).toBe("inspection_completed");
+    expect(back.receipt?.toStored()).toMatchObject({
+      kind: "manual_receipt",
+      attestedFor: "legacy_state",
+      at: later.toISOString(),
+    });
+    expect(back.inspections).toHaveLength(2);
+    expect(back.inspections[0]?.note).toBe("old");
+    expect(back.inspections[0]?.actorId).toBeUndefined();
+    expect(back.inspections[1]?.confirmedQuantity).toBe(1);
+    await prisma.$disconnect();
+  });
+
+  it("persists the rejection (decision.reject: actor, time, note) with the version CAS", async () => {
+    const { prisma, repository, unitOfWork } = wire();
+    const { id, line } = await receivedReturn(repository, unitOfWork);
+    const loaded = (await repository.findById(id, tenantId))!;
+    loaded.recordInspection(
+      { itemRef: line, passed: true, confirmedQuantity: 1, actorId: staff },
+      ids.generate(),
+      clock.now(),
+    );
+    await unitOfWork.run((tx) => repository.save(loaded, tenantId, tx));
+
+    const copyA = (await repository.findById(id, tenantId))!;
+    const copyB = (await repository.findById(id, tenantId))!;
+    copyA.rejectItems("damaged beyond repair", ids.generate(), clock.now(), staff);
+    copyB.rejectItems("another reason", ids.generate(), clock.now(), staff);
+    await unitOfWork.run((tx) => repository.save(copyA, tenantId, tx));
+    await expect(
+      unitOfWork.run((tx) => repository.save(copyB, tenantId, tx)),
+    ).rejects.toBeInstanceOf(ConcurrencyError);
+
+    const back = (await repository.findById(id, tenantId))!;
+    expect(back.status.value).toBe("items_rejected");
+    expect(back.rejection?.actorId).toBe(staff);
+    expect(back.rejection?.note).toBe("damaged beyond repair");
+    const raw = await prisma.returnRequest.findFirst({ where: { id, tenantId } });
+    expect(raw?.decision).toEqual({
+      reject: {
+        actorId: staff,
+        decidedAt: clock.now().toISOString(),
+        note: "damaged beyond repair",
+      },
+    });
+    // the receipt recorded earlier is untouched by the rejection
+    expect(back.receipt?.kind).toBe("manual_receipt");
     await prisma.$disconnect();
   });
 
