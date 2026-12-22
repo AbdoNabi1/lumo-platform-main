@@ -113,6 +113,152 @@ describe("ListReturnsByOrder", () => {
     const malformed = await list.execute({ tenantId: TENANT, orderRef: ORDER, actorId: "staff" });
     expect(malformed.ok && malformed.value.acceptPreviews[rid(1)]).toEqual({ unavailable: true });
   });
+  describe("accept preview validation", () => {
+    const ITEM_1 = "0000000a-0000-4000-8000-0000000000c1";
+    const ITEM_2 = "0000000b-0000-4000-8000-0000000000c2";
+    const WAREHOUSE = "0000000a-0000-4000-8000-0000000000d1";
+    const candidate = (overrides: Record<string, unknown> = {}) => ({
+      itemId: ITEM_1,
+      warehouseId: WAREHOUSE,
+      warehouseName: "Main",
+      remaining: 2,
+      ...overrides,
+    });
+    const previewLine = (overrides: Record<string, unknown> = {}) => ({
+      orderItemRef: LINE,
+      requestedQuantity: 1,
+      candidates: [candidate()],
+      poolState: "eligible",
+      shipmentPending: false,
+      manualReturnRestock: { state: "unavailable" },
+      ...overrides,
+    });
+    async function listWith(line: Record<string, unknown>) {
+      const { repo, orders } = build();
+      const inspected = aReturn(1);
+      walkToInspectionCompleted(inspected, { generate: () => rid(901) }, clock);
+      await repo.save(inspected, TENANT);
+      const preview = vi.fn(async () => ({ lines: [line] }) as never);
+      const list = new ListReturnsByOrder({
+        returns: repo,
+        orders,
+        unitOfWork: new InMemoryTenantScopedUnitOfWork(),
+        stock: { preview, apply: vi.fn() },
+      });
+      const result = await list.execute({ tenantId: TENANT, orderRef: ORDER, actorId: "staff" });
+      return result.ok ? result.value.acceptPreviews[rid(1)] : undefined;
+    }
+
+    it.each([
+      ["eligible with candidates", previewLine()],
+      [
+        "eligible with split locations and a null warehouse name",
+        previewLine({
+          candidates: [
+            candidate({ warehouseName: null }),
+            candidate({ itemId: ITEM_2, remaining: 1 }),
+          ],
+        }),
+      ],
+      ["exhausted with no candidates", previewLine({ poolState: "exhausted", candidates: [] })],
+      ["absent with no candidates", previewLine({ poolState: "absent", candidates: [] })],
+      [
+        "pending that agrees with its flag",
+        previewLine({ poolState: "pending", candidates: [], shipmentPending: true }),
+      ],
+      [
+        "a known zero manual advisory",
+        previewLine({
+          manualReturnRestock: {
+            state: "known",
+            quantity: 0,
+            scope: "variant_since_first_shipment",
+          },
+        }),
+      ],
+      [
+        "a known positive manual advisory",
+        previewLine({
+          manualReturnRestock: {
+            state: "known",
+            quantity: 3,
+            scope: "variant_since_first_shipment",
+          },
+        }),
+      ],
+    ])("publishes %s", async (_name, line) => {
+      expect.hasAssertions();
+      expect(await listWith(line)).toEqual({ lines: [line] });
+    });
+
+    it.each([
+      ["an empty eligible set", previewLine({ candidates: [] })],
+      ["a non-object candidate", previewLine({ candidates: ["x"] })],
+      [
+        "a candidate with a non-uuid item",
+        previewLine({ candidates: [candidate({ itemId: "item" })] }),
+      ],
+      [
+        "a candidate without a warehouse",
+        previewLine({ candidates: [candidate({ warehouseId: undefined })] }),
+      ],
+      [
+        "a candidate with a numeric warehouse name",
+        previewLine({ candidates: [candidate({ warehouseName: 5 })] }),
+      ],
+      ["a zero remaining", previewLine({ candidates: [candidate({ remaining: 0 })] })],
+      ["a fractional remaining", previewLine({ candidates: [candidate({ remaining: 1.5 })] })],
+      [
+        "an unsafe remaining",
+        previewLine({ candidates: [candidate({ remaining: Number.MAX_SAFE_INTEGER + 1 })] }),
+      ],
+      [
+        "duplicate candidate items",
+        previewLine({ candidates: [candidate(), candidate({ remaining: 1 })] }),
+      ],
+      [
+        "pending state without the pending flag",
+        previewLine({ poolState: "pending", candidates: [] }),
+      ],
+      ["the pending flag without the pending state", previewLine({ shipmentPending: true })],
+      [
+        "a known advisory without a quantity",
+        previewLine({ manualReturnRestock: { state: "known" } }),
+      ],
+      [
+        "a known advisory without a scope",
+        previewLine({ manualReturnRestock: { state: "known", quantity: 1 } }),
+      ],
+      [
+        "a known advisory with a negative quantity",
+        previewLine({
+          manualReturnRestock: {
+            state: "known",
+            quantity: -1,
+            scope: "variant_since_first_shipment",
+          },
+        }),
+      ],
+      [
+        "a known advisory with a fractional quantity",
+        previewLine({
+          manualReturnRestock: {
+            state: "known",
+            quantity: 0.5,
+            scope: "variant_since_first_shipment",
+          },
+        }),
+      ],
+      [
+        "a known advisory with another scope",
+        previewLine({ manualReturnRestock: { state: "known", quantity: 1, scope: "order" } }),
+      ],
+      ["an unknown advisory state", previewLine({ manualReturnRestock: { state: "maybe" } })],
+    ])("falls back to unavailable for %s", async (_name, line) => {
+      expect.hasAssertions();
+      expect(await listWith(line)).toEqual({ unavailable: true });
+    });
+  });
   it("answers 404 for an unknown order, a non-UUID ref and another tenant's order", async () => {
     expect.hasAssertions();
     const { list } = build();

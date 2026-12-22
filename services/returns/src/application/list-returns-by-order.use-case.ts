@@ -16,6 +16,7 @@ import type {
   ReturnStockPort,
   TenantScopedUnitOfWork,
 } from "./ports";
+import { isValidAcceptPreview } from "./accept-preview-validation";
 import { withTransactionRetry } from "./transaction-retry";
 
 class PreviewReadFailed extends Error {}
@@ -162,23 +163,7 @@ export class ListReturnsByOrder implements UseCase<
                 },
                 tx,
               );
-              if (
-                !preview ||
-                !Array.isArray(preview.lines) ||
-                preview.lines.length !== lines.length ||
-                lines.some(
-                  (line, i) =>
-                    canonicalRef(preview.lines[i]?.orderItemRef ?? "") !== line.orderItemRef ||
-                    preview.lines[i]?.requestedQuantity !== line.quantity ||
-                    !Array.isArray(preview.lines[i]?.candidates) ||
-                    !["eligible", "exhausted", "absent", "review", "pending"].includes(
-                      preview.lines[i]?.poolState ?? "",
-                    ) ||
-                    typeof preview.lines[i]?.shipmentPending !== "boolean" ||
-                    !preview.lines[i]?.manualReturnRestock,
-                )
-              )
-                throw new Error("invalid stock preview");
+              if (!isValidAcceptPreview(preview, lines)) throw new Error("invalid stock preview");
               acceptPreviews[rr.id.toString()] = preview;
             } catch {
               throw new PreviewReadFailed();
