@@ -233,6 +233,140 @@ describe("AcceptItems", () => {
     await expect(x.useCase.execute(restockInput)).rejects.toThrow(/Invalid stock port/);
     expect((await x.h.load()).status.value).toBe("inspection_completed");
   });
+  it.each([
+    [
+      "absence with row",
+      { outcome: "no_recorded_deduction", itemId: HARNESS_LINE_A, warehouseId: HARNESS_LINE_B },
+      false,
+    ],
+    ["unpaired row", { outcome: "capped", itemId: HARNESS_LINE_A, warehouseId: null }, false],
+    ["chosen row disappears", { outcome: "capped", itemId: null, warehouseId: null }, true],
+    [
+      "wrong chosen row",
+      { outcome: "capped", itemId: HARNESS_LINE_B, warehouseId: HARNESS_LINE_B },
+      true,
+    ],
+  ])("throws and rolls back impossible stock success: %s", async (_name, corrupt, chosen) => {
+    const x = await setup();
+    const save = vi.spyOn(x.h.repository, "save");
+    let effect = 0;
+    x.stock.apply.mockImplementationOnce(async (_request, tx) => {
+      effect++;
+      (tx as { onRollback(fn: () => void): void }).onRollback(() => {
+        effect--;
+      });
+      return {
+        ok: true,
+        lines: [
+          {
+            orderItemRef: HARNESS_LINE_A,
+            disposition: "restock",
+            requestedQuantity: 2,
+            appliedQuantity: 0,
+            ...corrupt,
+          },
+          {
+            orderItemRef: HARNESS_LINE_B,
+            disposition: "discard",
+            requestedQuantity: 3,
+            appliedQuantity: 0,
+            outcome: "no_stock_effect",
+            itemId: null,
+            warehouseId: null,
+          },
+        ],
+      } as never;
+    });
+    const request = chosen
+      ? {
+          ...restockInput,
+          items: [{ ...restockInput.items[0]!, itemId: HARNESS_LINE_A }, restockInput.items[1]!],
+        }
+      : restockInput;
+    await expect(x.useCase.execute(request)).rejects.toThrow(/Invalid stock port/);
+    expect(effect).toBe(0);
+    expect(save).not.toHaveBeenCalled();
+    expect((await x.h.load()).status.value).toBe("inspection_completed");
+  });
+  it("throws and rolls back conflicting warehouses for the same returned item", async () => {
+    const x = await setup();
+    const save = vi.spyOn(x.h.repository, "save");
+    let effect = 0;
+    x.stock.apply.mockImplementationOnce(async (_request, tx) => {
+      effect++;
+      (tx as { onRollback(fn: () => void): void }).onRollback(() => {
+        effect--;
+      });
+      return {
+        ok: true,
+        lines: [
+          {
+            orderItemRef: HARNESS_LINE_A,
+            disposition: "restock",
+            requestedQuantity: 2,
+            appliedQuantity: 2,
+            outcome: "restocked",
+            itemId: HARNESS_LINE_A,
+            warehouseId: HARNESS_LINE_A,
+          },
+          {
+            orderItemRef: HARNESS_LINE_B,
+            disposition: "restock",
+            requestedQuantity: 3,
+            appliedQuantity: 1,
+            outcome: "capped",
+            itemId: HARNESS_LINE_A,
+            warehouseId: HARNESS_LINE_B,
+          },
+        ],
+      };
+    });
+    await expect(
+      x.useCase.execute({
+        ...input,
+        items: input.items.map((item) => ({ ...item, disposition: "restock" })),
+      }),
+    ).rejects.toThrow(/Invalid stock port/);
+    expect(effect).toBe(0);
+    expect(save).not.toHaveBeenCalled();
+    expect((await x.h.load()).status.value).toBe("inspection_completed");
+  });
+  it.each([
+    ["unchosen exhausted", null, null, false],
+    ["chosen shared pool exhausted", HARNESS_LINE_A, HARNESS_LINE_B, true],
+  ])("accepts valid capped zero: %s", async (_name, itemId, warehouseId, chosen) => {
+    const x = await setup();
+    x.stock.apply.mockResolvedValueOnce({
+      ok: true,
+      lines: [
+        {
+          orderItemRef: HARNESS_LINE_A,
+          disposition: "restock",
+          requestedQuantity: 2,
+          appliedQuantity: 0,
+          outcome: "capped",
+          itemId,
+          warehouseId,
+        },
+        {
+          orderItemRef: HARNESS_LINE_B,
+          disposition: "discard",
+          requestedQuantity: 3,
+          appliedQuantity: 0,
+          outcome: "no_stock_effect",
+          itemId: null,
+          warehouseId: null,
+        },
+      ],
+    });
+    const request = chosen
+      ? {
+          ...restockInput,
+          items: [{ ...restockInput.items[0]!, itemId: HARNESS_LINE_A }, restockInput.items[1]!],
+        }
+      : restockInput;
+    expect((await x.useCase.execute(request)).ok).toBe(true);
+  });
   it("records a stock result in persisted line order and replays it", async () => {
     const x = await setup();
     const outcomes = [

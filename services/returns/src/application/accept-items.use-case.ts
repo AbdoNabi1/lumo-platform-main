@@ -64,6 +64,7 @@ function validateOutcomes(
   if (!Array.isArray(outcomes) || outcomes.length !== request.lines.length)
     throw new Error("Invalid stock port outcomes");
   const seen = new Set<string>();
+  const warehouses = new Map<string, string>();
   for (const outcome of outcomes as readonly ReturnLineOutcome[]) {
     if (!outcome || typeof outcome.orderItemRef !== "string")
       throw new Error("Invalid stock port outcome");
@@ -91,9 +92,12 @@ function validateOutcomes(
       (outcome.outcome === "capped" && outcome.appliedQuantity >= line.quantity) ||
       (outcome.outcome === "no_recorded_deduction" && outcome.appliedQuantity !== 0) ||
       (outcome.appliedQuantity > 0 && (!outcome.itemId || !outcome.warehouseId)) ||
-      (line.itemId !== null &&
-        outcome.itemId !== null &&
-        canonicalRef(line.itemId) !== canonicalRef(outcome.itemId))
+      (outcome.itemId === null) !== (outcome.warehouseId === null) ||
+      ((outcome.outcome === "no_recorded_deduction" || outcome.outcome === "no_stock_effect") &&
+        (outcome.itemId !== null || outcome.warehouseId !== null)) ||
+      (line.disposition === "restock" &&
+        line.itemId !== null &&
+        (outcome.itemId === null || canonicalRef(line.itemId) !== canonicalRef(outcome.itemId)))
     )
       throw new Error("Invalid stock port outcome");
     if (
@@ -102,6 +106,14 @@ function validateOutcomes(
       (outcome.itemId !== null || outcome.warehouseId !== null)
     )
       throw new Error("Invalid stock port outcome");
+    if (outcome.itemId !== null && outcome.warehouseId !== null) {
+      const item = canonicalRef(outcome.itemId);
+      const warehouse = canonicalRef(outcome.warehouseId);
+      const previous = warehouses.get(item);
+      if (previous !== undefined && previous !== warehouse)
+        throw new Error("Invalid stock port outcome");
+      warehouses.set(item, warehouse);
+    }
     seen.add(key);
   }
 }
