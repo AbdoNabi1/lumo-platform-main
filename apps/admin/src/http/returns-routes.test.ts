@@ -11,6 +11,8 @@ import {
   returnRequestRepositoryOf,
   viewerStaff,
 } from "./testing/orders-harness";
+import { controllerDriver, seedSingleVariantProduct } from "./testing/seed-catalog";
+import { controllerStockDriver, seedStock } from "./testing/seed-stock";
 
 const PRODUCT = "00000000-0000-4000-8000-0000000000b1";
 
@@ -578,6 +580,81 @@ describe("returns routes (wave 3b-1b-3 T2b: evidence, inspection, reject, bypass
     // and not transport-idempotent, so a cached response can never pin the refusal
     const route = routes.find((r) => r.method === "POST" && r.path === "/returns/:returnId/accept");
     expect(route?.idempotent).not.toBe(true);
+  });
+
+  it("legacy /accept moves NO stock: a real inventory row, its levels, its adjustment history and every outbox stay exactly as they were", async () => {
+    const admin = buildOrdersAdmin();
+    const product = await seedSingleVariantProduct(
+      controllerDriver(admin.publicReads.products, HARNESS_TENANT),
+      "SKU-RET-1",
+      1000,
+      "EGP",
+    );
+    const warehouseId = await seedStock(
+      controllerStockDriver(admin.inventory, adminStaff, HARNESS_TENANT),
+      { productId: product.productId, variantId: product.variantId, quantity: 5 },
+    );
+    // a receipt WITH an actor writes a history (adjustment) row too: seven on hand, one adjustment entry
+    const received = await admin.inventory.receiveStock(adminStaff, {
+      tenantId: HARNESS_TENANT,
+      productId: product.productId,
+      variantId: product.variantId,
+      warehouseId,
+      quantity: 2,
+      actorId: adminStaff.id,
+    });
+    expect(received.status).toBe(200);
+    const { orderId, lineRefs } = await placeTestOrderWithLines(admin, [
+      { productId: product.productId, quantity: 2, variantRef: product.variantId },
+    ]);
+    const routes = returnsRoutes(admin);
+    const line = lineRefs[0] ?? "";
+    const created = await create(routes, orderId, line, 2);
+    expect(created.status).toBe(201);
+    const returnId = (created.body as { returnId: string }).returnId;
+    await post(routes, returnId, "decision", { approved: true }, adminStaff);
+    await post(routes, returnId, "rma", { rmaNumber: "RMA-1" }, adminStaff);
+    await post(routes, returnId, "mark-received", {});
+    await post(routes, returnId, "inspection", {
+      itemRef: line,
+      passed: true,
+      confirmedQuantity: 2,
+    });
+
+    const stock = async () => {
+      const levels = await admin.inventory.listStockLevels(adminStaff, {
+        tenantId: HARNESS_TENANT,
+      });
+      const adjustments = await admin.inventory.listAdjustments(adminStaff, {
+        tenantId: HARNESS_TENANT,
+        productId: product.productId,
+      });
+      expect(levels.status).toBe(200);
+      expect(adjustments.status).toBe(200);
+      return JSON.parse(JSON.stringify({ levels: levels.body, adjustments: adjustments.body })) as {
+        levels: unknown;
+        adjustments: unknown;
+      };
+    };
+    // flush everything pending first so the final drain can only see what the legacy accept caused
+    await admin.drainOutbox();
+    const before = await stock();
+    // the baseline is a REAL row (not an empty read): seven units on hand and a history entry for the receipt
+    expect(JSON.stringify(before.levels)).toContain(product.variantId);
+    expect(JSON.stringify(before.levels)).toMatch(/"onHand":7/);
+    expect(JSON.stringify(before.adjustments)).toContain(product.variantId);
+    const returnBefore = await newest(routes, orderId);
+    expect(returnBefore.status).toBe("inspection_completed");
+
+    const refused = await post(routes, returnId, "accept", {
+      items: [{ orderItemRef: line, disposition: "restock" }],
+    });
+    expect(refused.status).toBe(409);
+    expect(refused.body).toMatchObject({ code: "UPDATE_REQUIRED" });
+
+    expect(await stock()).toEqual(before);
+    expect(await admin.drainOutbox()).toBe(0);
+    expect(await newest(routes, orderId)).toEqual(returnBefore);
   });
 
   it("the generic transition refuses a named edge with 409 USE_NAMED_ACTION and the owning action, changing nothing; an invalid edge is a plain 409", async () => {

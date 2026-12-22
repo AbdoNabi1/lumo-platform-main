@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ConcurrencyError } from "@platform/utils";
 import { ReturnRefusalError } from "../domain/errors";
 import {
   HARNESS_LINE_A,
@@ -82,7 +83,36 @@ describe("InspectItems", () => {
     const h = lifecycleHarness({ unitOfWork: parallel });
     await h.seed("package_received");
     const useCase = new InspectItems(h.deps);
+
+    // pin the retry TRACE (final counts alone would also pass if the two calls simply ran one after the other)
+    const trace: string[] = [];
+    const read = h.repository.findById.bind(h.repository);
+    const write = h.repository.save.bind(h.repository);
+    vi.spyOn(h.repository, "findById").mockImplementation(async (id, tenantId) => {
+      const found = await read(id, tenantId);
+      trace.push(`read:v${found?.version}`);
+      return found;
+    });
+    vi.spyOn(h.repository, "save").mockImplementation(async (returnRequest, tenantId, tx) => {
+      try {
+        await write(returnRequest, tenantId, tx);
+        trace.push("save:ok");
+      } catch (error) {
+        trace.push(error instanceof ConcurrencyError ? "save:ConcurrencyError" : "save:other");
+        throw error;
+      }
+    });
+
     const [first, second] = await Promise.all([useCase.execute(lineA()), useCase.execute(lineB())]);
+    // both calls read version 1 before either saved; one save won, the other hit the CAS, re-read FRESH (version 2) and won
+    expect(trace.filter((entry) => entry === "read:v1")).toHaveLength(2);
+    expect(trace.filter((entry) => entry === "save:ConcurrencyError")).toHaveLength(1);
+    expect(trace.filter((entry) => entry === "read:v2")).toHaveLength(1);
+    expect(trace.filter((entry) => entry === "save:ok")).toHaveLength(2);
+    expect(trace.indexOf("save:ConcurrencyError")).toBeLessThan(trace.indexOf("read:v2"));
+    expect(trace.lastIndexOf("read:v1")).toBeLessThan(trace.indexOf("save:ConcurrencyError"));
+    expect(trace).toHaveLength(6);
+    vi.restoreAllMocks();
     expect(first.ok && second.ok).toBe(true);
     const completed = [first, second].filter((r) => r.ok && r.value.completed);
     expect(completed).toHaveLength(1);
