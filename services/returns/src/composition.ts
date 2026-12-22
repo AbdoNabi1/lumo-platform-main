@@ -90,7 +90,11 @@ export interface ReturnsWiringDeps {
    * (`InMemoryReturnOrders.seed`).
    */
   readonly orders?: ReturnOrdersPort;
-  /** Fails closed by default until the T3b coordinator is injected. */
+  /**
+   * The stock side of an accepted restock and its accept preview (the coordinator `apps/admin` builds over Inventory).
+   * REQUIRED with `prisma`: a Prisma graph that cannot touch stock must not boot. The in-memory default is
+   * `UnavailableReturnStockPort`, which refuses every restock and every preview.
+   */
   readonly stock?: ReturnStockPort;
   /**
    * The tenant-scoped transaction every use case runs in. `apps/admin` passes Inventory's unit of work so there is one
@@ -181,6 +185,10 @@ export function wireReturns(deps: ReturnsWiringDeps): WiredReturns {
     const returns = new PrismaReturnRequestRepository({ prisma: deps.prisma, outbox, context });
     if (deps.orders === undefined) {
       throw new Error("wireReturns: a ReturnOrdersPort is required when prisma is present");
+    }
+    // A production graph that cannot touch stock must not boot: the refusing default is for the in-memory graph only.
+    if (deps.stock === undefined) {
+      throw new Error("wireReturns: a ReturnStockPort is required when prisma is present");
     }
     const unitOfWork =
       deps.tenantUnitOfWork ?? new PrismaTenantUnitOfWork(deps.prisma, RETURNS_TRANSACTION_OPTIONS);

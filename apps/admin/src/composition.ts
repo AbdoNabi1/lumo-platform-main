@@ -123,6 +123,7 @@ import {
   wireReturns,
   type PaymentsPort as ReturnsPaymentsPort,
   type RefundVerificationPort,
+  type ReturnStockPort,
 } from "@platform/returns";
 import { wireReviews, type ReviewsController } from "@platform/reviews";
 import { wireSearch } from "@platform/search";
@@ -222,6 +223,13 @@ import {
   type LockedOrderState,
   type StockCleanupRunner,
 } from "./infrastructure/cross-context/order-stock-cleanup";
+import {
+  LedgerOnlySettlementReader,
+  OrderShipmentSettlement,
+  PrismaOrderShipmentSettlementReader,
+} from "./infrastructure/cross-context/order-shipment-settlement";
+import { ReturnAcceptPreviewProducer } from "./infrastructure/cross-context/return-accept-preview";
+import { ReturnRestockCoordinator } from "./infrastructure/cross-context/return-restock-coordinator";
 import { OrdersStockReleaseAdapter } from "./infrastructure/cross-context/orders-stock-release.adapter";
 import {
   CheckoutOrderCancellationAdapter,
@@ -628,6 +636,13 @@ export interface AdminWiringDeps {
    * prove cancellation still succeeds with the reservations kept.
    */
   readonly wrapStockCleanupRunner?: (real: StockCleanupRunner) => StockCleanupRunner;
+  /**
+   * Wave 3b-1b-3 (T3b), a TEST SEAM the runtime never passes: wraps the REAL returns stock coordinator (the port
+   * Returns' accept decision and its accept preview run through). The default is the real coordinator untouched; a test
+   * wraps it to observe the call, or replaces it, e.g. with a refusing port. Like `wrapStockCleanupRunner`, nothing here
+   * names a tenant at construction time (`tenant-mode-guard.ts`).
+   */
+  readonly wrapReturnStockPort?: (real: ReturnStockPort) => ReturnStockPort;
   /**
    * Stage 5 (audit remediation, C-03 partial): the 5 orchestration ports Checkout's
    * `ValidateCheckout`/`RequestTaxCalculation`/`RequestShippingQuote`/`ValidatePromotion`/
@@ -1596,6 +1611,31 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
   // the legacy receipt stays an explicitly unverified staff receipt.
   const { shippingPort: _ordersShippingPort, ...returnsBaseDeps } = deps;
   void _ordersShippingPort;
+  // Wave 3b-1b-3 (T3b): the REAL stock side of an accepted restock — one coordinator over Inventory's returns restock,
+  // the Orders and Fulfilment reads and the shipment settlement, all in the SAME tenant transaction (and under the same
+  // order lock) the return itself is saved in. There is no acceptance stub: a Prisma graph without it does not boot.
+  const returnsRestock = inventory.restockReturnedItems;
+  const returnsOrderReads = orders.orderRepository;
+  const returnsSettlement = new OrderShipmentSettlement({
+    fulfilments: fulfillment.fulfillmentOrders,
+    settlement:
+      deps.prisma !== undefined
+        ? new PrismaOrderShipmentSettlementReader()
+        : new LedgerOnlySettlementReader(inventory.adjustmentLog),
+  });
+  const realReturnStock = new ReturnRestockCoordinator({
+    lockOrder,
+    restock: returnsRestock,
+    preview: new ReturnAcceptPreviewProducer({
+      restock: returnsRestock,
+      settlement: returnsSettlement,
+      orders: returnsOrderReads,
+      warehouses: inventory.warehouseRepository,
+    }),
+    orders: returnsOrderReads,
+    settlement: returnsSettlement,
+    warehouses: inventory.warehouseRepository,
+  });
   const returns = wireReturns({
     ...returnsBaseDeps,
     orders: new ReturnOrderFactsAdapter({
@@ -1608,6 +1648,10 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
           ? new PrismaOrderRefAliasReader()
           : new CanonicalOnlyAliasReader(),
     }),
+    stock:
+      deps.wrapReturnStockPort === undefined
+        ? realReturnStock
+        : deps.wrapReturnStockPort(realReturnStock),
     tenantUnitOfWork: inventory.tenantUnitOfWork,
   });
   const reviews = wireReviews(deps);

@@ -53,6 +53,8 @@ export function buildOrdersAdmin(
     readonly wrapStockCleanupRunner?: AdminWiringDeps["wrapStockCleanupRunner"];
     /** Wave 3b-1b-2: `PARTIAL_FULFILLMENT_ENABLED` (default false, like production). */
     readonly partialFulfillmentEnabled?: boolean;
+    /** Wave 3b-1b-3: wraps the real returns stock coordinator (observe it, or replace it). */
+    readonly wrapReturnStockPort?: AdminWiringDeps["wrapReturnStockPort"];
   } = {},
 ): WiredAdmin {
   let n = 0;
@@ -81,6 +83,9 @@ export function buildOrdersAdmin(
     ...(options.partialFulfillmentEnabled === undefined
       ? {}
       : { partialFulfillmentEnabled: options.partialFulfillmentEnabled }),
+    ...(options.wrapReturnStockPort === undefined
+      ? {}
+      : { wrapReturnStockPort: options.wrapReturnStockPort }),
   });
 }
 

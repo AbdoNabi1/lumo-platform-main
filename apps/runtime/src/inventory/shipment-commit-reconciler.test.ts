@@ -1,5 +1,10 @@
-import { OrderStockCleanup, type DispatchCommitOutcome } from "@platform/admin";
+import {
+  OrderStockCleanup,
+  SHIPMENT_COMMIT_RECONCILE_GROUP as ADMIN_RECONCILE_GROUP,
+  type DispatchCommitOutcome,
+} from "@platform/admin";
 import type { CommitFulfillmentStockResult, CommitLineOutcome } from "@platform/inventory";
+import { readFileSync } from "node:fs";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { RuntimeCore } from "../composition";
 import {
@@ -285,6 +290,21 @@ describe("constants", () => {
     // distinct from the live consumer's group, so a live marker never hides a reconcile candidate
     expect(SHIPMENT_COMMIT_RECONCILE_GROUP).toBe("inventory.shipment-commit.reconcile");
   });
+
+  it("is the admin-owned constant itself: the returns settlement reader and the reconciler can never drift apart (A2 5.5 / L-A3)", () => {
+    expect(ADMIN_RECONCILE_GROUP).toBe("inventory.shipment-commit.reconcile");
+    expect(SHIPMENT_COMMIT_RECONCILE_GROUP).toBe(ADMIN_RECONCILE_GROUP);
+    // one definition only: the reconciler imports the admin constant and re-exports it, it never declares a second one
+    const source = readFileSync(
+      new URL("./shipment-commit-reconciler.ts", import.meta.url),
+      "utf8",
+    );
+    expect(source).not.toMatch(/\b(const|let|var)\s+SHIPMENT_COMMIT_RECONCILE_GROUP\b/);
+    expect(source).toMatch(
+      /import\s*\{[^}]*\bSHIPMENT_COMMIT_RECONCILE_GROUP\b[^}]*\}\s*from "@platform\/admin"/,
+    );
+    expect(source).toMatch(/export\s*\{\s*SHIPMENT_COMMIT_RECONCILE_GROUP\s*\}/);
+  });
 });
 
 describe("one attempt = one tenant-scoped transaction", () => {
@@ -485,7 +505,9 @@ describe("candidate query (keyset, no lookback)", () => {
     expect(sql).toContain("a.kind = 'order_shipment'");
     expect(sql).toContain("a.fulfillment_order_id = fo.id");
     expect(sql).toContain('"platform"."inbox_processed_events"');
-    expect(sql).toContain("p.consumer_group = 'inventory.shipment-commit.reconcile'");
+    // SQL parity with the admin-side settlement read, which binds the SAME constant (A2 5.5: the candidate predicate
+    // and the pending predicate must key the marker identically)
+    expect(sql).toContain(`p.consumer_group = '${ADMIN_RECONCILE_GROUP}'`);
     expect(sql).toContain("p.message_id = fo.id");
     expect(sql).toContain("(fo.dispatched_at, fo.id) > (");
     expect(sql).toContain("ORDER BY fo.dispatched_at ASC, fo.id ASC");

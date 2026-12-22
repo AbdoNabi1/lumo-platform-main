@@ -69,6 +69,11 @@ describe.runIf(Boolean(databaseUrl))("create return on a real database (concurre
       idGenerator: { generate: () => crypto.randomUUID() },
       clock: { now: () => new Date() },
       orders,
+      // a Prisma graph needs a stock port to boot; these cases only create returns, so it must never be reached
+      stock: {
+        preview: () => Promise.reject(new Error("create never previews")),
+        apply: () => Promise.reject(new Error("create never touches stock")),
+      },
       // every run: one tenant-scoped RLS-enforced transaction, as production
       tenantUnitOfWork: {
         run: (tenant, work) => runWithRlsEnforced(prisma, tenant, TABLES, (tx) => work(tx)),

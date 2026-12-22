@@ -29,6 +29,15 @@ describe("returns composition", () => {
   it("requires an orders port in the prisma branch", () => {
     expect(() => wireReturns({ ...deps, prisma: {} as Database })).toThrow(/ReturnOrdersPort/);
   });
+  it("prisma branch without stock throws: a production graph that cannot restock must not boot, never fall back to the refusing default", () => {
+    const orders = new InMemoryReturnOrders();
+    expect(() => wireReturns({ ...deps, prisma: {} as Database, orders })).toThrow(
+      /ReturnStockPort/,
+    );
+    // the same graph boots once a stock port is supplied (it is the coordinator at wireAdmin)
+    const stock = new UnavailableReturnStockPort();
+    expect(() => wireReturns({ ...deps, prisma: {} as Database, orders, stock })).not.toThrow();
+  });
   it("defaults to a stock port which refuses restock and unavailable preview", async () => {
     const port = new UnavailableReturnStockPort();
     const request = {
