@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import {
   planOrderRestock,
+  snapshotRestockPools,
   type RestockLedgerFact,
   type RestockLinePlan,
   type RestockPlanInput,
@@ -844,5 +845,129 @@ describe("planOrderRestock — fail-closed edges", () => {
     });
     // the corrupt item is reported first: its identity problem is more specific than the unproven line variant
     expect(only(result)).toMatchObject({ reason: "warehouse_mismatch" });
+  });
+});
+
+describe("snapshotRestockPools — the read-only pre-allocation snapshot behind the accept preview", () => {
+  const snap = (over: Partial<RestockPlanInput> & Pick<RestockPlanInput, "lines">) =>
+    snapshotRestockPools({
+      ledger: [ship(itemA, 5)],
+      rows: [row(itemA)],
+      orderLineIdentities: [{ productId: P1, variantId: V1 }],
+      returnRequestId: RETURN,
+      ...over,
+    });
+
+  it("one pool with units left is eligible with its pre-allocation remaining; two lines on one unit both show the SAME remaining", () => {
+    const result = snap({
+      ledger: [ship(itemA, 3), back(itemA, 1)],
+      lines: [line(1, 2), line(2, 2)],
+    });
+    expect(result).toEqual([
+      {
+        lineRef: fid(0x701),
+        poolState: "eligible",
+        candidates: [{ itemId: itemA, warehouseId: W1, remaining: 2 }],
+      },
+      {
+        lineRef: fid(0x702),
+        poolState: "eligible",
+        candidates: [{ itemId: itemA, warehouseId: W1, remaining: 2 }],
+      },
+    ]);
+  });
+
+  it("several pools with units are all listed, ascending itemId, whatever the order of the ledger", () => {
+    const result = snap({
+      ledger: [ship(itemB, 2, { warehouseId: W2 }), ship(itemA, 4)],
+      rows: [row(itemB, { warehouseId: W2 }), row(itemA)],
+      lines: [line(1, 1)],
+    });
+    expect(result).toEqual([
+      {
+        lineRef: fid(0x701),
+        poolState: "eligible",
+        candidates: [
+          { itemId: itemA, warehouseId: W1, remaining: 4 },
+          { itemId: itemB, warehouseId: W2, remaining: 2 },
+        ],
+      },
+    ]);
+  });
+
+  it("a proven deduction that was fully returned is exhausted with NO candidates; no pool at all is absent (never the same state)", () => {
+    const exhausted = snap({ ledger: [ship(itemA, 2), back(itemA, 2)], lines: [line(1, 1)] });
+    expect(exhausted).toEqual([{ lineRef: fid(0x701), poolState: "exhausted", candidates: [] }]);
+    const absent = snap({ ledger: [], rows: [], lines: [line(1, 1)] });
+    expect(absent).toEqual([{ lineRef: fid(0x701), poolState: "absent", candidates: [] }]);
+  });
+
+  it("an unprovable identity is review with the planner's own reason, never eligible and never empty-eligible", () => {
+    const mixed = snap({
+      ledger: [ship(itemA, 2, { variantRef: V2A }), ship(itemA, 1, { variantRef: V2B })],
+      lines: [line(1, 1)],
+    });
+    expect(mixed).toEqual([
+      {
+        lineRef: fid(0x701),
+        poolState: "review",
+        candidates: [],
+        reason: "mixed_variant_identity",
+      },
+    ]);
+    const unproven = snap({
+      orderLineIdentities: [
+        { productId: P1, variantId: V1 },
+        { productId: P1, variantId: V2A },
+      ],
+      lines: [line(1, 1, { variantId: null })],
+    });
+    expect(unproven[0]).toMatchObject({ poolState: "review", reason: "variant_unproven" });
+  });
+
+  it("a return already in the ledger is review (return_already_ledgered), as the planner refuses it", () => {
+    const result = snap({
+      ledger: [ship(itemA, 5), back(itemA, 1, { returnRequestId: RETURN })],
+      lines: [line(1, 1)],
+    });
+    expect(result[0]).toMatchObject({ poolState: "review", reason: "return_already_ledgered" });
+  });
+
+  it("an explicit (even stale) item choice never changes the snapshot: it describes the pools, not the choice", () => {
+    const plain = snap({ lines: [line(1, 1)] });
+    const stale = snap({ lines: [line(1, 1, { itemId: fid(0x2ff) })] });
+    expect(stale).toEqual(plain);
+  });
+
+  it("agrees with planOrderRestock: every location_required line lists exactly the snapshot candidates; planned lines are eligible", () => {
+    const input: RestockPlanInput = {
+      ledger: [ship(itemA, 3), ship(itemB, 4, { warehouseId: W2 })],
+      rows: [row(itemA), row(itemB, { warehouseId: W2 })],
+      orderLineIdentities: [{ productId: P1, variantId: V1 }],
+      returnRequestId: RETURN,
+      lines: [line(1, 1), line(2, 2, { itemId: itemA })],
+    };
+    const planned = planOrderRestock(input);
+    const snapshot = snapshotRestockPools(input);
+    const first = planned.lines[0];
+    expect(first?.kind).toBe("location_required");
+    if (first?.kind === "location_required") {
+      expect(snapshot[0]?.candidates).toEqual(first.candidates);
+    }
+    expect(planned.lines[1]?.kind).toBe("planned");
+    expect(snapshot[1]?.poolState).toBe("eligible");
+  });
+
+  it("does not mutate its input", () => {
+    const input: RestockPlanInput = {
+      ledger: [ship(itemA, 3)],
+      rows: [row(itemA)],
+      orderLineIdentities: [{ productId: P1, variantId: V1 }],
+      returnRequestId: RETURN,
+      lines: [line(1, 1)],
+    };
+    const before = JSON.stringify(input);
+    snapshotRestockPools(input);
+    expect(JSON.stringify(input)).toBe(before);
   });
 });

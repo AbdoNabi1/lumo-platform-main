@@ -843,3 +843,136 @@ describe("RestockReturnedItems — a stale or foreign explicit choice is locatio
     ]);
   });
 });
+
+describe("RestockReturnedItems.snapshotIn — the read-only candidate snapshot", () => {
+  it("returns every eligible pool per line plus the earliest shipment anchor, and writes nothing", async () => {
+    const t = buildCommitApp();
+    await t.seedRow(1, { productId: P1, warehouseId: W1, variantId: V1 }, 7);
+    await t.seedRow(2, { productId: P1, warehouseId: W2, variantId: V1 }, 4);
+    await shipped(t, 1, 3);
+    await shipped(t, 2, 4, { warehouseId: W2 });
+    const before = await state(t, [1, 2]);
+    t.calls.length = 0;
+
+    const result = await t.restock.snapshotIn(input([line(1, 2), line(2, 1)]), undefined);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value.lines).toEqual([
+      {
+        lineRef: fid(0x701),
+        poolState: "eligible",
+        candidates: [
+          { itemId: itemOf(1), warehouseId: W1, remaining: 3 },
+          { itemId: itemOf(2), warehouseId: W2, remaining: 4 },
+        ],
+      },
+      {
+        lineRef: fid(0x702),
+        poolState: "eligible",
+        candidates: [
+          { itemId: itemOf(1), warehouseId: W1, remaining: 3 },
+          { itemId: itemOf(2), warehouseId: W2, remaining: 4 },
+        ],
+      },
+    ]);
+    const shipments = before.ledger.filter((entry) => entry.kind === "order_shipment");
+    expect(result.value.firstShipmentAt).toEqual(
+      new Date(Math.min(...shipments.map((entry) => entry.createdAt.getTime()))),
+    );
+    expect(t.calls.some((call) => call.startsWith("claimReturn") || call.startsWith("save"))).toBe(
+      false,
+    );
+    expect(await state(t, [1, 2])).toEqual(before);
+  });
+
+  it("an order with no shipment has no anchor (null, never a made-up date); an order_return alone is not one", async () => {
+    const t = buildCommitApp();
+    await t.seedRow(1, { productId: P1, warehouseId: W1, variantId: V1 }, 7);
+
+    const none = await t.restock.snapshotIn(input([line(1, 1)]), undefined);
+
+    expect(none.ok && none.value.firstShipmentAt).toBeNull();
+    expect(none.ok && none.value.lines[0]?.poolState).toBe("absent");
+    // a ledger that holds ONLY an order_return row (no shipment): still no anchor
+    expect(
+      await t.app.adjustments.claimOrderReturn(
+        {
+          id: fid(0x910),
+          tenantId: TENANT_A,
+          itemId: itemOf(1),
+          productRef: P1,
+          variantRef: V1,
+          warehouseId: W1,
+          kind: "order_return",
+          reason: "return_restock",
+          delta: 1,
+          onHandAfter: 8,
+          reservedAfter: 0,
+          actorId: STAFF.admin,
+          note: null,
+          orderRef: ORDER,
+          returnRequestId: fid(0x602),
+        },
+        TENANT_A,
+        undefined,
+      ),
+    ).toBe(true);
+    const onlyReturn = await t.restock.snapshotIn(input([line(1, 1)]), undefined);
+    expect(onlyReturn.ok && onlyReturn.value.firstShipmentAt).toBeNull();
+    await shipped(t, 1, 2);
+    const withShipment = await t.restock.snapshotIn(input([line(1, 1)]), undefined);
+    expect(withShipment.ok && withShipment.value.firstShipmentAt).toBeInstanceOf(Date);
+  });
+
+  it("reads the ledger under every alias spelling it is given, and only that order's rows", async () => {
+    const t = buildCommitApp();
+    await t.seedRow(1, { productId: P1, warehouseId: W1, variantId: V1 }, 7);
+    const upper = ORDER.toUpperCase();
+    await shipped(t, 1, 3, { orderRef: upper });
+    t.calls.length = 0;
+
+    const canonicalOnly = await t.restock.snapshotIn(input([line(1, 1)]), undefined);
+    const withAlias = await t.restock.snapshotIn(
+      input([line(1, 1)], { orderRefAliases: [ORDER, upper] }),
+      undefined,
+    );
+
+    expect(canonicalOnly.ok && canonicalOnly.value.lines[0]?.poolState).toBe("absent");
+    expect(withAlias.ok && withAlias.value.lines[0]).toMatchObject({
+      poolState: "eligible",
+      candidates: [{ itemId: itemOf(1), remaining: 3 }],
+    });
+  });
+
+  it("an invalid input is a pre-read ValidationError and reads nothing", async () => {
+    const t = buildCommitApp();
+    t.calls.length = 0;
+
+    const result = await t.restock.snapshotIn(input([line(1, 0)]), undefined);
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toBeInstanceOf(ValidationError);
+    expect(t.calls).toEqual([]);
+  });
+
+  it("reads the ledger first, then each product's rows once ascending, like executeIn (one stable snapshot)", async () => {
+    const t = buildCommitApp();
+    await t.seedRow(1, { productId: P1, warehouseId: W1, variantId: V1 }, 7);
+    await t.seedRow(2, { productId: P2, warehouseId: W1, variantId: V2A }, 7);
+    await shipped(t, 1, 3);
+    t.calls.length = 0;
+
+    await t.restock.snapshotIn(
+      input([line(1, 1, { productId: P2, variantId: V2A }), line(2, 1)], {
+        orderLineIdentities: [
+          { productId: P1, variantId: V1 },
+          { productId: P2, variantId: V2A },
+        ],
+      }),
+      undefined,
+    );
+
+    expect(t.calls).toEqual(["findOrderLedger", `findByProduct:${P1}`, `findByProduct:${P2}`]);
+  });
+});

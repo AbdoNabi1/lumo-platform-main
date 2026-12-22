@@ -100,6 +100,7 @@ export {
   type RestockReturnedItemsInput,
   type RestockReturnedItemsResult,
   type RestockRowEffect,
+  type RestockSnapshot,
 } from "./application/restock-returned-items.use-case";
 export {
   RESTOCK_REFUSAL_CODES,
@@ -111,10 +112,13 @@ export {
 } from "./domain/restock-errors";
 export {
   planOrderRestock,
+  snapshotRestockPools,
   type RestockLedgerFact,
   type RestockLinePlan,
   type RestockPlan,
   type RestockPlanInput,
+  type RestockPoolSnapshotLine,
+  type RestockPoolState,
   type RestockRowFact,
 } from "./domain/order-restock-plan";
 export type { OrderLedgerReader } from "./domain/order-ledger-reader";

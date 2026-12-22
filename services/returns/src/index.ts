@@ -51,6 +51,10 @@ export {
 export { RETURNS_PUBLISHED_EVENTS } from "./infrastructure/returns-event-translator";
 export { RETURN_REFUSAL_STATUS, ReturnRefusalError } from "./domain/errors";
 export type { ReturnRefusalCode } from "./domain/errors";
+// The two semantic validators the returns side applies to what the stock coordinator answers; exported so the
+// coordinator's own tests can assert it satisfies exactly the same predicates (never a re-implementation).
+export { isCoherentStockOutcomes } from "./domain/stock-outcome-validation";
+export { isValidAcceptPreview } from "./application/accept-preview-validation";
 export { ListReturnsByOrder } from "./application/list-returns-by-order.use-case";
 export type {
   ListReturnsByOrderInput,

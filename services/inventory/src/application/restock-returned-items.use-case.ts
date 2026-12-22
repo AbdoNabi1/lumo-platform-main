@@ -6,13 +6,20 @@ import type { InventoryItem } from "../domain/inventory-item";
 import type { InventoryItemRepository } from "../domain/inventory-item-repository";
 import {
   planOrderRestock,
+  snapshotRestockPools,
   type RestockLedgerFact,
   type RestockLineRequest,
   type RestockPlan,
+  type RestockPlanInput,
+  type RestockPoolSnapshotLine,
   type RestockRowFact,
 } from "../domain/order-restock-plan";
 import { RestockRefusalError, type RestockRefusalLine } from "../domain/restock-errors";
-import { STOCK_QUANTITY_MAX, type InventoryAdjustmentAppend } from "../domain/stock-adjustment";
+import {
+  STOCK_QUANTITY_MAX,
+  type InventoryAdjustmentAppend,
+  type InventoryAdjustmentEntry,
+} from "../domain/stock-adjustment";
 import { Quantity } from "../domain/value-objects/quantity";
 
 export type { RestockLineRequest } from "../domain/order-restock-plan";
@@ -130,6 +137,20 @@ interface Planned {
   readonly snapshot: ReadonlyMap<string, InventoryItem>;
 }
 
+interface Loaded {
+  readonly entries: readonly InventoryAdjustmentEntry[];
+  readonly snapshot: ReadonlyMap<string, InventoryItem>;
+  readonly planInput: RestockPlanInput;
+}
+
+/** The read-only preview facts of one return (see {@link RestockReturnedItems.snapshotIn}). */
+export interface RestockSnapshot {
+  /** One entry per input line, in input order. */
+  readonly lines: readonly RestockPoolSnapshotLine[];
+  /** The earliest recorded `order_shipment` of the order across its aliases; `null` when it has none. */
+  readonly firstShipmentAt: Date | null;
+}
+
 /**
  * Puts the units of an accepted return back on the physical rows the order's own ledger took them from, inside the
  * CALLER's open, tenant-scoped transaction (the caller already holds the order lock). It never opens a transaction and
@@ -211,10 +232,57 @@ export class RestockReturnedItems {
     return ok(result(input, planned, []));
   }
 
+  /**
+   * What the accept preview needs, from the SAME reads and the SAME pool resolution as `executeIn` but with no
+   * allocation and no write: per line every candidate with units left (before anything is allocated) and the pool
+   * state, plus the instant of the order's first recorded shipment (the anchor of the manual-overlap advisory), or
+   * `null` when the order has no recorded shipment. Only an input validation failure comes back as `err`.
+   */
+  async snapshotIn(
+    input: RestockReturnedItemsInput,
+    tx: unknown,
+  ): Promise<Result<RestockSnapshot, DomainError>> {
+    const failure = validate(input);
+    if (failure !== null) return err(failure);
+    const loaded = await this.load(input, tx);
+    let firstShipmentAt: Date | null = null;
+    for (const entry of loaded.entries) {
+      if (entry.kind !== "order_shipment") continue;
+      if (firstShipmentAt === null || entry.createdAt.getTime() < firstShipmentAt.getTime()) {
+        firstShipmentAt = entry.createdAt;
+      }
+    }
+    return ok({ lines: snapshotRestockPools(loaded.planInput), firstShipmentAt });
+  }
+
   private async plan(
     input: RestockReturnedItemsInput,
     tx: unknown,
   ): Promise<Planned | RestockRefusalError> {
+    const { snapshot, planInput } = await this.load(input, tx);
+    const plan = planOrderRestock(planInput);
+
+    const refused: RestockRefusalLine[] = [];
+    let needsReview = false;
+    for (const line of plan.lines) {
+      if (line.kind === "review_required") {
+        needsReview = true;
+        refused.push({ lineRef: line.lineRef, reason: line.reason });
+      } else if (line.kind === "location_required") {
+        refused.push({ lineRef: line.lineRef, candidates: line.candidates });
+      }
+    }
+    if (refused.length > 0) {
+      return new RestockRefusalError(
+        needsReview ? "RESTOCK_REVIEW_REQUIRED" : "RESTOCK_LOCATION_REQUIRED",
+        refused,
+      );
+    }
+    return { plan, snapshot };
+  }
+
+  /** The reads every plan starts from: the order's ledger, then one immutable snapshot of each product's rows. */
+  private async load(input: RestockReturnedItemsInput, tx: unknown): Promise<Loaded> {
     const { items, adjustments } = this.deps;
     const entries = await adjustments.findOrderLedger(input.tenantId, input.orderRefAliases, tx);
     // One immutable pre-allocation snapshot per distinct product, ascending.
@@ -247,31 +315,17 @@ export class RestockReturnedItems {
       onHand: item.stockLevel.onHand,
       reserved: item.stockLevel.reserved,
     }));
-    const plan = planOrderRestock({
-      ledger,
-      rows,
-      orderLineIdentities: input.orderLineIdentities,
-      lines: input.lines,
-      returnRequestId: input.returnRequestId,
-    });
-
-    const refused: RestockRefusalLine[] = [];
-    let needsReview = false;
-    for (const line of plan.lines) {
-      if (line.kind === "review_required") {
-        needsReview = true;
-        refused.push({ lineRef: line.lineRef, reason: line.reason });
-      } else if (line.kind === "location_required") {
-        refused.push({ lineRef: line.lineRef, candidates: line.candidates });
-      }
-    }
-    if (refused.length > 0) {
-      return new RestockRefusalError(
-        needsReview ? "RESTOCK_REVIEW_REQUIRED" : "RESTOCK_LOCATION_REQUIRED",
-        refused,
-      );
-    }
-    return { plan, snapshot };
+    return {
+      entries,
+      snapshot,
+      planInput: {
+        ledger,
+        rows,
+        orderLineIdentities: input.orderLineIdentities,
+        lines: input.lines,
+        returnRequestId: input.returnRequestId,
+      },
+    };
   }
 }
 

@@ -217,8 +217,27 @@ function evaluateItem(
   };
 }
 
-export function planOrderRestock(input: RestockPlanInput): RestockPlan {
-  const { ledger, rows, orderLineIdentities, lines } = input;
+/** What the planner knows about the pools a line could draw from, BEFORE anything is allocated or chosen. */
+type PoolResolution =
+  | { readonly refused: RestockReviewReason }
+  | {
+      readonly refused: null;
+      readonly pools: readonly ItemEvaluation[];
+      readonly candidates: readonly RestockCandidate[];
+    };
+
+interface PoolContext {
+  readonly rowById: ReadonlyMap<string, RestockRowFact>;
+  readonly evaluationsOf: (productId: string) => readonly ItemEvaluation[];
+  readonly resolve: (line: RestockLineRequest) => PoolResolution;
+}
+
+/**
+ * The identity checks and the pre-allocation candidates of a line, shared by the plan and by the read-only snapshot so
+ * the preview can never describe a pool the real allocation would treat differently.
+ */
+function createPoolContext(input: RestockPlanInput): PoolContext {
+  const { ledger, rows, orderLineIdentities } = input;
   const returnId = input.returnRequestId.toLowerCase();
 
   const ledgerByItem = new Map<string, RestockLedgerFact[]>();
@@ -248,19 +267,8 @@ export function planOrderRestock(input: RestockPlanInput): RestockPlan {
     return evaluated;
   };
 
-  interface Selected {
-    readonly kind: "selected";
-    readonly itemId: string;
-  }
-  type Decision = Exclude<RestockLinePlan, { kind: "planned" }> | Selected;
-
-  const decide = (line: RestockLineRequest): Decision => {
-    const refuse = (reason: RestockReviewReason): Decision => ({
-      kind: "review_required",
-      lineRef: line.lineRef,
-      reason,
-    });
-    if (alreadyLedgered) return refuse("return_already_ledgered");
+  const resolve = (line: RestockLineRequest): PoolResolution => {
+    if (alreadyLedgered) return { refused: "return_already_ledgered" };
 
     const items = evaluationsOf(line.productId);
     const lineVariant =
@@ -276,10 +284,10 @@ export function planOrderRestock(input: RestockPlanInput): RestockPlan {
           item.variant === null ||
           item.variant === lineVariant),
     );
-    if (blocking?.problem != null) return refuse(blocking.problem);
-    if (lineVariant === null) return refuse("variant_unproven");
+    if (blocking?.problem != null) return { refused: blocking.problem };
+    if (lineVariant === null) return { refused: "variant_unproven" };
     // An implicated item whose variant is unproven could be feeding this very pool: unknown blocks.
-    if (items.some((item) => item.variant === null)) return refuse("variant_unproven");
+    if (items.some((item) => item.variant === null)) return { refused: "variant_unproven" };
 
     const pools = items.filter((item) => item.variant === lineVariant);
     // Positive pre-allocation candidates, computed AFTER the identity checks and BEFORE anything is allocated.
@@ -290,6 +298,69 @@ export function planOrderRestock(input: RestockPlanInput): RestockPlan {
         warehouseId: item.warehouseId,
         remaining: item.remaining,
       }));
+    return { refused: null, pools, candidates };
+  };
+
+  return { rowById, evaluationsOf, resolve };
+}
+
+export type RestockPoolState = "eligible" | "exhausted" | "absent" | "review";
+
+export interface RestockPoolSnapshotLine {
+  readonly lineRef: string;
+  /** `eligible`: at least one candidate. `exhausted`: pools exist but nothing is left. `absent`: no pool at all. */
+  readonly poolState: RestockPoolState;
+  /** Every item with units left for the line, ascending itemId, measured BEFORE any allocation. */
+  readonly candidates: readonly RestockCandidate[];
+  /** Why the line cannot be planned automatically (only for `review`). */
+  readonly reason?: RestockReviewReason;
+}
+
+/**
+ * Read-only preview of the planner's own pool resolution per line (R7's candidates, computed once on the snapshot):
+ * what a staff member needs to see before an irreversible acceptance. It reuses the planner's identity checks, ignores
+ * the line's explicit item (a choice is not a fact about the pools) and allocates nothing, so two lines drawing from the
+ * same unit both show it; the shared decrementing balance is the client's to recompute.
+ */
+export function snapshotRestockPools(input: RestockPlanInput): readonly RestockPoolSnapshotLine[] {
+  const context = createPoolContext(input);
+  return input.lines.map((line): RestockPoolSnapshotLine => {
+    const resolved = context.resolve(line);
+    if (resolved.refused !== null) {
+      return {
+        lineRef: line.lineRef,
+        poolState: "review",
+        candidates: [],
+        reason: resolved.refused,
+      };
+    }
+    if (resolved.pools.length === 0) {
+      return { lineRef: line.lineRef, poolState: "absent", candidates: [] };
+    }
+    return {
+      lineRef: line.lineRef,
+      poolState: resolved.candidates.length > 0 ? "eligible" : "exhausted",
+      candidates: resolved.candidates,
+    };
+  });
+}
+
+export function planOrderRestock(input: RestockPlanInput): RestockPlan {
+  const { lines } = input;
+  const { rowById, evaluationsOf, resolve } = createPoolContext(input);
+
+  interface Selected {
+    readonly kind: "selected";
+    readonly itemId: string;
+  }
+  type Decision = Exclude<RestockLinePlan, { kind: "planned" }> | Selected;
+
+  const decide = (line: RestockLineRequest): Decision => {
+    const resolved = resolve(line);
+    if (resolved.refused !== null) {
+      return { kind: "review_required", lineRef: line.lineRef, reason: resolved.refused };
+    }
+    const { pools, candidates } = resolved;
     // A stale or foreign staff choice is never honoured and never defaulted: every non-null choice outside the
     // candidates is `location_required` with the refreshed list, including an EMPTY one (B4, R7, blocker 2). A selection
     // that was valid at the snapshot but is exhausted by an earlier line of THIS allocation stays `capped_zero` below.
