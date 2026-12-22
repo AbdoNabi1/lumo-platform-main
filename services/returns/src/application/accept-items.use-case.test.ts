@@ -569,7 +569,9 @@ describe("AcceptItems", () => {
   it("replays the exact stored outcomes after resolution and close, writing nothing", async () => {
     const x = await setup();
     x.stock.apply.mockResolvedValueOnce({ ok: true, lines: mixedOutcomes } as never);
-    const first = await x.useCase.execute(restockInput);
+    // ONE versioned request, built from the version read before acceptance and resubmitted unchanged after close.
+    const original = { ...restockInput, expectedVersion: (await x.h.load()).version };
+    const first = await x.useCase.execute(original);
     expect(first.ok).toBe(true);
     const accepted = await x.h.load();
     const decision = RefundDecision.create("repair");
@@ -581,10 +583,11 @@ describe("AcceptItems", () => {
     await x.h.repository.save(resolved, HARNESS_TENANT);
     const before = await x.h.load();
     expect(before.status.value).toBe("closed");
+    expect(before.version).toBeGreaterThan(original.expectedVersion);
     const outbox = x.h.outboxStore.snapshot().length;
     const save = vi.spyOn(x.h.repository, "save");
     const o = observed(x);
-    const replay = await o.useCase.execute({ ...restockInput, expectedVersion: 0 });
+    const replay = await o.useCase.execute(original);
     expect(replay.ok && replay.value).toEqual({
       returnId: HARNESS_RETURN,
       status: "closed",
