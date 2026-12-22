@@ -75,6 +75,8 @@ export type ReturnGuard =
       readonly ok: false;
       readonly refusal: ReturnGuardRefusal;
       readonly details?: RefusalDetails;
+      /** With `staleVersion`: the return just read, so its stored facts need no second read. */
+      readonly returnRequest?: ReturnV2Dto;
     };
 
 /** An accept resubmitted to learn what happened: the fingerprint the tab stored, and the choices now posted. */
@@ -119,6 +121,7 @@ export async function guardReturnWrite(
       return {
         ok: false,
         refusal: "staleVersion",
+        returnRequest,
         details: {
           code: "RETURN_STALE",
           currentVersion: returnRequest.version,

@@ -1195,6 +1195,8 @@ export const en = {
       "We couldn't confirm your earlier attempt to open this return. Check the returns list before sending it again.",
     refundCheckPayments:
       "The refund decision may be recorded, but no money movement is confirmed. Check Payments before anyone tries again.",
+    refundNotAllowedCheckPayments:
+      "The refund was not allowed. If anyone tried it earlier, check Payments first.",
     codes: {
       RETURN_LINE_INVALID: "Some lines don't match this order. Nothing was changed.",
       RETURN_QUANTITY_EXCEEDED: "That is more units than are left to return. Nothing was changed.",

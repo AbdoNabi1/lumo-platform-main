@@ -127,6 +127,7 @@ describe("guardReturnWrite (ownership and staleness)", () => {
       expect(await guardReturnWrite({ ...TARGET, expectedVersion: seen })).toEqual({
         ok: false,
         refusal: "staleVersion",
+        returnRequest: returnJson(),
         details: { code: "RETURN_STALE", currentVersion: 3, currentStatus: "requested" },
       });
     },

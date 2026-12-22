@@ -42,6 +42,21 @@ describe("refusalMessage (code -> one sentence)", () => {
     },
   );
 
+  it("says in one Egyptian phrase that nothing changed, wherever English does", () => {
+    const flat = (guard: typeof en.returnGuard | typeof ar.returnGuard) =>
+      [
+        ...Object.entries(guard).filter((e): e is [string, string] => typeof e[1] === "string"),
+        ...Object.entries(guard.codes),
+      ] as const;
+    const arabic = new Map(flat(ar.returnGuard));
+    const unchanged = flat(en.returnGuard).filter(([, text]) => /nothing was changed/i.test(text));
+    expect(unchanged.length).toBeGreaterThan(10);
+    for (const [key] of unchanged) {
+      expect([key, arabic.get(key)]).toEqual([key, expect.stringContaining("مفيش حاجة اتغيّرت")]);
+    }
+    for (const [, text] of arabic) expect(text).not.toContain("ماتغيّرش حاجة");
+  });
+
   it("writes Arabic with no English words and never claims money moved", () => {
     const arabic = [
       ...Object.values(ar.returnGuard.codes),

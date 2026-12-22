@@ -718,6 +718,49 @@ describe("resolution: a refund DECISION is not settled money (A6-3)", () => {
     expect(writeCalls()).toBe(0);
   });
 
+  it("warns from the return it already read on a stale page, without a second read", async () => {
+    api.fetchReturnsByOrder
+      .mockResolvedValueOnce({ outcome: "ok", list: stored(4) })
+      .mockResolvedValue({ outcome: "error", message: "x" });
+    expect(await submit()).toMatchObject({ ...CHECK, sent: false, pending: "clear", decision });
+    expect(api.fetchReturnsByOrder).toHaveBeenCalledTimes(1);
+    expect(writeCalls()).toBe(0);
+  });
+
+  it.each(["forbidden", "unauthorized"])(
+    "after %s and a failed re-read it warns that the refund was not allowed",
+    async (outcome) => {
+      for (const locale of ["en", "ar"]) {
+        next.locale = locale;
+        reads(accepted(), { outcome: "error", message: "x" });
+        api.submitResolution.mockResolvedValue({ outcome });
+        const state = await submit();
+        expect(state).toMatchObject({
+          kind: "check_payments",
+          sent: true,
+          pending: "keep",
+          message: (locale === "en" ? en : ar).returnGuard.refundNotAllowedCheckPayments,
+        });
+        expect(state).not.toHaveProperty("decision");
+      }
+    },
+  );
+
+  it.each([
+    ["forbidden", en.formErrors.forbidden],
+    ["unauthorized", en.formErrors.unauthorized],
+  ])("a plain %s with a readable, undecided return stays a denial", async (outcome, message) => {
+    reads(accepted(), { outcome: "ok", list: accepted() });
+    api.submitResolution.mockResolvedValue({ outcome });
+    expect(await submit()).toMatchObject({ kind: "refused", pending: "keep", message });
+  });
+
+  it("after a denial and a stored decision shows the decision", async () => {
+    reads(accepted(), { outcome: "ok", list: stored() });
+    api.submitResolution.mockResolvedValue({ outcome: "forbidden" });
+    expect(await submit()).toMatchObject({ ...CHECK, pending: "clear", decision });
+  });
+
   it("does not talk about Payments for a lost replacement", async () => {
     reads(accepted(), { outcome: "error", message: "x" });
     api.submitResolution.mockResolvedValue({ outcome: "unknown" });

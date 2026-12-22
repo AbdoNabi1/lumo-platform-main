@@ -494,7 +494,18 @@ export async function advanceReturnAction(
 
 type StoredDecision = NonNullable<ErrorState["decision"]>;
 
-/** The stored refund decision of a return: the figures, `null` when there is none, `unread` when it cannot be read. */
+/** The refund decision a return carries, `null` when it has none. */
+function refundDecisionOf(returnRequest: ReturnV2Dto): StoredDecision | null {
+  return returnRequest.refundOutcome === "refund"
+    ? {
+        outcome: "refund",
+        amountMinor: returnRequest.refundAmountMinor,
+        currency: returnRequest.refundCurrency,
+      }
+    : null;
+}
+
+/** The same after a re-read; `unread` when it cannot be read. */
 async function readRefundDecision(
   orderId: string,
   returnId: string,
@@ -502,15 +513,7 @@ async function readRefundDecision(
   const read = await readReturns(orderId);
   if (!read.ok) return "unread";
   const own = selectOwnReturn(read.list, orderId, returnId);
-  if (own.status !== "found") return "unread";
-  const found = own.returnRequest;
-  return found.refundOutcome === "refund"
-    ? {
-        outcome: "refund",
-        amountMinor: found.refundAmountMinor,
-        currency: found.refundCurrency,
-      }
-    : null;
+  return own.status === "found" ? refundDecisionOf(own.returnRequest) : "unread";
 }
 
 function checkPaymentsState(
@@ -539,7 +542,7 @@ export async function resolveReturnAction(
 ): Promise<ReturnActionState> {
   const context = await targeted(formData);
   if (isError(context)) return context;
-  const { t, key, orderId, returnId } = context;
+  const { t, key, orderId } = context;
 
   const raw = stringField(formData, "outcome");
   if (!(RESOLUTION_OUTCOMES as readonly string[]).includes(raw)) return inputState(t, ["outcome"]);
@@ -558,22 +561,12 @@ export async function resolveReturnAction(
 
   const guard = await guardReturnWrite(context);
   if (!guard.ok) {
-    if (guard.refusal !== "staleVersion") return guardState(guard, t);
-    const stored = await readRefundDecision(orderId, returnId);
-    return stored === null || stored === "unread"
-      ? guardState(guard, t)
-      : checkPaymentsState(t, stored, false);
+    const stale = guard.returnRequest === undefined ? null : refundDecisionOf(guard.returnRequest);
+    return stale === null ? guardState(guard, t) : checkPaymentsState(t, stale, false);
   }
   const { returnRequest } = guard;
-  if (returnRequest.refundOutcome === "refund") {
-    const { refundAmountMinor, refundCurrency } = returnRequest;
-    const stored = {
-      outcome: "refund" as const,
-      amountMinor: refundAmountMinor,
-      currency: refundCurrency,
-    };
-    return checkPaymentsState(t, stored, false);
-  }
+  const already = refundDecisionOf(returnRequest);
+  if (already !== null) return checkPaymentsState(t, already, false);
 
   const result = await reach(orderId, () =>
     submitResolution(returnRequest.id, { outcome, ...refund }, key),
@@ -592,7 +585,14 @@ export async function resolveReturnAction(
   }
   if (refund !== undefined) {
     const stored = await readRefundDecision(orderId, returnRequest.id);
-    if (stored !== null) return checkPaymentsState(t, stored, true);
+    if (stored !== null) {
+      const state = checkPaymentsState(t, stored, true);
+      const denied = result.outcome === "unauthorized" || result.outcome === "forbidden";
+      // a denial with nothing readable: say both, and that an earlier attempt may have been decided
+      return denied && stored === "unread"
+        ? { ...state, message: t.returnGuard.refundNotAllowedCheckPayments }
+        : state;
+    }
   }
   return failureState(result, t, "resolution");
 }
