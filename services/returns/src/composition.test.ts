@@ -1,10 +1,24 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Database } from "@platform/db";
 import { InMemoryEventSerializer } from "@platform/domain-events/testing";
+import type { ReceivePackage } from "./application/return-lifecycle.use-cases";
 import { wireReturns } from "./composition";
 import { UnavailableReturnStockPort } from "./infrastructure/unavailable-return-stock-port";
 import { InMemoryReturnOrders } from "./infrastructure/in-memory-return-orders";
 
+// Wiring probe: records the exact dependencies the composition root hands to ReceivePackage.
+const captured = vi.hoisted(() => [] as { shippingPort?: unknown }[]);
+vi.mock("./application/return-lifecycle.use-cases", async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  const Base = actual["ReceivePackage"] as typeof ReceivePackage;
+  class CapturingReceivePackage extends Base {
+    constructor(receiveDeps: ConstructorParameters<typeof ReceivePackage>[0]) {
+      super(receiveDeps);
+      captured.push(receiveDeps);
+    }
+  }
+  return { ...actual, ReceivePackage: CapturingReceivePackage };
+});
 const deps = {
   serializer: new InMemoryEventSerializer(),
   idGenerator: { generate: () => "0000000a-0000-4000-8000-0000000000aa" },
@@ -85,8 +99,15 @@ describe("returns composition", () => {
     expect(accepted.status).toBe(200);
     expect((await graph.repository.findById(id, "a"))?.status.value).toBe("items_accepted");
   });
-  it("does not wire a default shipping verifier", async () => {
-    const graph = wireReturns(deps);
-    expect(graph.returns.receive).toBeTypeOf("function");
+  it("wires no default shipping verifier, and passes an injected one through unchanged", () => {
+    captured.length = 0;
+    wireReturns(deps);
+    expect(captured).toHaveLength(1);
+    expect(captured[0]?.shippingPort).toBeUndefined();
+    expect("shippingPort" in (captured[0] ?? {})).toBe(false);
+    const verifier = { verifyReturnShipment: vi.fn() };
+    wireReturns({ ...deps, shippingPort: verifier });
+    expect(captured).toHaveLength(2);
+    expect(captured[1]?.shippingPort).toBe(verifier);
   });
 });

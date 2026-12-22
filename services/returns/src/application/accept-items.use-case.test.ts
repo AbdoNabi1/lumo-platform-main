@@ -1,9 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AcceptItems } from "./accept-items.use-case";
-import { ReturnStockRefusedError, type ReturnStockPort } from "./ports";
+import { ReturnStockRefusedError, type ReturnOrdersPort, type ReturnStockPort } from "./ports";
+import type { ReturnRequestRepository } from "../domain/return-request-repository";
 import { ReturnRefusalError } from "../domain/errors";
 import { ConcurrencyError } from "@platform/utils";
+import { RefundDecision } from "../domain/value-objects/refund-decision";
 import { InMemoryReturnOrders } from "../infrastructure/in-memory-return-orders";
+import { ReturnRequestMapper } from "../infrastructure/return-request.mapper";
 import {
   lifecycleHarness,
   HARNESS_TENANT,
@@ -396,29 +399,225 @@ describe("AcceptItems", () => {
     expect(replay.ok && replay.value.lines).toEqual(outcomes);
     expect(x.stock.apply).toHaveBeenCalledTimes(1);
   });
-  it("notifies only after the transaction commits", async () => {
-    const x = await setup();
-    let committed = false;
+  /**
+   * Wraps the unit of work so the commit state and the transaction object are RECORDED, and builds an AcceptItems whose
+   * notification channels record that state when they fire. Assertions are made OUTSIDE the callbacks, because
+   * `notifyBestEffort` swallows anything a channel throws.
+   */
+  function observed(x: Awaited<ReturnType<typeof setup>>) {
     const original = x.h.deps.unitOfWork;
+    const state = { committed: false, runs: 0, txs: [] as unknown[] };
     const unitOfWork = {
       run: async <T>(tenantId: string, work: (tx: unknown) => Promise<T>) => {
-        const result = await original.run(tenantId, work);
-        committed = true;
+        state.committed = false;
+        state.runs += 1;
+        const result = await original.run(tenantId, (tx) => {
+          state.txs.push(tx);
+          return work(tx);
+        });
+        state.committed = true;
         return result;
       },
     };
-    const notification = vi.fn(async () => {
-      expect(committed).toBe(true);
-    });
+    const fired: { channel: string; status: string; committed: boolean }[] = [];
     const useCase = new AcceptItems({
       ...x.h.deps,
       unitOfWork,
       orders: x.orders,
       stock: x.stock,
-      notifications: { notify: notification },
+      ordersPort: {
+        reportReturnOutcome: async (_orderRef, status) => {
+          fired.push({ channel: "orders", status, committed: state.committed });
+        },
+      },
+      notifications: {
+        notify: async (_orderRef, status) => {
+          fired.push({ channel: "notifications", status, committed: state.committed });
+        },
+      },
     });
-    expect((await useCase.execute(input)).ok).toBe(true);
-    expect(notification).toHaveBeenCalledTimes(1);
+    return { state, fired, useCase };
+  }
+  const mixedOutcomes = [
+    {
+      orderItemRef: HARNESS_LINE_A,
+      disposition: "restock",
+      requestedQuantity: 2,
+      appliedQuantity: 2,
+      outcome: "restocked",
+      itemId: "0000000a-0000-4000-8000-0000000000aa",
+      warehouseId: "0000000b-0000-4000-8000-0000000000bb",
+    },
+    {
+      orderItemRef: HARNESS_LINE_B,
+      disposition: "discard",
+      requestedQuantity: 3,
+      appliedQuantity: 0,
+      outcome: "no_stock_effect",
+      itemId: null,
+      warehouseId: null,
+    },
+  ];
+  it("notifies exactly once, after commit, and never again on replay", async () => {
+    const x = await setup();
+    const o = observed(x);
+    expect((await o.useCase.execute(input)).ok).toBe(true);
+    expect(o.fired).toEqual([
+      { channel: "orders", status: "items_accepted", committed: true },
+      { channel: "notifications", status: "items_accepted", committed: true },
+    ]);
+    const replay = await o.useCase.execute(input);
+    expect(replay.ok && replay.value.replay).toBe(true);
+    expect(o.fired).toHaveLength(2);
+  });
+  it("notifies once, after the winning attempt commits, across an optimistic retry", async () => {
+    const x = await setup();
+    const o = observed(x);
+    vi.spyOn(x.h.repository, "save").mockRejectedValueOnce(new ConcurrencyError("race"));
+    expect((await o.useCase.execute(input)).ok).toBe(true);
+    expect(o.state.runs).toBe(2);
+    expect(o.fired).toEqual([
+      { channel: "orders", status: "items_accepted", committed: true },
+      { channel: "notifications", status: "items_accepted", committed: true },
+    ]);
+  });
+  it("never notifies when a late stock refusal rolls the decision back", async () => {
+    const x = await setup();
+    const o = observed(x);
+    x.stock.apply.mockRejectedValueOnce(
+      new ReturnStockRefusedError(
+        new ReturnRefusalError("RESTOCK_REVIEW_REQUIRED", "late", { details: { lines: [] } }),
+      ),
+    );
+    expect(code(await o.useCase.execute(restockInput))).toBe("RESTOCK_REVIEW_REQUIRED");
+    expect(o.fired).toEqual([]);
+  });
+  it("traces a mixed decision peek, lock, reload, capacity, stock, save on one transaction", async () => {
+    const x = await setup();
+    const o = observed(x);
+    const repo: ReturnRequestRepository = x.h.repository;
+    const orderPort: ReturnOrdersPort = x.orders;
+    const trace: { step: string; tx: unknown }[] = [];
+    const read = repo.findById.bind(repo);
+    vi.spyOn(repo, "findById").mockImplementation(async (id, tenant, tx) => {
+      trace.push({ step: "read", tx });
+      return read(id, tenant, tx);
+    });
+    const list = repo.listByOrderTolerant.bind(repo);
+    vi.spyOn(repo, "listByOrderTolerant").mockImplementation(async (order, tenant, tx) => {
+      trace.push({ step: "list", tx });
+      return list(order, tenant, tx);
+    });
+    const save = repo.save.bind(repo);
+    vi.spyOn(repo, "save").mockImplementation(async (rr, tenant, tx) => {
+      trace.push({ step: "save", tx });
+      return save(rr, tenant, tx);
+    });
+    const lock = orderPort.lockAndReadInTx.bind(orderPort);
+    vi.spyOn(orderPort, "lockAndReadInTx").mockImplementation(async (ref, tenant, tx) => {
+      trace.push({ step: "lock", tx });
+      return lock(ref, tenant, tx);
+    });
+    x.stock.apply.mockImplementationOnce(async (_request, tx) => {
+      trace.push({ step: "apply", tx });
+      return { ok: true, lines: mixedOutcomes } as never;
+    });
+    const result = await o.useCase.execute(restockInput);
+    expect(result.ok && result.value.lines).toEqual(mixedOutcomes);
+    expect(trace.map((entry) => entry.step)).toEqual([
+      "read",
+      "lock",
+      "read",
+      "list",
+      "apply",
+      "save",
+    ]);
+    expect(o.state.txs).toHaveLength(1);
+    expect(trace.every((entry) => entry.tx === o.state.txs[0])).toBe(true);
+  });
+  it.each([
+    ["incomplete evidence", "legacy_incomplete", 2, restockInput, "RETURN_EVIDENCE_MISSING"],
+    ["overcommitted capacity", "inspection_completed", 1, restockInput, "RETURN_REVIEW_REQUIRED"],
+    [
+      "incomplete disposition coverage",
+      "inspection_completed",
+      2,
+      { ...restockInput, items: [restockInput.items[0]!] },
+      "VALIDATION",
+    ],
+    [
+      "a stale version",
+      "inspection_completed",
+      2,
+      { ...restockInput, expectedVersion: 0 },
+      "RETURN_STALE",
+    ],
+  ] as const)(
+    "a preflight refusal (%s) performs zero saves and zero stock applications",
+    async (_name, stage, quantityA, request, expected) => {
+      const x = await setup(stage, quantityA);
+      const save = vi.spyOn(x.h.repository, "save");
+      const outbox = x.h.outboxStore.snapshot().length;
+      const o = observed(x);
+      expect(code(await o.useCase.execute(request))).toBe(expected);
+      expect(save).not.toHaveBeenCalled();
+      expect(x.stock.apply).not.toHaveBeenCalled();
+      expect(x.h.outboxStore.snapshot()).toHaveLength(outbox);
+      expect(o.fired).toEqual([]);
+    },
+  );
+  it("replays the exact stored outcomes after resolution and close, writing nothing", async () => {
+    const x = await setup();
+    x.stock.apply.mockResolvedValueOnce({ ok: true, lines: mixedOutcomes } as never);
+    const first = await x.useCase.execute(restockInput);
+    expect(first.ok).toBe(true);
+    const accepted = await x.h.load();
+    const decision = RefundDecision.create("repair");
+    if (!decision.ok) throw decision.error;
+    accepted.decideResolution(decision.value, x.h.ids.generate(), x.h.clock.now());
+    await x.h.repository.save(accepted, HARNESS_TENANT);
+    const resolved = await x.h.load();
+    resolved.close(x.h.ids.generate(), x.h.clock.now());
+    await x.h.repository.save(resolved, HARNESS_TENANT);
+    const before = await x.h.load();
+    expect(before.status.value).toBe("closed");
+    const outbox = x.h.outboxStore.snapshot().length;
+    const save = vi.spyOn(x.h.repository, "save");
+    const o = observed(x);
+    const replay = await o.useCase.execute({ ...restockInput, expectedVersion: 0 });
+    expect(replay.ok && replay.value).toEqual({
+      returnId: HARNESS_RETURN,
+      status: "closed",
+      version: before.version,
+      replay: true,
+      lines: mixedOutcomes,
+    });
+    expect(save).not.toHaveBeenCalled();
+    expect(x.stock.apply).toHaveBeenCalledTimes(1);
+    const after = await x.h.load();
+    expect(after.version).toBe(before.version);
+    expect(after.attempts).toHaveLength(before.attempts.length);
+    expect(x.h.outboxStore.snapshot()).toHaveLength(outbox);
+    expect(o.fired).toEqual([]);
+  });
+  it("never replays stored evidence that contradicts the return", async () => {
+    const x = await setup();
+    x.stock.apply.mockResolvedValueOnce({ ok: true, lines: mixedOutcomes } as never);
+    expect((await x.useCase.execute(restockInput)).ok).toBe(true);
+    const row = ReturnRequestMapper.toRow(await x.h.load(), HARNESS_TENANT);
+    const stored = row.decision["accept"] as Record<string, unknown>;
+    x.h.repository.seedRawRow(HARNESS_TENANT, {
+      ...row,
+      createdAt: new Date(),
+      decision: {
+        accept: {
+          ...stored,
+          outcomes: mixedOutcomes.map((line) => ({ ...line, requestedQuantity: 99 })),
+        },
+      },
+    } as never);
+    await expect(x.useCase.execute(restockInput)).rejects.toThrow(/Corrupt return row/);
+    expect(x.stock.apply).toHaveBeenCalledTimes(1);
   });
   it("refuses restock for failed inspection before calling stock", async () => {
     const h = lifecycleHarness();
