@@ -13,6 +13,7 @@ import {
   shape,
   text,
   type Check,
+  uuid,
 } from "./check";
 import { RETURNS_UI_VERSION } from "./ui-version";
 
@@ -182,27 +183,58 @@ const line = shape({
   outcome: nullable(stockOutcome),
 });
 
+const candidate = shape({
+  itemId: uuid,
+  warehouseId: uuid,
+  warehouseName: nullable(text),
+  remaining: positive,
+});
+
 const previewLine = shape({
   orderItemRef: filled,
-  requestedQuantity: positive,
-  candidates: listOf(
-    shape({
-      itemId: filled,
-      warehouseId: filled,
-      warehouseName: nullable(text),
-      remaining: positive,
-    }),
-  ),
+  requestedQuantity: finite,
+  candidates: listOf(candidate),
   poolState: oneOf("eligible", "exhausted", "absent", "review", "pending"),
   shipmentPending: flag,
   manualReturnRestock: (value) =>
     isRecord(value) &&
     (value["state"] === "unavailable" ||
-      (value["state"] === "known" && count(value["quantity"]) && text(value["scope"]))),
+      (value["state"] === "known" &&
+        count(value["quantity"]) &&
+        value["scope"] === "variant_since_first_shipment")),
 });
 
-const preview: Check = (value) =>
-  isRecord(value) && (value["unavailable"] === true || listOf(previewLine)(value["lines"]));
+/**
+ * The server's own publishing rules (`services/returns` `accept-preview-validation.ts`) against the return's lines in
+ * persisted order: one entry per line, the same ref and quantity, distinct rows, an `eligible` pool with at least one,
+ * and `pending` agreeing with its flag.
+ */
+export function isPreviewOf(
+  value: unknown,
+  lines: readonly { readonly orderItemRef: string; readonly quantity: number }[],
+): value is readonly AcceptPreviewLineDto[] {
+  if (!Array.isArray(value) || value.length !== lines.length) return false;
+  return lines.every((line, index) => {
+    const stated: unknown = value[index];
+    if (!previewLine(stated)) return false;
+    const entry = stated as AcceptPreviewLineDto;
+    const rows = new Set(entry.candidates.map((row) => canonicalRef(row.itemId)));
+    return (
+      canonicalRef(entry.orderItemRef) === canonicalRef(line.orderItemRef) &&
+      entry.requestedQuantity === line.quantity &&
+      rows.size === entry.candidates.length &&
+      (entry.poolState !== "eligible" || rows.size > 0) &&
+      entry.shipmentPending === (entry.poolState === "pending")
+    );
+  });
+}
+
+/** `{ unavailable: true }` or `{ lines }`, never a mixture of the two. */
+function isPreviewAnswer(value: unknown, lines: ReturnV2Dto["items"]): boolean {
+  if (!isRecord(value)) return false;
+  if ("unavailable" in value) return value["unavailable"] === true && !("lines" in value);
+  return isPreviewOf(value["lines"], lines);
+}
 
 const returnFields = shape({
   id: filled,
@@ -236,7 +268,7 @@ const returnRequest: Check = (value) => {
   const stated = value["acceptPreview"];
   // The route always states a preview (or `unavailable`) for an inspected return.
   if (stated === undefined) return value["status"] !== "inspection_completed";
-  return preview(stated);
+  return isPreviewAnswer(stated, value["items"] as ReturnV2Dto["items"]);
 };
 
 const returnList = shape({
@@ -257,7 +289,13 @@ const returnList = shape({
   blocked: nullable(
     shape({
       code: oneOf("RETURN_REVIEW_REQUIRED"),
-      reasons: listOf(shape({ code: text, returnId: text })),
+      reasons: listOf(
+        shape({
+          code: text,
+          returnId: text,
+          orderItemRef: (value) => value === undefined || text(value),
+        }),
+      ),
     }),
   ),
   unreadable: listOf(shape({ returnId: text, orderRef: text })),

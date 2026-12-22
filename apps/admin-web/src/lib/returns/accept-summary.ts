@@ -1,5 +1,5 @@
-import { canonicalRef } from "./check";
-import type { AcceptPreviewDto, ReturnDispositionValue } from "./list-dto";
+import { canonicalRef, positive } from "./check";
+import { isPreviewOf, type AcceptPreviewDto, type ReturnDispositionValue } from "./list-dto";
 
 /**
  * Wave 3b-1b-3 — the confirmation summary of an accept decision (R2.3), recomputed on every edit: lines in persisted
@@ -52,7 +52,11 @@ export function acceptSummary(
   preview: AcceptPreviewDto | undefined,
   choices: Readonly<Record<string, AcceptChoice | undefined>>,
 ): readonly AcceptSummaryLine[] {
-  const previewed = preview !== undefined && "lines" in preview ? preview.lines : [];
+  // a preview that does not hold together with these lines is no preview at all: unknown, never zero
+  const stated: unknown = preview !== undefined && "lines" in preview ? preview.lines : undefined;
+  const readable =
+    preview !== undefined && !("unavailable" in preview) && isPreviewOf(stated, lines);
+  const previewed = readable ? stated : [];
   const balance = new Map<string, number>();
   for (const line of previewed) {
     for (const row of line.candidates) {
@@ -67,7 +71,7 @@ export function acceptSummary(
     );
     const choice = choices[line.orderItemRef];
     const blockedPool: "unavailable" | "pending" | "review" | null =
-      facts === undefined
+      facts === undefined || !positive(line.quantity)
         ? "unavailable"
         : facts.poolState === "pending" || facts.poolState === "review"
           ? facts.poolState

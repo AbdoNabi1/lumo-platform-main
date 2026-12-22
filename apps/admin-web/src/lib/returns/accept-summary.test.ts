@@ -176,3 +176,50 @@ describe("acceptSummary", () => {
     expect(canSubmitAccept([])).toBe(false);
   });
 });
+
+/* -- fix round 1, F4: the summary fails closed by itself -------------------------------------------------------- */
+
+describe("a preview whose facts are missing or disagree", () => {
+  const good = preview() as unknown as { lines: Record<string, unknown>[] };
+  const broken = (first: Record<string, unknown>) => ({
+    lines: [{ ...good.lines[0], ...first }, good.lines[1]],
+  });
+
+  it.each<[string, unknown]>([
+    ["both alternatives at once", { unavailable: true, lines: null }],
+    ["lines that are not a list", { lines: null }],
+    [
+      "an eligible pool, shipment pending, with no row",
+      broken({ shipmentPending: true, candidates: [] }),
+    ],
+    ["an eligible pool with no row", broken({ candidates: [] })],
+    ["a pending flag on an eligible pool", broken({ shipmentPending: true })],
+    ["rows that are not a list", broken({ candidates: null })],
+    ["an empty row", broken({ candidates: [candidate(ITEM_1, 0)] })],
+    ["another quantity", broken({ requestedQuantity: 1 })],
+    ["one line missing", { lines: [good.lines[0]] }],
+    ["a foreign line", broken({ orderItemRef: ITEM_2 })],
+  ])("offers no restock and states nothing for %s", (_name, stated) => {
+    const summary = acceptSummary(lines, stated as AcceptPreviewDto, both(restock(), discard));
+    expect(summary[0]).toMatchObject({
+      state: "unavailable",
+      applied: null,
+      shortfall: null,
+      itemId: null,
+      restockOffered: false,
+    });
+    expect(summary[1]).toMatchObject({ state: "no_stock", applied: 0 });
+    expect(canSubmitAccept(summary)).toBe(false);
+    const without = acceptSummary(lines, stated as AcceptPreviewDto, both(discard, discard));
+    expect(canSubmitAccept(without)).toBe(true);
+  });
+
+  it.each([0, 1.5, -1])("never estimates a line with a stored quantity of %s", (quantity) => {
+    const stated = {
+      lines: [{ ...good.lines[0], requestedQuantity: quantity }, good.lines[1]],
+    } as unknown as AcceptPreviewDto;
+    const odd = [{ ...lines[0]!, quantity }, lines[1]!];
+    const summary = acceptSummary(odd, stated, both(restock(), discard));
+    expect(summary[0]).toMatchObject({ state: "unavailable", applied: null });
+  });
+});
