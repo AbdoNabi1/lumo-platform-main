@@ -1,3 +1,4 @@
+import type { AcceptItems, AcceptDecisionInput } from "../application/accept-items.use-case";
 import type { Result } from "@platform/types";
 import type { DomainError } from "@platform/utils";
 import type {
@@ -41,6 +42,7 @@ export interface ReturnsControllerDeps {
   readonly markReturnReceived: MarkReturnReceived;
   readonly inspectItems: InspectItems;
   readonly rejectItems: RejectItems;
+  readonly acceptItems: AcceptItems;
   readonly advanceReturn: AdvanceReturn;
   readonly decideResolution: DecideResolution;
   readonly getReturnByOrder: GetReturnByOrder;
@@ -87,6 +89,10 @@ export class ReturnsController {
 
   async inspection(input: InspectItemsInput): Promise<ControllerResponse> {
     return present(await this.deps.inspectItems.execute(input), 200);
+  }
+
+  async acceptDecision(input: AcceptDecisionInput): Promise<ControllerResponse> {
+    return present(await this.deps.acceptItems.execute(input), 200);
   }
 
   async rejectItems(input: RejectItemsInput): Promise<ControllerResponse> {

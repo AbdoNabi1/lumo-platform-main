@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { walkToInspectionCompleted } from "../testing/accepted-return-fixture";
 import type { Clock, IdGenerator } from "@platform/contracts";
 import { ProductRef, UniqueEntityId } from "@platform/domain";
 import { InMemoryEventSerializer } from "@platform/domain-events/testing";
@@ -72,6 +73,46 @@ function aReturn(
 }
 
 describe("ListReturnsByOrder", () => {
+  it("reads a preview under the order lock only for inspected returns, and fails closed on preview errors", async () => {
+    expect.hasAssertions();
+    const { repo, orders } = build();
+    const inspected = aReturn(1);
+    walkToInspectionCompleted(inspected, { generate: () => rid(901) }, clock);
+    await repo.save(inspected, TENANT);
+    await repo.save(aReturn(2), TENANT);
+    const preview = vi.fn(async () => ({
+      lines: [
+        {
+          orderItemRef: LINE,
+          requestedQuantity: 1,
+          candidates: [],
+          poolState: "absent" as const,
+          shipmentPending: false,
+          manualReturnRestock: { state: "unavailable" as const },
+        },
+      ],
+    }));
+    const lock = vi.spyOn(orders, "lockAndReadInTx");
+    const list = new ListReturnsByOrder({
+      returns: repo,
+      orders,
+      unitOfWork: new InMemoryTenantScopedUnitOfWork(),
+      stock: { preview, apply: vi.fn() },
+    });
+    const result = await list.execute({ tenantId: TENANT, orderRef: ORDER, actorId: "staff" });
+    expect(result.ok && result.value.acceptPreviews[rid(1)]).toEqual(
+      await preview.mock.results[0]?.value,
+    );
+    expect(result.ok && result.value.acceptPreviews[rid(2)]).toBeUndefined();
+    expect(lock).toHaveBeenCalledOnce();
+    expect(preview).toHaveBeenCalledOnce();
+    preview.mockRejectedValueOnce(new Error("unavailable"));
+    const fallback = await list.execute({ tenantId: TENANT, orderRef: ORDER, actorId: "staff" });
+    expect(fallback.ok && fallback.value.acceptPreviews[rid(1)]).toEqual({ unavailable: true });
+    preview.mockResolvedValueOnce({ lines: [] });
+    const malformed = await list.execute({ tenantId: TENANT, orderRef: ORDER, actorId: "staff" });
+    expect(malformed.ok && malformed.value.acceptPreviews[rid(1)]).toEqual({ unavailable: true });
+  });
   it("answers 404 for an unknown order, a non-UUID ref and another tenant's order", async () => {
     expect.hasAssertions();
     const { list } = build();

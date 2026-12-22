@@ -1,4 +1,16 @@
 export { wireReturns } from "./composition";
+export { ReturnStockRefusedError } from "./application/ports";
+export type {
+  AcceptDecisionInput,
+  AcceptDecisionOutput,
+  AcceptItemsDeps,
+} from "./application/accept-items.use-case";
+export type {
+  AcceptIntentLine,
+  ReturnLineOutcome,
+  RestockOutcomeKind,
+} from "./domain/value-objects/accept-decision";
+export type { ReturnDispositionValue } from "./domain/value-objects/return-disposition";
 export type { ReturnsWiringDeps, WiredReturns } from "./composition";
 export type {
   PaymentsPort,
@@ -6,6 +18,12 @@ export type {
   ReturnOrderFacts,
   ReturnOrderLine,
   ReturnOrdersPort,
+  AcceptPreviewDto,
+  ReturnStockPort,
+  ReturnStockLine,
+  ReturnStockRequest,
+  ReturnStockRefusal,
+  ReturnStockResult,
   TenantScopedUnitOfWork,
 } from "./application/ports";
 export {

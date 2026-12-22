@@ -2,6 +2,7 @@ import type { UseCase } from "@platform/application";
 import { err, ok, type Result } from "@platform/types";
 import { type DomainError, NotFoundError } from "@platform/utils";
 import {
+  canonicalRef,
   computeReturnCapacity,
   type ReturnableLine,
   type ReviewReason,
@@ -9,13 +10,22 @@ import {
 } from "../domain/return-capacity";
 import type { ReturnRequest } from "../domain/return-request";
 import type { ReturnRequestRepository } from "../domain/return-request-repository";
-import type { ReturnOrdersPort, TenantScopedUnitOfWork } from "./ports";
+import type {
+  AcceptPreviewDto,
+  ReturnOrdersPort,
+  ReturnStockPort,
+  TenantScopedUnitOfWork,
+} from "./ports";
 import { withTransactionRetry } from "./transaction-retry";
+
+class PreviewReadFailed extends Error {}
 
 export interface ListReturnsByOrderInput {
   /** ADR-0014 (WP-10, T10.3): per-call tenant scope. */
   readonly tenantId: string;
   readonly orderRef: string;
+  /** Authenticated principal when preview is requested; absent means unavailable. */
+  readonly actorId?: string;
 }
 
 export interface ReturnListResult {
@@ -34,12 +44,16 @@ export interface ReturnListResult {
   } | null;
   /** Set when a NEW create would be refused for the order's own state; reads and replays are never suppressed. */
   readonly createRefusal: "RETURN_ORDER_NOT_SHIPPED" | null;
+  readonly acceptPreviews: Readonly<
+    Record<string, AcceptPreviewDto | { readonly unavailable: true }>
+  >;
 }
 
 export interface ListReturnsByOrderDeps {
   readonly returns: ReturnRequestRepository;
   readonly unitOfWork: TenantScopedUnitOfWork;
   readonly orders: ReturnOrdersPort;
+  readonly stock?: ReturnStockPort;
 }
 
 /**
@@ -58,18 +72,118 @@ export class ListReturnsByOrder implements UseCase<
     this.deps = deps;
   }
 
-  execute(input: ListReturnsByOrderInput): Promise<Result<ReturnListResult, DomainError>> {
+  async execute(input: ListReturnsByOrderInput): Promise<Result<ReturnListResult, DomainError>> {
+    try {
+      return await this.read(input, true);
+    } catch (error) {
+      if (!(error instanceof PreviewReadFailed)) throw error;
+      return this.read(input, false);
+    }
+  }
+
+  private read(
+    input: ListReturnsByOrderInput,
+    allowPreview: boolean,
+  ): Promise<Result<ReturnListResult, DomainError>> {
     return withTransactionRetry(5, () =>
       this.deps.unitOfWork.run<Result<ReturnListResult, DomainError>>(
         input.tenantId,
         async (tx) => {
-          const facts = await this.deps.orders.readInTx(input.orderRef, input.tenantId, tx);
+          let facts = await this.deps.orders.readInTx(input.orderRef, input.tenantId, tx);
           if (facts === null) return err(new NotFoundError("Order not found"));
-          const listing = await this.deps.returns.listByOrderTolerant(
+          let listing = await this.deps.returns.listByOrderTolerant(
             facts.canonicalRef,
             input.tenantId,
             tx,
           );
+          const shouldPreview =
+            allowPreview &&
+            this.deps.stock !== undefined &&
+            typeof input.actorId === "string" &&
+            /\S/.test(input.actorId) &&
+            listing.returns.some((rr) => rr.status.value === "inspection_completed");
+          if (shouldPreview) {
+            try {
+              facts = await this.deps.orders.lockAndReadInTx(
+                facts.canonicalRef,
+                input.tenantId,
+                tx,
+              );
+              if (facts === null) throw new PreviewReadFailed();
+              listing = await this.deps.returns.listByOrderTolerant(
+                facts.canonicalRef,
+                input.tenantId,
+                tx,
+              );
+            } catch {
+              throw new PreviewReadFailed();
+            }
+          }
+          const acceptPreviews: Record<string, AcceptPreviewDto | { unavailable: true }> = {};
+          for (const rr of listing.returns) {
+            if (rr.status.value !== "inspection_completed") continue;
+            if (!shouldPreview || !this.deps.stock || !input.actorId) {
+              acceptPreviews[rr.id.toString()] = { unavailable: true };
+              continue;
+            }
+            try {
+              const lockedFacts = facts;
+              const lines = rr.items.map((item) => {
+                const orderLine = lockedFacts.lines.find(
+                  (line) => canonicalRef(line.orderItemRef) === canonicalRef(item.orderItemRef),
+                );
+                if (
+                  !orderLine ||
+                  orderLine.productRef !== item.productRef.value ||
+                  (item.variantRef !== null && item.variantRef !== orderLine.variantRef)
+                )
+                  throw new Error("invalid return line");
+                return {
+                  orderItemRef: canonicalRef(item.orderItemRef),
+                  productRef: item.productRef.value,
+                  variantRef: item.variantRef ?? orderLine.variantRef,
+                  quantity: item.quantity,
+                  disposition: "restock" as const,
+                  itemId: null,
+                };
+              });
+              const preview = await this.deps.stock.preview(
+                {
+                  tenantId: input.tenantId,
+                  returnId: rr.id.toString(),
+                  orderRef: facts.canonicalRef,
+                  orderRefAliases: facts.orderRefAliases,
+                  actorId: input.actorId,
+                  lines,
+                  orderLineIdentities: facts.lines.map((line) => ({
+                    productId: line.productRef,
+                    variantId: line.variantRef,
+                  })),
+                },
+                tx,
+              );
+              if (
+                !preview ||
+                !Array.isArray(preview.lines) ||
+                preview.lines.length !== lines.length ||
+                lines.some(
+                  (line, i) =>
+                    canonicalRef(preview.lines[i]?.orderItemRef ?? "") !== line.orderItemRef ||
+                    preview.lines[i]?.requestedQuantity !== line.quantity ||
+                    !Array.isArray(preview.lines[i]?.candidates) ||
+                    !["eligible", "exhausted", "absent", "review", "pending"].includes(
+                      preview.lines[i]?.poolState ?? "",
+                    ) ||
+                    typeof preview.lines[i]?.shipmentPending !== "boolean" ||
+                    !preview.lines[i]?.manualReturnRestock,
+                )
+              )
+                throw new Error("invalid stock preview");
+              acceptPreviews[rr.id.toString()] = preview;
+            } catch {
+              throw new PreviewReadFailed();
+            }
+          }
           const capacity = computeReturnCapacity(facts, listing.returns, {
             unreadable: listing.unreadable,
           });
@@ -86,6 +200,7 @@ export class ListReturnsByOrder implements UseCase<
               facts.cancelled && !facts.hasShipmentEvidence
                 ? ("RETURN_ORDER_NOT_SHIPPED" as const)
                 : null,
+            acceptPreviews,
           });
         },
       ),

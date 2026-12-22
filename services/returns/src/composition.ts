@@ -10,6 +10,7 @@ import {
   rootEventContext,
   type Subscriber,
 } from "@platform/messaging";
+import { AcceptItems } from "./application/accept-items.use-case";
 import { CreateReturnRequest } from "./application/create-return-request.use-case";
 import { GetReturnByOrder } from "./application/get-return-by-order.use-case";
 import { InspectItems } from "./application/inspect-items.use-case";
@@ -27,6 +28,7 @@ import type {
   PaymentsPort,
   RefundVerificationPort,
   ReturnOrdersPort,
+  ReturnStockPort,
   ShippingPort,
   TenantScopedUnitOfWork,
 } from "./application/ports";
@@ -38,6 +40,7 @@ import {
   InMemoryPaymentsAdapter,
   InMemoryRefundVerificationAdapter,
 } from "./infrastructure/in-memory-port-adapters";
+import { UnavailableReturnStockPort } from "./infrastructure/unavailable-return-stock-port";
 import { InMemoryReturnOrders } from "./infrastructure/in-memory-return-orders";
 import { InMemoryTenantScopedUnitOfWork } from "./infrastructure/in-memory-unit-of-work";
 import { PrismaReturnRequestRepository } from "./infrastructure/prisma-return-request-repository";
@@ -87,6 +90,8 @@ export interface ReturnsWiringDeps {
    * (`InMemoryReturnOrders.seed`).
    */
   readonly orders?: ReturnOrdersPort;
+  /** Fails closed by default until the T3b coordinator is injected. */
+  readonly stock?: ReturnStockPort;
   /**
    * The tenant-scoped transaction every use case runs in. `apps/admin` passes Inventory's unit of work so there is one
    * transaction machinery; absent ⇒ Returns' own (`PrismaTenantUnitOfWork` / in-memory with scoped rollback).
@@ -118,6 +123,7 @@ function buildController(
   const ordersPort = new InMemoryOrdersAdapter();
   const notifications = new InMemoryNotificationAdapter();
   const paymentsPort = deps.paymentsPort ?? new InMemoryPaymentsAdapter();
+  const stock = deps.stock ?? new UnavailableReturnStockPort();
   const refundVerification = deps.refundVerification ?? new InMemoryRefundVerificationAdapter();
 
   const lifecycleDeps = {
@@ -146,10 +152,11 @@ function buildController(
     markReturnReceived: new MarkReturnReceived(lifecycleDeps),
     inspectItems: new InspectItems(lifecycleDeps),
     rejectItems: new RejectItems(lifecycleDeps),
+    acceptItems: new AcceptItems({ ...lifecycleDeps, orders, stock }),
     advanceReturn: new AdvanceReturn(lifecycleDeps),
     decideResolution: new DecideResolution({ ...lifecycleDeps, paymentsPort, refundVerification }),
     getReturnByOrder: new GetReturnByOrder({ returnRequests: returns, unitOfWork, orders }),
-    listReturnsByOrder: new ListReturnsByOrder({ returns, unitOfWork, orders }),
+    listReturnsByOrder: new ListReturnsByOrder({ returns, unitOfWork, orders, stock }),
   });
 }
 
