@@ -319,7 +319,11 @@ describe.runIf(Boolean(databaseUrl))("return restock coordinator on a real datab
       controls.claimed.push(entry.itemId.toLowerCase());
       if (controls.loseClaimAt === nth) return false;
       const claimed = await inventory.adjustmentLog.claimOrderReturn(entry, tenantId, tx);
-      if (controls.failAfterClaimAt === nth) throw sentinel("after the SECOND REAL ledger claim");
+      // the sentinel means "the REAL claim INSERTED its row": a conflicting (false) claim is never masked by it, it
+      // goes down the real lost-claim path and fails the case that armed this stage
+      if (controls.failAfterClaimAt === nth && claimed === true) {
+        throw sentinel("after the SECOND REAL ledger claim");
+      }
       return claimed;
     };
     const restock = new RestockReturnedItems({
@@ -422,7 +426,8 @@ describe.runIf(Boolean(databaseUrl))("return restock coordinator on a real datab
   /** An open order, one line per spec, its stock received and reserved through the production use cases. */
   async function seedOrder(tenantId: string, specs: readonly LineSpec[]): Promise<SeededOrder> {
     tracked.tenants.add(tenantId);
-    const orderId = crypto.randomUUID();
+    // always at least one letter, so an upper-cased alias of it is a DISTINCT spelling
+    const orderId = `a${crypto.randomUUID().slice(1)}`;
     await prisma.order.create({
       data: {
         id: orderId,
@@ -897,6 +902,7 @@ describe.runIf(Boolean(databaseUrl))("return restock coordinator on a real datab
     const atCas = new Promise<void>((resolve) => {
       reachedCas = resolve;
     });
+    const baselineAttempts = new Set(baseline.attempts.map((attempt) => attempt.id));
     // only the FIRST transaction of the measured window (the accept) is paused, immediately before its CAS write
     resetControls({
       hooks: (attempt): Record<string, Hook> =>
@@ -913,30 +919,55 @@ describe.runIf(Boolean(databaseUrl))("return restock coordinator on a real datab
     });
 
     const losing = accept(order, returnId, restockItems(order, [0]));
-    await atCas;
-    const rejection = await returns.rejectItems({
-      tenantId: order.tenantId,
-      returnId,
-      actorId: ACTOR,
-    });
-    expect(rejection.status).toBe(200);
-    release();
+    let winner: Awaited<ReturnType<typeof snapshot>>;
+    try {
+      await atCas;
+      const rejection = await returns.rejectItems({
+        tenantId: order.tenantId,
+        returnId,
+        actorId: ACTOR,
+      });
+      expect(rejection.status).toBe(200);
+      // the winner's COMMITTED evidence, read on the independent connection while the accept is still paused
+      winner = await snapshot(order.tenantId);
+    } finally {
+      release();
+      await Promise.allSettled([losing]);
+    }
     const lost = await losing;
 
-    // exactly one winner (the rejection); the accept's first attempt lost its CAS, its fresh retry read the rejection
+    // exactly one winner (the rejection): one version step, rejected by ACTOR with no accept decision, ONE new failed
+    // accept attempt and the rejection event alone
+    expect(winner.returnRows).toHaveLength(1);
+    expect(winner.returnRows[0]?.status).toBe("items_rejected");
+    expect(winner.returnRows[0]?.version).toBe((baseline.returnRows[0]?.version ?? -1) + 1);
+    expect(winner.returnRows[0]?.decision).toEqual({
+      reject: { actorId: ACTOR, decidedAt: expect.any(String) as unknown },
+    });
+    const newAttempts = winner.attempts.filter((attempt) => !baselineAttempts.has(attempt.id));
+    expect(newAttempts.map((a) => [a.returnId, a.kind, a.outcome])).toEqual([
+      [returnId, "accept", "failed"],
+    ]);
+    const added = winner.outbox.filter((entry) => !baselineOutbox.has(entry.id));
+    expect(added.map((entry) => [entry.producer, entry.topic, entry.key])).toEqual([
+      ["returns", "returns.items.rejected.v1", returnId],
+    ]);
+    // the accept's first attempt lost its CAS, its fresh retry read the rejection and answered exactly that conflict,
+    // and the loser left NOTHING behind
     expect(lost.status).toBe(409);
-    expect(JSON.stringify(lost.body)).toContain("not ready for acceptance");
+    expect(lost.body).toEqual({
+      code: "BUSINESS_RULE",
+      message: "Return is not ready for acceptance",
+      retryable: false,
+      fields: [],
+    });
     expect(controls.txs.size).toBe(3);
     const after = await snapshot(order.tenantId);
-    expect(after.returnRows[0]?.status).toBe("items_rejected");
-    expect(after.returnRows[0]?.version).toBe((baseline.returnRows[0]?.version ?? -1) + 1);
+    expect(after).toEqual(winner);
     expect(after.stock).toEqual(baseline.stock);
     expect(after.reservations).toEqual(baseline.reservations);
     expect(after.ledger).toEqual(baseline.ledger);
     expect(await returnLedgerOf(order.tenantId)).toEqual([]);
-    const added = after.outbox.filter((entry) => !baselineOutbox.has(entry.id));
-    expect(added.length).toBeGreaterThan(0);
-    expect(added.every((entry) => entry.producer === "returns")).toBe(true);
   });
 
   it("a pending sibling fulfilment of the SAME SKU answers 409 SHIPMENT_STOCK_PENDING with its id and writes nothing; the retry succeeds once its deduction committed", async () => {
@@ -1011,24 +1042,24 @@ describe.runIf(Boolean(databaseUrl))("return restock coordinator on a real datab
   });
 
   /** A lettered alias of the canonical order id: a DISTINCT spelling PostgreSQL's uuid type reads as the same order. */
-  const aliasOf = (order: SeededOrder): string => {
-    const alias = order.orderId.toUpperCase();
-    if (alias === order.orderId)
-      throw new Error("fixture: the order id has no letter to upper-case");
-    return alias;
-  };
+  const aliasOf = (order: SeededOrder): string => order.orderId.toUpperCase(); // seedOrder ids always have a letter
 
-  it("a deduction recorded under another spelling of the order id (the fulfilment AND its ledger row carry the lettered alias) is still the order's deduction, and the new credit is written under the canonical id", async () => {
-    const order = await seedOrder(newTenant(), [{ quantity: 2 }]);
-    const fulfilment = await shipped(order, [{ line: 0, quantity: 2 }]);
+  /** L-A1: aliases are discovered from FULFILMENT rows, so a fulfilment and its deduction move to the alias together. */
+  async function moveToAlias(order: SeededOrder, fulfilment: string): Promise<string> {
     const alias = aliasOf(order);
-    // L-A1: aliases are discovered from FULFILMENT rows, so the matching fulfilment and its deduction move together
     await prisma.fulfillmentOrder.updateMany({
       where: { id: fulfilment, tenantId: order.tenantId },
       data: { orderRef: alias },
     });
     await prisma.$executeRaw`UPDATE "inventory"."inventory_adjustments" SET "order_ref" = ${alias}
       WHERE "tenant_id" = ${order.tenantId} AND "kind" = 'order_shipment' AND "fulfillment_order_id" = ${fulfilment}::uuid`;
+    return alias;
+  }
+
+  it("a deduction recorded under another spelling of the order id (the fulfilment AND its ledger row carry the lettered alias) is still the order's deduction, and the new credit is written under the canonical id", async () => {
+    const order = await seedOrder(newTenant(), [{ quantity: 2 }]);
+    const fulfilment = await shipped(order, [{ line: 0, quantity: 2 }]);
+    const alias = await moveToAlias(order, fulfilment);
     const storedFulfilment = await prisma.fulfillmentOrder.findFirst({
       where: { id: fulfilment, tenantId: order.tenantId },
     });
@@ -1184,7 +1215,7 @@ describe.runIf(Boolean(databaseUrl))("return restock coordinator on a real datab
   });
 
   it("a choice naming ANOTHER tenant's stock row is never honoured: the refusal lists this order's own candidates and neither tenant changes", async () => {
-    const { order } = await twoWarehouseOrder();
+    const { order, a, b } = await twoWarehouseOrder();
     const foreignOrder = await seedOrder(newTenant(), [{ quantity: 2 }]);
     await shipped(foreignOrder, [{ line: 0, quantity: 2 }]);
     const foreignItem = foreignOrder.lines[0]?.rows[0]?.itemId ?? "";
@@ -1196,6 +1227,30 @@ describe.runIf(Boolean(databaseUrl))("return restock coordinator on a real datab
 
     expect(refused.status).toBe(409);
     expect(refused.body).toMatchObject({ code: "RESTOCK_LOCATION_REQUIRED" });
+    // the refreshed list is EXACTLY this order's two own rows, never an empty or partial one
+    const refusedLines = (
+      refused.body as {
+        details: {
+          lines: {
+            orderItemRef: string;
+            candidates: { itemId: string; warehouseId: string; remaining: number }[];
+          }[];
+        };
+      }
+    ).details.lines;
+    expect(refusedLines.map((line) => line.orderItemRef)).toEqual([order.lines[0]?.lineId]);
+    const byItem = (x: readonly unknown[], y: readonly unknown[]): number =>
+      String(x[0]).localeCompare(String(y[0]));
+    expect(
+      (refusedLines[0]?.candidates ?? [])
+        .map((c) => [c.itemId, c.warehouseId, c.remaining])
+        .sort(byItem),
+    ).toEqual(
+      [
+        [a?.itemId, a?.warehouseId, 2],
+        [b?.itemId, b?.warehouseId, 2],
+      ].sort(byItem),
+    );
     expect(JSON.stringify(refused.body)).not.toContain(foreignItem);
     expect(await snapshot(order.tenantId)).toEqual(baseline);
     expect(await snapshot(foreignOrder.tenantId)).toEqual(foreignBaseline);
@@ -1555,7 +1610,17 @@ describe.runIf(Boolean(databaseUrl))("return restock coordinator on a real datab
         expect(retried.body).toMatchObject({ replay: false });
         expect(await returnLedgerOf(order.tenantId, returnId)).toHaveLength(2);
         const after = await snapshot(order.tenantId);
-        expect(after.reservations).toEqual(baseline.reservations); // the surviving reservations are untouched
+        // the surviving reservations keep every persisted business field. NOT `createdAt`: a successful save deletes
+        // and re-inserts an item's reservation set, which stamps it anew (a rollback, above, restores the full rows)
+        const persisted = (rows: typeof baseline.reservations) =>
+          rows.map(({ id, tenantId, itemId, quantity, reference }) => ({
+            id,
+            tenantId,
+            itemId,
+            quantity,
+            reference,
+          }));
+        expect(persisted(after.reservations)).toEqual(persisted(baseline.reservations));
         expect(after.stock.map((item) => item.reserved)).toEqual([1, 1]);
         expect(after.stock.map((item) => item.onHand)).toEqual([10, 10]);
       },
@@ -1639,16 +1704,48 @@ describe.runIf(Boolean(databaseUrl))("return restock coordinator on a real datab
 
   // ------------------------------------------------------------------------ the shipped preview (manual overlap, SQL)
 
-  it("the SHIPPED preview reads the manual return_restock overlap from the real ledger under RLS: exact quantity over rows at/after the earliest anchor only, never system order_return rows, other tenants, products, variants, reasons or negative deltas", async () => {
-    const order = await seedOrder(newTenant(), [{ quantity: 3 }]);
-    await shipped(order, [{ line: 0, quantity: 3 }]);
-    const line = order.lines[0];
-    const row = line?.rows[0];
-    const anchorRow = await prisma.inventoryAdjustment.findFirst({
+  it("the SHIPPED preview reads the manual return_restock overlap from the real ledger under RLS: exact quantity over rows at/after the earliest anchor only (the earliest across ALIASES), never system order_return rows, other tenants, products, variants, reasons or negative deltas", async () => {
+    const order = await seedOrder(newTenant(), [
+      { quantity: 3, rows: [{ onHand: 10, reserve: 0 }] },
+    ]);
+    // TWO settled shipments of the one stock row; the EARLIER one is then recorded under the lettered alias
+    await reserveRow(order, 0, 0, 1);
+    const earlier = await shipped(order, [{ line: 0, quantity: 1 }]);
+    await reserveRow(order, 0, 0, 2);
+    const later = await shipped(order, [{ line: 0, quantity: 2 }]);
+    const alias = await moveToAlias(order, earlier);
+    const anchor = new Date("2026-01-10T00:00:00.000Z");
+    const laterAt = new Date("2026-01-11T00:00:00.000Z");
+    for (const [fulfillmentOrderId, createdAt] of [
+      [earlier, anchor],
+      [later, laterAt],
+    ] as const) {
+      await prisma.inventoryAdjustment.updateMany({
+        where: { tenantId: order.tenantId, kind: "order_shipment", fulfillmentOrderId },
+        data: { createdAt },
+      });
+    }
+    const shipmentRows = await prisma.inventoryAdjustment.findMany({
       where: { tenantId: order.tenantId, kind: "order_shipment" },
       orderBy: { createdAt: "asc" },
     });
-    const anchor = anchorRow?.createdAt ?? new Date(Number.NaN);
+    expect(
+      shipmentRows.map((r) => [r.fulfillmentOrderId, r.orderRef, r.createdAt, r.delta]),
+    ).toEqual([
+      [earlier, alias, anchor, -1],
+      [later, order.orderId, laterAt, -2],
+    ]);
+    const storedFulfilments = await prisma.fulfillmentOrder.findMany({
+      where: { tenantId: order.tenantId },
+    });
+    expect(new Map(storedFulfilments.map((f) => [f.id, f.orderRef]))).toEqual(
+      new Map([
+        [earlier, alias],
+        [later, order.orderId],
+      ]),
+    );
+    const line = order.lines[0];
+    const row = line?.rows[0];
     const at = (offsetMs: number): Date => new Date(anchor.getTime() + offsetMs);
     const manual = (over: {
       readonly kind: "receive" | "adjust";
