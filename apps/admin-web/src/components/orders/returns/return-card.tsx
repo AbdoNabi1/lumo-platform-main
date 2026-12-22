@@ -11,6 +11,9 @@ import type { ReturnLineDto, ReturnV2Dto } from "@/lib/returns/list-dto";
 import type { Dictionary } from "@/messages/en";
 import { CloseForm } from "./close-form";
 import { DecisionForm } from "./decision-form";
+import { InspectionForm } from "./inspection-form";
+import { ReceiveForm } from "./receive-form";
+import { RejectItemsForm } from "./reject-items-form";
 import { RmaForm } from "./rma-form";
 import type { ReturnIdentity } from "./use-return-operation";
 
@@ -140,9 +143,15 @@ export function ReturnCard({
           </div>
           <ul className="flex flex-col gap-2">
             {returnRequest.items.map((line) => (
-              <li key={line.orderItemRef} className="border-border rounded-xl border p-3">
+              <li
+                key={line.orderItemRef}
+                aria-labelledby={`${returnHeadingId(id)}-${line.orderItemRef}`}
+                className="border-border rounded-xl border p-3"
+              >
                 <p className="font-medium">
-                  <bdi dir="auto">{names[line.orderItemRef.toLowerCase()] ?? line.productRef}</bdi>{" "}
+                  <bdi dir="auto" id={`${returnHeadingId(id)}-${line.orderItemRef}`}>
+                    {names[line.orderItemRef.toLowerCase()] ?? line.productRef}
+                  </bdi>{" "}
                   <span className="tabular-nums">× {line.quantity}</span>
                 </p>
                 <p className="text-muted-foreground">
@@ -156,9 +165,13 @@ export function ReturnCard({
                 {status !== "requested" && status !== "approved" && status !== "rejected" && (
                   <p className="text-muted-foreground">{inspectionText(line, t)}</p>
                 )}
+                <InspectionForm {...owner} line={line} permitted={permissions.canInspect} />
               </li>
             ))}
           </ul>
+          {returnRequest.inspectionReview && <p>{copy.inspectionReviewReturn}</p>}
+          <ReceiveForm {...owner} permitted={permissions.canReceive} />
+          <RejectItemsForm {...owner} permitted={permissions.canAccept} />
           <DecisionForm {...owner} permitted={permissions.canDecide} />
           <RmaForm {...owner} permitted={permissions.canIssueRma} />
           <CloseForm {...owner} permitted={permissions.canClose} />

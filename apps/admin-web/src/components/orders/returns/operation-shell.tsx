@@ -29,6 +29,7 @@ export function OperationShell({
   onSendAgain,
   reenterHint,
   panelHost,
+  eligible,
   notice: extra,
   children,
 }: {
@@ -44,6 +45,8 @@ export function OperationShell({
   readonly reenterHint?: string;
   /** Where the panel goes: above the return it belongs to. */
   readonly panelHost?: HTMLElement | null;
+  /** When it turns false the control that had focus is usually gone. */
+  readonly eligible?: boolean;
   /** Something to show beside the result (a link). */
   readonly notice?: ReactNode;
   readonly children: ReactNode;
@@ -71,7 +74,7 @@ export function OperationShell({
     const field = root.current?.querySelector<HTMLElement>('[aria-invalid="true"]');
     if (field) field.focus();
     else if (lost) dismiss.current?.focus();
-  }, [notice, visible, headingId]);
+  }, [notice, visible, eligible, headingId]);
 
   // A discard takes the panel (and maybe the whole owner) away: focus goes to the heading, not to the body.
   useEffect(() => {

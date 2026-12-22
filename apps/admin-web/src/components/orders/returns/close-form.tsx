@@ -15,7 +15,7 @@ function actionLabel(action: string, t: Dictionary): string | null {
   const labels: Readonly<Record<string, string>> = {
     decision: `${copy.approve} / ${copy.reject}`,
     rma: copy.generateRma,
-    "mark-received": copy.recordReceipt,
+    "mark-received": copy.markReceived,
     "accept-decision": copy.acceptItems,
     resolution: copy.resolve,
   };

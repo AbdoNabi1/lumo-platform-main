@@ -4,7 +4,6 @@ import { useActionState, useId, type ReactNode } from "react";
 import { Button, Card, CardContent, CardHeader, CardTitle, Input, Label } from "@platform/ui";
 import {
   outdatedReturnFormAction,
-  recordInspectionAction,
   resolveReturnAction,
 } from "@/app/orders/[orderId]/returns/actions";
 import type { FormState } from "@/lib/api/mutation";
@@ -20,123 +19,6 @@ function FormError({ state }: { readonly state: FormState }) {
     <p role="alert" className="text-destructive text-xs">
       {state.message}
     </p>
-  );
-}
-
-/** rma_generated → package_received (`POST /returns/:returnId/receive`). */
-function ReceiveForm({
-  orderId,
-  returnId,
-  t,
-}: {
-  readonly orderId: string;
-  readonly returnId: string;
-  readonly t: Dictionary;
-}) {
-  const [state, formAction, isPending] = useActionState(outdatedReturnFormAction, INITIAL_STATE);
-  const formId = useId();
-  const fieldErrors = state.status === "error" ? state.fieldErrors : {};
-
-  return (
-    <form action={formAction} className="flex flex-col items-start gap-1">
-      <input type="hidden" name="orderId" value={orderId} />
-      <input type="hidden" name="returnId" value={returnId} />
-      <div className="flex items-end gap-2">
-        <div className="flex flex-col gap-1">
-          <Label htmlFor={`${formId}-source`} className="text-muted-foreground text-xs">
-            {t.returnLifecycle.receiveSourceLabel}
-          </Label>
-          <Input
-            id={`${formId}-source`}
-            name="source"
-            className="h-8 text-xs"
-            aria-invalid={fieldErrors["source"] !== undefined || undefined}
-          />
-        </div>
-        <div className="flex flex-col gap-1">
-          <Label htmlFor={`${formId}-callbackId`} className="text-muted-foreground text-xs">
-            {t.returnLifecycle.receiveCallbackIdLabel}
-          </Label>
-          <Input
-            id={`${formId}-callbackId`}
-            name="callbackId"
-            className="h-8 text-xs"
-            aria-invalid={fieldErrors["callbackId"] !== undefined || undefined}
-          />
-        </div>
-        <Button type="submit" size="sm" loading={isPending} disabled={isPending}>
-          {isPending ? t.returnLifecycle.recordingReceipt : t.returnLifecycle.recordReceipt}
-        </Button>
-      </div>
-      <FormError state={state} />
-    </form>
-  );
-}
-
-/**
- * package_received → inspection_completed (`POST /returns/:returnId/inspection`) — one call per
- * item, per the route's own summary, so `ReturnLifecycleActions` renders one of these per return
- * item rather than a single batched form.
- */
-function InspectionForm({
-  orderId,
-  returnId,
-  item,
-  t,
-}: {
-  readonly orderId: string;
-  readonly returnId: string;
-  readonly item: ReturnItemDto;
-  readonly t: Dictionary;
-}) {
-  const [state, formAction, isPending] = useActionState(recordInspectionAction, INITIAL_STATE);
-  const formId = useId();
-
-  return (
-    <form
-      action={formAction}
-      className="border-border flex flex-col items-start gap-2 rounded-xl border p-3"
-    >
-      <input type="hidden" name="orderId" value={orderId} />
-      <input type="hidden" name="returnId" value={returnId} />
-      <input type="hidden" name="itemRef" value={item.orderItemRef} />
-      <p className="text-xs font-medium">
-        {item.productRef} × {item.quantity}
-      </p>
-      <div className="flex flex-col gap-1">
-        <Label htmlFor={`${formId}-note`} className="text-muted-foreground text-xs">
-          {t.returnLifecycle.inspectionNoteLabel}
-        </Label>
-        <Input id={`${formId}-note`} name="note" className="h-8 text-xs" />
-      </div>
-      <div className="flex gap-2">
-        <Button
-          type="submit"
-          name="passed"
-          value="true"
-          size="sm"
-          loading={isPending}
-          disabled={isPending}
-        >
-          {t.returnLifecycle.inspectionPass}
-        </Button>
-        <Button
-          type="submit"
-          name="passed"
-          value="false"
-          size="sm"
-          variant="destructive"
-          loading={isPending}
-          disabled={isPending}
-        >
-          {t.returnLifecycle.inspectionFail}
-        </Button>
-      </div>
-      {isPending && (
-        <p className="text-muted-foreground text-xs">{t.returnLifecycle.recordingInspection}</p>
-      )}
-      <FormError state={state} />
-    </form>
   );
 }
 
@@ -264,11 +146,9 @@ function ResolutionForm({
 }
 
 /**
- * The returns detail screen's gated write actions (T5.3) — exactly one control set per current
- * status, per the brief: a dedicated action for every status that has one, falling back to the
- * generic "advance to…" dropdown only for the five statuses with none (`rejected`,
- * `items_rejected`, `refund_requested`, `replacement_requested`, `repair_requested` — every one of
- * which only ever advances to `closed`). Renders nothing for the terminal `closed` status.
+ * The two forms wave 3b-1b-3 (T4b-2) still has to replace: accept and resolution. Both post no version or key, so the
+ * server action refuses them with "reload the page" and calls nothing. Every other operation lives in
+ * `components/orders/returns/`.
  */
 export function ReturnLifecycleActions({
   orderId,
@@ -284,23 +164,7 @@ export function ReturnLifecycleActions({
   readonly t: Dictionary;
 }) {
   let body: ReactNode = null;
-  if (status === "rma_generated") {
-    body = <ReceiveForm orderId={orderId} returnId={returnId} t={t} />;
-  } else if (status === "package_received") {
-    body = (
-      <div className="flex flex-col gap-3">
-        {items.map((item) => (
-          <InspectionForm
-            key={item.orderItemRef}
-            orderId={orderId}
-            returnId={returnId}
-            item={item}
-            t={t}
-          />
-        ))}
-      </div>
-    );
-  } else if (status === "inspection_completed") {
+  if (status === "inspection_completed") {
     body = <AcceptForm orderId={orderId} returnId={returnId} items={items} t={t} />;
   } else if (status === "items_accepted") {
     body = <ResolutionForm orderId={orderId} returnId={returnId} t={t} />;
