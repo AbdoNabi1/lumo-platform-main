@@ -495,6 +495,63 @@ describe("ReturnRequestMapper: receipt evidence and inspection evidence round-tr
     }
   });
 
+  it("an inspection time must round-trip through toISOString exactly (impossible dates, 0 and shifted spellings are corrupt, never invented)", () => {
+    expect.hasAssertions();
+    const base = {
+      id: "00000000-0000-4000-8000-0000000002a1",
+      itemRef: LINE_1,
+      passed: true,
+    };
+    const evidence = { actorId: STAFF, confirmedQuantity: 2 };
+    for (const [name, extra] of [
+      ["legacy entry", {}],
+      ["full entry", evidence],
+    ] as const) {
+      for (const bad of [
+        "2026-02-31T00:00:00.000Z", // JS shifts it to March 3
+        "2026-02-30T10:00:00.000Z",
+        "2026-13-01T10:00:00.000Z",
+        "0",
+        "",
+        "2026-03-03T00:00:00Z", // parses, but toISOString would write .000Z: not what the only writer produced
+        "2026-03-03",
+        "not a date",
+        "2026-03-03T00:00:00.000+02:00",
+      ]) {
+        expect(
+          () =>
+            ReturnRequestMapper.toDomain(
+              legacyRow({ inspections: [{ ...base, ...extra, occurredAt: bad }] as never }),
+            ),
+          `${name}: ${JSON.stringify(bad)}`,
+        ).toThrow(UnexpectedError);
+      }
+      // a later entry with a bad time still poisons the row (no entry is silently dropped)
+      expect(() =>
+        ReturnRequestMapper.toDomain(
+          legacyRow({
+            inspections: [
+              { ...base, ...extra, occurredAt: CREATED.toISOString() },
+              {
+                ...base,
+                ...extra,
+                id: "00000000-0000-4000-8000-0000000002a2",
+                occurredAt: "2026-02-31T00:00:00.000Z",
+              },
+            ] as never,
+          }),
+        ),
+      ).toThrow(UnexpectedError);
+      // the exact spelling the writer produces round-trips unchanged
+      const good = "2026-03-03T10:20:30.456Z";
+      const loaded = ReturnRequestMapper.toDomain(
+        legacyRow({ inspections: [{ ...base, ...extra, occurredAt: good }] as never }),
+      );
+      expect(loaded.inspections[0]?.occurredAt.toISOString(), name).toBe(good);
+      expect(ReturnRequestMapper.toRow(loaded, TENANT).inspections[0]?.occurredAt, name).toBe(good);
+    }
+  });
+
   it("a rejection stored in the decision column survives a reload; a malformed `reject` key hydrates as no rejection", () => {
     expect.hasAssertions();
     const reject = { actorId: STAFF, decidedAt: LATER.toISOString(), note: "no" };

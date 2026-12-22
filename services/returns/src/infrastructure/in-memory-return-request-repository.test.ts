@@ -219,6 +219,40 @@ describe("InMemoryReturnRequestRepository", () => {
     expect(outboxStore.snapshot().length).toBe(before);
   });
 
+  it('listByOrderTolerant marks a row whose inspection time is an impossible date or "0" unreadable (siblings kept); an exact ISO time hydrates', async () => {
+    expect.hasAssertions();
+    const { repo } = setup();
+    await repo.save(newReturn(id(1), { createdAt: T0 }), TENANT_A);
+    const raw = (n: number, occurredAt: string) => ({
+      id: id(n),
+      orderRef: ORDER,
+      items: [
+        { orderItemRef: LINE, productRef: "product-1", quantity: 1, reason: { code: "defective" } },
+      ],
+      status: "package_received",
+      approval: {},
+      rmaNumber: null,
+      inspections: [{ id: id(n + 100), itemRef: LINE, passed: true, occurredAt }],
+      refundDecision: {},
+      version: 1,
+      createdAt: new Date(T0.getTime() + n),
+      submissionKey: null,
+      submissionDigest: null,
+      decision: {},
+      receiptEvidence: {},
+    });
+    repo.seedRawRow(TENANT_A, raw(2, "2026-02-31T00:00:00.000Z"));
+    repo.seedRawRow(TENANT_A, raw(3, "0"));
+    repo.seedRawRow(TENANT_A, raw(4, "2026-03-03T10:20:30.456Z"));
+    const listing = await repo.listByOrderTolerant(ORDER, TENANT_A);
+    expect(listing.returns.map((r) => r.id.toString())).toEqual([id(1), id(4)]);
+    expect(listing.returns[1]?.inspections[0]?.occurredAt.toISOString()).toBe(
+      "2026-03-03T10:20:30.456Z",
+    );
+    expect(listing.unreadable.map((u) => u.returnId).sort()).toEqual([id(2), id(3)]);
+    await expect(repo.listByOrder(ORDER, TENANT_A)).rejects.toThrow(/Corrupt return row/);
+  });
+
   it("listByOrderTolerant names a row that cannot hydrate (id + order ref only) and keeps the rest; the strict list throws instead of omitting it", async () => {
     expect.hasAssertions();
     const { repo } = setup();

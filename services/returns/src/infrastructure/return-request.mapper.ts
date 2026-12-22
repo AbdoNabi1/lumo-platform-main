@@ -142,6 +142,17 @@ function storedApproval(value: unknown): ReturnApproval | undefined {
 }
 
 /**
+ * A stored instant must be exactly what `Date#toISOString` (its only writer) produces: a finite parse that round-trips
+ * unchanged. Parseability alone accepts `2026-02-31T00:00:00.000Z` (JS shifts it to March 3), which would invent a time
+ * and rewrite the prior fact on the next save; `"0"` and other lenient spellings parse too.
+ */
+function isExactIsoInstant(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const at = new Date(value);
+  return !Number.isNaN(at.getTime()) && at.toISOString() === value;
+}
+
+/**
  * The stored inspections must be an array of well-formed entries: text id and item reference, boolean result, a valid
  * time, optional text note, and — only when present — a non-blank text `actorId` and a positive safe-integer
  * `confirmedQuantity`. A wrongly TYPED evidence field is corrupt (never read as "no evidence" and never completed).
@@ -156,8 +167,7 @@ function storedInspections(value: unknown): readonly ReturnInspectionJson[] {
       typeof entry["id"] === "string" &&
       typeof entry["itemRef"] === "string" &&
       typeof entry["passed"] === "boolean" &&
-      typeof entry["occurredAt"] === "string" &&
-      !Number.isNaN(new Date(entry["occurredAt"]).getTime()) &&
+      isExactIsoInstant(entry["occurredAt"]) &&
       (entry["note"] === undefined ||
         entry["note"] === null ||
         typeof entry["note"] === "string") &&
