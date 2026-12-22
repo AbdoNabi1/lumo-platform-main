@@ -231,9 +231,17 @@ describe.runIf(Boolean(databaseUrl))("ReturnOrderFactsAdapter (integration)", ()
     const asB = await asTenant(tenantB, (tx) =>
       adapter.lockAndReadInTx(order.orderId, tenantB, tx),
     );
-    const bClaimsA = await asTenant(tenantB, (tx) =>
-      adapter.lockAndReadInTx(order.orderId, tenantA, tx),
-    );
+    // The mismatched predicate (A's tenant named inside B's transaction) is exercised WITHOUT the lock: the shared lock
+    // helper re-scopes the transaction to the tenant it is given (`setTenantScope` first), so locking with A's id inside
+    // B's transaction would simply run as A. `readInTx` never re-scopes: the scope must stay B and the read must see nothing.
+    const bClaimsA = await asTenant(tenantB, async (tx) => {
+      const facts = await adapter.readInTx(order.orderId, tenantA, tx);
+      const scope = await tx.$queryRaw<
+        { t: string }[]
+      >`SELECT current_setting('app.tenant_id', true) AS t`;
+      expect(scope[0]?.t).toBe(tenantB);
+      return facts;
+    });
     const unknown = await asTenant(tenantA, (tx) =>
       adapter.lockAndReadInTx(crypto.randomUUID(), tenantA, tx),
     );
