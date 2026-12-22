@@ -562,8 +562,11 @@ export function returnsRoutes(admin: WiredAdmin): readonly RouteDefinition[] {
       path: "/returns/:returnId/resolution",
       version: 1,
       permission: "returns:resolution",
-      idempotent: true,
-      summary: "Decide the resolution (refund/replacement/repair) for accepted items",
+      // Deliberately NOT transport-idempotent, for any outcome: the response cache keys on tenant + key only and answers
+      // before the handler, so it would skip the live `payments:refund` check and hand one caller another's answer.
+      // A repeat is refused by the domain (the resolution is already decided).
+      summary:
+        "Decide the resolution (refund/replacement/repair) for accepted items; a refund also needs payments:refund",
       schema: { params: returnIdParams, body: resolutionBody },
       handle: ({ params, body, context }) =>
         admin.returns.resolution(context.principal, {

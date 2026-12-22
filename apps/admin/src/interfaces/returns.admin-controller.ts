@@ -148,12 +148,20 @@ export class ReturnsAdminController {
     return this.returns.listByOrder({ ...input, actorId: principal.id });
   }
 
+  /**
+   * Replacement and repair move no money and need `returns:resolution` only. A refund also needs the live
+   * `payments:refund`, checked before any use case, so a denied caller decides nothing and reaches no Payments call.
+   */
   async resolution(
     principal: Principal,
     input: Parameters<ReturnsController["resolution"]>[0],
   ): Promise<AdminResponse> {
     const denied = await this.guard.ensure(principal, "returns:resolution");
     if (denied) return denied;
+    if (input.outcome === "refund") {
+      const refundDenied = await this.guard.ensure(principal, "payments:refund");
+      if (refundDenied) return refundDenied;
+    }
     return this.returns.resolution(input);
   }
 }

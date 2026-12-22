@@ -660,3 +660,92 @@ describe("the stored accept decision on the return reads", () => {
     }
   });
 });
+
+/** A booted API with a recording Payments port and one return already at `items_accepted` (non-stock decision). */
+async function accepted() {
+  const refunds: unknown[][] = [];
+  const h = await boot({
+    paymentsPort: {
+      requestRefund: (...args) => {
+        refunds.push(args);
+        return Promise.resolve();
+      },
+    },
+  });
+  const f = await inspected(h);
+  expect((await accept(h, f.returnId, decide(f.line, "discard"))).status).toBe(200);
+  const resolve = (body: unknown, options: SendOptions = {}) =>
+    h.send("POST", `/returns/${f.returnId}/resolution`, body, options);
+  const decisions = (permission: string) =>
+    h.auditTrail
+      .snapshot()
+      .filter((entry) => entry.permission === permission)
+      .map((entry) => `${entry.principalId}:${entry.decision}`);
+  return { h, f, refunds, resolve, decisions };
+}
+
+const REFUND = { outcome: "refund", amountMinor: 1000, currency: "EGP" };
+const cacheKey = (key: string) => `tenant:${HARNESS_TENANT}:idem:${key}`;
+
+describe("POST /returns/:returnId/resolution: live refund authority, off the response cache", () => {
+  it("a pre-populated cached success never answers an operator's refund: audited 403, no decision, no Payments call", async () => {
+    const { h, f, refunds, resolve, decisions } = await accepted();
+    h.cacheStore.set(cacheKey("k-refund"), {
+      status: 200,
+      body: { returnId: f.returnId, status: "refund_requested" },
+    });
+    const reply = await resolve(REFUND, { token: "operator", key: "k-refund" });
+    expect(reply.status).toBe(403);
+    expect(reply.body).toMatchObject({ code: "FORBIDDEN" });
+    expect(decisions("payments:refund")).toEqual(["staff-op:deny"]);
+    expect(refunds).toEqual([]);
+    expect(await stored(h, f.orderId)).toMatchObject({ status: "items_accepted" });
+  });
+
+  it("an operator reusing the key of an admin's successful refund is refused, never replayed the admin's 200", async () => {
+    const { f, refunds, resolve, decisions } = await accepted();
+    const paid = await resolve(REFUND, { token: "admin", key: "k-shared" });
+    expect(paid.status).toBe(200);
+    const reply = await resolve(REFUND, { token: "operator", key: "k-shared" });
+    expect(reply.status).toBe(403);
+    expect(decisions("payments:refund")).toEqual(["staff-admin:allow", "staff-op:deny"]);
+    expect(refunds).toEqual([
+      [expect.any(String), 1000, "EGP", `${f.returnId}:refund`, HARNESS_TENANT],
+    ]);
+  });
+
+  it("a cached denial never answers an authorized admin: the same key gets the live, authorized result", async () => {
+    const { h, f, refunds, resolve } = await accepted();
+    expect((await resolve(REFUND, { token: "operator", key: "k-denied" })).status).toBe(403);
+    h.cacheStore.set(cacheKey("k-denied"), { status: 403, body: { code: "FORBIDDEN" } });
+    const reply = await resolve(REFUND, { token: "admin", key: "k-denied" });
+    expect(reply.status).toBe(200);
+    expect(reply.body).toEqual({ returnId: f.returnId, status: "refund_requested" });
+    expect(refunds).toHaveLength(1);
+  });
+
+  it.each(["replacement", "repair"])(
+    "a %s is not money: an operator resolves it on returns:resolution alone, and no cached answer stands in",
+    async (outcome) => {
+      const { h, f, refunds, resolve, decisions } = await accepted();
+      h.cacheStore.set(cacheKey("k-free"), { status: 403, body: { code: "FORBIDDEN" } });
+      const reply = await resolve({ outcome }, { token: "operator", key: "k-free" });
+      expect(reply.status).toBe(200);
+      expect(reply.body).toEqual({ returnId: f.returnId, status: `${outcome}_requested` });
+      expect(decisions("payments:refund")).toEqual([]);
+      expect(refunds).toEqual([]);
+    },
+  );
+
+  it("a viewer is 403 and another tenant 404 whatever the body claims; nothing is decided or paid", async () => {
+    const { h, f, refunds, resolve } = await accepted();
+    expect((await resolve(REFUND, { token: "viewer" })).status).toBe(403);
+    const foreign = await resolve(
+      { ...REFUND, tenantId: HARNESS_TENANT },
+      { token: "admin", tenant: "shop-b" },
+    );
+    expect(foreign.status).toBe(404);
+    expect(refunds).toEqual([]);
+    expect(await stored(h, f.orderId)).toMatchObject({ status: "items_accepted" });
+  });
+});
