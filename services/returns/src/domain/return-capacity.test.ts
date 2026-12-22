@@ -209,9 +209,21 @@ describe("capacityClassOf", () => {
       "contradictory",
     );
     expect(
-      capacityClassOf(ret(8, { status: "closed", decision: { reject: {}, accept: {} } })),
+      capacityClassOf(
+        ret(8, { status: "closed", rejectedApproval: true, decision: { accept: {} } }),
+      ),
     ).toBe("contradictory");
-    expect(capacityClassOf(ret(9, { status: "closed", decision: { reject: {} } }))).toBe(
+    // an opaque `reject` KEY in the stored decision is not affirmative evidence (T2a stores the decision verbatim and
+    // never interprets it): a closed return carrying only that key is an unknown close and still consumes
+    for (const decision of [{ reject: {} }, { reject: null }, { reject: { note: "x" } }]) {
+      expect(
+        capacityClassOf(ret(9, { status: "closed", decision })),
+        JSON.stringify(decision),
+      ).toBe("consumes");
+    }
+    // explicit rejection evidence (approval.approved === false, a failed accept attempt) still releases
+    expect(capacityClassOf(ret(10, { status: "closed", rejectedApproval: true }))).toBe("releases");
+    expect(capacityClassOf(ret(11, { status: "closed", attempts: [["accept", "failed"]] }))).toBe(
       "releases",
     );
   });

@@ -75,8 +75,8 @@ function isPositiveSafeInteger(value: unknown): value is number {
 function hasRejectionEvidence(rr: ReturnRequest): boolean {
   return (
     rr.approval?.approved === false ||
-    rr.attempts.some((a) => a.kind === "accept" && a.outcome === "failed") ||
-    "reject" in rr.storedDecision
+    // the stored decision is opaque in T2a: the PRESENCE of a `reject` key is not an affirmative rejection
+    rr.attempts.some((a) => a.kind === "accept" && a.outcome === "failed")
   );
 }
 
@@ -95,7 +95,7 @@ function hasAcceptanceEvidence(rr: ReturnRequest): boolean {
  * Whether a return still claims units of its order's lines.
  *
  * - every status consumes, EXCEPT `rejected` and `items_rejected` (release) and `closed` carrying AFFIRMATIVE rejection
- *   evidence (approval rejected, a failed accept attempt) and NO acceptance/resolution evidence (release);
+ *   evidence (approval `approved === false`, a failed accept attempt; never an opaque stored-decision key) and NO acceptance/resolution evidence (release);
  * - an accepted/resolved `closed` return (acceptance evidence, no rejection) is an ordinary closed return: it consumes;
  * - a `closed` return with no evidence either way is unknown: it consumes (conservative);
  * - a `rejected`/`items_rejected`/`closed` return that carries BOTH rejection and acceptance/resolution evidence, or a

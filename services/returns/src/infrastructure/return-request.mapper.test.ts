@@ -246,3 +246,68 @@ describe("ReturnRequestMapper", () => {
     expect(back.attempts.map((a) => a.kind)).toEqual(["approval", "rma", "receive"]);
   });
 });
+
+describe("ReturnRequestMapper.toDomain: stored shapes are validated before domain values are built (fail closed)", () => {
+  const valid = {
+    orderItemRef: LINE_1,
+    productRef: "product-1",
+    quantity: 1,
+    reason: { code: "defective" },
+  };
+
+  it("a non-array or EMPTY items column is a corrupt row (a return that claims nothing is not a return)", () => {
+    expect.hasAssertions();
+    for (const items of [[], {}, null, "x", 7]) {
+      expect(
+        () => ReturnRequestMapper.toDomain(legacyRow({ items: items as never })),
+        JSON.stringify(items),
+      ).toThrow(UnexpectedError);
+    }
+  });
+
+  it("an item that is not an object with a text ref/product, a numeric quantity and a reason object is a corrupt row", () => {
+    expect.hasAssertions();
+    for (const bad of [
+      null,
+      "x",
+      { ...valid, orderItemRef: 7 },
+      { ...valid, productRef: undefined },
+      { ...valid, quantity: "1" },
+      { ...valid, reason: undefined },
+      { ...valid, reason: { code: 3 } },
+    ]) {
+      expect(
+        () => ReturnRequestMapper.toDomain(legacyRow({ items: [bad] as never })),
+        JSON.stringify(bad),
+      ).toThrow(UnexpectedError);
+    }
+  });
+
+  it("a NON-EMPTY approval must be a real approval: boolean `approved` and a valid decision time; `{}` stays 'no decision'", () => {
+    expect.hasAssertions();
+    expect(ReturnRequestMapper.toDomain(legacyRow({ approval: {} })).approval).toBeUndefined();
+    for (const approval of [
+      { note: "legacy" },
+      { approved: "yes", decidedAt: "2026-12-01T10:00:00.000Z" },
+      { approved: false },
+      { approved: false, decidedAt: "not a date" },
+      { approved: true, decidedAt: 5 },
+      [1],
+    ]) {
+      expect(
+        () => ReturnRequestMapper.toDomain(legacyRow({ approval: approval as never })),
+        JSON.stringify(approval),
+      ).toThrow(UnexpectedError);
+    }
+    const rejected = ReturnRequestMapper.toDomain(
+      legacyRow({
+        approval: { approved: false, note: "n", decidedAt: "2026-12-01T10:00:00.000Z" },
+      }),
+    );
+    expect(rejected.approval?.approved).toBe(false);
+    const approved = ReturnRequestMapper.toDomain(
+      legacyRow({ approval: { approved: true, decidedAt: "2026-12-01T10:00:00.000Z" } }),
+    );
+    expect(approved.approval?.approved).toBe(true);
+  });
+});

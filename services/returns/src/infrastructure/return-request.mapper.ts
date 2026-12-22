@@ -81,6 +81,57 @@ function isSet<T extends object>(value: T | Record<string, never>): value is T {
   return Object.keys(value).length > 0;
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * The stored items must be a NON-EMPTY array of objects shaped like {@link ReturnItemJson} (text ref/product, numeric
+ * quantity, reason object with a text code). A numeric quantity that is wrong (0, 1.5…) still hydrates: the capacity
+ * rule blocks that line. Anything else is corrupt and goes to the unreadable/review path, never to a guessed value.
+ */
+function storedItems(value: unknown): readonly ReturnItemJson[] {
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new UnexpectedError("Corrupt return row: items must be a non-empty array");
+  }
+  for (const item of value as unknown[]) {
+    const valid =
+      isPlainObject(item) &&
+      typeof item["orderItemRef"] === "string" &&
+      typeof item["productRef"] === "string" &&
+      typeof item["quantity"] === "number" &&
+      isPlainObject(item["reason"]) &&
+      typeof item["reason"]["code"] === "string" &&
+      (item["reason"]["note"] === undefined ||
+        item["reason"]["note"] === null ||
+        typeof item["reason"]["note"] === "string");
+    if (!valid) throw new UnexpectedError("Corrupt return row: an item has an invalid shape");
+  }
+  return value as readonly ReturnItemJson[];
+}
+
+/**
+ * A stored approval is either `{}` (no decision yet) or a REAL approval: boolean `approved` and a valid decision time.
+ * A half-filled object is never completed into a decision (it would manufacture a rejection or an approval).
+ */
+function storedApproval(value: unknown): ReturnApproval | undefined {
+  if (!isPlainObject(value))
+    throw new UnexpectedError("Corrupt return row: approval is not an object");
+  if (Object.keys(value).length === 0) return undefined;
+  const { approved, decidedAt, note } = value;
+  const at = typeof decidedAt === "string" ? new Date(decidedAt) : undefined;
+  if (
+    typeof approved !== "boolean" ||
+    at === undefined ||
+    Number.isNaN(at.getTime()) ||
+    (note !== undefined && note !== null && typeof note !== "string")
+  ) {
+    throw new UnexpectedError("Corrupt return row: approval is not a valid decision");
+  }
+  const text = typeof note === "string" ? note : undefined;
+  return approved ? ReturnApproval.approve(at, text) : ReturnApproval.reject(at, text);
+}
+
 /** A stored JSON object column must be a plain object; anything else is a corrupt row (fail closed, never guess). */
 function storedObject(value: unknown, what: string): StoredJsonObject {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -106,7 +157,7 @@ export class ReturnRequestMapper {
     return ReturnRequest.reconstitute(
       UniqueEntityId.from(row.id),
       row.orderRef,
-      row.items.map((itemJson) =>
+      storedItems(row.items).map((itemJson) =>
         ReturnItem.create(
           UniqueEntityId.from(itemJson.orderItemRef),
           itemJson.orderItemRef,
@@ -140,11 +191,7 @@ export class ReturnRequestMapper {
             i.note,
           ),
         ),
-        approval: isSet(row.approval)
-          ? row.approval.approved
-            ? ReturnApproval.approve(new Date(row.approval.decidedAt), row.approval.note)
-            : ReturnApproval.reject(new Date(row.approval.decidedAt), row.approval.note)
-          : undefined,
+        approval: storedApproval(row.approval),
         rmaNumber: row.rmaNumber ?? undefined,
         refundDecision: isSet(row.refundDecision)
           ? must(
