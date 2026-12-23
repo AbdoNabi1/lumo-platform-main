@@ -20,6 +20,7 @@ import {
 } from "./payment-attempt";
 import { Refund, refundHoldsCapacity } from "./refund";
 import {
+  REFUND_NOT_SETTLEABLE,
   RefundNotPaidError,
   RefundNotSettleableError,
   RefundUnconfirmedError,
@@ -407,14 +408,13 @@ export class PaymentIntent extends AggregateRoot<PaymentIntentProps> {
    * `RefundUnconfirmedError`), and first settles every never-sent reservation older than 60 s as
    * failed (N5) — the only place such a row's amount is freed. Its own key still finds it above.
    *
-   * `sentAt` is stored on a NEW reservation only (unset = never sent); a replay keeps the stored one.
+   * A new reservation is never sent: {@link markSent} claims it right before the provider call.
    */
   requestRefund(
     amount: Money,
     eventId: string,
     occurredAt: Date,
     idempotencyKey?: string,
-    sentAt?: Date,
   ): { readonly refund: Refund; readonly isNew: boolean } {
     if (idempotencyKey !== undefined) {
       const existing = this.props.refunds.find((r) => r.idempotencyKey === idempotencyKey);
@@ -445,7 +445,6 @@ export class PaymentIntent extends AggregateRoot<PaymentIntentProps> {
       occurredAt,
       "pending",
       idempotencyKey,
-      { sentAt },
     );
     this.props.refunds.push(refund);
     this.addDomainEvent(
@@ -512,9 +511,7 @@ export class PaymentIntent extends AggregateRoot<PaymentIntentProps> {
   ): void {
     const refund = this.findReservedRefund(refundId);
     if (!refund.canSettle(now)) {
-      throw new RefundNotSettleableError(
-        "Only a sent, unconfirmed refund can be settled, 10 minutes or more after it was sent",
-      );
+      throw new RefundNotSettleableError(REFUND_NOT_SETTLEABLE);
     }
     refund.recordStaffSettlement(by.actorId, by.note, now);
     if (outcome === "paid") this.completeRefund(refundId, eventId, now);

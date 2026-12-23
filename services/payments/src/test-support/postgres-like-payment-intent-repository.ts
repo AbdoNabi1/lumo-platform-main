@@ -31,6 +31,16 @@ export class PostgresLikePaymentIntentRepository implements PaymentIntentReposit
   >();
   private readonly tenantId = "tenant-local";
 
+  /** The stored rows as they are now; `restore` puts them back (a rolled-back transaction). */
+  snapshot(): ReadonlyMap<string, unknown> {
+    return new Map(this.rows);
+  }
+
+  restore(snapshot: ReadonlyMap<string, unknown>): void {
+    this.rows.clear();
+    for (const [id, row] of snapshot as typeof this.rows) this.rows.set(id, row);
+  }
+
   /** Seeds a row as already durably persisted (version 1 — mirrors a real create()'s stored version). */
   seed(intent: PaymentIntent): void {
     this.write(intent, 1);

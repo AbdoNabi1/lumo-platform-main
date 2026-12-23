@@ -17,8 +17,10 @@ import type {
   CreatePaymentIntentLifecycle,
   CreatePaymentIntentLifecycleInput,
   PaymentIntentIdInput,
+  CheckRefundInput,
   RefundPaymentLifecycle,
   RefundPaymentLifecycleInput,
+  SettleRefundInput,
 } from "../application/payment-lifecycle.use-cases";
 import type {
   ConfirmCodCollection,
@@ -103,8 +105,20 @@ export class PaymentController {
     return present(await this.deps.capturePaymentLifecycle.execute(input), 200);
   }
 
+  /** 200 = refunded. 202 = sent, not confirmed: NOT success (N9). */
   async refundLifecycle(input: RefundPaymentLifecycleInput): Promise<ControllerResponse> {
-    return present(await this.deps.refundPaymentLifecycle.execute(input), 200);
+    const result = await this.deps.refundPaymentLifecycle.execute(input);
+    return present(result, result.ok && result.value.state === "unconfirmed" ? 202 : 200);
+  }
+
+  /** Staff say whether an unconfirmed refund was paid (M5). 200 even for "not paid". */
+  async settleRefund(input: SettleRefundInput): Promise<ControllerResponse> {
+    return present(await this.deps.refundPaymentLifecycle.settleByStaff(input), 200);
+  }
+
+  /** Asks the provider again about an unconfirmed refund (N13). Never sends. */
+  async checkRefund(input: CheckRefundInput): Promise<ControllerResponse> {
+    return present(await this.deps.refundPaymentLifecycle.check(input), 200);
   }
 
   async recordWebhook(input: RecordWebhookInput): Promise<ControllerResponse> {

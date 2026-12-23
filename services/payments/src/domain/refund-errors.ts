@@ -16,6 +16,9 @@ export class RefundUnconfirmedError extends DomainError {
   }
 }
 
+export const REFUND_NOT_SETTLEABLE =
+  "Only a sent, unconfirmed refund can be settled, 10 minutes or more after it was sent";
+
 /** Staff settlement preconditions not met (M5). HTTP 409 `REFUND_NOT_SETTLEABLE`. */
 export class RefundNotSettleableError extends DomainError {
   readonly retryable = false;

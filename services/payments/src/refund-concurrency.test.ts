@@ -3,6 +3,7 @@ import { staticProviders } from "./test-support/static-provider-resolver";
 import type { Clock, IdGenerator, PaymentProvider, ProviderIntent } from "@platform/contracts";
 import { Money, UniqueEntityId } from "@platform/domain";
 import type { TransactionalUnitOfWork } from "@platform/repository";
+import { RefundRefusedError } from "@platform/contracts";
 import { PaymentIntent } from "./domain/payment-intent";
 import { PaymentMethod, PspReference } from "./domain/value-objects/payment-references";
 import {
@@ -25,6 +26,7 @@ class RecordingPaymentProvider implements PaymentProvider {
   constructor(
     private readonly delayMs = 0,
     private readonly failFor?: (amountMinor: number) => boolean,
+    private readonly failure: Error = new Error("simulated PSP failure"),
   ) {}
 
   async createIntent(): Promise<ProviderIntent> {
@@ -43,7 +45,7 @@ class RecordingPaymentProvider implements PaymentProvider {
     }
     this.calls.push({ providerIntentId, amountMinor, idempotencyKey });
     if (this.failFor?.(amountMinor) === true) {
-      throw new Error("simulated PSP failure");
+      throw this.failure;
     }
   }
 
@@ -302,20 +304,24 @@ describe("RefundPaymentLifecycle — concurrency proof (Phase A.4)", () => {
     expect(provider.calls).toHaveLength(1);
   });
 
-  it("PSP failure releases the reservation: a failed refund does not permanently lock capacity, and is not counted as refunded", async () => {
+  it("a PROVEN refusal releases the reservation: it does not lock capacity and is not counted as refunded", async () => {
     const repo = new PostgresLikePaymentIntentRepository();
     seedCapturedIntent(repo, "pi-6", 1000);
-    const provider = new RecordingPaymentProvider(0, (amountMinor) => amountMinor === 700);
+    const provider = new RecordingPaymentProvider(
+      0,
+      (amountMinor) => amountMinor === 700,
+      new RefundRefusedError("declined"),
+    );
     const lifecycle = new RefundPaymentLifecycle(buildDeps(repo, provider));
 
-    await expect(
-      lifecycle.execute({
-        tenantId: "tenant-a",
-        paymentIntentId: "pi-6",
-        amountMinor: 700,
-        currency: "USD",
-      }),
-    ).rejects.toThrow(/simulated PSP failure/);
+    const refused = await lifecycle.execute({
+      tenantId: "tenant-a",
+      paymentIntentId: "pi-6",
+      amountMinor: 700,
+      currency: "USD",
+    });
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) expect(refused.error.code).toBe("REFUND_REFUSED");
 
     const afterFailure = await repo.findById("pi-6", "tenant-a");
     expect(afterFailure?.refunds).toHaveLength(1);
@@ -331,6 +337,30 @@ describe("RefundPaymentLifecycle — concurrency proof (Phase A.4)", () => {
     });
     expect(retried.ok).toBe(true);
     expect(provider2.calls).toHaveLength(1);
+  });
+
+  it("any other provider error keeps the reservation: unconfirmed, and no second refund goes out", async () => {
+    const repo = new PostgresLikePaymentIntentRepository();
+    seedCapturedIntent(repo, "pi-6b", 1000);
+    const provider = new RecordingPaymentProvider(0, (amountMinor) => amountMinor === 700);
+    const lifecycle = new RefundPaymentLifecycle(buildDeps(repo, provider));
+    const request = {
+      tenantId: "tenant-a",
+      paymentIntentId: "pi-6b",
+      amountMinor: 700,
+      currency: "USD",
+    };
+
+    const unanswered = await lifecycle.execute(request);
+    expect(unanswered.ok && unanswered.value.state).toBe("unconfirmed");
+    const stored = await repo.findById("pi-6b", "tenant-a");
+    expect(stored?.refunds[0]?.status).toBe("pending");
+    expect(stored?.refundableMinor).toBe(300);
+
+    const again = await lifecycle.execute({ ...request, amountMinor: 100 });
+    expect(again.ok).toBe(false);
+    if (!again.ok) expect(again.error.code).toBe("REFUND_UNCONFIRMED");
+    expect(provider.calls).toHaveLength(1);
   });
 
   it("the PSP idempotency key is derived from the durable reservation id, not a fresh id per attempt", async () => {

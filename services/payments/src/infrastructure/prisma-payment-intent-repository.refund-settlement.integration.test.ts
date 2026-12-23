@@ -3,11 +3,16 @@ import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import type { Clock, IdGenerator } from "@platform/contracts";
 import { PrismaOutboxStore, PrismaUnitOfWork } from "@platform/db";
-import { createTestPrismaClient } from "@platform/db/testing";
+import { createTestPrismaClient, runWithRlsEnforced } from "@platform/db/testing";
 import { Money, UniqueEntityId } from "@platform/domain";
 import { InMemoryEventSerializer } from "@platform/domain-events/testing";
 import { OutboxWriter, rootEventContext } from "@platform/messaging";
+import { ConcurrencyError } from "@platform/utils";
+import { RefundPaymentLifecycle } from "../application/payment-lifecycle.use-cases";
 import { PaymentIntent } from "../domain/payment-intent";
+import { PaymentMethod, PspReference } from "../domain/value-objects/payment-references";
+import { barrier, FakeRefundProvider } from "../test-support/refund-harness";
+import { staticProviders } from "../test-support/static-provider-resolver";
 import { Refund, type RefundSettlementFields, type RefundStatus } from "../domain/refund";
 import { PaymentStatus } from "../domain/value-objects/payment-status";
 import { PaymentEventTranslator } from "./payment-event-translator";
@@ -66,6 +71,8 @@ describe.runIf(Boolean(databaseUrl))("refund settlement columns (integration)", 
   afterAll(async () => {
     if (wired === undefined) return;
     await wired.prisma.refund.deleteMany({ where: { tenantId } });
+    await wired.prisma.charge.deleteMany({ where: { tenantId } });
+    await wired.prisma.paymentAttempt.deleteMany({ where: { tenantId } });
     await wired.prisma.paymentIntent.deleteMany({ where: { tenantId } });
     await wired.prisma.$disconnect();
   });
@@ -154,6 +161,114 @@ describe.runIf(Boolean(databaseUrl))("refund settlement columns (integration)", 
     const loaded = await saveTwice("failed", { failureReason: "provider refused" });
     expect(loaded.status).toBe("failed");
     expect(loaded.failureReason).toBe("provider refused");
+  });
+
+  /** A stored, captured, provider-authorised intent with no refund yet. */
+  async function seedCapturedIntent(): Promise<string> {
+    const intentId = ids.generate();
+    const intent = PaymentIntent.createIntent(
+      UniqueEntityId.from(intentId),
+      `order-${intentId}`,
+      usd(5000),
+      "stripe",
+    );
+    const reference = PspReference.create(`pi_${intentId}`);
+    const method = PaymentMethod.create("tok_itest", "visa");
+    if (!reference.ok || !method.ok) throw new Error("test setup: invalid reference");
+    intent.markProcessing(ids.generate(), OCCURRED_AT);
+    intent.authorize(reference.value, method.value, 5000, ids.generate(), OCCURRED_AT);
+    intent.requestCapture(ids.generate(), OCCURRED_AT);
+    intent.markCaptured(ids.generate(), OCCURRED_AT);
+    await save(intent);
+    return intentId;
+  }
+
+  it("G4 two transactions claim one reservation: one commits sent_at, the other loses the version race", async () => {
+    const intentId = ids.generate();
+    const refundId = ids.generate();
+    await save(intentWith(intentId, refund(refundId, "pending"), 0));
+    const version = async () =>
+      (await db().prisma.paymentIntent.findUniqueOrThrow({ where: { id: intentId } })).version;
+    const before = await version();
+    const bothRead = barrier(2);
+    const claim = () =>
+      db().unitOfWork.run(async (tx) => {
+        const intent = await db().repository.findById(intentId, tenantId, tx);
+        await bothRead();
+        const claimed = intent!.markSent(refundId, SENT_AT);
+        await db().repository.save(intent!, tenantId, tx);
+        return claimed;
+      });
+
+    const results = await Promise.allSettled([claim(), claim()]);
+
+    expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+    const lost = results.find((r) => r.status === "rejected") as PromiseRejectedResult;
+    expect(lost.reason).toBeInstanceOf(ConcurrencyError);
+    expect(await version()).toBe(before + 1);
+    expect((await row(refundId)).sentAt).toEqual(SENT_AT);
+  }, 30_000);
+
+  it("G5 two concurrent refunds of one key over the real repository call the provider once", async () => {
+    const intentId = await seedCapturedIntent();
+    const provider = new FakeRefundProvider();
+    provider.onRefund = () => new Promise<void>((resolve) => setTimeout(resolve, 200));
+    const lifecycle = new RefundPaymentLifecycle({
+      intents: db().repository,
+      unitOfWork: db().unitOfWork,
+      idGenerator: ids,
+      clock: { now: () => new Date() },
+      providers: staticProviders(provider),
+    });
+    const refundOnce = () =>
+      lifecycle.execute({
+        tenantId,
+        paymentIntentId: intentId,
+        amountMinor: 400,
+        currency: "USD",
+        idempotencyKey: `itest-${intentId}`,
+      });
+
+    const results = await Promise.all([refundOnce(), refundOnce()]);
+
+    expect(provider.calls).toHaveLength(1);
+    expect(results.every((r) => r.ok)).toBe(true);
+    const rows = await db().prisma.refund.findMany({ where: { intentId } });
+    expect(rows.map((r) => r.status)).toEqual(["completed"]);
+  }, 30_000);
+
+  it("G8 the settlement columns save and reload under row-level security", async () => {
+    const intentId = ids.generate();
+    const refundId = ids.generate();
+    await save(intentWith(intentId, refund(refundId, "pending"), 0));
+
+    const loaded = await runWithRlsEnforced(
+      db().prisma,
+      tenantId,
+      [
+        { schema: "payments", table: "payment_intents" },
+        { schema: "payments", table: "charges" },
+        { schema: "payments", table: "refunds" },
+        { schema: "payments", table: "payment_attempts" },
+        { schema: "platform", table: "outbox" },
+      ],
+      async (tx) => {
+        const stored = await db().repository.findById(intentId, tenantId, tx);
+        await db().repository.save(
+          intentWith(
+            intentId,
+            refund(refundId, "failed", { sentAt: SENT_AT, failureReason: "staff: not paid" }),
+            stored!.version,
+          ),
+          tenantId,
+          tx,
+        );
+        return db().repository.findById(intentId, tenantId, tx);
+      },
+    );
+
+    expect(loaded!.refunds[0]!.sentAt).toEqual(SENT_AT);
+    expect(loaded!.refunds[0]!.failureReason).toBe("staff: not paid");
   });
 
   it("G6 the migration's backfill marks only never-marked pending rows as sent", async () => {

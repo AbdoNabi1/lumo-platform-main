@@ -73,15 +73,15 @@ describe("Refund carries the settlement fields", () => {
     for (const field of FIELDS) expect(refund[field]).toEqual(settlement[field]);
   });
 
-  it("requestRefund records the given sent time, and a replay of the key keeps the first one", () => {
+  it("a replay of the key keeps the stored sent time", () => {
     const intent = capturedIntent();
-    const first = intent.requestRefund(usd(400), "r-1", new Date(0), "k", settlement.sentAt);
-    expect(first.refund.sentAt).toEqual(settlement.sentAt);
-    const replay = intent.requestRefund(usd(400), "r-2", new Date(0), "k", new Date(5));
+    intent.requestRefund(usd(400), "r-1", new Date(0), "k");
+    intent.markSent("r-1", settlement.sentAt!);
+    const replay = intent.requestRefund(usd(400), "r-2", new Date(0), "k");
     expect(replay.refund.sentAt).toEqual(settlement.sentAt);
   });
 
-  it("requestRefund without a sent time leaves the refund never sent", () => {
+  it("requestRefund leaves a new refund never sent", () => {
     const { refund } = capturedIntent().requestRefund(usd(400), "r-1", new Date(0), "k");
     expect(refund.sentAt).toBeUndefined();
   });
@@ -171,10 +171,9 @@ describe("PrismaPaymentIntentRepository - settlement fields write path", () => {
   });
 });
 
-describe("RefundPaymentLifecycle - the reservation is stored as sent (until T2b)", () => {
-  // T2b replaces this: the reservation will be written never-sent (sentAt null) and a separate claim
-  // will set sentAt right before the provider call. Until then this lifecycle sends right after
-  // reserving, so a new pending row must NOT read as "never sent".
+describe("RefundPaymentLifecycle - the claim is committed before the send", () => {
+  // The reservation is written never-sent; the claim sets sentAt right before the provider call, so
+  // a row that was sent must never read as "never sent".
   it("commits sent_at = now before the provider is called", async () => {
     const now = new Date("2026-12-23T08:00:00.000Z");
     const repo = new PostgresLikePaymentIntentRepository();
