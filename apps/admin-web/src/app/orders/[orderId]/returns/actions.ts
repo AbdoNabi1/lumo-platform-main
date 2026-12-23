@@ -129,6 +129,12 @@ function unknownState(t: Dictionary): ErrorState {
   };
 }
 
+/** The one server field each of these forms can highlight; the other forms highlight none. */
+const MARKABLE: Partial<Record<ReturnOperation, string>> = {
+  resolution: "amountMinor",
+  rma: "rmaNumber",
+};
+
 /** What an answer that is not a proven success shows: our sentence for the code, never the server's text. */
 function failureState(failure: Failure, t: Dictionary, operation: ReturnOperation): ErrorState {
   if (failure.outcome === "unknown") return unknownState(t);
@@ -152,11 +158,8 @@ function failureState(failure: Failure, t: Dictionary, operation: ReturnOperatio
       const details = parseRefusalDetails(code, failure.details);
       const fields = failure.outcome === "invalid" ? failure.fields : [];
       const known = code !== undefined && Object.hasOwn(t.returnGuard.codes, code);
-      // "the highlighted fields" is said only where a form can highlight one: the resolution its amount (and, as before,
-      // whatever else it is refused for), the RMA its number
-      const marked =
-        operation === "resolution" ||
-        (operation === "rma" && fields.some((f) => f.field === "rmaNumber"));
+      // "the highlighted fields" is said only where a form can highlight one of them
+      const marked = fields.some((f) => f.field === MARKABLE[operation]);
       return {
         ...refused,
         message:

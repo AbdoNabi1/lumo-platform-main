@@ -1526,9 +1526,12 @@ describe("a refund the API refuses for its amount (T5 D4)", () => {
   it.each([
     ["no field", []],
     ["another field", ["currency"]],
-  ])("leaves a 422 that names %s as it was", async (_n, fields) => {
+  ])("says the server refused a 422 that names %s, pointing at nothing", async (_n, fields) => {
     api.submitResolution.mockResolvedValue(refused422(...fields));
-    expect(await submit()).toMatchObject({ message: en.formErrors.invalid });
+    expect(await submit()).toMatchObject({ message: en.returnGuard.refused, kind: "refused" });
+    expect(await submit({ pendingReused: "true" })).toMatchObject({
+      message: `${en.returnGuard.reasons.refused} ${en.returnGuard.attemptUnconfirmed}`,
+    });
   });
 });
 

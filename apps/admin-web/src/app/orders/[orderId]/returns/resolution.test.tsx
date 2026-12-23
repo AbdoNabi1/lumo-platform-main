@@ -960,7 +960,8 @@ describe("a refund amount the API refuses", () => {
     api.submitResolution.mockResolvedValue({ ...OVER, fields: [] });
     await show();
     await send();
-    await answeredWith(en.formErrors.invalid);
+    await answeredWith(guard.refused);
+    expect(screen.queryByText(en.formErrors.invalid)).toBeNull();
     unmarked();
   });
 
