@@ -544,51 +544,64 @@ export class CapturePaymentLifecycle implements UseCase<
     paymentIntentId: string,
     tenantId: string,
   ): Promise<Result<PaymentIntentStatusOutput, DomainError>> {
-    return withConcurrencyRetry(CapturePaymentLifecycle.MAX_CONCURRENCY_RETRIES, () =>
-      this.deps.unitOfWork.run<Result<PaymentIntentStatusOutput, DomainError>>(async (tx) => {
-        const intent = await this.deps.intents.findById(paymentIntentId, tenantId, tx);
-        if (intent === null) {
-          return err(new NotFoundError("Payment intent not found"));
-        }
-
-        // Phase A.9: `alreadyCaptured` gates BOTH the write and the notify/Finance side effects
-        // below — a `settle()` call that finds the intent already `captured` (a losing concurrency
-        // retry resuming after the winner committed, a duplicate webhook/retry race, or a plain
-        // idempotent replay) must be a pure no-op, not just skip the redundant write while still
-        // re-notifying Orders/Notifications and re-posting a Finance ledger entry for money that
-        // already settled. Pre-A.9 this guarded only the write, not the side effects below it.
-        const alreadyCaptured = intent.status.value === "captured";
-        if (!alreadyCaptured) {
-          const capabilities = capabilitiesOrRefusal(this.deps.providers, intent.provider);
-          if (!capabilities.ok) return err(capabilities.error);
-          try {
-            intent.markCaptured(
-              this.deps.idGenerator.generate(),
-              this.deps.clock.now(),
-              capabilities.value.settlesAtPayTime ? this.deps.idGenerator.generate() : undefined,
-            );
-          } catch (error) {
-            if (isDomainError(error)) return err(error);
-            throw error;
+    // M11: what to tell is returned by the attempt that committed, never kept outside it.
+    interface Settled {
+      readonly result: Result<PaymentIntentStatusOutput, DomainError>;
+      readonly notify?: PaymentIntent;
+    }
+    const settled = await withConcurrencyRetry(
+      CapturePaymentLifecycle.MAX_CONCURRENCY_RETRIES,
+      () =>
+        this.deps.unitOfWork.run<Settled>(async (tx) => {
+          const intent = await this.deps.intents.findById(paymentIntentId, tenantId, tx);
+          if (intent === null) {
+            return { result: err(new NotFoundError("Payment intent not found")) };
           }
-          await this.deps.intents.save(intent, tenantId, tx);
 
-          await notifyBestEffort(this.deps, intent, tenantId);
-          try {
-            await this.deps.financePort?.recordPaymentEvent(
-              intent.orderRef,
-              intent.amount.amountMinor,
-              intent.amount.currency,
-              "captured",
-              tenantId,
-            );
-          } catch {
-            // Best-effort: Finance recording never fails the capture's own result.
+          // Phase A.9: `alreadyCaptured` gates BOTH the write and the notify/Finance side effects
+          // below — a `settle()` call that finds the intent already `captured` (a losing concurrency
+          // retry resuming after the winner committed, a duplicate webhook/retry race, or a plain
+          // idempotent replay) must be a pure no-op, not just skip the redundant write while still
+          // re-notifying Orders/Notifications and re-posting a Finance ledger entry for money that
+          // already settled. Pre-A.9 this guarded only the write, not the side effects below it.
+          const alreadyCaptured = intent.status.value === "captured";
+          if (!alreadyCaptured) {
+            const capabilities = capabilitiesOrRefusal(this.deps.providers, intent.provider);
+            if (!capabilities.ok) return { result: err(capabilities.error) };
+            try {
+              intent.markCaptured(
+                this.deps.idGenerator.generate(),
+                this.deps.clock.now(),
+                capabilities.value.settlesAtPayTime ? this.deps.idGenerator.generate() : undefined,
+              );
+            } catch (error) {
+              if (isDomainError(error)) return { result: err(error) };
+              throw error;
+            }
+            await this.deps.intents.save(intent, tenantId, tx);
+
+            try {
+              await this.deps.financePort?.recordPaymentEvent(
+                intent.orderRef,
+                intent.amount.amountMinor,
+                intent.amount.currency,
+                "captured",
+                tenantId,
+              );
+            } catch {
+              // Best-effort: Finance recording never fails the capture's own result.
+            }
           }
-        }
-        return ok({ paymentIntentId: intent.id.toString(), status: intent.status.value });
-      }),
+          return {
+            result: ok({ paymentIntentId: intent.id.toString(), status: intent.status.value }),
+            notify: alreadyCaptured ? undefined : intent,
+          };
+        }),
     );
+    if (settled.notify !== undefined) {
+      await notifyBestEffort(this.deps, settled.notify, tenantId);
+    }
+    return settled.result;
   }
 }
 
@@ -657,6 +670,12 @@ interface RefundSnapshot {
 /** A definite answer from the provider (or from the record itself, when nobody has to be asked). */
 type ProviderVerdict =
   { readonly outcome: "completed" } | { readonly outcome: "refused"; readonly reason: string };
+
+/** A settling transaction's answer, and the refund to tell about once it is committed (M11). */
+interface Settled<T> {
+  readonly result: Result<T, DomainError>;
+  readonly completed?: { readonly intent: PaymentIntent; readonly refund: Refund };
+}
 
 type Claim =
   | { readonly claimed: RefundSnapshot; readonly sentAt: Date }
@@ -968,9 +987,9 @@ export class RefundPaymentLifecycle implements UseCase<
     row: RefundSnapshot,
     verdict: ProviderVerdict,
   ): Promise<Result<RefundSnapshot, DomainError>> {
-    return this.transaction<Result<RefundSnapshot, DomainError>>(async (tx) => {
+    return this.settling<RefundSnapshot>(tenantId, async (tx) => {
       const found = await this.load(tenantId, row, tx);
-      if (!found.ok) return err(found.error);
+      if (!found.ok) return { result: err(found.error) };
       const { intent, refund } = found.value;
 
       // Phase A.10 (Task 2): no second write, event or mail for a refund already settled.
@@ -983,7 +1002,7 @@ export class RefundPaymentLifecycle implements UseCase<
             refundId: row.refundId,
           });
         }
-        return ok(this.snapshot(intent, refund));
+        return { result: ok(this.snapshot(intent, refund)) };
       }
 
       try {
@@ -994,13 +1013,15 @@ export class RefundPaymentLifecycle implements UseCase<
           intent.failRefund(row.refundId, eventId, this.deps.clock.now(), verdict.reason);
         }
       } catch (error) {
-        if (isDomainError(error)) return err(error);
+        if (isDomainError(error)) return { result: err(error) };
         throw error;
       }
 
       await this.deps.intents.save(intent, tenantId, tx);
-      if (verdict.outcome === "completed") await this.notifyRefunded(intent, refund, tenantId);
-      return ok(this.snapshot(intent, refund));
+      return {
+        result: ok(this.snapshot(intent, refund)),
+        completed: verdict.outcome === "completed" ? { intent, refund } : undefined,
+      };
     });
   }
 
@@ -1009,9 +1030,9 @@ export class RefundPaymentLifecycle implements UseCase<
     input: SettleRefundInput,
     note: string,
   ): Promise<Result<SettleRefundOutput, DomainError>> {
-    return this.transaction<Result<SettleRefundOutput, DomainError>>(async (tx) => {
+    return this.settling<SettleRefundOutput>(input.tenantId, async (tx) => {
       const found = await this.load(input.tenantId, input, tx);
-      if (!found.ok) return err(found.error);
+      if (!found.ok) return { result: err(found.error) };
       const { intent, refund } = found.value;
       try {
         intent.settleByStaff(
@@ -1022,13 +1043,36 @@ export class RefundPaymentLifecycle implements UseCase<
           this.deps.clock.now(),
         );
       } catch (error) {
-        if (isDomainError(error)) return err(error);
+        if (isDomainError(error)) return { result: err(error) };
         throw error;
       }
       await this.deps.intents.save(intent, input.tenantId, tx);
-      if (refund.status === "completed") await this.notifyRefunded(intent, refund, input.tenantId);
-      return ok(settlementOutput(this.snapshot(intent, refund)));
+      return {
+        result: ok(settlementOutput(this.snapshot(intent, refund))),
+        completed: refund.status === "completed" ? { intent, refund } : undefined,
+      };
     });
+  }
+
+  /**
+   * A transaction that may complete a refund. Orders and the customer are told after it commits, so
+   * no connection is held while they are, and a rolled-back refund is never announced (M11). What to
+   * tell is returned by the attempt that committed, never kept outside it.
+   */
+  private async settling<T>(
+    tenantId: string,
+    work: (tx: unknown) => Promise<Settled<T>>,
+  ): Promise<Result<T, DomainError>> {
+    const { result, completed } = await this.transaction<Settled<T>>(work);
+    if (completed !== undefined) {
+      await notifyBestEffort(this.deps, completed.intent, tenantId, {
+        kind: "refund_completed",
+        refundId: completed.refund.id.toString(),
+        amountMinor: completed.refund.amount.amountMinor,
+        currency: completed.refund.amount.currency,
+      });
+    }
+    return result;
   }
 
   private read(input: CheckRefundInput): Promise<Result<RefundSnapshot, DomainError>> {
@@ -1083,14 +1127,5 @@ export class RefundPaymentLifecycle implements UseCase<
       settledBy: refund.settledBy,
       canSettle: refund.canSettle(this.deps.clock.now()),
     };
-  }
-
-  private notifyRefunded(intent: PaymentIntent, refund: Refund, tenantId: string): Promise<void> {
-    return notifyBestEffort(this.deps, intent, tenantId, {
-      kind: "refund_completed",
-      refundId: refund.id.toString(),
-      amountMinor: refund.amount.amountMinor,
-      currency: refund.amount.currency,
-    });
   }
 }
