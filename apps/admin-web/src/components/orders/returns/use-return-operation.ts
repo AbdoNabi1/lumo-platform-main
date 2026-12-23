@@ -207,7 +207,8 @@ export function useReturnOperation(options: ReturnOperationOptions) {
     /** Reads the page and the slot again; under a hold, first removes that key. Sends nothing. */
     check: () => {
       router.refresh();
-      if (scope === null) return;
+      // a submit on its way or a dialog that is opening reads the slot itself: overtaking it would leave it unfinished
+      if (scope === null || lock.current || dialogOpen.current) return;
       const mine = ++epoch.current;
       // what the removal answers proves nothing: only the read that follows decides
       if (hold !== null) clearProven(tabStorage(), scope, hold.key);

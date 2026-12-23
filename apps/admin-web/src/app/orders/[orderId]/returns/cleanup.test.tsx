@@ -360,6 +360,46 @@ describe("a late check changes nothing", () => {
   });
 });
 
+describe("a check pressed on top of something else", () => {
+  it("does not cancel a discard dialog that is still opening, nor lock the form", async () => {
+    await loseCreate();
+    const release = holdRead();
+    await press(button(ops.startOver));
+    await checkIn(screen.getByRole("region", { name: ops.recoveryTitle }));
+    await release();
+    const dialog = await screen.findByRole("dialog", { name: ops.startOverTitle });
+    await press(within(dialog).getByRole("button", { name: ops.cancel }));
+    fill();
+    await press(createSubmit());
+    expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    expect(creates()).toHaveLength(2);
+  });
+
+  it("does not bring back a record that a submit made in the same step then settled", async () => {
+    await loseCreate();
+    api.submitCreateReturn.mockResolvedValue({
+      outcome: "ok",
+      data: { returnId: RETURN_ID, status: "requested", replay: true },
+    });
+    const line = returnItemJson({ quantity: 1, reasonCode: "damaged", reasonNote: null });
+    items = [returnJson({ items: [line] })];
+    fill();
+    const check = within(screen.getByRole("region", { name: ops.recoveryTitle })).getByRole(
+      "button",
+      { name: ops.checkAgain },
+    );
+    const release = holdRead();
+    await act(async () => {
+      fireEvent.click(createSubmit());
+      fireEvent.click(check);
+    });
+    await release();
+    expect(await screen.findByText(copy.openedBefore)).toBeInTheDocument();
+    expect(storage.data.size).toBe(0);
+    expect(region(ops.recoveryTitle)).toBeNull();
+  });
+});
+
 describe("a settled answer whose record stays holds too, and claims nothing done (Q2)", () => {
   const answer = (extra: Partial<Extract<ReturnActionState, { status: "error" }>>) =>
     ({
