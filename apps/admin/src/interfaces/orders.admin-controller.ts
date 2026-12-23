@@ -111,6 +111,29 @@ function refundNotRecorded(): AdminResponse {
   };
 }
 
+/**
+ * Payments answered 202: the provider did not confirm. This route has no `attemptId`, so its caller is a
+ * web build that reads ANY 2xx as done - the answer is a 409 (M8, N9).
+ */
+function refundUnconfirmed(body: unknown): AdminResponse {
+  const { refundId, amountMinor, currency } = body as {
+    readonly refundId?: string;
+    readonly amountMinor?: number;
+    readonly currency?: string;
+  };
+  return {
+    status: 409,
+    body: {
+      code: "REFUND_UNCONFIRMED",
+      message:
+        "We couldn't confirm whether this refund was paid. Check your payment provider before doing anything else.",
+      refundId,
+      amountMinor,
+      currency,
+    },
+  };
+}
+
 const PAYMENT_UNAVAILABLE: AdminResponse = {
   status: 502,
   body: { message: "The refund could not be completed" },
@@ -235,6 +258,7 @@ async function refundOrderThroughPayments(
   } catch {
     return PAYMENT_UNAVAILABLE;
   }
+  if (refunded.status === 202) return refundUnconfirmed(refunded.body);
   if (refunded.status !== 200) return refunded;
 
   // From here the money has moved: every failure is "not recorded yet", never a success and never "nothing happened".

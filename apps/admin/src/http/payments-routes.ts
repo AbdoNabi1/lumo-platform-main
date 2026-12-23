@@ -1,7 +1,11 @@
 import { z } from "zod";
 import { defineRoute, type RouteDefinition } from "@platform/http";
 import type { Order } from "@platform/orders";
-import { isWellFormedProviderKey, type PaymentIntent } from "@platform/payments";
+import {
+  isWellFormedProviderKey,
+  RefundUnconfirmedError,
+  type PaymentIntent,
+} from "@platform/payments";
 import { ValidationError, toErrorEnvelope } from "@platform/utils";
 import type { WiredAdmin } from "../composition";
 import type { AdminResponse } from "../interfaces/admin-response";
@@ -112,6 +116,27 @@ function toPaymentIntentDto(intent: PaymentIntent): PaymentIntentDto {
     pspReference: intent.pspReference?.value ?? null,
     capturedAt: intent.charges[0]?.occurredAt.toISOString() ?? null,
     refundedAt: refunds[refunds.length - 1]?.occurredAt.toISOString() ?? null,
+  };
+}
+
+/**
+ * A 202 (the provider did not confirm) leaves this route as 409: it has no `attemptId`, and its callers
+ * read any 2xx as a paid refund (M8, N9).
+ */
+function refundUnconfirmedConflict(body: unknown): AdminResponse {
+  const { refundId, amountMinor, currency } = body as {
+    readonly refundId?: string;
+    readonly amountMinor?: number;
+    readonly currency?: string;
+  };
+  return {
+    status: 409,
+    body: {
+      ...toErrorEnvelope(new RefundUnconfirmedError()),
+      refundId,
+      amountMinor,
+      currency,
+    },
   };
 }
 
@@ -252,12 +277,16 @@ export function paymentsRoutes(admin: WiredAdmin): readonly RouteDefinition[] {
             ),
           });
         }
-        return admin.payments.refund(context.principal, {
-          paymentIntentId: params.paymentIntentId,
-          ...body,
-          idempotencyKey,
-          tenantId: context.tenantId,
-        });
+        return admin.payments
+          .refund(context.principal, {
+            paymentIntentId: params.paymentIntentId,
+            ...body,
+            idempotencyKey,
+            tenantId: context.tenantId,
+          })
+          .then((response) =>
+            response.status === 202 ? refundUnconfirmedConflict(response.body) : response,
+          );
       },
     }),
     defineRoute({

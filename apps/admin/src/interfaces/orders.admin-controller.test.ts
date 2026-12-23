@@ -558,6 +558,47 @@ describe("OrdersAdminController", () => {
       expect(recordRefund).not.toHaveBeenCalled();
     });
 
+    it("never passes a 202 (not confirmed) on as success: 409 REFUND_UNCONFIRMED, nothing read back or recorded", async () => {
+      const lifecycle = vi.fn().mockResolvedValue({
+        status: 202,
+        body: {
+          paymentIntentId: "intent-1",
+          status: "captured",
+          refundId: REFUND_ID,
+          state: "unconfirmed",
+          amountMinor: 10000,
+          currency: "EGP",
+        },
+      });
+      const { target, recordRefund, getPaymentIntent } = setup({ lifecycle });
+
+      const response = await target.refundOrder(staff, input);
+
+      expect(response).toEqual({
+        status: 409,
+        body: {
+          code: "REFUND_UNCONFIRMED",
+          message:
+            "We couldn't confirm whether this refund was paid. Check your payment provider before doing anything else.",
+          refundId: REFUND_ID,
+          amountMinor: 10000,
+          currency: "EGP",
+        },
+      });
+      expect(getPaymentIntent).toHaveBeenCalledTimes(1);
+      expect(recordRefund).not.toHaveBeenCalled();
+    });
+
+    it.each(["REFUND_REFUSED", "REFUND_UNCONFIRMED"])(
+      "passes Payments' 409 %s through and records nothing",
+      async (code) => {
+        const answer = { status: 409, body: { code, message: "m" } };
+        const { target, recordRefund } = setup({ lifecycle: vi.fn().mockResolvedValue(answer) });
+        expect(await target.refundOrder(staff, input)).toEqual(answer);
+        expect(recordRefund).not.toHaveBeenCalled();
+      },
+    );
+
     it("answers 502 without the provider's message and records nothing when the provider fails", async () => {
       const lifecycle = vi.fn().mockRejectedValue(new Error("psp said: card 4242 declined"));
       const { target, recordRefund } = setup({ lifecycle });

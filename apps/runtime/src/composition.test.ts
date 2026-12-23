@@ -1243,6 +1243,22 @@ describe("PrismaPaymentsPortAdapter (Phase A.3 — refund execution closure: bri
     ).rejects.toThrow(/refund execution failed \(status 409\)/);
     expect(calls).toHaveLength(1); // it DID call through — the failure is Payments', not a silent no-op
   });
+
+  it("a 202 (not confirmed) is never read as success: it throws", async () => {
+    const { controller, calls } = fakePaymentController({
+      status: 202,
+      body: { state: "unconfirmed", refundId: "refund-1" },
+    });
+    const adapter = new PrismaPaymentsPortAdapter(
+      fakePrisma([SINGLE_INTENT_800_REMAINING]),
+      controller,
+    );
+
+    await expect(
+      adapter.requestRefund("order-1", 300, "USD", "return-1:refund", "tenant-local"),
+    ).rejects.toThrow(/refund execution failed \(status 202\)/);
+    expect(calls).toHaveLength(1);
+  });
 });
 
 describe("scheduler jobs", () => {

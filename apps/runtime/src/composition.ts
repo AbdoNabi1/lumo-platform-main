@@ -928,7 +928,8 @@ export class PrismaPaymentsPortAdapter implements ReturnsPaymentsPort {
       currency,
       idempotencyKey,
     });
-    if (response.status >= 400) {
+    // Anything but 200 is not a paid refund: a 202 (not confirmed) must never read as success (N9).
+    if (response.status !== 200) {
       throw new Error(
         `PrismaPaymentsPortAdapter: refund execution failed (status ${response.status}): ` +
           JSON.stringify(response.body),
