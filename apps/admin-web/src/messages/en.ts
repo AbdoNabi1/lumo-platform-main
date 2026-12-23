@@ -1712,7 +1712,7 @@ export const en = {
   adjustmentHistory: {
     title: "Adjustment history",
     description:
-      "Stock changes, newest first — staff changes and orders marked as shipped. History starts with this update.",
+      "Stock changes, newest first — staff changes, orders marked as shipped and returns put back into stock. History starts with this update.",
     empty: "No changes recorded yet.",
     loading: "Loading…",
     loadMore: "Load more",
@@ -1724,6 +1724,7 @@ export const en = {
     system: "System",
     /** The whole phrase links to the order; `{number}` is the order number. */
     orderShipment: "Shipped — order #{number}",
+    orderReturn: "Returned — order #{number}",
     onHandAfter: "On hand after: {onHand}",
     kinds: {
       receive: "Received",
@@ -1731,6 +1732,7 @@ export const en = {
       transfer_out: "Transferred out",
       transfer_in: "Transferred in",
       order_shipment: "Shipped",
+      order_return: "Returned",
     },
   },
   /**

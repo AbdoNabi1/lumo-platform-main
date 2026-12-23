@@ -39,22 +39,25 @@ function formatWhen(locale: Locale, iso: string): string {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
- * "Shipped — order #1042", the whole phrase a link to the order when the API gave a real order id and a
- * number; plain "Shipped" when the number is missing (never invented). The number is isolated with `bdi`
+ * "Shipped — order #1042" or "Returned — order #1042", the whole phrase a link to the order when the API gave a real
+ * order id and a number; the plain word when the number is missing (never invented). The number is isolated with `bdi`
  * so it reads correctly inside Arabic text.
  */
-function ShipmentLabel({
+function OrderRowLabel({
   entry,
+  kind,
   copy,
   onNavigate,
 }: {
   readonly entry: InventoryAdjustmentDto;
+  readonly kind: "order_shipment" | "order_return";
   readonly copy: Dictionary["adjustmentHistory"];
   readonly onNavigate: () => void;
 }) {
   const number = entry.orderNumber;
-  if (number === undefined || number.length === 0) return <>{copy.kinds.order_shipment}</>;
-  const [before = "", after = ""] = copy.orderShipment.split("{number}");
+  if (number === undefined || number.length === 0) return <>{copy.kinds[kind]}</>;
+  const phrase = kind === "order_shipment" ? copy.orderShipment : copy.orderReturn;
+  const [before = "", after = ""] = phrase.split("{number}");
   const label = (
     <>
       {before}
@@ -83,8 +86,8 @@ function formatDelta(locale: Locale, delta: number): string {
  * The adjustment-history drawer of ONE variant (`GET /inventory/adjustments?productId&variantId`), newest
  * first, with Load more on the history cursor. It shows the date, what happened, the reason, the change,
  * On hand afterwards, the location and who did it by name — "Staff" when the account is gone, "System" for a
- * shipped-order row (whose stored `correction` reason is a compatibility value and is never shown). Ids and
- * emails never appear. Open/closed lives in the draft provider so a table refresh does not close it.
+ * shipped-order row. The stored reason of a shipped or returned row is a compatibility value and is never shown; a
+ * returned row names the staff member who accepted the return. Ids and emails never appear. Open/closed lives in the draft provider so a table refresh does not close it.
  */
 export function AdjustmentHistoryDrawer({
   rows,
@@ -117,8 +120,9 @@ export function AdjustmentHistoryDrawer({
         result = await loadAdjustmentsAction({
           productId,
           variantId,
-          // Wave 3b-1b: also ask for the system rows ("Shipped — order #N"); an older API ignores this.
+          // also ask for the system rows ("Shipped" and "Returned — order #N"); an older API ignores these
           includeOrderShipments: true,
+          includeOrderReturns: true,
           ...(after !== null ? { after } : {}),
         });
       } catch {
@@ -196,8 +200,13 @@ export function AdjustmentHistoryDrawer({
               <li key={entry.id} className="flex flex-col gap-0.5 py-3 text-sm">
                 <div className="flex items-baseline justify-between gap-3">
                   <span className="font-medium">
-                    {entry.kind === "order_shipment" ? (
-                      <ShipmentLabel entry={entry} copy={copy} onNavigate={closeDrawer} />
+                    {entry.kind === "order_shipment" || entry.kind === "order_return" ? (
+                      <OrderRowLabel
+                        entry={entry}
+                        kind={entry.kind}
+                        copy={copy}
+                        onNavigate={closeDrawer}
+                      />
                     ) : (
                       <>
                         {copy.kinds[entry.kind]} · {stock.reasons[entry.reason]}

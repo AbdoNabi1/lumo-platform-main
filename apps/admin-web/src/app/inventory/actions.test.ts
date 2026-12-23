@@ -464,3 +464,41 @@ describe("loadAdjustmentsAction — the shipped-order opt-in (wave 3b-1b)", () =
     });
   });
 });
+
+describe("loadAdjustmentsAction — the returned-stock opt-in (wave 3b-1b-3)", () => {
+  it.each([
+    [false, false],
+    [true, false],
+    [false, true],
+    [true, true],
+  ])("forwards shipments %s and returns %s independently", async (shipments, returns) => {
+    expect.hasAssertions();
+    inventory.fetchAdjustments.mockReset();
+    inventory.fetchAdjustments.mockResolvedValue({ outcome: "ok", items: [], pageInfo: {} });
+    await loadAdjustmentsAction({
+      productId: "p1",
+      variantId: "v1",
+      includeOrderShipments: shipments,
+      includeOrderReturns: returns,
+    });
+    expect(inventory.fetchAdjustments).toHaveBeenLastCalledWith({
+      productId: "p1",
+      variantId: "v1",
+      first: 30,
+      ...(shipments ? { includeOrderShipments: true } : {}),
+      ...(returns ? { includeOrderReturns: true } : {}),
+    });
+  });
+
+  it.each(["true", 1, null, {}])("refuses includeOrderReturns %j", async (bad) => {
+    expect.hasAssertions();
+    inventory.fetchAdjustments.mockReset();
+    const result = await loadAdjustmentsAction({
+      productId: "p1",
+      variantId: "v1",
+      includeOrderReturns: bad,
+    });
+    expect(result.outcome).toBe("error");
+    expect(inventory.fetchAdjustments).not.toHaveBeenCalled();
+  });
+});

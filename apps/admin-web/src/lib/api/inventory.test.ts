@@ -588,3 +588,62 @@ describe("fetchAdjustments — shipped-order rows (wave 3b-1b)", () => {
     expect((await fetchAdjustments({})).outcome).toBe("error");
   });
 });
+
+describe("fetchAdjustments — returned-stock rows (wave 3b-1b-3)", () => {
+  function stubBody(body: unknown): ReturnType<typeof vi.fn> {
+    const fetchMock = vi.fn().mockImplementation(async () => jsonResponse(200, body));
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubEnv("RUNTIME_API_URL", "http://runtime.test");
+    return fetchMock;
+  }
+  const pageInfo = { hasNextPage: false, endCursor: null };
+  const row = {
+    id: "h1",
+    createdAt: "2026-12-02T10:00:00.000Z",
+    kind: "order_return",
+    reason: "return_restock",
+    delta: 2,
+    onHandAfter: 9,
+    reservedAfter: 0,
+    warehouseId: "w1",
+    productId: "p1",
+    variantId: "v1",
+    note: null,
+    actorLabel: "Amira",
+    orderRef: "7b0c1f2e-5a3d-4c8e-9f10-2a6b8d4e1c33",
+    returnRequestId: "ret-1",
+    orderNumber: "1042",
+  };
+
+  it.each([
+    [undefined, undefined],
+    [true, undefined],
+    [undefined, true],
+    [true, true],
+    [false, true],
+    [true, false],
+  ])("asks for shipments %s and returns %s, each on its own", async (shipments, returns) => {
+    expect.hasAssertions();
+    const asked = stubBody({ items: [], pageInfo });
+    await fetchAdjustments({
+      productId: "p1",
+      ...(shipments === undefined ? {} : { includeOrderShipments: shipments }),
+      ...(returns === undefined ? {} : { includeOrderReturns: returns }),
+    });
+    const params = new URL((asked.mock.calls[0] as [string])[0]).searchParams;
+    expect(params.get("includeOrderShipments")).toBe(shipments === true ? "true" : null);
+    expect(params.get("includeOrderReturns")).toBe(returns === true ? "true" : null);
+  });
+
+  it("accepts the returned-stock kind, and rejects a malformed return id", async () => {
+    expect.hasAssertions();
+    stubBody({ items: [row], pageInfo });
+    expect(await fetchAdjustments({ includeOrderReturns: true })).toEqual({
+      outcome: "ok",
+      items: [row],
+      pageInfo,
+    });
+    stubBody({ items: [{ ...row, returnRequestId: 7 }], pageInfo });
+    expect((await fetchAdjustments({})).outcome).toBe("error");
+  });
+});
