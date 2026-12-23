@@ -16,6 +16,7 @@ import {
 import type { ResolvedImage } from "@platform/media";
 import type { Paginated } from "@platform/types";
 import { isDomainError, logger, toErrorEnvelope, type DomainError } from "@platform/utils";
+import { ACTOR_LABELS_UNAVAILABLE } from "../interfaces/actor-label-reader";
 import { z } from "zod";
 import type { WiredAdmin } from "../composition";
 import type { AdminResponse } from "../interfaces/admin-response";
@@ -407,10 +408,10 @@ async function resolveActorLabels(
   if (ids.length === 0) return new Map();
   try {
     return await admin.actorLabels.labels(tenantId, ids);
-  } catch (error) {
+  } catch {
     logger.warn("stock history actor labels unavailable", {
       tenantId,
-      error: describeError(error),
+      code: ACTOR_LABELS_UNAVAILABLE,
     });
     return new Map();
   }

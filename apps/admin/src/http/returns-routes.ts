@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { defineRoute, type RouteDefinition } from "@platform/http";
 import { logger } from "@platform/utils";
+import { ACTOR_LABELS_UNAVAILABLE } from "../interfaces/actor-label-reader";
 import {
   canonicalRef,
   type AcceptDecisionOutput,
@@ -232,13 +233,13 @@ async function resolveStaffNames(
       ids.flatMap((id) => {
         const name = found.get(id)?.trim() ?? "";
         // an invited account is called by its address until someone renames it
-        return name === "" || name.includes("@") ? [] : [[id, name] as const];
+        return name === "" || name.includes("@") || name === id ? [] : [[id, name] as const];
       }),
     );
-  } catch (error) {
+  } catch {
     logger.warn("return staff names unavailable", {
       tenantId,
-      error: error instanceof Error ? error.message : String(error),
+      code: ACTOR_LABELS_UNAVAILABLE,
     });
     return new Map();
   }

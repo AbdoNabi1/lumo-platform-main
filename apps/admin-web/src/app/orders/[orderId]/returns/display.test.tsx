@@ -221,11 +221,14 @@ describe("staff are named where the server says their name (T4b-2)", () => {
   it.each([
     ["no label (an older API)", undefined],
     ["a blank label", "  "],
+    ["an address as the label", "omar@example.test"],
+    ["the id itself as the label", "staff-9-raw-id"],
   ])("says a staff member with %s", async (_n, label) => {
     world = world4("staff-9-raw-id", label);
     await show();
     saysEach(facts.staffMember);
     expect(document.body.innerHTML).not.toContain("staff-9-raw-id");
+    expect(document.body.textContent).not.toContain("@");
   });
 });
 

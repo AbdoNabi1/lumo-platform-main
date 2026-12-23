@@ -158,15 +158,18 @@ describe("staff names on the plural returns read", () => {
   });
 
   it("answers without names when the lookup fails, and warns without any name", async () => {
-    answer = () => Promise.reject(new Error("directory unavailable"));
+    answer = () => Promise.reject(new Error("no row for Omar <omar@example.test>"));
     const { list } = await twoDecided();
     const labelled = carried(await list());
     expect(labelled).toHaveLength(6);
     expect(labelled.map(([, label]) => label)).toEqual(Array(6).fill(undefined));
-    expect(warn).toHaveBeenCalledWith("return staff names unavailable", {
-      tenantId: HARNESS_TENANT,
-      error: "directory unavailable",
-    });
+    // the tenant and a fixed code: an exception's text can carry a name or an address
+    expect(warn.mock.calls).toEqual([
+      [
+        "return staff names unavailable",
+        { tenantId: HARNESS_TENANT, code: "ACTOR_LABELS_UNAVAILABLE" },
+      ],
+    ]);
   });
 
   it.each([
@@ -176,6 +179,13 @@ describe("staff names on the plural returns read", () => {
       [
         ["staff-admin", "Amira"],
         ["staff-op", "   "],
+      ],
+    ],
+    [
+      "the account's own id as the name",
+      [
+        ["staff-admin", "Amira"],
+        ["staff-op", "staff-op"],
       ],
     ],
     // an invited account's display name is its address until somebody renames it

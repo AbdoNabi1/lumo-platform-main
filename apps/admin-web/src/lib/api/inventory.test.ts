@@ -647,3 +647,40 @@ describe("fetchAdjustments — returned-stock rows (wave 3b-1b-3)", () => {
     expect((await fetchAdjustments({})).outcome).toBe("error");
   });
 });
+
+describe("fetchAdjustments — a label that is no name never reaches the browser (T4b-2 fix, F5)", () => {
+  const row = {
+    id: "h1",
+    createdAt: "2026-12-02T10:00:00.000Z",
+    kind: "adjust",
+    reason: "damaged",
+    delta: -1,
+    onHandAfter: 9,
+    reservedAfter: 0,
+    warehouseId: "w1",
+    productId: "p1",
+    variantId: "v1",
+    note: null,
+  };
+  const pageInfo = { hasNextPage: false, endCursor: null };
+
+  it.each([
+    ["an address, as an older API sends it", "amira@example.test", null],
+    ["a blank", "   ", null],
+    ["a name with spaces around it", "  Omar ", "Omar"],
+    ["no name", null, null],
+  ])("with %s", async (_n, sent, kept) => {
+    expect.hasAssertions();
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockImplementation(async () =>
+          jsonResponse(200, { items: [{ ...row, actorLabel: sent }], pageInfo }),
+        ),
+    );
+    vi.stubEnv("RUNTIME_API_URL", "http://runtime.test");
+    const result = await fetchAdjustments({ productId: "p1" });
+    expect(result).toEqual({ outcome: "ok", items: [{ ...row, actorLabel: kept }], pageInfo });
+  });
+});

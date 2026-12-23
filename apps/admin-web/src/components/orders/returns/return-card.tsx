@@ -7,6 +7,7 @@ import { formatCurrency, formatDateTime } from "@/lib/format";
 import type { Locale } from "@/lib/i18n";
 import type { ReturnActionPermissions } from "@/lib/orders/order-views";
 import { canonicalRef } from "@/lib/returns/check";
+import { staffLabel } from "@/lib/staff-label";
 import type { ReturnLineDto, ReturnV2Dto } from "@/lib/returns/list-dto";
 import type { Dictionary } from "@/messages/en";
 import { AcceptForm } from "./accept-form";
@@ -107,7 +108,7 @@ export function ReturnCard({
   // an id is not a name: the server's label, or nobody in particular
   const staff = (actorId: string, label: string | undefined): ReactNode => {
     if (actorId === identity.principalId) return copy.you;
-    const name = label?.trim();
+    const name = staffLabel(label, actorId);
     return name ? <bdi dir="auto">{name}</bdi> : copy.staffMember;
   };
   const by = (

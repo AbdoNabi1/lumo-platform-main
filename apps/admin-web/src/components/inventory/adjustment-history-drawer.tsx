@@ -14,6 +14,7 @@ import { loadAdjustmentsAction } from "@/app/inventory/actions";
 import type { InventoryAdjustmentDto } from "@/lib/api/inventory";
 import { formatNumber } from "@/lib/format";
 import type { Locale } from "@/lib/i18n";
+import { staffLabel } from "@/lib/staff-label";
 import type { Dictionary } from "@/messages/en";
 import { useStockDrafts } from "./stock-draft-context";
 
@@ -237,7 +238,7 @@ export function AdjustmentHistoryDrawer({
                   <bdi dir="auto">
                     {entry.kind === "order_shipment"
                       ? copy.system
-                      : (entry.actorLabel ?? copy.staff)}
+                      : (staffLabel(entry.actorLabel) ?? copy.staff)}
                   </bdi>
                 </span>
                 {entry.note !== null && (

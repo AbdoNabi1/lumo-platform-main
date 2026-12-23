@@ -4,6 +4,7 @@ import {
   type StockAdjustmentReason,
 } from "@/lib/inventory/stock-adjustment-reasons";
 import { getAdminApi, mutateAdminApi, type MutationResult } from "./client";
+import { staffLabel } from "@/lib/staff-label";
 
 export type { StockAdjustmentReason } from "@/lib/inventory/stock-adjustment-reasons";
 
@@ -550,7 +551,12 @@ export async function fetchAdjustments(query: AdjustmentsQuery): Promise<FetchAd
     isInventoryAdjustmentsPageDto,
   );
   if (result.outcome === "ok") {
-    return { outcome: "ok", items: result.data.items, pageInfo: result.data.pageInfo };
+    // here, on the server side: an older API's email or blank never reaches the browser
+    const items = result.data.items.map((item) => ({
+      ...item,
+      actorLabel: staffLabel(item.actorLabel),
+    }));
+    return { outcome: "ok", items, pageInfo: result.data.pageInfo };
   }
   if (result.outcome === "unauthorized") return { outcome: "unauthorized" };
   return {

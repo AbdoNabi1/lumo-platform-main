@@ -418,3 +418,23 @@ describe("AdjustmentHistoryDrawer — returned-stock rows (wave 3b-1b-3)", () =>
     expect(ar.adjustmentHistory.description).toContain("المرتجعات");
   });
 });
+
+describe("AdjustmentHistoryDrawer — a label that is no name (T4b-2 fix, F5)", () => {
+  it.each(["amira@example.test", "   "])(
+    "says Staff for %j and prints none of it",
+    async (label) => {
+      mocks.load.mockResolvedValue({
+        outcome: "ok",
+        items: [entry(2, { actorLabel: label }), entry(1, { actorLabel: " Omar " })],
+        pageInfo: { hasNextPage: false, endCursor: null },
+      });
+      mount();
+      const dialog = await openDrawer();
+      await waitFor(() => expect(within(dialog).getAllByRole("listitem")).toHaveLength(2));
+      const [first, second] = within(dialog).getAllByRole("listitem");
+      expect(within(first!).getByText("Staff")).toBeInTheDocument();
+      expect(within(second!).getByText("Omar")).toBeInTheDocument();
+      expect(document.body.textContent).not.toContain("@");
+    },
+  );
+});

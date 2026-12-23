@@ -1,4 +1,5 @@
 import { InMemoryEventSerializer } from "@platform/domain-events/testing";
+import { logger } from "@platform/utils";
 import type * as InventoryModule from "@platform/inventory";
 import type { WiredInventory } from "@platform/inventory";
 import type * as MediaModule from "@platform/media";
@@ -51,9 +52,11 @@ const NAMES: Readonly<Record<string, string>> = {
   [STAFF_IDS.operator]: "Omar",
 };
 const labelCalls: { tenantId: string; ids: readonly string[] }[] = [];
+let labelReaderFails: string | null = null;
 const actorLabelReader: ActorLabelReader = {
   labels: (tenantId, ids) => {
     labelCalls.push({ tenantId, ids });
+    if (labelReaderFails !== null) return Promise.reject(new Error(labelReaderFails));
     return Promise.resolve(
       new Map(ids.flatMap((id) => (NAMES[id] === undefined ? [] : [[id, NAMES[id]] as const]))),
     );
@@ -110,6 +113,7 @@ beforeEach(() => {
   labelCalls.length = 0;
   orderCalls.length = 0;
   orderReaderFails = false;
+  labelReaderFails = null;
 });
 
 interface LevelsBody {
@@ -435,6 +439,30 @@ describe("GET /inventory/adjustments", () => {
     expect(body.items.map((item) => item["actorLabel"])).toEqual([null, "Omar", "Amira"]);
     expect(labelCalls).toHaveLength(1);
     expect([...labelCalls[0]!.ids].sort()).toEqual(["staff-1", "staff-3", "staff-9"]);
+  });
+
+  it("a failed label lookup costs the names and logs the tenant and a fixed code only", async () => {
+    const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
+    const tenant = nextTenant();
+    const { productId, variantIds, warehouseId } = await stockedProduct(tenant);
+    await h.post(
+      "/inventory/receive",
+      { productId, variantId: variantIds[0]!, warehouseId, quantity: 5 },
+      tenant,
+      "admin-token",
+    );
+    labelReaderFails = "no row for Amira <amira@example.test>";
+    const { res, body } = await history(tenant, `?productId=${productId}`, "viewer-token");
+    expect(res.statusCode).toBe(200);
+    expect(body.items.length).toBeGreaterThan(0);
+    expect(body.items.every((item) => item["actorLabel"] === null)).toBe(true);
+    expect(warn.mock.calls.filter(([message]) => message.includes("actor labels"))).toEqual([
+      [
+        "stock history actor labels unavailable",
+        { tenantId: tenant, code: "ACTOR_LABELS_UNAVAILABLE" },
+      ],
+    ]);
+    warn.mockRestore();
   });
 
   it("response JSON has no actorId and no actorEmail key", async () => {
