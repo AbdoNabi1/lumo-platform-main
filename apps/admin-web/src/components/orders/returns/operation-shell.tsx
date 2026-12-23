@@ -11,17 +11,10 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangleIcon, CheckCircle2Icon } from "lucide-react";
-import {
-  Button,
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@platform/ui";
+import { Button } from "@platform/ui";
 import type { Dictionary } from "@/messages/en";
 import type { ReturnOperation } from "@/lib/returns/pending-operation";
+import { ConfirmDialog } from "./confirm-dialog";
 import { RETURNS_TITLE_ID } from "./page-title";
 import type { Unsettled } from "./unsettled";
 import type { ReturnOperationHandle } from "./use-return-operation";
@@ -30,6 +23,9 @@ import type { ReturnOperationHandle } from "./use-return-operation";
 export const OutstandingContext = createContext<((owner: string, value: boolean) => void) | null>(
   null,
 );
+
+/** For a dialog inside an operation's form: focus back to what opened it, else to what is left of the operation. */
+export const CloseFocusContext = createContext<(opener: HTMLElement | null) => void>(() => {});
 
 /**
  * Wave 3b-1b-3 — what surrounds every operation's form: the result (it stays until Dismiss), the panel of an attempt
@@ -45,6 +41,7 @@ export function OperationShell({
   panelHost,
   eligible,
   notice: extra,
+  subject,
   children,
 }: {
   readonly operation: ReturnOperation;
@@ -62,13 +59,14 @@ export function OperationShell({
   readonly eligible?: boolean;
   /** Something to show beside the result (a link). */
   readonly notice?: ReactNode;
+  /** Which line an operation of one line is about. */
+  readonly subject?: { readonly text: string; readonly label: ReactNode };
   readonly children: ReactNode;
 }) {
   const { notice, unsettled, busy, discarding, problem } = handle;
   const root = useRef<HTMLDivElement>(null);
   const dismiss = useRef<HTMLButtonElement>(null);
   const discard = useRef<HTMLButtonElement>(null);
-  const cancel = useRef<HTMLButtonElement>(null);
   const discarded = useRef(false);
   const ops = t.returnOps;
   const startsOver = operation === "create" || operation === "accept-decision";
@@ -87,6 +85,8 @@ export function OperationShell({
   // had focus is gone. Focus that moved to something else is left alone.
   useEffect(() => {
     if (notice === null) return;
+    // while a dialog is open focus is its own: it says the refusal itself, and decides on close
+    if (document.querySelector('[role="dialog"]') !== null) return;
     const active = document.activeElement;
     const lost = active === null || active === document.body || !active.isConnected;
     if (notice.tone === "success") {
@@ -97,6 +97,13 @@ export function OperationShell({
     if (field) field.focus();
     else if (lost) dismiss.current?.focus();
   }, [notice, visible, eligible, headingId]);
+
+  const closeFocus = (opener: HTMLElement | null) => {
+    const usable = opener?.isConnected && !(opener as HTMLButtonElement).disabled;
+    if (notice?.tone !== "success" && usable) opener?.focus();
+    else if (notice?.tone === "error" && dismiss.current !== null) dismiss.current.focus();
+    else toHeading();
+  };
 
   // A discard takes the panel (and maybe the whole owner) away: focus goes to the heading, not to the body.
   useEffect(() => {
@@ -116,13 +123,16 @@ export function OperationShell({
   const panel =
     unsettled === null || busy ? null : (
       <section
-        aria-label={ops.recoveryTitle}
+        aria-label={
+          subject === undefined ? ops.recoveryTitle : `${ops.recoveryTitle}: ${subject.text}`
+        }
         className="border-warning bg-warning-subtle text-warning-subtle-foreground flex flex-col gap-2 rounded-xl border px-4 py-3 text-sm"
       >
         <p className="flex items-center gap-2 font-medium">
           <AlertTriangleIcon aria-hidden="true" className="size-4 shrink-0" />
           {ops.recoveryTitle}
         </p>
+        {subject !== undefined && <p>{subject.label}</p>}
         <p>{about(unsettled).replace("{what}", ops.what[operation])}</p>
         {handle.recovering && handle.ready && visible && reenterHint && <p>{reenterHint}</p>}
         <div className="flex flex-wrap gap-2">
@@ -188,45 +198,26 @@ export function OperationShell({
           </Button>
         </div>
       )}
-      {visible && children}
-      <Dialog open={discarding !== null} onOpenChange={(open) => !open && handle.cancelDiscard()}>
-        <DialogContent
-          onOpenAutoFocus={(event) => {
-            event.preventDefault();
-            cancel.current?.focus();
-          }}
-          onCloseAutoFocus={(event) => {
-            event.preventDefault();
-            if (discarded.current || discard.current === null) toHeading();
-            else discard.current.focus();
-          }}
-        >
-          <DialogHeader>
-            <DialogTitle>{startsOver ? ops.startOverTitle : ops.forgetTitle}</DialogTitle>
-            <DialogDescription>{ops.discardWarning}</DialogDescription>
-          </DialogHeader>
-          {discarding?.changed && (
-            <p role="alert" className="text-destructive text-sm">
-              {ops.changed}
-            </p>
-          )}
-          <DialogFooter>
-            <Button ref={cancel} type="button" variant="outline" onClick={handle.cancelDiscard}>
-              {ops.cancel}
-            </Button>
-            <Button
-              type="button"
-              variant="destructive"
-              onClick={() => {
-                // known before the dialog closes: its close handler decides where focus goes
-                discarded.current = handle.confirmDiscard();
-              }}
-            >
-              {startsOver ? ops.startOver : ops.forget}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <CloseFocusContext.Provider value={closeFocus}>
+        {visible && children}
+      </CloseFocusContext.Provider>
+      <ConfirmDialog
+        open={discarding !== null}
+        onClose={handle.cancelDiscard}
+        onClosed={() => {
+          if (discarded.current || discard.current === null) toHeading();
+          else discard.current.focus();
+        }}
+        title={startsOver ? ops.startOverTitle : ops.forgetTitle}
+        description={ops.discardWarning}
+        cancelLabel={ops.cancel}
+        confirmLabel={startsOver ? ops.startOver : ops.forget}
+        refusal={discarding?.changed ? ops.changed : null}
+        onConfirm={() => {
+          // known before the dialog closes: its close handler decides where focus goes
+          discarded.current = handle.confirmDiscard();
+        }}
+      />
     </div>
   );
 }

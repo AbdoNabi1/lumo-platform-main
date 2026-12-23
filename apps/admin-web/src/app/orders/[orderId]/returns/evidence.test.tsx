@@ -183,10 +183,9 @@ describe("inspection", () => {
   it("starts unticked and sends nothing until the quantity is confirmed", async () => {
     await show();
     expect(confirm().checked).toBe(false);
-    await press(lineBlock("Mug").getByRole("button", { name: copy.inspectionPass }));
-    expect(confirm()).toHaveAttribute("aria-invalid", "true");
-    expect(confirm()).toHaveAccessibleDescription(copy.inspectionConfirmRequired);
-    expect(document.activeElement).toBe(confirm());
+    const pass = lineBlock("Mug").getByRole("button", { name: copy.inspectionPass });
+    expect(pass).toBeDisabled();
+    await press(pass);
     expect(api.submitInspection).not.toHaveBeenCalled();
     expect(storage.data.size).toBe(0);
   });
@@ -217,7 +216,7 @@ describe("inspection", () => {
     await press(lineBlock("Mug").getByRole("button", { name: copy.inspectionPass }));
     expect(await screen.findByText(en.returnGuard.unknownResult)).toBeInTheDocument();
     expect(lineBlock("Plate").queryByRole("alert")).toBeNull();
-    expect(screen.getAllByRole("region", { name: ops.recoveryTitle })).toHaveLength(1);
+    expect(screen.getAllByRole("region", { name: /^An earlier attempt/ })).toHaveLength(1);
     expect(storage.data.size).toBe(1);
   });
 
@@ -230,6 +229,7 @@ describe("inspection", () => {
       await show();
       expect(lineBlock("Mug").getByText(facts.inspectionOldFailed)).toBeInTheDocument();
       expect(confirm().checked).toBe(false);
+      fireEvent.click(confirm());
       expect(lineBlock("Mug").getByRole("button", { name: copy.inspectionFail })).toBeEnabled();
     },
   );

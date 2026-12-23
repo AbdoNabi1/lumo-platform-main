@@ -89,6 +89,14 @@ const type = (scope: ReturnType<typeof within>, label: string, value: string) =>
 
 const ok = (returnId: string, status: string) => ({ outcome: "ok", data: { returnId, status } });
 
+/** Rejecting asks first: confirm it, then leave the dialog (the request is not the dialog's). */
+async function rejectReturn(scope: ReturnType<typeof block>) {
+  await press(scope.getByRole("button", { name: copy.reject }));
+  const dialog = screen.getByRole("dialog", { name: copy.rejectReturnTitle });
+  await press(within(dialog).getByRole("button", { name: copy.rejectReturnConfirm }));
+  await press(within(dialog).getByRole("button", { name: ops.cancel }));
+}
+
 beforeEach(() => {
   expect.hasAssertions();
   vi.resetAllMocks();
@@ -147,19 +155,25 @@ describe("decision", () => {
     );
     await show();
     await press(block(1).getByRole("button", { name: copy.approve }));
-    await press(block(2).getByRole("button", { name: copy.reject }));
+    await rejectReturn(block(2));
     await act(async () => {
       await first.taken;
       await second.taken;
     });
     expect(block(1).getByRole("button", { name: copy.approving })).toBeDisabled();
-    expect(block(2).getByRole("button", { name: copy.rejecting })).toBeDisabled();
+    expect(block(2).getByRole("button", { name: copy.rejecting })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
 
     await act(async () => first.resolve(ok(RETURN_ID, "approved")));
     expect(await block(1).findByText(copy.approvedDone)).toBeInTheDocument();
     expect(block(2).queryByText(copy.approvedDone)).toBeNull();
     expect(block(2).queryByRole("alert")).toBeNull();
-    expect(block(2).getByRole("button", { name: copy.rejecting })).toBeDisabled();
+    expect(block(2).getByRole("button", { name: copy.rejecting })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
 
     await act(async () => second.resolve({ outcome: "forbidden" }));
     expect((await block(2).findByRole("alert")).textContent).toContain(en.formErrors.forbidden);
@@ -172,7 +186,7 @@ describe("decision", () => {
     api.submitDecision.mockResolvedValue({ outcome: "unknown" });
     const view = await show();
     type(block(2), copy.decisionNoteLabel, "why");
-    await press(block(2).getByRole("button", { name: copy.reject }));
+    await rejectReturn(block(2));
     expect(await screen.findByText(en.returnGuard.unknownResult)).toBeInTheDocument();
     view.unmount();
 
@@ -197,7 +211,7 @@ describe("decision", () => {
       code: "BUSINESS_RULE",
     });
     type(block(2), copy.decisionNoteLabel, "why");
-    await press(block(2).getByRole("button", { name: copy.reject }));
+    await rejectReturn(block(2));
     expect((await block(2).findByRole("alert")).textContent).toContain(
       en.returnGuard.attemptUnconfirmed,
     );

@@ -85,7 +85,7 @@ export function ReturnsBoard({
 
   if (shown === null) return notice(copy.unavailable);
 
-  const names = Object.fromEntries(orderLines.map((line) => [canonicalRef(line.ref), line.name]));
+  const names = Object.fromEntries(orderLines.map((line) => [canonicalRef(line.ref), line]));
   const lines: readonly CreateLine[] = shown.returnable.map((line) => {
     const named = orderLines.find(
       (other) => canonicalRef(other.ref) === canonicalRef(line.orderItemRef),

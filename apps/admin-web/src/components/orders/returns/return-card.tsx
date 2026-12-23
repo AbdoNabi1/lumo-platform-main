@@ -7,11 +7,13 @@ import { ReturnLifecycleActions } from "@/components/orders/return-lifecycle-act
 import { formatCurrency, formatDateTime } from "@/lib/format";
 import type { Locale } from "@/lib/i18n";
 import type { ReturnActionPermissions } from "@/lib/orders/order-views";
+import { canonicalRef } from "@/lib/returns/check";
 import type { ReturnLineDto, ReturnV2Dto } from "@/lib/returns/list-dto";
 import type { Dictionary } from "@/messages/en";
 import { CloseForm } from "./close-form";
 import { DecisionForm } from "./decision-form";
 import { InspectionForm } from "./inspection-form";
+import { LineLabel, type LineName } from "./line-label";
 import { OutstandingContext } from "./operation-shell";
 import { RETURNS_TITLE_ID } from "./page-title";
 import { ReceiveForm } from "./receive-form";
@@ -58,8 +60,8 @@ export function ReturnCard({
   readonly returnRequest: ReturnV2Dto;
   /** Its place among the order's returns, oldest first. */
   readonly number: number;
-  /** Order line ref (canonical) -> product name. */
-  readonly names: Readonly<Record<string, string>>;
+  /** Order line ref (canonical) -> the product and variant the order names. */
+  readonly names: Readonly<Record<string, LineName>>;
   readonly identity: ReturnIdentity;
   readonly permissions: ReturnActionPermissions;
   /** The list on screen is the latest read. */
@@ -73,6 +75,8 @@ export function ReturnCard({
   const copy = t.returnScreen;
   const { id, status, receipt, rejection, rmaNumber, approved, approvalNote } = returnRequest;
   const fresh = latest && !gone;
+  const nameOf = (line: ReturnLineDto): LineName =>
+    names[canonicalRef(line.orderItemRef)] ?? { name: line.productRef, variantTitle: null };
   /** A kept card offers only checking and discarding. */
   const may = (permitted: boolean) => permitted && !gone;
   const report = useCallback(
@@ -168,9 +172,9 @@ export function ReturnCard({
                   className="border-border rounded-xl border p-3"
                 >
                   <p className="font-medium">
-                    <bdi dir="auto" id={`${returnHeadingId(id)}-${line.orderItemRef}`}>
-                      {names[line.orderItemRef.toLowerCase()] ?? line.productRef}
-                    </bdi>{" "}
+                    <span id={`${returnHeadingId(id)}-${line.orderItemRef}`}>
+                      <LineLabel line={nameOf(line)} />
+                    </span>{" "}
                     <span className="tabular-nums">× {line.quantity}</span>
                   </p>
                   {!gone && (
@@ -188,7 +192,12 @@ export function ReturnCard({
                       )}
                     </>
                   )}
-                  <InspectionForm {...owner} line={line} permitted={may(permissions.canInspect)} />
+                  <InspectionForm
+                    {...owner}
+                    line={line}
+                    name={nameOf(line)}
+                    permitted={may(permissions.canInspect)}
+                  />
                 </li>
               ))}
             </ul>

@@ -211,6 +211,7 @@ export function CreateReturnForm({
                         type="checkbox"
                         id={fieldId(line.ref, "include")}
                         checked={chosen?.include === true}
+                        aria-invalid={(errors["items"] !== undefined && enabled(line)) || undefined}
                         aria-describedby={errors["items"] === undefined ? undefined : `${id}-items`}
                         onChange={(event) => edit(line.ref, { include: event.target.checked })}
                       />

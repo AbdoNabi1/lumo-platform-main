@@ -1,13 +1,14 @@
 "use client";
 
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { Button, Input, Label } from "@platform/ui";
 import { decideReturnAction } from "@/app/orders/[orderId]/returns/actions";
 import { OperationShell } from "./operation-shell";
+import { RejectDialog } from "./reject-dialog";
 import { canPress, formShown, noteField, returnIntent, type ReturnFormProps } from "./return-form";
 import { useReturnOperation } from "./use-return-operation";
 
-/** requested -> approved or rejected, with an optional note. Enter in the note chooses neither. */
+/** requested -> approved or rejected, with an optional note. Rejecting asks first. Enter in the note chooses neither. */
 export function DecisionForm(props: ReturnFormProps) {
   const { orderId, returnRequest, identity, permitted, fresh, headingId, panelHost, t } = props;
   const copy = t.returnLifecycle;
@@ -30,6 +31,14 @@ export function DecisionForm(props: ReturnFormProps) {
     onSuccess: () => setNote(""),
   });
   const eligible = fresh && returnRequest.status === "requested";
+  const visible = formShown(permitted, eligible, handle);
+  const [asking, setAsking] = useState(false);
+  // a dialog whose form is taken away is closed for good, not waiting to come back
+  if (asking && !visible) setAsking(false);
+  const succeeded = handle.notice?.tone === "success";
+  useEffect(() => {
+    if (succeeded) setAsking(false);
+  }, [succeeded]);
 
   const intent = (approved: boolean) =>
     returnIntent("decision", returnRequest, [["approved", String(approved)], ...noteField(note)]);
@@ -47,7 +56,7 @@ export function DecisionForm(props: ReturnFormProps) {
       t={t}
       headingId={headingId}
       panelHost={panelHost}
-      visible={formShown(permitted, eligible, handle)}
+      visible={visible}
       reenterHint={t.returnOps.reenter}
     >
       <form onSubmit={(event) => event.preventDefault()} className="flex flex-col gap-2">
@@ -73,16 +82,27 @@ export function DecisionForm(props: ReturnFormProps) {
           >
             {handle.busy && chosen === true ? copy.approving : copy.approve}
           </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant="destructive"
-            loading={handle.busy && chosen === false}
+          <RejectDialog
+            open={asking}
+            setOpen={setAsking}
+            offered={eligible || handle.busy || handle.recovering}
+            busy={handle.busy && chosen === false}
+            ready={canPress(eligible, handle)}
+            label={handle.busy && chosen === false ? copy.rejecting : copy.reject}
+            title={copy.rejectReturnTitle}
+            description={copy.rejectReturnWarning}
+            cancelLabel={t.returnOps.cancel}
+            confirmLabel={copy.rejectReturnConfirm}
             disabled={!canPress(eligible, handle)}
-            onClick={() => send(false)}
+            refusal={handle.notice?.tone === "error" ? handle.notice.text : null}
+            onConfirm={() => send(false)}
           >
-            {handle.busy && chosen === false ? copy.rejecting : copy.reject}
-          </Button>
+            {note.trim() !== "" && (
+              <p className="text-muted-foreground text-sm">
+                {copy.decisionNoteLabel}: <bdi dir="auto">{note.trim()}</bdi>
+              </p>
+            )}
+          </RejectDialog>
         </div>
       </form>
     </OperationShell>

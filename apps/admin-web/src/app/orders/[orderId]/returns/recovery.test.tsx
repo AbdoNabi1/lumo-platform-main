@@ -136,6 +136,14 @@ async function loseDecision(): Promise<string> {
   return decisions()[0]![2];
 }
 
+/** Rejecting asks first: confirm it, then leave the dialog (the request is not the dialog's). */
+async function rejectReturn(scope: typeof screen) {
+  await press(scope.getByRole("button", { name: life.reject }));
+  const dialog = screen.getByRole("dialog", { name: life.rejectReturnTitle });
+  await press(within(dialog).getByRole("button", { name: life.rejectReturnConfirm }));
+  await press(within(dialog).getByRole("button", { name: ops.cancel }));
+}
+
 beforeEach(() => {
   expect.hasAssertions();
   vi.resetAllMocks();
@@ -256,7 +264,7 @@ describe("only what was entered again is sent (blocker 2)", () => {
     const key = await loseDecision();
     await show();
     expect(panelButtons()).toEqual([ops.checkAgain, ops.forget]);
-    await press(button(life.reject));
+    await rejectReturn(screen);
     expect(await screen.findByText(ops.mismatch)).toBeInTheDocument();
     expect(decisions()).toHaveLength(1);
     api.submitDecision.mockResolvedValue({ outcome: "unknown" });

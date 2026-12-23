@@ -16,7 +16,9 @@ function actionLabel(action: string, t: Dictionary): string | null {
     decision: `${copy.approve} / ${copy.reject}`,
     rma: copy.generateRma,
     "mark-received": copy.markReceived,
+    inspection: `${copy.inspectionPass} / ${copy.inspectionFail}`,
     "accept-decision": copy.acceptItems,
+    "reject-items": copy.rejectItems,
     resolution: copy.resolve,
   };
   return Object.hasOwn(labels, action) ? (labels[action] ?? null) : null;
