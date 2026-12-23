@@ -5,6 +5,7 @@ import {
   barrier,
   FakeRefundProvider,
   harness,
+  ReadingRefundProvider,
   seedCaptured,
   T0,
   usd,
@@ -115,6 +116,33 @@ function conflictOnce(h: Harness, when: (status: string, sent: boolean) => boole
   };
   return () => thrown;
 }
+
+describe("K5 - two settlements of one row, both read it pending before either saves", () => {
+  it("retries the loser: one completed event, one mail, nothing sent", async () => {
+    const provider = new ReadingRefundProvider();
+    provider.answer = "completed";
+    const h = harness({ provider });
+    seedCaptured(h.store);
+    const intent = await h.stored();
+    intent.requestRefund(usd(400), "row-1", T0, "k-1");
+    intent.markSent("row-1", T0);
+    await h.store.save(intent, "tenant-a");
+    h.store.events.length = 0;
+    // Both ask the provider first; only then are the two settlement reads lined up.
+    const asked = barrier(2);
+    provider.onRead = async () => {
+      await asked();
+      h.store.afterFind ??= barrier(2);
+    };
+
+    const results = await Promise.all([h.refund(), h.refund()]);
+
+    expect(results.map(answer)).toEqual(["completed", "completed"]);
+    expect(completedEvents(h)).toHaveLength(1);
+    expect(h.ports.mails).toHaveLength(1);
+    expect(provider.calls).toHaveLength(0);
+  });
+});
 
 describe("K4 / K5 - an unrelated writer wins the version race once", () => {
   it("K4 the claim is retried and sends once", async () => {
