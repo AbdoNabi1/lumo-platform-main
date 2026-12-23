@@ -1,0 +1,2 @@
+# pnpm applies these byte for byte to LF sources: keep them LF on a core.autocrlf=true checkout.
+patches/*.patch text eol=lf
