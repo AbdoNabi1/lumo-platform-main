@@ -39,8 +39,8 @@ function fakes() {
   const authenticator: Authenticator = {
     verify: async (token) => (token === "good" ? staff : null),
   };
-  let n = 0;
-  const idGenerator: IdGenerator = { generate: () => crypto.randomUUID() + `-${(n += 1)}` };
+  // plain UUIDs: Returns trusts only an order it can read, and an order id must be a UUID
+  const idGenerator: IdGenerator = { generate: () => crypto.randomUUID() };
   return { cache, idempotencyKeys, rateLimiter, authenticator, idGenerator };
 }
 
@@ -981,15 +981,35 @@ describe("GET /orders/:orderId/return", () => {
   });
 
   it("returns a flat DTO for the return request opened against the order", async () => {
+    // Returns trusts only what the order says: place a real order and open the return against its line
+    const placed = await app.inject({
+      method: "POST",
+      url: "/api/v1/orders",
+      headers: authed,
+      payload: {
+        customerRef: "customer-1",
+        currency: "USD",
+        items: [{ productId: "p-1", name: "Toy Wagon", unitPriceAmountMinor: 1999, quantity: 2 }],
+        shippingAddress: { line1: "1 Main St", city: "Town", postalCode: "12345", country: "US" },
+      },
+    });
+    expect(placed.statusCode).toBe(201);
+    const orderWithReturn = placed.json().orderId as string;
+    const loaded = await app.inject({
+      method: "GET",
+      url: `/api/v1/orders/${orderWithReturn}`,
+      headers: authed,
+    });
+    const lineRef = (loaded.json().items as { id: string }[])[0]?.id ?? "";
     const create = await app.inject({
       method: "POST",
       url: "/api/v1/returns",
       headers: authed,
       payload: {
-        orderRef: "order-with-return",
+        orderRef: orderWithReturn,
         items: [
           {
-            orderItemRef: "order-item-1",
+            orderItemRef: lineRef,
             productRef: "p-1",
             quantity: 1,
             reasonCode: "defective",
@@ -1001,17 +1021,17 @@ describe("GET /orders/:orderId/return", () => {
 
     const res = await app.inject({
       method: "GET",
-      url: "/api/v1/orders/order-with-return/return",
+      url: `/api/v1/orders/${orderWithReturn}/return`,
       headers: authed,
     });
     expect(res.statusCode).toBe(200);
     const body = res.json();
     expect(body).toMatchObject({
-      orderRef: "order-with-return",
+      orderRef: orderWithReturn,
       status: "requested",
       items: [
         {
-          orderItemRef: "order-item-1",
+          orderItemRef: lineRef,
           productRef: "p-1",
           quantity: 1,
           reasonCode: "defective",

@@ -100,7 +100,8 @@ describe("DraftProductPicker", () => {
     draftProductVariantsAction.mockResolvedValue([variant("v-1", "M"), variant("v-2", "L", 27000)]);
     fireEvent.click(screen.getByRole("button", { name: /Tee/ }));
     expect(await screen.findByText(k.variants.replace("{title}", "Tee"))).toBeInTheDocument();
-    const adds = screen.getAllByRole("button", { name: k.add });
+    // The heading shows while the variants still load: wait for the list itself.
+    const adds = await screen.findAllByRole("button", { name: k.add });
     expect(adds).toHaveLength(2);
     expect(screen.getByText("L")).toBeInTheDocument();
   });

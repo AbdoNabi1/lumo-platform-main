@@ -20,8 +20,7 @@ function FormError({ state }: { readonly state: FormState }) {
 /**
  * `POST /reviews/:reviewId/vote` — normally a customer action from the storefront; offered here
  * mostly for completeness/testing, per the task brief (the route exists and is listed explicitly).
- * Two submit buttons share one form, each setting `helpful` via its own `name`/`value` — same
- * technique `ReturnLifecycleActions`' own `DecisionForm` uses for its approve/reject pair.
+ * Two submit buttons share one form, each setting `helpful` via its own `name`/`value`.
  */
 function VoteForm({ reviewId, t }: { readonly reviewId: string; readonly t: Dictionary }) {
   const [state, formAction, isPending] = useActionState(voteReviewAction, INITIAL_STATE);
@@ -43,7 +42,14 @@ function VoteForm({ reviewId, t }: { readonly reviewId: string; readonly t: Dict
         />
       </div>
       <div className="flex gap-2">
-        <Button type="submit" name="helpful" value="true" size="sm" loading={isPending} disabled={isPending}>
+        <Button
+          type="submit"
+          name="helpful"
+          value="true"
+          size="sm"
+          loading={isPending}
+          disabled={isPending}
+        >
           {t.reviewVoteForm.helpful}
         </Button>
         <Button
@@ -89,7 +95,13 @@ function ReportForm({ reviewId, t }: { readonly reviewId: string; readonly t: Di
             aria-invalid={fieldErrors["reporterRef"] !== undefined || undefined}
           />
         </div>
-        <Button type="submit" size="sm" variant="destructive" loading={isPending} disabled={isPending}>
+        <Button
+          type="submit"
+          size="sm"
+          variant="destructive"
+          loading={isPending}
+          disabled={isPending}
+        >
           {isPending ? t.reviewReportForm.submitting : t.reviewReportForm.submit}
         </Button>
       </div>

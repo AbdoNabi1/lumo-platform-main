@@ -1,4 +1,8 @@
-import type { DispatchCommitOutcome, OrderStockCleanup } from "@platform/admin";
+import {
+  SHIPMENT_COMMIT_RECONCILE_GROUP,
+  type DispatchCommitOutcome,
+  type OrderStockCleanup,
+} from "@platform/admin";
 import { PrismaProcessedEventStore, runInTenantTransaction } from "@platform/db";
 import type { ProcessedEventStore } from "@platform/messaging";
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -9,8 +13,10 @@ import { readTenantDirectoryPage, TENANT_DIRECTORY_PAGE_SIZE } from "./tenant-di
  * The reconcile marker's inbox group. DISTINCT from the live consumer's `inventory.shipment-commit`, so a live marker
  * never hides a reconcile candidate: a fulfilment the live consumer already settled has a ledger row (or, when the
  * dispatch had zero effect, only the live marker) and the reconciler re-attempts it ONCE and writes its own marker.
+ * Defined in `@platform/admin` (next to the returns settlement read that probes the same key) and re-exported here, so
+ * every existing import keeps working and the two can never drift apart.
  */
-export const SHIPMENT_COMMIT_RECONCILE_GROUP = "inventory.shipment-commit.reconcile";
+export { SHIPMENT_COMMIT_RECONCILE_GROUP };
 
 /** Fulfilment attempts per tick, over every tenant. Backlog age is an alert metric, not a completion promise. */
 export const RECONCILE_MAX_ATTEMPTS_PER_TICK = 200;

@@ -8,6 +8,7 @@ interface ReturnItemProps {
   readonly quantity: number;
   readonly reason: ReturnReason;
   disposition?: ReturnDisposition;
+  readonly variantRef: string | null;
 }
 
 /** One line of a return request — the order item being returned, why, and (once inspected) what happens to it. */
@@ -19,8 +20,12 @@ export class ReturnItem extends Entity<ReturnItemProps> {
     quantity: number,
     reason: ReturnReason,
     disposition?: ReturnDisposition,
+    variantRef?: string | null,
   ): ReturnItem {
-    return new ReturnItem({ orderItemRef, productRef, quantity, reason, disposition }, id);
+    return new ReturnItem(
+      { orderItemRef, productRef, quantity, reason, disposition, variantRef: variantRef ?? null },
+      id,
+    );
   }
 
   /** Records the inspector's disposition decision for this item — mutates after inspection, never before. */
@@ -38,6 +43,11 @@ export class ReturnItem extends Entity<ReturnItemProps> {
 
   get quantity(): number {
     return this.props.quantity;
+  }
+
+  /** The order line's variant snapshot copied at creation; `null` for legacy rows and variant-less lines. */
+  get variantRef(): string | null {
+    return this.props.variantRef;
   }
 
   get reason(): ReturnReason {

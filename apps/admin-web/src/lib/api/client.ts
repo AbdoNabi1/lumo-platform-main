@@ -66,12 +66,20 @@ export type MutationResult<T> =
     }
   | { readonly outcome: "forbidden" }
   | { readonly outcome: "not_found" }
-  | { readonly outcome: "conflict"; readonly message: string; readonly code?: string }
+  | {
+      readonly outcome: "conflict";
+      readonly message: string;
+      readonly code?: string;
+      /** The envelope's additive `details` object, only when the reply carried one. */
+      readonly details?: unknown;
+    }
   | {
       readonly outcome: "invalid";
       readonly message: string;
       readonly fields: readonly FieldIssue[];
       readonly code?: string;
+      /** The envelope's additive `details` object, only when the reply carried one. */
+      readonly details?: unknown;
     }
   | {
       readonly outcome: "error";
@@ -257,8 +265,10 @@ export async function mutateAdminApi<T>(
     readonly message?: unknown;
     readonly code?: unknown;
     readonly fields?: unknown;
+    readonly details?: unknown;
     readonly error?: { readonly code?: unknown } | null;
   } | null;
+  const details = envelope?.details === undefined ? {} : { details: envelope.details };
   // Two envelope shapes exist: the flat `{ code, message }` and the nested `{ error: { code, message } }`.
   const rawCode = envelope?.code ?? envelope?.error?.code;
   const code = typeof rawCode === "string" ? { code: rawCode } : {};
@@ -274,6 +284,7 @@ export async function mutateAdminApi<T>(
       outcome: "conflict",
       message: typeof envelope?.message === "string" ? envelope.message : "Conflict",
       ...code,
+      ...details,
     };
   }
   if (response.status === 422) {
@@ -282,6 +293,7 @@ export async function mutateAdminApi<T>(
       message: typeof envelope?.message === "string" ? envelope.message : "Validation failed",
       fields: fieldIssuesOf(envelope?.fields),
       ...code,
+      ...details,
     };
   }
   if (!response.ok) {

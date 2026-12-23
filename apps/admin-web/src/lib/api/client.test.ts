@@ -490,3 +490,36 @@ describe("two error envelopes, and the opt-in 401 code (Wave 1e)", () => {
     });
   });
 });
+
+describe("mutateAdminApi error details (additive, wave 3b-1b-3)", () => {
+  async function write(status: number, body: unknown) {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse(status, body)));
+    return mutateAdminApi("/api/v1/returns", { method: "POST", body: {} }, isRecord);
+  }
+
+  it("carries the envelope's details on a conflict", async () => {
+    const details = { currentVersion: 4 };
+    expect(await write(409, { code: "RETURN_STALE", message: "stale", details })).toEqual({
+      outcome: "conflict",
+      message: "stale",
+      code: "RETURN_STALE",
+      details,
+    });
+  });
+
+  it("carries the envelope's details on a 422", async () => {
+    const details = { lines: [] };
+    expect(await write(422, { code: "RETURN_LINE_INVALID", message: "bad", details })).toEqual({
+      outcome: "invalid",
+      message: "bad",
+      fields: [],
+      code: "RETURN_LINE_INVALID",
+      details,
+    });
+  });
+
+  it("adds no details key when the envelope has none", async () => {
+    expect(Object.keys(await write(409, { code: "X", message: "no" }))).not.toContain("details");
+    expect(Object.keys(await write(422, { code: "X", message: "no" }))).not.toContain("details");
+  });
+});

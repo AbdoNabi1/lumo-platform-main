@@ -176,8 +176,12 @@ it("clears retired feedback and all feedback on a successful clear", async () =>
   const { rerender } = render(view());
   fireEvent.click(plus(0));
   await within(row(0)).findByRole("alert");
-  rerender(view("c", [lines[1]!]));
-  rerender(view());
+  // The refusal shows before its transition ends. A `rerender` in that gap can suspend inside its own un-awaited `act`,
+  // and React drops it: the line would never leave the page. So each one is awaited, and seen.
+  await act(async () => rerender(view("c", [lines[1]!])));
+  expect(screen.getAllByRole("listitem")).toHaveLength(1);
+  await act(async () => rerender(view()));
+  expect(screen.getAllByRole("listitem")).toHaveLength(2);
   expect(within(row(0)).queryByRole("alert")).not.toBeInTheDocument();
   fireEvent.click(plus(0));
   await within(row(0)).findByRole("alert");
@@ -211,7 +215,7 @@ it("cart replacement immediately clears prior feedback and permits the same line
   const { rerender } = render(view());
   fireEvent.click(plus(0));
   await within(row(0)).findByRole("alert");
-  rerender(view("d"));
+  await act(async () => rerender(view("d")));
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   expect(plus(0)).toBeEnabled();
   fireEvent.click(plus(0));

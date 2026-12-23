@@ -4,6 +4,7 @@ import {
   type StockAdjustmentReason,
 } from "@/lib/inventory/stock-adjustment-reasons";
 import { getAdminApi, mutateAdminApi, type MutationResult } from "./client";
+import { staffLabel } from "@/lib/staff-label";
 
 export type { StockAdjustmentReason } from "@/lib/inventory/stock-adjustment-reasons";
 
@@ -432,9 +433,11 @@ export async function fetchStockLevels(query: StockLevelsQuery): Promise<FetchSt
 /**
  * `order_shipment` (wave 3b-1b) is a SYSTEM row: stock left On hand because an order was marked as shipped.
  * The API only returns it when asked (`includeOrderShipments`), so an older API never sends it.
+ * `order_return` (wave 3b-1b-3) is stock an accepted return put back, by the staff member who accepted it; asked for on
+ * its own with `includeOrderReturns`.
  */
 export type StockAdjustmentKind =
-  "receive" | "adjust" | "transfer_out" | "transfer_in" | "order_shipment";
+  "receive" | "adjust" | "transfer_out" | "transfer_in" | "order_shipment" | "order_return";
 
 /** One row of a stock history. `actorLabel` is a display name or null — never an id or an email. */
 export interface InventoryAdjustmentDto {
@@ -450,9 +453,11 @@ export interface InventoryAdjustmentDto {
   readonly variantId: string | null;
   readonly note: string | null;
   readonly actorLabel: string | null;
-  /** `order_shipment` rows only, and absent from an older API: the order whose dispatch took the stock. */
+  /** System rows only, and absent from an older API: the order whose dispatch took, or whose return gave back. */
   readonly orderRef?: string;
   readonly fulfillmentOrderId?: string;
+  /** `order_return` rows only. */
+  readonly returnRequestId?: string;
   /** The order's number as the shop shows it; absent when it could not be resolved (never invented). */
   readonly orderNumber?: string;
 }
@@ -468,6 +473,7 @@ const ADJUSTMENT_KINDS: readonly string[] = [
   "transfer_out",
   "transfer_in",
   "order_shipment",
+  "order_return",
 ];
 
 /** Absent (an older API, or any staff row) or a string — anything else is a malformed row. */
@@ -493,6 +499,7 @@ function isInventoryAdjustmentDto(value: unknown): value is InventoryAdjustmentD
     (value["actorLabel"] === null || typeof value["actorLabel"] === "string") &&
     isOptionalString(value["orderRef"]) &&
     isOptionalString(value["fulfillmentOrderId"]) &&
+    isOptionalString(value["returnRequestId"]) &&
     isOptionalString(value["orderNumber"])
   );
 }
@@ -514,6 +521,8 @@ export interface AdjustmentsQuery {
   readonly after?: string;
   /** Opt in to the system shipped-order rows (wave 3b-1b). Sent only when `true`; an older API ignores it. */
   readonly includeOrderShipments?: boolean;
+  /** Opt in to the returned-stock rows (wave 3b-1b-3), whatever is asked of shipments. */
+  readonly includeOrderReturns?: boolean;
 }
 
 export type FetchAdjustmentsResult =
@@ -534,6 +543,7 @@ export async function fetchAdjustments(query: AdjustmentsQuery): Promise<FetchAd
   if (query.first !== undefined) params.set("first", String(query.first));
   if (query.after !== undefined) params.set("after", query.after);
   if (query.includeOrderShipments === true) params.set("includeOrderShipments", "true");
+  if (query.includeOrderReturns === true) params.set("includeOrderReturns", "true");
 
   const suffix = params.toString().length === 0 ? "" : `?${params.toString()}`;
   const result = await getAdminApi(
@@ -541,7 +551,12 @@ export async function fetchAdjustments(query: AdjustmentsQuery): Promise<FetchAd
     isInventoryAdjustmentsPageDto,
   );
   if (result.outcome === "ok") {
-    return { outcome: "ok", items: result.data.items, pageInfo: result.data.pageInfo };
+    // here, on the server side: an older API's email or blank never reaches the browser
+    const items = result.data.items.map((item) => ({
+      ...item,
+      actorLabel: staffLabel(item.actorLabel),
+    }));
+    return { outcome: "ok", items, pageInfo: result.data.pageInfo };
   }
   if (result.outcome === "unauthorized") return { outcome: "unauthorized" };
   return {

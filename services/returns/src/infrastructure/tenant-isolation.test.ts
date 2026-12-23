@@ -6,6 +6,7 @@ import { assertWriteTimeTenant } from "@platform/messaging/testing";
 import { ReturnRequest } from "../domain/return-request";
 import { ReturnItem } from "../domain/value-objects/return-item";
 import { ReturnReason } from "../domain/value-objects/return-reason";
+import { ReturnSubmission } from "../domain/value-objects/return-submission";
 import { InMemoryReturnRequestRepository } from "./in-memory-return-request-repository";
 import { ReturnsEventTranslator } from "./returns-event-translator";
 
@@ -50,6 +51,36 @@ describe("returns tenant isolation (ADR-0014)", () => {
     expect(await repo.findById("rr-1", "tenant-b")).toBeNull();
     expect(await repo.findByOrderRef("order-1", "tenant-b")).toBeNull();
     expect(await repo.findByOrderRef("order-1", "tenant-a")).not.toBeNull();
+  });
+
+  it("listByOrder never crosses tenants, even for an identical order ref and a historical case alias", async () => {
+    expect.hasAssertions();
+    const repo = repository();
+    await repo.save(newReturn("rr-1"), "tenant-a");
+    await repo.save(newReturn("rr-2"), "tenant-b");
+
+    expect((await repo.listByOrder("order-1", "tenant-a")).map((r) => r.id.toString())).toEqual([
+      "rr-1",
+    ]);
+    expect((await repo.listByOrder(" ORDER-1 ", "tenant-b")).map((r) => r.id.toString())).toEqual([
+      "rr-2",
+    ]);
+    expect(await repo.listByOrder("order-1", "tenant-c")).toEqual([]);
+  });
+
+  it("findBySubmissionKey never crosses tenants: another tenant's key answers null", async () => {
+    expect.hasAssertions();
+    const repo = repository();
+    const keyed = ReturnRequest.create(
+      UniqueEntityId.from("rr-1"),
+      "order-1",
+      newReturn("rr-x").items,
+      { submission: unwrap(ReturnSubmission.create("shared-key", "d".repeat(64))) },
+    );
+    await repo.save(keyed, "tenant-a");
+
+    expect(await repo.findBySubmissionKey("shared-key", "tenant-b")).toBeNull();
+    expect((await repo.findBySubmissionKey("shared-key", "tenant-a"))?.id.toString()).toBe("rr-1");
   });
 
   it("merges the per-call tenantId into the outbox event context at write time", async () => {

@@ -101,6 +101,7 @@ describe("AdjustmentHistoryDrawer", () => {
       productId: "p1",
       variantId: "v1",
       includeOrderShipments: true,
+      includeOrderReturns: true,
     });
     expect(within(dialog).getByText("Linen Tee").closest('bdi[dir="auto"]')).not.toBeNull();
 
@@ -168,6 +169,7 @@ describe("AdjustmentHistoryDrawer", () => {
       productId: "p1",
       variantId: "v1",
       includeOrderShipments: true,
+      includeOrderReturns: true,
       after: "cursor-2",
     });
     expect(within(dialog).queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
@@ -309,4 +311,130 @@ describe("AdjustmentHistoryDrawer — shipped-order rows (wave 3b-1b, R9)", () =
     }
     expect(STOCK_ADJUSTMENT_REASONS as readonly string[]).not.toContain("order_shipment");
   });
+});
+
+describe("AdjustmentHistoryDrawer — returned-stock rows (wave 3b-1b-3)", () => {
+  const ORDER = "7b0c1f2e-5a3d-4c8e-9f10-2a6b8d4e1c33";
+  const returned = (n: number, over: Partial<InventoryAdjustmentDto> = {}) =>
+    entry(n, {
+      kind: "order_return",
+      reason: "return_restock",
+      delta: 2,
+      actorLabel: "Omar",
+      orderRef: ORDER,
+      returnRequestId: "ret-1",
+      orderNumber: "1042",
+      ...over,
+    });
+  const serve = (items: InventoryAdjustmentDto[]) =>
+    mocks.load.mockResolvedValue({
+      outcome: "ok",
+      items,
+      pageInfo: { hasNextPage: false, endCursor: null },
+    });
+  async function rowsOf(count: number, dictionary: Dictionary = en, locale: "en" | "ar" = "en") {
+    mount(dictionary, locale);
+    const dialog = await openDrawer();
+    await waitFor(() => expect(within(dialog).getAllByRole("listitem")).toHaveLength(count));
+    return { dialog, items: within(dialog).getAllByRole("listitem") };
+  }
+
+  it("shows 'Returned — order #N' as a link, by the staff member, with no reason", async () => {
+    serve([returned(1)]);
+    const { items } = await rowsOf(1);
+    const [row] = items as [HTMLElement];
+    const link = within(row).getByRole("link", { name: /Returned — order #\s*1042/ });
+    expect(link).toHaveAttribute("href", `/orders/${ORDER}`);
+    expect(within(row).getByText("Omar")).toBeInTheDocument();
+    expect(row).not.toHaveTextContent("System");
+    expect(row).not.toHaveTextContent(en.stockAdjust.reasons.return_restock);
+    expect(row).toHaveTextContent("+2");
+    expect(document.body.textContent).not.toContain("ret-1");
+    expect(document.body.textContent).not.toContain(ORDER);
+  });
+
+  it("falls back to plain 'Returned' and to 'Staff', and never links a non-UUID", async () => {
+    serve([
+      returned(2, { orderNumber: undefined, actorLabel: null }),
+      returned(1, { orderRef: "../../admin", orderNumber: "7" }),
+    ]);
+    const { dialog, items } = await rowsOf(2);
+    expect(within(dialog).queryByRole("link")).not.toBeInTheDocument();
+    expect(within(items[0]!).getByText("Returned")).toBeInTheDocument();
+    expect(within(items[0]!).getByText("Staff")).toBeInTheDocument();
+    expect(items[0]).not.toHaveTextContent("#");
+    expect(items[1]).toHaveTextContent("Returned — order #7");
+    expect(document.body.textContent).not.toContain("../../admin");
+  });
+
+  it("says it in Arabic with the number isolated", async () => {
+    serve([returned(1, { actorLabel: null })]);
+    const { dialog, items } = await rowsOf(1, ar, "ar");
+    const link = within(dialog).getByRole("link");
+    expect(link.querySelector("bdi")).toHaveTextContent("1042");
+    expect(link).toHaveTextContent(ar.adjustmentHistory.orderReturn.replace("{number}", "1042"));
+    expect(within(items[0]!).getByText(ar.adjustmentHistory.staff)).toBeInTheDocument();
+    const said = [ar.adjustmentHistory.orderReturn, ar.adjustmentHistory.kinds.order_return];
+    expect(said.join(" ").replace("{number}", "")).not.toMatch(/[A-Za-z]/);
+  });
+
+  it("keeps both kinds of system row across cursor pages", async () => {
+    const shipped = entry(5, {
+      kind: "order_shipment",
+      reason: "correction",
+      actorLabel: null,
+      orderNumber: "1001",
+    });
+    mocks.load
+      .mockResolvedValueOnce({
+        outcome: "ok",
+        items: [shipped, returned(4), entry(3)],
+        pageInfo: { hasNextPage: true, endCursor: "cursor-1" },
+      })
+      .mockResolvedValueOnce({
+        outcome: "ok",
+        items: [returned(2, { orderNumber: "1043" }), entry(1)],
+        pageInfo: { hasNextPage: false, endCursor: null },
+      });
+    const { dialog } = await rowsOf(3);
+    fireEvent.click(within(dialog).getByRole("button", { name: en.adjustmentHistory.loadMore }));
+    await waitFor(() => expect(within(dialog).getAllByRole("listitem")).toHaveLength(5));
+    const items = within(dialog).getAllByRole("listitem");
+    expect(items[0]).toHaveTextContent("Shipped — order #1001");
+    expect(items[0]).toHaveTextContent("System");
+    expect(items[1]).toHaveTextContent("Returned — order #1042");
+    expect(items[3]).toHaveTextContent("Returned — order #1043");
+    expect(mocks.load.mock.calls[1]![0]).toEqual({
+      productId: "p1",
+      variantId: "v1",
+      includeOrderShipments: true,
+      includeOrderReturns: true,
+      after: "cursor-1",
+    });
+  });
+
+  it("says in the description that returns are listed too", () => {
+    expect(en.adjustmentHistory.description).toMatch(/returns/i);
+    expect(ar.adjustmentHistory.description).toContain("المرتجعات");
+  });
+});
+
+describe("AdjustmentHistoryDrawer — a label that is no name (T4b-2 fix, F5)", () => {
+  it.each(["amira@example.test", "   "])(
+    "says Staff for %j and prints none of it",
+    async (label) => {
+      mocks.load.mockResolvedValue({
+        outcome: "ok",
+        items: [entry(2, { actorLabel: label }), entry(1, { actorLabel: " Omar " })],
+        pageInfo: { hasNextPage: false, endCursor: null },
+      });
+      mount();
+      const dialog = await openDrawer();
+      await waitFor(() => expect(within(dialog).getAllByRole("listitem")).toHaveLength(2));
+      const [first, second] = within(dialog).getAllByRole("listitem");
+      expect(within(first!).getByText("Staff")).toBeInTheDocument();
+      expect(within(second!).getByText("Omar")).toBeInTheDocument();
+      expect(document.body.textContent).not.toContain("@");
+    },
+  );
 });

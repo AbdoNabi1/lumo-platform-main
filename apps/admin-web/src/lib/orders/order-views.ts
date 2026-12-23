@@ -129,6 +129,49 @@ export function orderActionPermissionsFor(role: string | undefined): OrderAction
   };
 }
 
+/** Which return actions this staff member may take; a parallel set, never part of {@link OrderActionPermissions}. */
+export interface ReturnActionPermissions {
+  readonly canCreate: boolean;
+  readonly canDecide: boolean;
+  readonly canIssueRma: boolean;
+  readonly canReceive: boolean;
+  readonly canInspect: boolean;
+  readonly canAccept: boolean;
+  readonly canClose: boolean;
+  readonly canResolve: boolean;
+  /** `payments:refund` (admin only — money), on top of `returns:resolution`. */
+  readonly canRefund: boolean;
+}
+
+/** A viewer's (and an unknown role's) return actions: none. */
+export const NO_RETURN_ACTIONS: ReturnActionPermissions = {
+  canCreate: false,
+  canDecide: false,
+  canIssueRma: false,
+  canReceive: false,
+  canInspect: false,
+  canAccept: false,
+  canClose: false,
+  canResolve: false,
+  canRefund: false,
+};
+
+/** The role table (packages/auth) for the return actions, decided on the server. The API's 403 stays final. */
+export function returnActionPermissionsFor(role: string | undefined): ReturnActionPermissions {
+  if (role !== "admin" && role !== "operator") return NO_RETURN_ACTIONS;
+  return {
+    canCreate: true,
+    canDecide: true,
+    canIssueRma: true,
+    canReceive: true,
+    canInspect: true,
+    canAccept: true,
+    canClose: true,
+    canResolve: true,
+    canRefund: role === "admin",
+  };
+}
+
 /** A `?ids=a,b` list: trimmed, deduped, 1..max ids, else null. */
 export function parseOrderIds(raw: string | undefined, max: number): readonly string[] | null {
   if (raw === undefined) return null;

@@ -5,6 +5,7 @@ import {
   useActionState,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type FormEvent,
@@ -58,6 +59,9 @@ function parseWhole(text: string): number | null {
  * native form action: React 19 resets native controls after an action resolves — even a refused one — and a
  * refused create must keep every quantity the merchant chose. One request at a time (a synchronous guard),
  * and a created fulfilment is opened by the id the action returned, never "the newest".
+ *
+ * One press, one creation: after a success the whole form stays locked while the navigation is on its way (the
+ * refreshed offer may still have capacity). Cancel is the only reset; a form opened again starts a new creation.
  *
  * The action revalidates the order page before it answers, so the host re-renders with the NEW facts while this
  * form still owns the request, the refusal and the draft: a whole-remaining success leaves nothing to fulfil, a
@@ -145,10 +149,13 @@ export function FulfillItemsForm({
     }
   }, [state, router, orderId]);
 
-  // The one-request guard is released only when the request has settled.
-  useEffect(() => {
-    if (!isPending) dispatched.current = false;
-  }, [isPending]);
+  // The one-request guard is released only when the request has settled without a creation, in the same commit that
+  // shows the answer: a passive effect runs later, and a retry pressed in between would be ignored without a word.
+  useLayoutEffect(() => {
+    if (!isPending && state.status !== "success") dispatched.current = false;
+  }, [isPending, state]);
+  /** What is on screen was created: nothing more is sent from this form until it is closed. */
+  const created = state.status === "success" && dismissedState !== state;
 
   const fieldId = (line: FulfillFormLine) => `${formId}-${line.orderItemRef}`;
 
@@ -169,7 +176,7 @@ export function FulfillItemsForm({
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!eligible || dispatched.current || isPending) return;
+    if (!eligible || dispatched.current || isPending || created) return;
 
     const errors: Record<string, string> = {};
     const chosen: { readonly line: FulfillFormLine; readonly quantity: number }[] = [];
@@ -226,6 +233,7 @@ export function FulfillItemsForm({
     setSubmittedRows(null);
     setDraft({});
     setDismissedState(state);
+    dispatched.current = false;
     // The panel is about to unmount with the focus inside it: hand it back to the control that opened it — or,
     // when no new request may start, to the card's stable heading.
     requestAnimationFrame(() =>
@@ -250,7 +258,7 @@ export function FulfillItemsForm({
   }
 
   const refusal = state.status === "error" && dismissedState !== state ? state.message : null;
-  const locked = isPending || !eligible;
+  const locked = isPending || !eligible || created;
 
   return (
     <form

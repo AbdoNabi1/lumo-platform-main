@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { ar } from "@/messages/ar";
 import { en } from "@/messages/en";
 import { OrderMoreActions, OrderRefundButton } from "./order-header-actions";
@@ -74,11 +74,15 @@ describe("OrderMoreActions", () => {
     const { rerender } = render(
       <OrderMoreActions orderId="order-1" canArchive canCancel={false} archived={false} t={en} />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Archive" }));
-    await waitFor(() => expect(actions.archiveOrderAction).toHaveBeenCalledTimes(1));
+    // Awaited, so the archive has settled before the new props arrive. A `rerender` while it is still out can suspend
+    // inside its own un-awaited `act`; React then drops the rest of that render and the old button stays for good.
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Archive" }));
+    });
+    expect(actions.archiveOrderAction).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("button", { name: "Archive" })).toBeEnabled();
     rerender(<OrderMoreActions orderId="order-1" canArchive canCancel={false} archived t={en} />);
-    // The call count says the action started, not that it settled: until it does, the new props are not on screen.
-    expect(await screen.findByRole("button", { name: "Unarchive" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Unarchive" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Archive" })).toBeNull();
   });
 

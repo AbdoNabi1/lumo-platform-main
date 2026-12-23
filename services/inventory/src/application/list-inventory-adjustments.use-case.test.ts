@@ -282,4 +282,131 @@ describe("ListInventoryAdjustments", () => {
       expect(seen.items.map((entry) => entry.id)).toEqual([mine]);
     });
   });
+
+  describe("order_return rows (includeOrderReturns opt-in, independent of includeOrderShipments)", () => {
+    const shipment = (n: number): Partial<InventoryAdjustmentAppend> => ({
+      kind: "order_shipment",
+      delta: -1,
+      actorId: null,
+      itemId: itemId(10 + n),
+      orderRef: fid(0x401),
+      fulfillmentOrderId: fid(0x500 + n),
+    });
+    const restock = (n: number): Partial<InventoryAdjustmentAppend> => ({
+      kind: "order_return",
+      reason: "return_restock",
+      delta: 2,
+      actorId: "staff-7",
+      itemId: itemId(20 + n),
+      orderRef: fid(0x401),
+      returnRequestId: fid(0x600 + n),
+    });
+
+    it("the four flag combinations over a mixed page: each flag admits only its own kind, the real actor is kept", async () => {
+      const h = build();
+      const staff = await h.record({}, minute(0));
+      const ship = await h.record(shipment(1), minute(1));
+      const ret = await h.record(restock(1), minute(2));
+      const ids = async (flags: {
+        includeOrderShipments?: boolean;
+        includeOrderReturns?: boolean;
+      }) => (await h.list({ tenantId: TENANT_A, ...flags })).items.map((entry) => entry.id);
+      expect(await ids({})).toEqual([staff]);
+      expect(await ids({ includeOrderShipments: true })).toEqual([ship, staff]);
+      expect(await ids({ includeOrderReturns: true })).toEqual([ret, staff]);
+      expect(await ids({ includeOrderShipments: true, includeOrderReturns: true })).toEqual([
+        ret,
+        ship,
+        staff,
+      ]);
+      expect(await ids({ includeOrderShipments: false, includeOrderReturns: false })).toEqual([
+        staff,
+      ]);
+      const both = await h.list({
+        tenantId: TENANT_A,
+        includeOrderShipments: true,
+        includeOrderReturns: true,
+      });
+      expect(both.items[0]).toMatchObject({
+        kind: "order_return",
+        actorId: "staff-7",
+        reason: "return_restock",
+        orderRef: fid(0x401),
+        returnRequestId: fid(0x601),
+      });
+    });
+
+    it("the flag reaches the log query only when exactly true (false/absent keep the exclusion)", async () => {
+      const calls: unknown[] = [];
+      const app = buildStockApp();
+      const log = new InMemoryInventoryAdjustmentLog({ clock: { now: () => FIXED_NOW } });
+      const spy = {
+        ...log,
+        list: (query: unknown, tenantId: string) => {
+          calls.push(query);
+          return log.list(query as never, tenantId);
+        },
+      } as unknown as InMemoryInventoryAdjustmentLog;
+      const useCase = new ListInventoryAdjustments({ adjustments: spy, items: app.items });
+      await useCase.execute({ tenantId: TENANT_A });
+      await useCase.execute({ tenantId: TENANT_A, includeOrderReturns: false });
+      await useCase.execute({ tenantId: TENANT_A, includeOrderReturns: true });
+      await useCase.execute({
+        tenantId: TENANT_A,
+        includeOrderShipments: true,
+        includeOrderReturns: false,
+      });
+      expect(calls.map((call) => Object.keys(call as object).sort())).toEqual([
+        ["first"],
+        ["first"],
+        ["first", "includeOrderReturns"],
+        ["first", "includeOrderShipments"],
+      ]);
+      expect(calls[2]).toMatchObject({ includeOrderReturns: true });
+    });
+
+    it("pages of 2 over mixed cursors walk every visible row exactly once with each opt-in", async () => {
+      const h = build();
+      const staff: string[] = [];
+      for (let i = 0; i < 4; i += 1) {
+        staff.unshift(await h.record({}, minute(i * 3)));
+        await h.record(shipment(i + 1), minute(i * 3 + 1));
+        await h.record(restock(i + 1), minute(i * 3 + 2));
+      }
+      await h.record(restock(9), minute(40));
+      const walk = async (flags: {
+        includeOrderShipments?: boolean;
+        includeOrderReturns?: boolean;
+      }) => {
+        const seen: string[] = [];
+        let after: string | undefined;
+        for (let guard = 0; guard < 20; guard += 1) {
+          const page = await h.list({
+            tenantId: TENANT_A,
+            first: 2,
+            ...flags,
+            ...(after ? { after } : {}),
+          });
+          seen.push(...page.items.map((entry) => entry.id));
+          if (!page.pageInfo.hasNextPage) break;
+          after = page.pageInfo.endCursor ?? undefined;
+        }
+        return seen;
+      };
+      expect(await walk({})).toEqual(staff);
+      expect(await walk({ includeOrderShipments: true })).toHaveLength(8);
+      expect(await walk({ includeOrderReturns: true })).toHaveLength(9);
+      expect(await walk({ includeOrderShipments: true, includeOrderReturns: true })).toHaveLength(
+        13,
+      );
+    });
+
+    it("tenant isolation holds for the returns opt-in", async () => {
+      const h = build();
+      await h.record({ ...restock(1), tenantId: TENANT_B }, minute(0));
+      const mine = await h.record(restock(2), minute(1));
+      const seen = await h.list({ tenantId: TENANT_A, includeOrderReturns: true });
+      expect(seen.items.map((entry) => entry.id)).toEqual([mine]);
+    });
+  });
 });

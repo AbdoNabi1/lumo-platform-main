@@ -1,14 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { Clock, IdGenerator } from "@platform/contracts";
-import { ProductRef, UniqueEntityId } from "@platform/domain";
-import { ReturnRequest } from "../domain/return-request";
-import { ReturnItem } from "../domain/value-objects/return-item";
-import { ReturnReason } from "../domain/value-objects/return-reason";
-import type { ReturnRequestRepository } from "../domain/return-request-repository";
-import { AcceptItems, DecideResolution, InspectItems } from "./return-lifecycle.use-cases";
+import type { ReturnRequest } from "../domain/return-request";
+import type { ReturnListing, ReturnRequestRepository } from "../domain/return-request-repository";
+import { DecideResolution } from "./return-lifecycle.use-cases";
 import type { PaymentsPort, RefundVerificationPort } from "./ports";
-import { InMemoryInventoryAdapter } from "../infrastructure/in-memory-port-adapters";
-import { InMemoryUnitOfWork } from "../infrastructure/in-memory-unit-of-work";
+import { InMemoryTenantScopedUnitOfWork } from "../infrastructure/in-memory-unit-of-work";
+import { seedDecisionAcceptedReturn } from "../testing/accepted-return-fixture";
 
 /**
  * Phase A.2 — Task 4 exploit proof + Task 6 regression: exercises `DecideResolution` directly
@@ -43,6 +40,21 @@ class FakeReturnRequestRepository implements ReturnRequestRepository {
     }
     return null;
   }
+
+  async listByOrder(orderRef: string): Promise<readonly ReturnRequest[]> {
+    return [...this.store.values()].filter((returnRequest) => returnRequest.orderRef === orderRef);
+  }
+
+  async listByOrderTolerant(orderRef: string): Promise<ReturnListing> {
+    return { returns: await this.listByOrder(orderRef), unreadable: [] };
+  }
+
+  async findBySubmissionKey(key: string): Promise<ReturnRequest | null> {
+    return (
+      [...this.store.values()].find((returnRequest) => returnRequest.submission?.key === key) ??
+      null
+    );
+  }
 }
 
 class SpyPaymentsPort implements PaymentsPort {
@@ -63,65 +75,27 @@ class SpyPaymentsPort implements PaymentsPort {
   }
 }
 
-/** Builds a return request already at `items_accepted` — the only status `decideResolution` accepts from. */
+/**
+ * A return already at `items_accepted` — the only status `decideResolution` accepts from. The public legacy accept is
+ * refused now, so the accepted aggregate is SEEDED through the same repository (strict domain walk: manual receipt, full
+ * inspection, a restock disposition) — test wiring only, for the downstream resolution assertions below.
+ */
 async function buildAcceptedReturn(returns: ReturnRequestRepository): Promise<string> {
   const ids = idGenerator();
-  const reason = ReturnReason.create("defective");
-  const productRef = ProductRef.create("product-1");
-  if (!reason.ok || !productRef.ok) throw new Error("invalid fixture");
-  const item = ReturnItem.create(
-    UniqueEntityId.from("order-item-1"),
-    "order-item-1",
-    productRef.value,
-    1,
-    reason.value,
-  );
-  const returnRequest = ReturnRequest.create(UniqueEntityId.from(ids.generate()), "order-1", [
-    item,
-  ]);
-  returnRequest.pullDomainEvents();
-  const returnId = returnRequest.id.toString();
-  await returns.save(returnRequest, "tenant-a");
-
-  const uow = new InMemoryUnitOfWork();
-  const deps = { returns, unitOfWork: uow, idGenerator: ids, clock };
-
-  const approve = returnRequest;
-  approve.approve(ids.generate(), clock.now());
-  approve.pullDomainEvents();
-  await returns.save(approve, "tenant-a");
-
-  approve.generateRma("RMA-1", ids.generate(), clock.now());
-  approve.pullDomainEvents();
-  await returns.save(approve, "tenant-a");
-
-  approve.recordWarehouseCallback(clock.now(), "cb-1");
-  approve.receivePackage(ids.generate(), clock.now());
-  approve.pullDomainEvents();
-  await returns.save(approve, "tenant-a");
-
-  const inspectItems = new InspectItems(deps);
-  const inspected = await inspectItems.execute({
+  return seedDecisionAcceptedReturn(returns, {
     tenantId: "tenant-a",
-    returnId,
-    itemRef: "order-item-1",
-    passed: true,
+    returnId: ids.generate(),
+    orderRef: "order-1",
+    lines: [
+      {
+        orderItemRef: "0000000a-0000-4000-8000-0000000000aa",
+        productRef: "product-1",
+        quantity: 1,
+      },
+    ],
+    ids,
+    clock,
   });
-  if (!inspected.ok) throw new Error(`inspection failed: ${JSON.stringify(inspected.error)}`);
-
-  approve.transition("inspection_completed", ids.generate(), clock.now());
-  approve.pullDomainEvents();
-  await returns.save(approve, "tenant-a");
-
-  const acceptItems = new AcceptItems({ ...deps, inventoryPort: new InMemoryInventoryAdapter() });
-  const accepted = await acceptItems.execute({
-    tenantId: "tenant-a",
-    returnId,
-    items: [{ orderItemRef: "order-item-1", disposition: "restock" }],
-  });
-  if (!accepted.ok) throw new Error(`accept failed: ${JSON.stringify(accepted.error)}`);
-
-  return returnId;
 }
 
 /** A fake `RefundVerificationPort` computing the ceiling exactly the way `PrismaRefundVerificationAdapter` does: captured=1000, alreadyRefunded=200 ⇒ remaining=800. */
@@ -135,7 +109,7 @@ describe("DecideResolution — F-04 refund amount", () => {
     const returns = new FakeReturnRequestRepository();
     const returnId = await buildAcceptedReturn(returns);
     const paymentsPort = new SpyPaymentsPort();
-    const uow = new InMemoryUnitOfWork();
+    const uow = new InMemoryTenantScopedUnitOfWork();
     const decideResolution = new DecideResolution({
       returns,
       unitOfWork: uow,
@@ -164,7 +138,7 @@ describe("DecideResolution — F-04 refund amount", () => {
     const returns = new FakeReturnRequestRepository();
     const returnId = await buildAcceptedReturn(returns);
     const paymentsPort = new SpyPaymentsPort();
-    const uow = new InMemoryUnitOfWork();
+    const uow = new InMemoryTenantScopedUnitOfWork();
     const decideResolution = new DecideResolution({
       returns,
       unitOfWork: uow,
@@ -192,7 +166,7 @@ describe("DecideResolution — F-04 refund amount", () => {
     const returns = new FakeReturnRequestRepository();
     const returnId = await buildAcceptedReturn(returns);
     const paymentsPort = new SpyPaymentsPort();
-    const uow = new InMemoryUnitOfWork();
+    const uow = new InMemoryTenantScopedUnitOfWork();
     const decideResolution = new DecideResolution({
       returns,
       unitOfWork: uow,
@@ -219,7 +193,7 @@ describe("DecideResolution — F-04 refund amount", () => {
     const returns = new FakeReturnRequestRepository();
     const returnId = await buildAcceptedReturn(returns);
     const paymentsPort = new SpyPaymentsPort();
-    const uow = new InMemoryUnitOfWork();
+    const uow = new InMemoryTenantScopedUnitOfWork();
     const decideResolution = new DecideResolution({
       returns,
       unitOfWork: uow,
@@ -245,7 +219,7 @@ describe("DecideResolution — F-04 refund amount", () => {
     const returns = new FakeReturnRequestRepository();
     const returnId = await buildAcceptedReturn(returns);
     const paymentsPort = new SpyPaymentsPort();
-    const uow = new InMemoryUnitOfWork();
+    const uow = new InMemoryTenantScopedUnitOfWork();
     const decideResolution = new DecideResolution({
       returns,
       unitOfWork: uow,

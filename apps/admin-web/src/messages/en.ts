@@ -847,7 +847,7 @@ export const en = {
     requested: "Requested",
     approved: "Approved",
     rejected: "Rejected",
-    rma_generated: "RMA generated",
+    rma_generated: "Return number issued",
     package_received: "Package received",
     inspection_completed: "Inspection completed",
     items_accepted: "Items accepted",
@@ -930,7 +930,7 @@ export const en = {
     returnStatus: "Status",
     returnItems: "Items",
     returnReason: "Reason",
-    returnRma: "RMA number",
+    returnRma: "Return number (RMA)",
     returnApproval: "Approval",
     returnApproved: "Approved",
     returnRejected: "Rejected",
@@ -940,6 +940,7 @@ export const en = {
     /** T5.3 — the Returns card's link to the full write screen, both when a return already exists and when none has been opened yet. */
     manageReturn: "Manage return",
     openReturn: "Open a return",
+    viewReturns: "View returns",
     timeline: "Order timeline",
     checkoutReference: "Checkout reference",
     notFound: "This order doesn't exist or you don't have access to it.",
@@ -1005,19 +1006,206 @@ export const en = {
    * screen's own chrome, the create-a-return item picker, and the gated write actions bar.
    */
   returnScreen: {
-    title: "Return request",
+    refundUnread: "If you just tried a refund, check Payments before you send anything again.",
+    title: "Returns",
     back: "Back to order",
+    empty: "No return has been opened for this order yet.",
+    unavailable: "We couldn't load this order's returns. Refresh the page to try again.",
+    unreadable: "Some returns of this order can't be read and need a manual review.",
+    blocked: "Earlier returns need a manual review. Some items stay closed until then.",
+    createRefused:
+      "This order was cancelled before anything shipped, so no new return can be opened.",
+    legacy:
+      "The server needs an update before returns can be changed here. This view is read-only.",
+    identityMissing:
+      "We couldn't confirm who is signed in, so changes are turned off. Sign in again.",
+    returnTitle: "Return {number}",
+    decisionNote: "Decision note",
+    receivedBy: "Marked as received by {name} on {date}.",
+    legacyReceipt: "This receipt was recorded the old way by {name} on {date}.",
+    receiptMissing: "No receipt is recorded for this return.",
+    rejectedBy: "The items were rejected by {name} on {date}.",
+    you: "you",
+    staffMember: "a staff member",
+    newest: "Newest",
+    refundDecision: "Refund decision: {amount}. Money movement isn't confirmed here.",
+    refundDecisionNoAmount: "Refund decision. Money movement isn't confirmed here.",
+    replacementDecision: "Replacement decided.",
+    repairDecision: "Repair decided.",
+    reason: "Reason: {reason}",
+    inspectionPassed: "Inspection: passed.",
+    inspectionFailed: "Inspection: failed.",
+    inspectionOldPassed: "Inspection recorded the old way: passed. Record it again.",
+    inspectionOldFailed: "Inspection recorded the old way: failed. Record it again.",
+    inspectionReview: "The inspection records for this item need a manual review.",
+    inspectionReviewReturn:
+      "The inspection records of this return need a manual review, so nothing can be recorded here.",
+    notInspected: "Not inspected yet.",
+    goneNow: "This return can't be read right now, so nothing can be sent for it.",
   },
   returnCreateForm: {
-    title: "Open a return request",
-    subtitle: "Select which items the customer is returning.",
+    title: "Open a return",
+    subtitle: "Select what the customer is sending back.",
     includeItem: "Return this item",
     quantityLabel: "Quantity",
-    reasonCodeLabel: "Reason code",
+    reasonCodeLabel: "Reason",
     reasonNoteLabel: "Note (optional)",
     submit: "Open return",
     submitting: "Opening…",
     noItems: "This order has no items to return.",
+    remaining: "{available} of {ordered} can still be returned.",
+    nothingLeft: "Nothing left to return: all {ordered} are already in returns.",
+    lineBlocked: "Closed until earlier returns are reviewed.",
+    nothingReturnable: "Nothing on this order can be returned right now.",
+    errorNothingSelected: "Tick at least one item.",
+    errorQuantity: "Enter a whole number from 1 to {max}.",
+    errorReason: "Enter a reason.",
+    opened: "Return opened.",
+    openedBefore: "This return was already opened. Nothing was created twice.",
+    seeReturn: "See that return",
+  },
+  /** Wave 3b-1b-3 — what every return operation shares: its result, and an attempt that is not confirmed. */
+  returnOps: {
+    dismiss: "Dismiss",
+    sending: "Sending…",
+    storage: "This browser can't safely remember the attempt, so nothing was sent.",
+    mismatch:
+      "What you entered doesn't match the earlier attempt, so nothing was sent. Enter the same values, or drop the earlier attempt first.",
+    mismatchDenied:
+      "What you entered doesn't match the saved request, so nothing was sent. Enter the same values, or remove the saved request first.",
+    unreadable: "A saved record of an earlier attempt can't be read, so nothing was sent.",
+    recoveryTitle: "An earlier attempt isn't confirmed",
+    deniedTitle: "Saved request",
+    recoveryBody:
+      "A request to {what} was sent and its result isn't confirmed. It may still finish.",
+    recoveryUnreadable:
+      "A saved record of an earlier attempt to {what} can't be read. Check the returns before you discard it.",
+    reenter:
+      "What you typed isn't saved in this browser. Enter the same values again and press the button below.",
+    reenterCreate:
+      "Notes aren't saved in this browser. Enter the same items and note again, then press the button below.",
+    recoveryDenied:
+      "The last request to {what} was refused. Its details are kept so you can send it again.",
+    recoveryUnchecked: "The saved request to {what} couldn't be checked. Check the returns first.",
+    recoveryChanged:
+      "This return changed since the attempt to {what}, so it can't be sent again. Check the return, then forget the attempt.",
+    recoveryUnverified:
+      "The attempt to {what} was saved without what is needed to check it, so it can't be sent again. Check the return, then forget the attempt.",
+    movedNotSent: "The saved attempt changed, so nothing was sent.",
+    notSent: "Something went wrong before anything was sent.",
+    factsChanged: "The page changed before this could be sent, so nothing was sent.",
+    storageAfter:
+      "This browser couldn't update the saved attempt. Check the returns before you do it again.",
+    provenTitle: "Done, but still saved here",
+    settledTitle: "Settled, but still saved here",
+    provenBody: "Check again to clear the saved request. Nothing is sent.",
+    what: {
+      create: "open a return",
+      decision: "approve or reject this return",
+      rma: "save the return number",
+      "mark-received": "mark this return as received",
+      inspection: "record this inspection",
+      "reject-items": "reject these items",
+      "accept-decision": "accept these items",
+      close: "close this return",
+      resolution: "decide the resolution",
+    },
+    checkAgain: "Check again",
+    sendAgain: "Send the same again",
+    startOver: "Start over",
+    startOverTitle: "Start over?",
+    forget: "Forget this attempt",
+    forgetTitle: "Forget this attempt?",
+    discardWarning:
+      "The earlier request may still finish. If you send a new one, it could happen twice. Check the returns first.",
+    discardDenied: "This request was refused. Its saved details will be removed.",
+    discardUnchecked:
+      "The saved request couldn't be checked. Check the returns first. Its saved details will be removed.",
+    cancel: "Cancel",
+    changed: "The attempt changed while you were reading. Check again, then confirm.",
+    settledElsewhere:
+      "That attempt is no longer saved here, so nothing was sent. Check the returns before you try again.",
+  },
+  /** Wave 3b-1b-3 — the accept decision: choices, evidence, the estimate, the confirm and what the server did. */
+  returnAccept: {
+    title: "Accept the items",
+    dispositionLabel: "What happens to it",
+    choose: "Choose…",
+    restock: "Restock",
+    discard: "Discard",
+    refurbish: "Refurbish",
+    returnToVendor: "Return to the supplier",
+    locationLabel: "Stock location",
+    chooseLocation: "Choose a location…",
+    locationOption: "{name} — {count} left",
+    locationOnly: "Goes back to {name} ({count} left).",
+    unnamedLocation: "Unnamed location",
+    locationThen: "the location chosen then",
+    locationGone: "The location you chose is no longer available. Choose again.",
+    blockedCapacity:
+      "This order's return quantities need a manual review, so restock isn't offered.",
+    blockedFailed: "It failed inspection, so it can't go back to stock.",
+    blockedReceipt: "It isn't marked as received, so it can't go back to stock.",
+    blockedUnavailable:
+      "Stock details can't be read right now, so restock isn't offered. Try again later.",
+    blockedPending:
+      "The shipment hasn't been taken out of stock yet, so restock isn't offered. Try again later.",
+    blockedReview: "The stock records of this item need a manual review, so restock isn't offered.",
+    estimate: "Estimate: {applied} of {requested} go back into stock.",
+    estimateShort:
+      "Estimate: {applied} of {requested} go back into stock. {shortfall} won't go back.",
+    estimateNoneLeft: "Estimate: 0 left to put back, so none of {requested} goes back.",
+    estimateNoRecord: "Estimate: no stock was taken for this item, so nothing goes back.",
+    estimateNoStock: "Estimate: no stock change.",
+    manualAdded:
+      "{count} units of this item were already added back by hand since it first shipped. Check you aren't counting them twice.",
+    manualUnknown: "We couldn't check for units added back by hand. Check before you restock.",
+    withheld: "These items can't be accepted from here: the return's records need a manual review.",
+    needed: "Before these items can be accepted:",
+    needInspection: "{item}: the inspection isn't recorded.",
+    needInspectionAgain: "{item}: the inspection was recorded the old way. Record it again.",
+    needInspectionReview: "{item}: the inspection records need a manual review.",
+    receiptAgain: "Record the receipt again to put items back into stock.",
+    needReceipt: "This return isn't marked as received, so nothing can be restocked.",
+    goToInspection: "Go to its inspection",
+    goToReceipt: "Go to the receipt",
+    errorChoice: "Choose what happens to this item.",
+    errorLocation: "Choose a stock location.",
+    errorBanner: "Finish the choices before you accept.",
+    confirmTitle: "Accept these items?",
+    confirmWarning: "This records the decision for every item. It can't be undone.",
+    resendTitle: "Send the same decision again?",
+    resendWarning: "These choices are sent exactly as before.",
+    chosen: "What was chosen",
+    done: "Items accepted.",
+    resultTitle: "What was done",
+    acceptedBy: "Accepted by {name} on {date}.",
+    restocked: "{applied} of {requested} returned to stock.",
+    capped:
+      "{applied} of {requested} returned to stock. {shortfall} not: more than could be put back.",
+    noDeduction: "Nothing returned to stock: none had been taken for it. {shortfall} short.",
+    noStockEffect: "No stock change.",
+    effectUnknown: "The stock effect wasn't recorded.",
+    at: "At {name}.",
+  },
+  /** Wave 3b-1b-3 — the resolution: a recorded decision. A refund decision never says the money moved. */
+  returnResolution: {
+    ifRefund: "If this was a refund, check Payments before you send anything again.",
+    title: "Decide the outcome",
+    amountLabel: "Refund amount",
+    errorOutcome: "Choose an outcome.",
+    errorAmount: "Enter an amount above zero, in {currency}.",
+    confirmTitle: "Record this decision?",
+    resendTitle: "Send the same decision again?",
+    confirmRefund:
+      "This records the refund decision. Check in Payments that the money moved. It can't be undone.",
+    confirmOther: "This records the decision. It can't be undone.",
+    confirm: "Record decision",
+    summaryRefund: "Refund: {amount}",
+    refundDone: "Refund decision recorded. Check the money in Payments.",
+    replacementDone: "Replacement decided.",
+    repairDone: "Repair decided.",
+    storedAmount: "Stored decision: {amount}.",
   },
   /**
    * Gated by `lib/return-lifecycle.ts`'s transition table: one dedicated action per status with a
@@ -1026,37 +1214,52 @@ export const en = {
    * return, per the table).
    */
   returnLifecycle: {
-    title: "Actions",
     approve: "Approve",
     approving: "Approving…",
     reject: "Reject",
     rejecting: "Rejecting…",
     decisionNoteLabel: "Note (optional)",
-    rmaNumberLabel: "RMA number",
-    generateRma: "Generate RMA",
-    generatingRma: "Generating…",
-    receiveSourceLabel: "Source",
-    receiveCallbackIdLabel: "Callback ID",
-    recordReceipt: "Record receipt",
-    recordingReceipt: "Recording…",
+    approvedDone: "Return approved.",
+    rejectedDone: "Return rejected.",
+    rmaNumberLabel: "Return number (RMA)",
+    generateRma: "Save return number",
+    generatingRma: "Saving…",
+    rmaRequired: "Enter the return number.",
+    rmaDone: "Return number saved.",
+    close: "Close return",
+    closing: "Closing…",
+    closeDone: "Return closed.",
+    useInstead: "Use “{action}” instead.",
+    receiveNoteLabel: "Note (optional)",
+    markReceived: "Mark as received",
+    markingReceived: "Saving…",
+    receivedDone: "Marked as received.",
+    receiveHint: "This records, under your name, that the package arrived.",
     inspectionNoteLabel: "Note (optional)",
+    inspectionConfirm: "I checked all {quantity} units",
+    inspectionConfirmRequired: "Tick the box to confirm you checked the whole quantity.",
     inspectionPass: "Passed",
     inspectionFail: "Failed",
     recordingInspection: "Recording…",
-    acceptDispositionLabel: "Disposition",
+    inspectionDone: "Inspection saved.",
+    rejectItems: "Reject items",
+    rejectingItems: "Rejecting…",
+    rejectTitle: "Reject the inspected items?",
+    rejectWarning: "No stock moves. This can't be undone.",
+    rejectNoteLabel: "Note (optional)",
+    rejectCancel: "Cancel",
+    rejectDone: "Items rejected.",
+    rejectReturnTitle: "Reject this return?",
+    rejectReturnWarning: "The return request is rejected. This can't be undone.",
+    rejectReturnConfirm: "Reject return",
     acceptItems: "Accept items",
     accepting: "Accepting…",
     resolutionOutcomeLabel: "Outcome",
     resolutionOutcomeRefund: "Refund",
     resolutionOutcomeReplacement: "Replacement",
     resolutionOutcomeRepair: "Repair",
-    resolutionAmountLabel: "Amount (minor units, optional)",
-    resolutionCurrencyLabel: "Currency (optional)",
     resolve: "Resolve",
     resolving: "Resolving…",
-    advanceToLabel: "Advance to…",
-    advance: "Advance",
-    advancing: "Advancing…",
   },
   /**
    * T5.4 — the Fulfillment detail screen (`app/orders/[orderId]/fulfillment/page.tsx`), keyed by
@@ -1173,6 +1376,89 @@ export const en = {
       "Fulfilling part of this order isn't available right now. Reload the page — nothing was created.",
     unexpectedResponse:
       "The server's answer was unexpected, so the fulfillment may or may not have been created. Reload the page to check.",
+  },
+  /**
+   * Wave 3b-1b-3 — why a returns write did not happen (or may not have): one honest sentence each. `codes` holds
+   * exactly the backend's refusal codes (`lib/returns/refusals.test.ts` compares them with its source).
+   */
+  returnGuard: {
+    accountChanged:
+      "The signed-in account changed since you opened this page, so nothing was sent. Reload the page.",
+    refundAmountRefused:
+      "This amount is more than can be refunded on this order now, or we couldn't confirm it. Check the order's payments, then enter another amount.",
+    reloadRequired: "This page is out of date. Reload it to continue — nothing was changed.",
+    capabilityUnavailable:
+      "We couldn't read this order's returns, so nothing was changed. Try again.",
+    updateRequired:
+      "This server needs an update before returns can be changed. Nothing was changed.",
+    notFound: "That return doesn't belong to this order or wasn't found. Nothing was changed.",
+    unreadable: "This return can't be read and needs a manual review. Nothing was changed.",
+    staleVersion: "This return changed since you opened it. Reload the page — nothing was changed.",
+    refused:
+      "The server refused this change, so nothing was changed. Reload the page and try again.",
+    unknownResult:
+      "We couldn't confirm what happened. Reload the page and check before trying again.",
+    createUnconfirmed:
+      "We couldn't confirm your earlier attempt to open this return. Check the returns list before sending it again.",
+    attemptUnconfirmed:
+      "We couldn't confirm your earlier attempt. Check the return before trying again.",
+    /** The answer leaves the outcome open, and no earlier attempt is known. */
+    checkFirst: "Check the return before trying again.",
+    checkListFirst: "Check the returns list before trying again.",
+    /** The same reasons without the claim that nothing changed, for an attempt that is still open. */
+    reasons: {
+      reloadRequired: "This page is out of date. Reload it to continue.",
+      capabilityUnavailable: "We couldn't read this order's returns.",
+      updateRequired: "This server needs an update before returns can be changed.",
+      notFound: "That return doesn't belong to this order or wasn't found.",
+      unreadable: "This return can't be read and needs a manual review.",
+      staleVersion: "This return changed since you opened it. Reload the page.",
+      refused: "The server refused this attempt.",
+      RETURN_LINE_INVALID: "Some lines don't match this order.",
+      RETURN_QUANTITY_EXCEEDED: "That is more units than are left to return.",
+      RETURN_REVIEW_REQUIRED: "Return records on this order need a manual review first.",
+      RETURN_STALE: "This return changed since you opened it. Reload the page.",
+      RETURN_INSPECTION_CONFLICT: "This line already has a different inspection result.",
+      RETURN_EVIDENCE_MISSING: "The receipt or inspection for this return is missing.",
+      RESTOCK_LOCATION_REQUIRED: "Choose which location the units go back to.",
+      RESTOCK_REVIEW_REQUIRED:
+        "The stock records for these units need a manual review, so they can't be restocked.",
+      RESTOCK_UNAVAILABLE: "Restocking isn't available right now.",
+      SHIPMENT_STOCK_PENDING: "The shipment's stock deduction is still being processed.",
+      USE_NAMED_ACTION: "This step has its own button.",
+      UPDATE_REQUIRED: "This page is out of date. Reload it to continue.",
+    },
+    refundCheckPayments:
+      "The refund decision may be recorded, but no money movement is confirmed. Check Payments before anyone tries again.",
+    refundNotAllowedCheckPayments:
+      "The refund was not allowed. If anyone tried it earlier, check Payments first.",
+    codes: {
+      RETURN_LINE_INVALID: "Some lines don't match this order. Nothing was changed.",
+      RETURN_QUANTITY_EXCEEDED: "That is more units than are left to return. Nothing was changed.",
+      RETURN_REVIEW_REQUIRED:
+        "Return records on this order need a manual review first. Nothing was changed.",
+      RETURN_SUBMISSION_CONFLICT:
+        "This request was already used for a different return. Reload the page to see it.",
+      RETURN_ORDER_NOT_SHIPPED:
+        "This order was cancelled before anything shipped, so there is nothing to return.",
+      RETURN_STALE:
+        "This return changed since you opened it. Reload the page — nothing was changed.",
+      RETURN_INSPECTION_CONFLICT:
+        "This line already has a different inspection result. Nothing was changed.",
+      RETURN_EVIDENCE_MISSING:
+        "The receipt or inspection for this return is missing. Record it first — nothing was changed.",
+      RETURN_DECISION_CONFLICT:
+        "This return can no longer be accepted this way. Reload the page to see it.",
+      RESTOCK_LOCATION_REQUIRED: "Choose which location the units go back to. Nothing was changed.",
+      RESTOCK_REVIEW_REQUIRED:
+        "The stock records for these units need a manual review, so they can't be restocked. Nothing was changed.",
+      RESTOCK_UNAVAILABLE: "Restocking isn't available right now. Nothing was changed.",
+      SHIPMENT_STOCK_PENDING:
+        "The shipment's stock deduction is still being processed. Try again later — nothing was changed.",
+      USE_NAMED_ACTION:
+        "This step has its own button. Reload the page and use it — nothing was changed.",
+      UPDATE_REQUIRED: "This page is out of date. Reload it to continue — nothing was changed.",
+    },
   },
   /**
    * Gated by `lib/fulfillment-lifecycle.ts`'s transition table. Unlike Returns' exact one-status-
@@ -1436,7 +1722,7 @@ export const en = {
   adjustmentHistory: {
     title: "Adjustment history",
     description:
-      "Stock changes, newest first — staff changes and orders marked as shipped. History starts with this update.",
+      "Stock changes, newest first — staff changes, orders marked as shipped and returns put back into stock. History starts with this update.",
     empty: "No changes recorded yet.",
     loading: "Loading…",
     loadMore: "Load more",
@@ -1448,6 +1734,7 @@ export const en = {
     system: "System",
     /** The whole phrase links to the order; `{number}` is the order number. */
     orderShipment: "Shipped — order #{number}",
+    orderReturn: "Returned — order #{number}",
     onHandAfter: "On hand after: {onHand}",
     kinds: {
       receive: "Received",
@@ -1455,6 +1742,7 @@ export const en = {
       transfer_out: "Transferred out",
       transfer_in: "Transferred in",
       order_shipment: "Shipped",
+      order_return: "Returned",
     },
   },
   /**

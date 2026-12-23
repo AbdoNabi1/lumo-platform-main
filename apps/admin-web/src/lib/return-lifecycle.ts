@@ -26,8 +26,8 @@ export const RETURN_LIFECYCLE_TRANSITIONS: Readonly<Record<string, readonly stri
  * `inspection` at `package_received`, `accept` at `inspection_completed`, `resolution` at
  * `items_accepted`) — this set is exactly the statuses with no dedicated action, i.e. the ones
  * that only reach their next status (always `closed`) via the generic `POST
- * /returns/:returnId/transitions` (advance) route. `ReturnLifecycleActions` uses this to decide
- * whether to render the dedicated action or the generic "advance to…" fallback.
+ * /returns/:returnId/transitions` (advance) route. The returns screen's close form uses
+ * this to decide whether the generic fallback may be offered.
  */
 const DEDICATED_ACTION_STATUSES: ReadonlySet<string> = new Set([
   "requested",

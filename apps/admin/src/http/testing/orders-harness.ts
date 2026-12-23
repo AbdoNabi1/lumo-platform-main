@@ -11,6 +11,7 @@ import {
   type OrderRefundSource,
   type ShippingPort,
 } from "@platform/orders";
+import type { ReturnRequestRepository } from "@platform/returns";
 import { wireAdmin, type AdminWiringDeps, type WiredAdmin } from "../../composition";
 
 /** Order operations Part 1 — the real in-memory composition with the real role table. */
@@ -52,6 +53,8 @@ export function buildOrdersAdmin(
     readonly wrapStockCleanupRunner?: AdminWiringDeps["wrapStockCleanupRunner"];
     /** Wave 3b-1b-2: `PARTIAL_FULFILLMENT_ENABLED` (default false, like production). */
     readonly partialFulfillmentEnabled?: boolean;
+    /** Wave 3b-1b-3: wraps the real returns stock coordinator (observe it, or replace it). */
+    readonly wrapReturnStockPort?: AdminWiringDeps["wrapReturnStockPort"];
   } = {},
 ): WiredAdmin {
   let n = 0;
@@ -80,6 +83,9 @@ export function buildOrdersAdmin(
     ...(options.partialFulfillmentEnabled === undefined
       ? {}
       : { partialFulfillmentEnabled: options.partialFulfillmentEnabled }),
+    ...(options.wrapReturnStockPort === undefined
+      ? {}
+      : { wrapReturnStockPort: options.wrapReturnStockPort }),
   });
 }
 
@@ -187,7 +193,13 @@ export async function callRoute(
   routes: readonly RouteDefinition[],
   method: RouteDefinition["method"],
   path: string,
-  input: { readonly params?: unknown; readonly query?: unknown; readonly body?: unknown },
+  input: {
+    readonly params?: unknown;
+    readonly query?: unknown;
+    readonly body?: unknown;
+    /** Request headers as the transport delivers them (lowercase names); absent = none, as before. */
+    readonly headers?: Readonly<Record<string, string | string[] | undefined>>;
+  },
   principal: Principal = adminStaff,
 ): Promise<{ readonly status: number; readonly body: unknown }> {
   const route = routes.find((candidate) => candidate.method === method && candidate.path === path);
@@ -201,8 +213,23 @@ export async function callRoute(
       principal,
       requestId: "req-1",
       correlationId: "corr-1",
+      ...(input.headers === undefined ? {} : { headers: input.headers }),
     },
   });
+}
+
+/**
+ * The return repository the wired admin's lifecycle use cases read and write — the SAME instance, reached through the
+ * facade's private fields (test-only, like {@link recordTestRefund}). Downstream tests that need an ACCEPTED return seed
+ * it here with `@platform/returns/testing`, because the public legacy accept is gone (409 `UPDATE_REQUIRED`).
+ */
+export function returnRequestRepositoryOf(admin: WiredAdmin): ReturnRequestRepository {
+  const controller = (admin.returns as unknown as { readonly returns: object }).returns as {
+    readonly deps: {
+      readonly advanceReturn: { readonly deps: { readonly returns: ReturnRequestRepository } };
+    };
+  };
+  return controller.deps.advanceReturn.deps.returns;
 }
 
 let refundSeq = 0;

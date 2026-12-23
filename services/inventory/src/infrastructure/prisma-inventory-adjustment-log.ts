@@ -31,6 +31,7 @@ interface AdjustmentRow {
   readonly note: string | null;
   readonly orderRef: string | null;
   readonly fulfillmentOrderId: string | null;
+  readonly returnRequestId: string | null;
   readonly createdAt: Date;
 }
 
@@ -78,6 +79,7 @@ export class PrismaInventoryAdjustmentLog implements InventoryAdjustmentLog {
         ...(entry.fulfillmentOrderId != null
           ? { fulfillmentOrderId: entry.fulfillmentOrderId }
           : {}),
+        ...(entry.returnRequestId != null ? { returnRequestId: entry.returnRequestId } : {}),
       })),
     });
   }
@@ -118,6 +120,75 @@ export class PrismaInventoryAdjustmentLog implements InventoryAdjustmentLog {
       DO NOTHING
       RETURNING "id"`;
     return rows.length === 1;
+  }
+
+  /**
+   * Parameterised `INSERT … ON CONFLICT (tenant_id, return_request_id, item_id) WHERE kind = 'order_return' DO NOTHING
+   * RETURNING id` in the caller's tenant-scoped transaction: the twin of {@link claimOrderShipment} for the restock
+   * claim. ONLY a duplicate of the (return, item) key yields "no row returned" (= already claimed, `false`); a reused
+   * history-row id (PK), a CHECK, an RLS refusal or any other failure throws and rolls the caller's attempt back.
+   */
+  async claimOrderReturn(
+    entry: InventoryAdjustmentAppend,
+    tenantId: string,
+    tx: unknown,
+  ): Promise<boolean> {
+    if (tx === undefined || tx === null) {
+      throw new Error(
+        "PrismaInventoryAdjustmentLog.claimOrderReturn requires the stock transaction client: the claim is part of the stock transaction.",
+      );
+    }
+    assertAdjustmentAppend(entry, tenantId);
+    if (entry.kind !== "order_return") {
+      throw new Error("claimOrderReturn only claims kind 'order_return' rows");
+    }
+    const client = tx as TransactionClient;
+    const rows = await client.$queryRaw<{ id: string }[]>`
+      INSERT INTO "inventory"."inventory_adjustments"
+        ("id", "tenant_id", "item_id", "product_ref", "variant_ref", "warehouse_id", "kind", "reason", "delta",
+         "on_hand_after", "reserved_after", "actor_id", "note", "order_ref", "return_request_id")
+      VALUES
+        (${entry.id}::uuid, ${entry.tenantId}, ${entry.itemId}::uuid, ${entry.productRef}, ${entry.variantRef},
+         ${entry.warehouseId}, 'order_return', ${entry.reason}, ${entry.delta}::integer,
+         ${entry.onHandAfter}::integer, ${entry.reservedAfter}::integer, ${entry.actorId}, ${entry.note},
+         ${entry.orderRef ?? null}, ${entry.returnRequestId ?? null}::uuid)
+      ON CONFLICT ("tenant_id", "return_request_id", "item_id") WHERE "kind" = 'order_return'
+      DO NOTHING
+      RETURNING "id"`;
+    return rows.length === 1;
+  }
+
+  /**
+   * Every system ledger row (`order_shipment` + `order_return`) of one order under EXACTLY the given order_ref
+   * spellings. Raw SQL with the kind list written as a literal: Postgres can use the partial index
+   * `inventory_adjustments_order_ledger_idx` only when the WHERE provably implies its predicate, which a bound
+   * parameter list would not. The tenant predicate is explicit (the tenant-where scanner does not read `$queryRaw`;
+   * this SQL text is pinned by a unit test).
+   */
+  async findOrderLedger(
+    tenantId: string,
+    orderRefs: readonly string[],
+    tx: unknown,
+  ): Promise<readonly InventoryAdjustmentEntry[]> {
+    if (tx === undefined || tx === null) {
+      throw new Error(
+        "PrismaInventoryAdjustmentLog.findOrderLedger requires the stock transaction client.",
+      );
+    }
+    const refs = [...new Set(orderRefs.filter((ref) => ref.trim().length > 0))];
+    if (refs.length === 0) return [];
+    const rows = await (tx as TransactionClient).$queryRaw<AdjustmentRow[]>`
+      SELECT "id", "tenant_id" AS "tenantId", "item_id" AS "itemId", "product_ref" AS "productRef",
+             "variant_ref" AS "variantRef", "warehouse_id" AS "warehouseId", "kind", "reason", "delta",
+             "on_hand_after" AS "onHandAfter", "reserved_after" AS "reservedAfter", "actor_id" AS "actorId", "note",
+             "order_ref" AS "orderRef", "fulfillment_order_id" AS "fulfillmentOrderId",
+             "return_request_id" AS "returnRequestId", "created_at" AS "createdAt"
+        FROM "inventory"."inventory_adjustments"
+       WHERE "tenant_id" = ${tenantId}
+         AND "order_ref" = ANY(${refs}::text[])
+         AND "kind" IN ('order_shipment', 'order_return')
+       ORDER BY "created_at" ASC, "id" ASC`;
+    return rows.map(toEntry);
   }
 
   async findOrderShipments(
@@ -181,9 +252,14 @@ function filterClauses(query: InventoryAdjustmentQuery): Prisma.InventoryAdjustm
       OR: [{ createdAt: { lt: createdAt } }, { createdAt, id: { lt: query.after.id } }],
     });
   }
+  // R9, per kind and independently: without ITS opt-in a system kind never reaches the page (excluded here, in the
+  // same where as `take` and the cursor). `includeOrderShipments` never implies `includeOrderReturns`.
+  const excludedKinds = [
+    ...(query.includeOrderShipments === true ? [] : ["order_shipment"]),
+    ...(query.includeOrderReturns === true ? [] : ["order_return"]),
+  ];
   return {
-    // R9: without the opt-in the kind never reaches the page (excluded here, before `take`)
-    ...(query.includeOrderShipments === true ? {} : { kind: { not: "order_shipment" } }),
+    ...(excludedKinds.length === 0 ? {} : { kind: { notIn: excludedKinds } }),
     ...(query.productId !== undefined ? { productRef: query.productId } : {}),
     ...(query.variantId !== undefined && query.legacyItemIds === undefined
       ? { variantRef: query.variantId }
@@ -210,6 +286,8 @@ function toEntry(row: AdjustmentRow): InventoryAdjustmentEntry {
     note: row.note,
     ...(row.orderRef !== null ? { orderRef: row.orderRef } : {}),
     ...(row.fulfillmentOrderId !== null ? { fulfillmentOrderId: row.fulfillmentOrderId } : {}),
+    // loose `!= null`: rows from an older shape (and test mocks) have no such field at all, never emit `undefined`
+    ...(row.returnRequestId != null ? { returnRequestId: row.returnRequestId } : {}),
     createdAt: row.createdAt,
   };
 }

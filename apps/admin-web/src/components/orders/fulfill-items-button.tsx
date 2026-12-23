@@ -1,6 +1,13 @@
 "use client";
 
-import { useActionState, useEffect, useState } from "react";
+import {
+  useActionState,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import { useRouter } from "next/navigation";
 import { AlertTriangleIcon } from "lucide-react";
 import { Button } from "@platform/ui";
@@ -35,6 +42,9 @@ export interface FulfillLine {
  * `eligible` (the host's latest read) therefore gates only STARTING a request: once a request has been sent the
  * component stays mounted with the lines it sent, navigates to the id the action returned, and keeps a refusal
  * visible until it is dismissed.
+ *
+ * One press, one creation: the lock is taken before the dispatch, held while pending and through a success until the
+ * navigation takes this button away (the refreshed offer may still be eligible). A settled refusal releases it.
  */
 export function FulfillItemsButton({
   orderId,
@@ -58,6 +68,17 @@ export function FulfillItemsButton({
   if (eligible && held.signature !== signature) setHeld({ signature, lines: latestLines });
   const lines = eligible ? latestLines : held.lines;
   const [dismissed, setDismissed] = useState<typeof state | null>(null);
+  const dispatched = useRef(false);
+  const created = state.status === "success";
+  // in the commit that shows a refusal, so an immediate retry is not ignored
+  useLayoutEffect(() => {
+    if (!isPending && state.status !== "success") dispatched.current = false;
+  }, [isPending, state]);
+  // every way of submitting comes through here: a click, Enter, requestSubmit
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    if (!eligible || lines.length === 0 || created || dispatched.current) event.preventDefault();
+    else dispatched.current = true;
+  };
 
   useEffect(() => {
     if (state.status === "success") {
@@ -69,7 +90,7 @@ export function FulfillItemsButton({
   if (!eligible && (!engaged || dismissed === state)) return null;
 
   return (
-    <form action={formAction} className="flex flex-col items-start gap-2">
+    <form action={formAction} onSubmit={submit} className="flex flex-col items-start gap-2">
       <input type="hidden" name="orderRef" value={orderId} />
       <input type="hidden" name={FULFILLMENT_UI_VERSION_FIELD} value={FULFILLMENT_UI_VERSION} />
       {lines.map((line) => (
@@ -90,7 +111,7 @@ export function FulfillItemsButton({
       <Button
         type="submit"
         loading={isPending}
-        disabled={isPending || !eligible || lines.length === 0}
+        disabled={isPending || !eligible || lines.length === 0 || created}
       >
         {isPending ? t.orderPage.fulfillingItems : t.orderPage.fulfillItems}
       </Button>

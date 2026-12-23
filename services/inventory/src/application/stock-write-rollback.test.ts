@@ -20,6 +20,8 @@ describe("staff stock writes roll back as one unit (in-memory tenant transaction
       list: app.adjustments.list.bind(app.adjustments),
       claimOrderShipment: app.adjustments.claimOrderShipment.bind(app.adjustments),
       findOrderShipments: app.adjustments.findOrderShipments.bind(app.adjustments),
+      claimOrderReturn: app.adjustments.claimOrderReturn.bind(app.adjustments),
+      findOrderLedger: app.adjustments.findOrderLedger.bind(app.adjustments),
     };
     const adjust = new AdjustInventory({ ...app.deps, adjustments: failing });
 
@@ -81,6 +83,8 @@ describe("staff stock writes roll back as one unit (in-memory tenant transaction
       list: app.adjustments.list.bind(app.adjustments),
       claimOrderShipment: app.adjustments.claimOrderShipment.bind(app.adjustments),
       findOrderShipments: app.adjustments.findOrderShipments.bind(app.adjustments),
+      claimOrderReturn: app.adjustments.claimOrderReturn.bind(app.adjustments),
+      findOrderLedger: app.adjustments.findOrderLedger.bind(app.adjustments),
     };
     const adjust = new AdjustInventory({ ...app.deps, adjustments: flaky });
     const input = { ...target, mode: "delta", delta: 4, actorId: "staff-1" } as const;

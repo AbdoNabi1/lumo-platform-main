@@ -90,7 +90,38 @@ export {
   type ReleaseOrderReservationsInput,
   type ReleaseOrderReservationsResult,
 } from "./application/release-order-reservations.use-case";
-export { isRetryableTransactionError } from "./application/transaction-retry";
+export { isRetryableTransactionError, withTransactionRetry } from "./application/transaction-retry";
+export {
+  RestockReturnedItems,
+  type RestockLineOutcome,
+  type RestockLineOutcomeKind,
+  type RestockLineRequest,
+  type RestockReturnedItemsDeps,
+  type RestockReturnedItemsInput,
+  type RestockReturnedItemsResult,
+  type RestockRowEffect,
+  type RestockSnapshot,
+} from "./application/restock-returned-items.use-case";
+export {
+  RESTOCK_REFUSAL_CODES,
+  RestockRefusalError,
+  type RestockCandidate,
+  type RestockRefusalCode,
+  type RestockRefusalLine,
+  type RestockReviewReason,
+} from "./domain/restock-errors";
+export {
+  planOrderRestock,
+  snapshotRestockPools,
+  type RestockLedgerFact,
+  type RestockLinePlan,
+  type RestockPlan,
+  type RestockPlanInput,
+  type RestockPoolSnapshotLine,
+  type RestockPoolState,
+  type RestockRowFact,
+} from "./domain/order-restock-plan";
+export type { OrderLedgerReader } from "./domain/order-ledger-reader";
 export type { OrderLineIdentity } from "./domain/resolve-commit-target";
 export {
   PrismaInventoryAdjustmentLog,

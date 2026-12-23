@@ -24,6 +24,12 @@ export interface ListInventoryAdjustmentsInput {
    * the kind is excluded in the query, before pagination, so older clients never see it.
    */
   readonly includeOrderShipments?: boolean;
+  /**
+   * Opt-in (`includeOrderReturns=true` on the route), INDEPENDENT of `includeOrderShipments`: also list the system
+   * `order_return` rows (stock restocked by an accepted return, with the staff actor). Absent/false → the kind is
+   * excluded in the query, before pagination. Never implied by `includeOrderShipments`.
+   */
+  readonly includeOrderReturns?: boolean;
   /** Default 50, clamped 1..100. */
   readonly first?: number;
   /** History cursor (`history-cursor.ts`); anything else → `ValidationError` field `after` (422). */
@@ -86,6 +92,7 @@ export class ListInventoryAdjustments implements UseCase<
         ...(input.variantId !== undefined ? { variantId: input.variantId } : {}),
         ...(input.warehouseId !== undefined ? { warehouseId: input.warehouseId } : {}),
         ...(input.includeOrderShipments === true ? { includeOrderShipments: true } : {}),
+        ...(input.includeOrderReturns === true ? { includeOrderReturns: true } : {}),
         ...(legacyItemIds.length > 0 ? { legacyItemIds } : {}),
         ...(after !== undefined ? { after } : {}),
       },

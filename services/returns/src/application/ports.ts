@@ -1,3 +1,80 @@
+import type { ReturnDispositionValue } from "../domain/value-objects/return-disposition";
+import type { ReturnLineOutcome } from "../domain/value-objects/accept-decision";
+import type { ReturnRefusalError } from "../domain/errors";
+
+export interface ReturnStockLine {
+  readonly orderItemRef: string;
+  readonly productRef: string;
+  readonly variantRef: string | null;
+  readonly quantity: number;
+  readonly disposition: ReturnDispositionValue;
+  readonly itemId: string | null;
+}
+export interface ReturnStockRequest {
+  readonly tenantId: string;
+  readonly returnId: string;
+  readonly orderRef: string;
+  readonly orderRefAliases: readonly string[];
+  readonly actorId: string;
+  readonly lines: readonly ReturnStockLine[];
+  readonly orderLineIdentities: readonly {
+    readonly productId: string;
+    readonly variantId: string | null;
+  }[];
+}
+export interface AcceptPreviewDto {
+  readonly lines: readonly {
+    readonly orderItemRef: string;
+    readonly requestedQuantity: number;
+    readonly candidates: readonly {
+      readonly itemId: string;
+      readonly warehouseId: string;
+      readonly warehouseName: string | null;
+      readonly remaining: number;
+    }[];
+    readonly poolState: "eligible" | "exhausted" | "absent" | "review" | "pending";
+    readonly shipmentPending: boolean;
+    readonly manualReturnRestock:
+      | {
+          readonly state: "known";
+          readonly quantity: number;
+          readonly scope: "variant_since_first_shipment";
+        }
+      | { readonly state: "unavailable" };
+  }[];
+}
+export type ReturnStockRefusal =
+  | {
+      readonly code: "RESTOCK_LOCATION_REQUIRED";
+      readonly lines: readonly {
+        readonly orderItemRef: string;
+        readonly candidates: readonly {
+          readonly itemId: string;
+          readonly warehouseId: string;
+          readonly warehouseName: string | null;
+          readonly remaining: number;
+        }[];
+      }[];
+    }
+  | {
+      readonly code: "RESTOCK_REVIEW_REQUIRED";
+      readonly lines: readonly { readonly orderItemRef: string; readonly reason: string }[];
+    }
+  | { readonly code: "SHIPMENT_STOCK_PENDING"; readonly fulfilmentIds: readonly string[] }
+  | { readonly code: "RESTOCK_UNAVAILABLE" };
+export type ReturnStockResult =
+  | { readonly ok: true; readonly lines: readonly ReturnLineOutcome[] }
+  | { readonly ok: false; readonly refusal: ReturnStockRefusal };
+export interface ReturnStockPort {
+  preview(request: ReturnStockRequest, tx: unknown): Promise<AcceptPreviewDto>;
+  apply(request: ReturnStockRequest, tx: unknown): Promise<ReturnStockResult>;
+}
+export class ReturnStockRefusedError extends Error {
+  constructor(readonly refusal: ReturnRefusalError) {
+    super(refusal.message);
+  }
+}
+
 /** Reports a return outcome to Orders — reference-only, Returns never modifies orders itself. ADR-0014 (WP-10, T10.3): `tenantId` is an explicit per-call parameter. */
 export interface OrdersPort {
   reportReturnOutcome(orderRef: string, status: string, tenantId: string): Promise<void>;
@@ -34,17 +111,65 @@ export interface RefundVerificationPort {
   ): Promise<boolean>;
 }
 
-export interface RestockItem {
+/**
+ * Verifies a return shipment with Shipping — reference-only, Returns never owns the shipment lifecycle itself. ADR-0014
+ * (WP-10, T10.3): `tenantId` is an explicit per-call parameter. OPTIONAL everywhere and never defaulted to a stub: no
+ * production Shipping adapter exists, so the legacy receipt stays an unverified staff receipt.
+ */
+export interface ShippingPort {
+  verifyReturnShipment(orderRef: string, tenantId: string): Promise<boolean>;
+}
+
+/**
+ * Runs `work` in ONE tenant-scoped transaction (the tenant GUC is applied BEFORE `work`, so row-level security sees it
+ * for every statement). Returns-local so this context imports neither `@platform/db` nor `@platform/inventory`; the
+ * admin composition root supplies the implementation (structurally the inventory `TenantUnitOfWork`). Throwing rolls
+ * back every write made inside; `tx` is the adapter's opaque context.
+ */
+export interface TenantScopedUnitOfWork {
+  run<T>(tenantId: string, work: (tx: unknown) => Promise<T>): Promise<T>;
+}
+
+/** One line of an order as Orders recorded it — the authority for what may be returned. */
+export interface ReturnOrderLine {
+  /** Canonical lowercase uuid of the order line. */
+  readonly orderItemRef: string;
   readonly productRef: string;
+  /** The variant snapshot of the line; `null` for an order placed before variants were tracked. */
+  readonly variantRef: string | null;
   readonly quantity: number;
 }
 
-/** Requests a restock for accepted items — reference-only, Returns never moves inventory itself. ADR-0014 (WP-10, T10.3): `tenantId` is an explicit per-call parameter. */
-export interface InventoryPort {
-  restock(orderRef: string, items: readonly RestockItem[], tenantId: string): Promise<void>;
+/** What Returns needs to know about one tenant order, read in the caller's transaction. */
+export interface ReturnOrderFacts {
+  /** The canonical (trimmed, lowercase, hyphenated) order id; the only spelling a NEW return ever stores. */
+  readonly canonicalRef: string;
+  /** Informational only, NEVER a gate: a completed order is `closed` and stays returnable (C-B1). */
+  readonly open: boolean;
+  /** The order's history holds a `cancelled` event (even if it was closed afterwards). */
+  readonly cancelled: boolean;
+  /**
+   * Something physical can come back: a matching `order_shipment` deduction, a fulfilment with `dispatchedAt`, or a
+   * proven pre-cutover dispatch (dispatched/in transit/out for delivery/delivered/delivery failed/returned status or
+   * `deliveredAt`). The order being `closed` alone is NOT evidence.
+   */
+  readonly hasShipmentEvidence: boolean;
+  /** Canonical uuid plus the DISTINCT historical fulfilment spellings that are canonical up to case/whitespace (L-A1). */
+  readonly orderRefAliases: readonly string[];
+  readonly lines: readonly ReturnOrderLine[];
 }
 
-/** Verifies a return shipment with Shipping — reference-only, Returns never owns the shipment lifecycle itself. ADR-0014 (WP-10, T10.3): `tenantId` is an explicit per-call parameter. */
-export interface ShippingPort {
-  verifyReturnShipment(orderRef: string, tenantId: string): Promise<boolean>;
+export interface ReturnOrdersPort {
+  /**
+   * FIRST statement of create/accept: normalize the ref (trim, hyphenated UUID, lowercase) BEFORE locking, lock the
+   * order row, then read order + aliases + evidence in the SAME tx. `null` = no such order (also another tenant's,
+   * also a non-UUID ref); nothing is locked in that case.
+   */
+  lockAndReadInTx(
+    orderRef: string,
+    tenantId: string,
+    tx: unknown,
+  ): Promise<ReturnOrderFacts | null>;
+  /** The same read without the lock (list / preview). */
+  readInTx(orderRef: string, tenantId: string, tx: unknown): Promise<ReturnOrderFacts | null>;
 }

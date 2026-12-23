@@ -8,13 +8,21 @@ model ReturnRequest {
   items    Json // ReturnItem[] snapshot: [{ orderItemRef, productRef, quantity, reason, disposition? }]
   status   String // 12-value lifecycle union (domain-enforced, see ReturnStatusValue)
   /// `{}`-means-unset (Sprint 4.6/4.8/4.9/4.10 convention) — never actually NULL.
-  approval       Json     @default("{}")
-  rmaNumber      String?  @map("rma_number")
-  inspections    Json     @default("[]")
-  refundDecision Json     @default("{}") @map("refund_decision")
-  version        Int      @default(0)
-  createdAt      DateTime @default(now()) @map("created_at")
-  updatedAt      DateTime @updatedAt @map("updated_at")
+  approval         Json     @default("{}")
+  rmaNumber        String?  @map("rma_number")
+  inspections      Json     @default("[]")
+  refundDecision   Json     @default("{}") @map("refund_decision")
+  /// Create-replay key and digest (Idempotency-Key + canonical input sha256); both null for an unkeyed legacy create.
+  /// The partial unique index `(tenant_id, submission_key) WHERE submission_key IS NOT NULL` exists only in the migration.
+  submissionKey    String?  @map("submission_key")
+  submissionDigest String?  @map("submission_digest")
+  /// `{}` = unset. Durable accept intent + per-line restock outcomes + actor + time (B7); written once.
+  decision         Json     @default("{}")
+  /// `{}` = none. { kind: 'manual_receipt' | 'legacy_staff_receipt', actorId, at, note?, source?, callbackId?, attestedFor? } (amendments-3).
+  receiptEvidence  Json     @default("{}") @map("receipt_evidence")
+  version          Int      @default(0)
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
 
   attempts ReturnAttempt[]
 

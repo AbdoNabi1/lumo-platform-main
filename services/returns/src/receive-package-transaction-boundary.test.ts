@@ -1,14 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { Clock, IdGenerator } from "@platform/contracts";
 import { ProductRef, UniqueEntityId } from "@platform/domain";
-import type { TransactionalUnitOfWork } from "@platform/repository";
 import { ConcurrencyError } from "@platform/utils";
 import { ReturnRequest } from "./domain/return-request";
-import type { ReturnRequestRepository } from "./domain/return-request-repository";
+import type { ReturnListing, ReturnRequestRepository } from "./domain/return-request-repository";
 import { ReturnItem } from "./domain/value-objects/return-item";
 import { ReturnReason } from "./domain/value-objects/return-reason";
 import { ReceivePackage, type ReceivePackageDeps } from "./application/return-lifecycle.use-cases";
-import type { ShippingPort } from "./application/ports";
+import type { ShippingPort, TenantScopedUnitOfWork } from "./application/ports";
 import {
   ReturnRequestMapper,
   type ReturnRequestRow,
@@ -76,6 +75,25 @@ class PostgresLikeReturnRequestRepository implements ReturnRequestRepository {
     return null;
   }
 
+  async listByOrder(orderRef: string): Promise<readonly ReturnRequest[]> {
+    return [...this.rows.values()]
+      .map((entry) => ReturnRequestMapper.toDomain(entry.row, entry.attempts))
+      .filter((returnRequest) => returnRequest.orderRef === orderRef);
+  }
+
+  async listByOrderTolerant(orderRef: string): Promise<ReturnListing> {
+    return { returns: await this.listByOrder(orderRef), unreadable: [] };
+  }
+
+  async findBySubmissionKey(key: string): Promise<ReturnRequest | null> {
+    for (const entry of this.rows.values()) {
+      if (entry.row.submissionKey === key) {
+        return ReturnRequestMapper.toDomain(entry.row, entry.attempts);
+      }
+    }
+    return null;
+  }
+
   private write(returnRequest: ReturnRequest, version: number): void {
     const row = { ...ReturnRequestMapper.toRow(returnRequest, this.tenantId), version };
     const newAttempts = ReturnRequestMapper.toAttemptRows(returnRequest, this.tenantId);
@@ -93,9 +111,9 @@ class PostgresLikeReturnRequestRepository implements ReturnRequestRepository {
   }
 }
 
-class TrackingUnitOfWork implements TransactionalUnitOfWork<unknown> {
+class TrackingUnitOfWork implements TenantScopedUnitOfWork {
   openCount = 0;
-  async run<T>(work: (context: unknown) => Promise<T>): Promise<T> {
+  async run<T>(_tenantId: string, work: (context: unknown) => Promise<T>): Promise<T> {
     this.openCount += 1;
     try {
       return await work(undefined);
@@ -106,12 +124,12 @@ class TrackingUnitOfWork implements TransactionalUnitOfWork<unknown> {
 }
 
 /** Same crash-simulation shape as Automation's equivalent test — see that file's doc comment. */
-class FlakyCommitUnitOfWork implements TransactionalUnitOfWork<unknown> {
+class FlakyCommitUnitOfWork implements TenantScopedUnitOfWork {
   constructor(
     private readonly repo: PostgresLikeReturnRequestRepository,
     private readonly failCommit: () => boolean,
   ) {}
-  async run<T>(work: (context: unknown) => Promise<T>): Promise<T> {
+  async run<T>(_tenantId: string, work: (context: unknown) => Promise<T>): Promise<T> {
     const snapshot = this.repo.snapshot();
     const result = await work(undefined);
     if (this.failCommit()) {
@@ -129,6 +147,8 @@ class RecordingShippingAdapter implements ShippingPort {
     return true;
   }
 }
+
+const STAFF = "00000000-0000-4000-8000-0000000000a1";
 
 const clock: Clock = { now: () => new Date("2026-08-13T00:00:00.000Z") };
 
@@ -168,7 +188,7 @@ function seedRmaGeneratedReturn(
 
 function buildDeps(
   repo: PostgresLikeReturnRequestRepository,
-  uow: TransactionalUnitOfWork<unknown>,
+  uow: TenantScopedUnitOfWork,
   ids: IdGenerator,
   shippingPort: ShippingPort,
 ): ReceivePackageDeps {
@@ -194,6 +214,7 @@ describe("Task 5/8 — GREEN: no separate dedup store means no process-restart-l
     const deps1 = buildDeps(repo, uow, ids, shipping1);
     const first = await new ReceivePackage(deps1).execute({
       tenantId: "tenant-a",
+      actorId: STAFF,
       returnId: "ret-restart",
       source: "warehouse-1",
       callbackId: "cb-1",
@@ -209,6 +230,7 @@ describe("Task 5/8 — GREEN: no separate dedup store means no process-restart-l
     const deps2 = buildDeps(repo, uow, ids, shipping2);
     const second = await new ReceivePackage(deps2).execute({
       tenantId: "tenant-a",
+      actorId: STAFF,
       returnId: "ret-restart",
       source: "warehouse-1",
       callbackId: "cb-1",
@@ -237,6 +259,7 @@ describe("Task 5 — crash recovery: a rolled-back attempt never permanently sup
     await expect(
       new ReceivePackage(deps).execute({
         tenantId: "tenant-a",
+        actorId: STAFF,
         returnId: "ret-crash",
         source: "warehouse-1",
         callbackId: "cb-2",
@@ -248,6 +271,7 @@ describe("Task 5 — crash recovery: a rolled-back attempt never permanently sup
 
     const retry = await new ReceivePackage(deps).execute({
       tenantId: "tenant-a",
+      actorId: STAFF,
       returnId: "ret-crash",
       source: "warehouse-1",
       callbackId: "cb-2",
@@ -276,6 +300,7 @@ describe("Task 5 — Scenario D/E/F: concurrent identical ReceivePackage calls",
         Array.from({ length: n }, () =>
           useCase.execute({
             tenantId: "tenant-a",
+            actorId: STAFF,
             returnId: `ret-race-${n}`,
             source: "warehouse-1",
             callbackId: "cb-race",
@@ -308,6 +333,7 @@ describe("Task 5/6 — regression: existing single-attempt behavior is unchanged
 
     const result = await new ReceivePackage(deps).execute({
       tenantId: "tenant-a",
+      actorId: STAFF,
       returnId: "ret-basic",
       source: "warehouse-1",
       callbackId: "cb-basic",
@@ -332,6 +358,7 @@ describe("Task 5/6 — regression: existing single-attempt behavior is unchanged
 
     const first = await useCase.execute({
       tenantId: "tenant-a",
+      actorId: STAFF,
       returnId: "ret-resume",
       source: "warehouse-1",
       callbackId: "cb-resume",
@@ -339,6 +366,7 @@ describe("Task 5/6 — regression: existing single-attempt behavior is unchanged
     expect(first.ok).toBe(true);
     const second = await useCase.execute({
       tenantId: "tenant-a",
+      actorId: STAFF,
       returnId: "ret-resume",
       source: "warehouse-1",
       callbackId: "cb-resume",
@@ -359,6 +387,7 @@ describe("Task 5/6 — regression: existing single-attempt behavior is unchanged
 
     const first = await useCase.execute({
       tenantId: "tenant-a",
+      actorId: STAFF,
       returnId: "ret-diffsrc",
       source: "warehouse-1",
       callbackId: "cb-shared",
@@ -371,6 +400,7 @@ describe("Task 5/6 — regression: existing single-attempt behavior is unchanged
     // incorrectly reported as a duplicate of the first.
     const second = await useCase.execute({
       tenantId: "tenant-a",
+      actorId: STAFF,
       returnId: "ret-diffsrc",
       source: "warehouse-2",
       callbackId: "cb-shared",
@@ -388,6 +418,7 @@ describe("Task 5/6 — regression: existing single-attempt behavior is unchanged
 
     const result = await new ReceivePackage(deps).execute({
       tenantId: "tenant-a",
+      actorId: STAFF,
       returnId: "does-not-exist",
       source: "warehouse-1",
       callbackId: "cb-x",
@@ -406,6 +437,7 @@ describe("Task 5/6 — regression: existing single-attempt behavior is unchanged
 
     const result = await new ReceivePackage(deps).execute({
       tenantId: "tenant-a",
+      actorId: STAFF,
       returnId: "ret-unverified",
       source: "warehouse-1",
       callbackId: "cb-unverified",

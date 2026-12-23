@@ -306,3 +306,261 @@ describe("InMemoryInventoryAdjustmentLog order_shipment claim", () => {
     ).toEqual([fid(0x302), fid(0x301)]);
   });
 });
+
+describe("InMemoryInventoryAdjustmentLog order_return", () => {
+  const ORDER = fid(0x4ab); // letters, so the upper-case alias is a different string
+  const RETURN_A = fid(0x601);
+  const RETURN_B = fid(0x602);
+  const orderReturn = (n: number, overrides: Partial<InventoryAdjustmentAppend> = {}) =>
+    append(n, {
+      kind: "order_return",
+      reason: "return_restock",
+      delta: 2,
+      onHandAfter: 7,
+      actorId: "staff-1",
+      orderRef: ORDER,
+      returnRequestId: RETURN_A,
+      ...overrides,
+    });
+  const shipment = (n: number, overrides: Partial<InventoryAdjustmentAppend> = {}) =>
+    append(n, {
+      kind: "order_shipment",
+      delta: -3,
+      actorId: null,
+      orderRef: ORDER,
+      fulfillmentOrderId: fid(0x501),
+      ...overrides,
+    });
+
+  it("claimOrderReturn: first claim true, the same (return, item) false, another item true, another return true", async () => {
+    const { log } = build();
+    expect(await log.claimOrderReturn(orderReturn(1), TENANT_A, {})).toBe(true);
+    expect(await log.claimOrderReturn(orderReturn(2, { itemId: fid(0x201) }), TENANT_A, {})).toBe(
+      false,
+    );
+    expect(await log.claimOrderReturn(orderReturn(3, { itemId: fid(0x299) }), TENANT_A, {})).toBe(
+      true,
+    );
+    expect(
+      await log.claimOrderReturn(orderReturn(4, { returnRequestId: RETURN_B }), TENANT_A, {}),
+    ).toBe(true);
+    const ledger = await log.findOrderLedger(TENANT_A, [ORDER], {});
+    expect(ledger.map((row) => row.id)).toEqual([fid(0x301), fid(0x303), fid(0x304)]);
+  });
+
+  it("the claim key is tenant-scoped: another tenant may claim the same (return, item)", async () => {
+    const { log } = build();
+    expect(await log.claimOrderReturn(orderReturn(1), TENANT_A, {})).toBe(true);
+    expect(
+      await log.claimOrderReturn(
+        orderReturn(2, { tenantId: TENANT_B, itemId: fid(0x201) }),
+        TENANT_B,
+        {},
+      ),
+    ).toBe(true);
+  });
+
+  it("a reused history-row id is a failure, never 'already claimed'", async () => {
+    const { log } = build();
+    await log.claimOrderReturn(orderReturn(1), TENANT_A, {});
+    await expect(
+      log.claimOrderReturn(orderReturn(1, { itemId: fid(0x299) }), TENANT_A, {}),
+    ).rejects.toThrow(/already exists/);
+  });
+
+  it("UUID identity is canonical: the same (return, item) spelled in another case is a duplicate key ⇒ false and exactly ONE row (blocker 5)", async () => {
+    const { log } = build();
+    const lower = fid(0x6ab);
+    const item = fid(0x2ab);
+    expect(
+      await log.claimOrderReturn(
+        orderReturn(1, { returnRequestId: lower, itemId: item }),
+        TENANT_A,
+        {},
+      ),
+    ).toBe(true);
+    // fresh, differently cased history id; return id and item id spelled upper-case
+    expect(
+      await log.claimOrderReturn(
+        orderReturn(2, {
+          id: fid(0x3cd).toUpperCase(),
+          returnRequestId: lower.toUpperCase(),
+          itemId: item.toUpperCase(),
+        }),
+        TENANT_A,
+        {},
+      ),
+    ).toBe(false);
+    expect(await log.findOrderLedger(TENANT_A, [ORDER], {})).toHaveLength(1);
+  });
+
+  it("an unrelated reused history id in another case is a primary-key failure, never 'already claimed' (blocker 5)", async () => {
+    const { log } = build();
+    await log.claimOrderReturn(orderReturn(1, { id: fid(0x3ab) }), TENANT_A, {});
+    await expect(
+      log.claimOrderReturn(
+        orderReturn(2, {
+          id: fid(0x3ab).toUpperCase(),
+          returnRequestId: RETURN_B,
+          itemId: fid(0x299),
+        }),
+        TENANT_A,
+        {},
+      ),
+    ).rejects.toThrow(/already exists/);
+    expect(await log.findOrderLedger(TENANT_A, [ORDER], {})).toHaveLength(1);
+  });
+
+  it("tenant and order_ref stay EXACT strings: another tenant or an upper-case order_ref is not the same ledger", async () => {
+    const { log } = build();
+    await log.claimOrderReturn(orderReturn(1), TENANT_A, {});
+    expect(await log.findOrderLedger(TENANT_A, [ORDER.toUpperCase()], {})).toEqual([]);
+    expect(await log.findOrderLedger(TENANT_B, [ORDER], {})).toEqual([]);
+  });
+
+  it("claimOrderReturn rejects other kinds, invalid shapes and tenant mismatches", async () => {
+    const { log } = build();
+    await expect(log.claimOrderReturn(append(1), TENANT_A, {})).rejects.toThrow(/order_return/);
+    await expect(log.claimOrderReturn(shipment(1), TENANT_A, {})).rejects.toThrow();
+    await expect(log.claimOrderReturn(orderReturn(1), TENANT_B, {})).rejects.toThrow();
+    await expect(
+      log.claimOrderReturn(orderReturn(1, { actorId: "\t" }), TENANT_A, {}),
+    ).rejects.toThrow();
+    await expect(
+      log.claimOrderReturn(orderReturn(1, { orderRef: "\n" }), TENANT_A, {}),
+    ).rejects.toThrow();
+    expect(await log.findOrderLedger(TENANT_A, [ORDER], {})).toEqual([]);
+  });
+
+  it("a rolled-back claim leaves no row and the key can be claimed again", async () => {
+    const { log } = build();
+    const tx = new InMemoryTransaction();
+    expect(await log.claimOrderReturn(orderReturn(1), TENANT_A, tx)).toBe(true);
+    tx.rollback();
+    expect(await log.findOrderLedger(TENANT_A, [ORDER], {})).toEqual([]);
+    expect(await log.claimOrderReturn(orderReturn(2, { itemId: fid(0x201) }), TENANT_A, {})).toBe(
+      true,
+    );
+  });
+
+  it("findOrderLedger returns BOTH system kinds only, oldest first with id as tie-break, as copies", async () => {
+    const { log, setNow } = build();
+    await log.record([append(9)], TENANT_A, {});
+    await log.claimOrderReturn(orderReturn(2, { itemId: fid(0x202) }), TENANT_A, {});
+    setNow(new Date(FIXED_NOW.getTime() + 1000));
+    await log.claimOrderShipment(shipment(1), TENANT_A, {});
+    setNow(new Date(FIXED_NOW.getTime() + 2000));
+    await log.claimOrderShipment(
+      shipment(3, { fulfillmentOrderId: fid(0x502), itemId: fid(0x203) }),
+      TENANT_A,
+      {},
+    );
+    const rows = await log.findOrderLedger(TENANT_A, [ORDER], {});
+    expect(rows.map((row) => row.id)).toEqual([fid(0x302), fid(0x301), fid(0x303)]);
+    expect(rows.map((row) => row.kind)).toEqual([
+      "order_return",
+      "order_shipment",
+      "order_shipment",
+    ]);
+    expect(rows[0]).toMatchObject({
+      returnRequestId: RETURN_A,
+      orderRef: ORDER,
+      actorId: "staff-1",
+    });
+    // a returned row is a copy: mutating it never reaches the store
+    (rows[0]?.createdAt as Date).setTime(0);
+    const again = await log.findOrderLedger(TENANT_A, [ORDER], {});
+    expect(again[0]?.createdAt).toEqual(FIXED_NOW);
+  });
+
+  it("findOrderLedger matches the EXACT strings given: a case alias is only found when passed", async () => {
+    const { log } = build();
+    const upper = ORDER.toUpperCase();
+    await log.claimOrderShipment(shipment(1, { orderRef: upper }), TENANT_A, {});
+    await log.claimOrderReturn(orderReturn(2, { itemId: fid(0x202) }), TENANT_A, {});
+    expect((await log.findOrderLedger(TENANT_A, [ORDER], {})).map((row) => row.id)).toEqual([
+      fid(0x302),
+    ]);
+    expect((await log.findOrderLedger(TENANT_A, [upper], {})).map((row) => row.id)).toEqual([
+      fid(0x301),
+    ]);
+    expect(
+      (await log.findOrderLedger(TENANT_A, [ORDER, upper], {})).map((row) => row.id).sort(),
+    ).toEqual([fid(0x301), fid(0x302)]);
+    // padding is never trimmed into a match
+    expect(await log.findOrderLedger(TENANT_A, [` ${ORDER}`], {})).toEqual([]);
+  });
+
+  it("findOrderLedger is tenant-isolated and ignores empty/blank refs (no refs ⇒ [])", async () => {
+    const { log } = build();
+    await log.claimOrderReturn(orderReturn(1), TENANT_A, {});
+    expect(await log.findOrderLedger(TENANT_B, [ORDER], {})).toEqual([]);
+    expect(await log.findOrderLedger(TENANT_A, [], {})).toEqual([]);
+    expect(await log.findOrderLedger(TENANT_A, ["", "   "], {})).toEqual([]);
+    expect(await log.findOrderLedger(TENANT_A, [ORDER, ""], {})).toHaveLength(1);
+  });
+
+  it("includeOrderReturns four-flag matrix: each flag admits only its own kind", async () => {
+    const { log } = build();
+    await log.claimOrderShipment(shipment(1), TENANT_A, {});
+    await log.claimOrderReturn(orderReturn(2, { itemId: fid(0x202) }), TENANT_A, {});
+    await log.record([append(3)], TENANT_A, {});
+    const ids = async (flags: { includeOrderShipments?: boolean; includeOrderReturns?: boolean }) =>
+      (await log.list({ first: 10, ...flags }, TENANT_A)).map((row) => row.id).sort();
+    const staff = fid(0x303);
+    const ship = fid(0x301);
+    const ret = fid(0x302);
+    expect(await ids({})).toEqual([staff]);
+    expect(await ids({ includeOrderShipments: true })).toEqual([ship, staff]);
+    expect(await ids({ includeOrderReturns: true })).toEqual([ret, staff]);
+    expect(await ids({ includeOrderShipments: true, includeOrderReturns: true })).toEqual([
+      ship,
+      ret,
+      staff,
+    ]);
+    expect(await ids({ includeOrderShipments: false, includeOrderReturns: false })).toEqual([
+      staff,
+    ]);
+    // shipments=true NEVER implies returns
+    expect(await ids({ includeOrderShipments: true, includeOrderReturns: false })).toEqual([
+      ship,
+      staff,
+    ]);
+  });
+
+  it("the return exclusion is applied before the page is cut, with every flag combination (full pages, cursor invisible)", async () => {
+    const { log, setNow } = build();
+    await log.record([append(1)], TENANT_A, {});
+    setNow(new Date(FIXED_NOW.getTime() + 1000));
+    await log.record([append(2)], TENANT_A, {});
+    for (const n of [3, 4, 5]) {
+      setNow(new Date(FIXED_NOW.getTime() + n * 1000));
+      await log.claimOrderReturn(
+        orderReturn(n, { itemId: fid(0x210 + n), returnRequestId: fid(0x610 + n) }),
+        TENANT_A,
+        {},
+      );
+    }
+    expect((await log.list({ first: 2 }, TENANT_A)).map((row) => row.id)).toEqual([
+      fid(0x302),
+      fid(0x301),
+    ]);
+    // the shipments opt-in does not admit the returns
+    expect(
+      (await log.list({ first: 2, includeOrderShipments: true }, TENANT_A)).map((row) => row.id),
+    ).toEqual([fid(0x302), fid(0x301)]);
+    expect(
+      (await log.list({ first: 2, includeOrderReturns: true }, TENANT_A)).map((row) => row.id),
+    ).toEqual([fid(0x305), fid(0x304), fid(0x303)]);
+    const after = { createdAt: new Date(FIXED_NOW.getTime() + 5000).toISOString(), id: fid(0x305) };
+    expect((await log.list({ first: 5, after }, TENANT_A)).map((row) => row.id)).toEqual([
+      fid(0x302),
+      fid(0x301),
+    ]);
+    expect(
+      (await log.list({ first: 5, after, includeOrderReturns: true }, TENANT_A)).map(
+        (row) => row.id,
+      ),
+    ).toEqual([fid(0x304), fid(0x303), fid(0x302), fid(0x301)]);
+  });
+});

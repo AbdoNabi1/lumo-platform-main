@@ -31,6 +31,7 @@ import { ReceiveStock } from "./application/receive-stock.use-case";
 import type { TenantUnitOfWork } from "./application/ports/tenant-unit-of-work";
 import { ReleaseOrderReservations } from "./application/release-order-reservations.use-case";
 import { ReleaseReservation } from "./application/release-reservation.use-case";
+import { RestockReturnedItems } from "./application/restock-returned-items.use-case";
 import { ReserveStock } from "./application/reserve-stock.use-case";
 import { TransferStock } from "./application/transfer-stock.use-case";
 import {
@@ -40,6 +41,7 @@ import {
 } from "./application/warehouse.use-cases";
 import type { InventoryAdjustmentLog } from "./domain/inventory-adjustment-log";
 import type { InventoryItemRepository } from "./domain/inventory-item-repository";
+import type { OrderLedgerReader } from "./domain/order-ledger-reader";
 import type { StockLevelReader } from "./domain/stock-level-reader";
 import type { WarehouseRepository } from "./domain/warehouse-repository";
 import { InMemoryInventoryAdjustmentLog } from "./infrastructure/in-memory-inventory-adjustment-log";
@@ -130,6 +132,14 @@ export interface WiredInventory {
   /** Releases an order's remaining reservations inside the caller's (locked) transaction; cancel cleanup only. */
   readonly releaseOrderReservations: ReleaseOrderReservations;
   /**
+   * Puts the units of an accepted return back on the rows the order's ledger took them from: `executeIn` /
+   * `previewIn` run inside the caller's tenant transaction, which must already hold the order lock (the Returns
+   * coordinator in `apps/admin`). Never opens a transaction of its own.
+   */
+  readonly restockReturnedItems: RestockReturnedItems;
+  /** The order-ledger read side (`order_shipment` + `order_return` of one order): the same instance as `adjustmentLog`, typed narrowly. */
+  readonly orderLedger: OrderLedgerReader;
+  /**
    * The tenant unit of work every stock path here uses, so cancel cleanup and the synchronous cancel runner share
    * the SAME stores and transaction machinery instead of building a second graph.
    */
@@ -152,6 +162,7 @@ function buildControllers(
   warehouse: WarehouseController;
   commitFulfillmentStock: CommitFulfillmentStock;
   releaseOrderReservations: ReleaseOrderReservations;
+  restockReturnedItems: RestockReturnedItems;
 } {
   // The three STAFF stock writes (receive/adjust/transfer) run in a tenant-scoped transaction with the history
   // row; reserve/release/commit keep the global unit of work (order flows are not logged, plan D4).
@@ -171,6 +182,13 @@ function buildControllers(
     items,
     idGenerator: deps.idGenerator,
     clock: deps.clock,
+  });
+  const restockReturnedItems = new RestockReturnedItems({
+    items,
+    adjustments,
+    idGenerator: deps.idGenerator,
+    clock: deps.clock,
+    newHistoryId: stockWrite.newHistoryId,
   });
   const controller = new InventoryController({
     receiveStock: new ReceiveStock(stockWrite),
@@ -227,6 +245,7 @@ function buildControllers(
     warehouse: warehouseController,
     commitFulfillmentStock,
     releaseOrderReservations,
+    restockReturnedItems,
   };
 }
 
@@ -310,16 +329,21 @@ export function wireInventory(deps: InventoryWiringDeps): WiredInventory {
     // The same unit of work serves the synchronous cancellation cleanup, which holds the order lock across several
     // commits + a release: Prisma's 5 s interactive-transaction default is too short for that.
     const tenantUnitOfWork = new PrismaTenantUnitOfWork(deps.prisma, STOCK_TRANSACTION_OPTIONS);
-    const { inventory, warehouse, commitFulfillmentStock, releaseOrderReservations } =
-      buildControllers(
-        items,
-        warehouses,
-        unitOfWork,
-        tenantUnitOfWork,
-        adjustments,
-        deps,
-        lockOrderInTransaction,
-      );
+    const {
+      inventory,
+      warehouse,
+      commitFulfillmentStock,
+      releaseOrderReservations,
+      restockReturnedItems,
+    } = buildControllers(
+      items,
+      warehouses,
+      unitOfWork,
+      tenantUnitOfWork,
+      adjustments,
+      deps,
+      lockOrderInTransaction,
+    );
 
     return {
       inventory,
@@ -330,6 +354,8 @@ export function wireInventory(deps: InventoryWiringDeps): WiredInventory {
       stockLevelReader: items,
       commitFulfillmentStock,
       releaseOrderReservations,
+      restockReturnedItems,
+      orderLedger: adjustments,
       tenantUnitOfWork,
       drainOutbox: async () => 0,
       deliveredEventTypes: [],
@@ -353,8 +379,13 @@ export function wireInventory(deps: InventoryWiringDeps): WiredInventory {
   // Real, scoped rollback in memory: the items, history and outbox writes made through a staff run's transaction
   // are undone individually when it throws; other executions' writes (reserve/release/commit, warehouses) are not.
   const tenantUnitOfWork = new InMemoryTenantUnitOfWork();
-  const { inventory, warehouse, commitFulfillmentStock, releaseOrderReservations } =
-    buildControllers(items, warehouses, unitOfWork, tenantUnitOfWork, adjustments, deps);
+  const {
+    inventory,
+    warehouse,
+    commitFulfillmentStock,
+    releaseOrderReservations,
+    restockReturnedItems,
+  } = buildControllers(items, warehouses, unitOfWork, tenantUnitOfWork, adjustments, deps);
 
   const bus = new InMemoryEventBus();
   const delivered: string[] = [];
@@ -380,6 +411,8 @@ export function wireInventory(deps: InventoryWiringDeps): WiredInventory {
     stockLevelReader: items,
     commitFulfillmentStock,
     releaseOrderReservations,
+    restockReturnedItems,
+    orderLedger: adjustments,
     tenantUnitOfWork,
     drainOutbox: () => relay.drainOnce(),
     deliveredEventTypes: delivered,

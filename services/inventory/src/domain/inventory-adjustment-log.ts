@@ -1,3 +1,4 @@
+import type { OrderLedgerReader } from "./order-ledger-reader";
 import type { InventoryAdjustmentAppend, InventoryAdjustmentEntry } from "./stock-adjustment";
 
 /** Decoded history cursor; the wire form (base64url JSON) is built by the T3 read path. */
@@ -26,6 +27,12 @@ export interface InventoryAdjustmentQuery {
    * that does not know the kind never receives it.
    */
   readonly includeOrderShipments?: boolean;
+  /**
+   * Opt-in, INDEPENDENT of `includeOrderShipments`: `true` also returns the system `order_return` rows (stock a staff
+   * member put back by accepting a return). Absent/`false` excludes them in the query itself, before the cursor and the
+   * limit, exactly like R9 does for shipments. Never implied by `includeOrderShipments`.
+   */
+  readonly includeOrderReturns?: boolean;
   /** Already normalised to 1..100. */
   readonly first: number;
   readonly after?: HistoryCursor;
@@ -35,7 +42,7 @@ export interface InventoryAdjustmentQuery {
  * Append-only history of staff stock changes. Persisted in the SAME transaction as the stock change (A2.1/A2.3);
  * rows are never updated or deleted by the app.
  */
-export interface InventoryAdjustmentLog {
+export interface InventoryAdjustmentLog extends OrderLedgerReader {
   /**
    * `tx` is REQUIRED (positional, not optional): history shares the item/outbox transaction. The Prisma adapter
    * additionally throws when it is undefined/null at runtime.
@@ -73,4 +80,16 @@ export interface InventoryAdjustmentLog {
     tenantId: string,
     tx: unknown,
   ): Promise<readonly InventoryAdjustmentEntry[]>;
+  /**
+   * Insert-if-absent against the partial unique key `(tenant_id, return_request_id, item_id) WHERE kind =
+   * 'order_return'`. `true` = this call inserted the row (the caller may now save the stock effect); `false` = a row
+   * already existed for that key (touch nothing). ONLY a conflict on THAT key returns `false`: a reused history-row id
+   * (PK), a CHECK, RLS and every other failure throws. A `false` is NOT a replay proof (B7): the restock use case
+   * treats it as a late failure and throws so its whole transaction rolls back. `tx` is required.
+   */
+  claimOrderReturn(
+    entry: InventoryAdjustmentAppend,
+    tenantId: string,
+    tx: unknown,
+  ): Promise<boolean>;
 }

@@ -12,3 +12,6 @@ export interface ActorLabelReader {
    */
   labels(tenantId: string, externalIds: readonly string[]): Promise<ReadonlyMap<string, string>>;
 }
+
+/** What is logged when the lookup fails: the failure's own text can carry a name or an address. */
+export const ACTOR_LABELS_UNAVAILABLE = "ACTOR_LABELS_UNAVAILABLE";

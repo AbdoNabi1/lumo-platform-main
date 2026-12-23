@@ -1,5 +1,5 @@
 import type { Clock, IdGenerator } from "@platform/contracts";
-import { PrismaOutboxStore, PrismaUnitOfWork, type Database } from "@platform/db";
+import { PrismaOutboxStore, type Database } from "@platform/db";
 import type { EventSerializer } from "@platform/domain-events";
 import {
   InMemoryEventBus,
@@ -10,31 +10,44 @@ import {
   rootEventContext,
   type Subscriber,
 } from "@platform/messaging";
-import type { TransactionalUnitOfWork } from "@platform/repository";
+import { AcceptItems } from "./application/accept-items.use-case";
 import { CreateReturnRequest } from "./application/create-return-request.use-case";
 import { GetReturnByOrder } from "./application/get-return-by-order.use-case";
+import { InspectItems } from "./application/inspect-items.use-case";
+import { ListReturnsByOrder } from "./application/list-returns-by-order.use-case";
+import { MarkReturnReceived } from "./application/mark-return-received.use-case";
+import { RejectItems } from "./application/reject-items.use-case";
 import {
-  AcceptItems,
   AdvanceReturn,
   DecideApproval,
   DecideResolution,
   GenerateRma,
-  InspectItems,
   ReceivePackage,
 } from "./application/return-lifecycle.use-cases";
-import type { PaymentsPort, RefundVerificationPort } from "./application/ports";
+import type {
+  PaymentsPort,
+  RefundVerificationPort,
+  ReturnOrdersPort,
+  ReturnStockPort,
+  ShippingPort,
+  TenantScopedUnitOfWork,
+} from "./application/ports";
 import type { ReturnRequestRepository } from "./domain/return-request-repository";
 import { InMemoryReturnRequestRepository } from "./infrastructure/in-memory-return-request-repository";
 import {
-  InMemoryInventoryAdapter,
   InMemoryNotificationAdapter,
   InMemoryOrdersAdapter,
   InMemoryPaymentsAdapter,
   InMemoryRefundVerificationAdapter,
-  InMemoryShippingAdapter,
 } from "./infrastructure/in-memory-port-adapters";
-import { InMemoryUnitOfWork } from "./infrastructure/in-memory-unit-of-work";
+import { UnavailableReturnStockPort } from "./infrastructure/unavailable-return-stock-port";
+import { InMemoryReturnOrders } from "./infrastructure/in-memory-return-orders";
+import { InMemoryTenantScopedUnitOfWork } from "./infrastructure/in-memory-unit-of-work";
 import { PrismaReturnRequestRepository } from "./infrastructure/prisma-return-request-repository";
+import {
+  PrismaTenantUnitOfWork,
+  RETURNS_TRANSACTION_OPTIONS,
+} from "./infrastructure/prisma-tenant-unit-of-work";
 import {
   RETURNS_PUBLISHED_EVENTS,
   ReturnsEventTranslator,
@@ -70,25 +83,51 @@ export interface ReturnsWiringDeps {
    * `PrismaPaymentsPortAdapter`).
    */
   readonly paymentsPort?: PaymentsPort;
+  /**
+   * The authoritative order facts (lock + lines + aliases + shipment evidence), read in the caller's transaction.
+   * REQUIRED with `prisma` (a Prisma graph that cannot read orders must not boot: it would trust client input);
+   * the in-memory default is EMPTY — every order unknown — so nothing can open a return unless a test seeded it
+   * (`InMemoryReturnOrders.seed`).
+   */
+  readonly orders?: ReturnOrdersPort;
+  /**
+   * The stock side of an accepted restock and its accept preview (the coordinator `apps/admin` builds over Inventory).
+   * REQUIRED with `prisma`: a Prisma graph that cannot touch stock must not boot. The in-memory default is
+   * `UnavailableReturnStockPort`, which refuses every restock and every preview.
+   */
+  readonly stock?: ReturnStockPort;
+  /**
+   * The tenant-scoped transaction every use case runs in. `apps/admin` passes Inventory's unit of work so there is one
+   * transaction machinery; absent ⇒ Returns' own (`PrismaTenantUnitOfWork` / in-memory with scoped rollback).
+   */
+  readonly tenantUnitOfWork?: TenantScopedUnitOfWork;
+  /**
+   * Verifies a legacy `/receive` shipment with Shipping. OPTIONAL and NEVER defaulted to a stub: no production Shipping
+   * adapter exists, so by default the legacy receipt is an explicitly unverified staff receipt that claims no carrier
+   * verification (an always-true default would turn "nobody checked" into "verified").
+   */
+  readonly shippingPort?: ShippingPort;
 }
 
 export interface WiredReturns {
   readonly returns: ReturnsController;
   readonly drainOutbox: () => Promise<number>;
   readonly deliveredEventTypes: readonly string[];
+  /** The SAME repository instance the controller uses (one persistence graph, never a second one). */
+  readonly repository: ReturnRequestRepository;
 }
 
 /** Builds the `ReturnsController` from an already-wired repo + unit of work — shared by both branches so the use-case wiring is written exactly once. */
 function buildController(
   returns: ReturnRequestRepository,
-  unitOfWork: TransactionalUnitOfWork<unknown>,
+  unitOfWork: TenantScopedUnitOfWork,
+  orders: ReturnOrdersPort,
   deps: ReturnsWiringDeps,
 ): ReturnsController {
   const ordersPort = new InMemoryOrdersAdapter();
   const notifications = new InMemoryNotificationAdapter();
   const paymentsPort = deps.paymentsPort ?? new InMemoryPaymentsAdapter();
-  const inventoryPort = new InMemoryInventoryAdapter();
-  const shippingPort = new InMemoryShippingAdapter();
+  const stock = deps.stock ?? new UnavailableReturnStockPort();
   const refundVerification = deps.refundVerification ?? new InMemoryRefundVerificationAdapter();
 
   const lifecycleDeps = {
@@ -104,6 +143,7 @@ function buildController(
     createReturnRequest: new CreateReturnRequest({
       returns,
       unitOfWork,
+      orders,
       idGenerator: deps.idGenerator,
       clock: deps.clock,
     }),
@@ -111,13 +151,16 @@ function buildController(
     generateRma: new GenerateRma(lifecycleDeps),
     receivePackage: new ReceivePackage({
       ...lifecycleDeps,
-      shippingPort,
+      ...(deps.shippingPort === undefined ? {} : { shippingPort: deps.shippingPort }),
     }),
+    markReturnReceived: new MarkReturnReceived(lifecycleDeps),
     inspectItems: new InspectItems(lifecycleDeps),
-    acceptItems: new AcceptItems({ ...lifecycleDeps, inventoryPort }),
+    rejectItems: new RejectItems(lifecycleDeps),
+    acceptItems: new AcceptItems({ ...lifecycleDeps, orders, stock }),
     advanceReturn: new AdvanceReturn(lifecycleDeps),
     decideResolution: new DecideResolution({ ...lifecycleDeps, paymentsPort, refundVerification }),
-    getReturnByOrder: new GetReturnByOrder({ returnRequests: returns }),
+    getReturnByOrder: new GetReturnByOrder({ returnRequests: returns, unitOfWork, orders }),
+    listReturnsByOrder: new ListReturnsByOrder({ returns, unitOfWork, orders, stock }),
   });
 }
 
@@ -140,12 +183,21 @@ export function wireReturns(deps: ReturnsWiringDeps): WiredReturns {
     // call and merges it into the event context at write time.
     const context = rootEventContext(deps.idGenerator);
     const returns = new PrismaReturnRequestRepository({ prisma: deps.prisma, outbox, context });
-    const unitOfWork = new PrismaUnitOfWork(deps.prisma);
+    if (deps.orders === undefined) {
+      throw new Error("wireReturns: a ReturnOrdersPort is required when prisma is present");
+    }
+    // A production graph that cannot touch stock must not boot: the refusing default is for the in-memory graph only.
+    if (deps.stock === undefined) {
+      throw new Error("wireReturns: a ReturnStockPort is required when prisma is present");
+    }
+    const unitOfWork =
+      deps.tenantUnitOfWork ?? new PrismaTenantUnitOfWork(deps.prisma, RETURNS_TRANSACTION_OPTIONS);
 
     return {
-      returns: buildController(returns, unitOfWork, deps),
+      returns: buildController(returns, unitOfWork, deps.orders, deps),
       drainOutbox: async () => 0,
       deliveredEventTypes: [],
+      repository: returns,
     };
   }
 
@@ -159,9 +211,18 @@ export function wireReturns(deps: ReturnsWiringDeps): WiredReturns {
   });
   const context = rootEventContext(deps.idGenerator);
 
-  const returns = new InMemoryReturnRequestRepository({ outbox: outboxWriter, context });
-  const unitOfWork = new InMemoryUnitOfWork();
-  const controller = buildController(returns, unitOfWork, deps);
+  const returns = new InMemoryReturnRequestRepository({
+    outbox: outboxWriter,
+    context,
+    now: () => deps.clock.now(),
+  });
+  const unitOfWork = deps.tenantUnitOfWork ?? new InMemoryTenantScopedUnitOfWork();
+  const controller = buildController(
+    returns,
+    unitOfWork,
+    deps.orders ?? new InMemoryReturnOrders(),
+    deps,
+  );
 
   const bus = new InMemoryEventBus();
   const delivered: string[] = [];
@@ -182,5 +243,6 @@ export function wireReturns(deps: ReturnsWiringDeps): WiredReturns {
     returns: controller,
     drainOutbox: () => relay.drainOnce(),
     deliveredEventTypes: delivered,
+    repository: returns,
   };
 }

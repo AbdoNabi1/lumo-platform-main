@@ -123,6 +123,7 @@ import {
   wireReturns,
   type PaymentsPort as ReturnsPaymentsPort,
   type RefundVerificationPort,
+  type ReturnStockPort,
 } from "@platform/returns";
 import { wireReviews, type ReviewsController } from "@platform/reviews";
 import { wireSearch } from "@platform/search";
@@ -222,6 +223,19 @@ import {
   type LockedOrderState,
   type StockCleanupRunner,
 } from "./infrastructure/cross-context/order-stock-cleanup";
+import {
+  LedgerOnlySettlementReader,
+  OrderShipmentSettlement,
+  PrismaOrderShipmentSettlementReader,
+} from "./infrastructure/cross-context/order-shipment-settlement";
+import { ReturnAcceptPreviewProducer } from "./infrastructure/cross-context/return-accept-preview";
+import { createInMemoryManualOverlapReader } from "./infrastructure/cross-context/return-manual-overlap";
+import { ReturnRestockCoordinator } from "./infrastructure/cross-context/return-restock-coordinator";
+import {
+  InMemoryWarehouseNameReader,
+  PrismaWarehouseNameReader,
+  type WarehouseNameReader,
+} from "./infrastructure/cross-context/warehouse-names";
 import { OrdersStockReleaseAdapter } from "./infrastructure/cross-context/orders-stock-release.adapter";
 import {
   CheckoutOrderCancellationAdapter,
@@ -295,6 +309,11 @@ import { PromotionsAdminController } from "./interfaces/promotions.admin-control
 import { DiscountsAdminController } from "./interfaces/discounts/discounts.admin-controller";
 import { RecommendationsAdminController } from "./interfaces/recommendations.admin-controller";
 import { ReportingAdminController } from "./interfaces/reporting.admin-controller";
+import {
+  CanonicalOnlyAliasReader,
+  PrismaOrderRefAliasReader,
+  ReturnOrderFactsAdapter,
+} from "./infrastructure/cross-context/returns-order-facts.adapter";
 import { ReturnsAdminController } from "./interfaces/returns.admin-controller";
 import { ReviewsAdminController } from "./interfaces/reviews.admin-controller";
 import { SearchAdminController } from "./interfaces/search.admin-controller";
@@ -623,6 +642,13 @@ export interface AdminWiringDeps {
    * prove cancellation still succeeds with the reservations kept.
    */
   readonly wrapStockCleanupRunner?: (real: StockCleanupRunner) => StockCleanupRunner;
+  /**
+   * Wave 3b-1b-3 (T3b), a TEST SEAM the runtime never passes: wraps the REAL returns stock coordinator (the port
+   * Returns' accept decision and its accept preview run through). The default is the real coordinator untouched; a test
+   * wraps it to observe the call, or replaces it, e.g. with a refusing port. Like `wrapStockCleanupRunner`, nothing here
+   * names a tenant at construction time (`tenant-mode-guard.ts`).
+   */
+  readonly wrapReturnStockPort?: (real: ReturnStockPort) => ReturnStockPort;
   /**
    * Stage 5 (audit remediation, C-03 partial): the 5 orchestration ports Checkout's
    * `ValidateCheckout`/`RequestTaxCalculation`/`RequestShippingQuote`/`ValidatePromotion`/
@@ -1584,7 +1610,67 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
       : deps.wrapStockCleanupRunner(realStockCleanupRunner);
   const recommendations = wireRecommendations(deps);
   const reporting = wireReporting(deps);
-  const returns = wireReturns(deps);
+  // Wave 3b-1b-3: Returns reads the order's lines, history, aliases and shipment evidence itself, INSIDE the tenant
+  // transaction that holds the order lock (one transaction machinery: Inventory's tenant unit of work).
+  // `deps.shippingPort` is ORDERS' port (a different interface). Returns' own optional `shippingPort` (the legacy
+  // `/receive` carrier verification) must never be satisfied by it, so it is dropped here; none exists in production, so
+  // the legacy receipt stays an explicitly unverified staff receipt.
+  const { shippingPort: _ordersShippingPort, ...returnsBaseDeps } = deps;
+  void _ordersShippingPort;
+  // Wave 3b-1b-3 (T3b): the REAL stock side of an accepted restock — one coordinator over Inventory's returns restock,
+  // the Orders and Fulfilment reads and the shipment settlement, all in the SAME tenant transaction (and under the same
+  // order lock) the return itself is saved in. There is no acceptance stub: a Prisma graph without it does not boot.
+  const returnsRestock = inventory.restockReturnedItems;
+  const returnsOrderReads = orders.orderRepository;
+  const returnsSettlement = new OrderShipmentSettlement({
+    fulfilments: fulfillment.fulfillmentOrders,
+    settlement:
+      deps.prisma !== undefined
+        ? new PrismaOrderShipmentSettlementReader()
+        : new LedgerOnlySettlementReader(inventory.adjustmentLog),
+  });
+  // Tenant warehouse names for the preview and the location refusal: one bulk read in the caller's transaction (Prisma),
+  // its twin over the in-memory registry otherwise.
+  const returnsWarehouseNames: WarehouseNameReader =
+    deps.prisma !== undefined
+      ? new PrismaWarehouseNameReader()
+      : new InMemoryWarehouseNameReader(inventory.warehouseRepository);
+  const realReturnStock = new ReturnRestockCoordinator({
+    lockOrder,
+    restock: returnsRestock,
+    preview: new ReturnAcceptPreviewProducer({
+      restock: returnsRestock,
+      settlement: returnsSettlement,
+      orders: returnsOrderReads,
+      warehouseNames: returnsWarehouseNames,
+      // The Prisma default reads the ledger with raw SQL in the caller's tx; the in-memory graph's tx is a rollback
+      // journal with no SQL client, so its twin reads the SAME adjustment log the graph's stock changes write to.
+      ...(deps.prisma === undefined
+        ? { readManualOverlap: createInMemoryManualOverlapReader(inventory.adjustmentLog) }
+        : {}),
+    }),
+    orders: returnsOrderReads,
+    settlement: returnsSettlement,
+    warehouseNames: returnsWarehouseNames,
+  });
+  const returns = wireReturns({
+    ...returnsBaseDeps,
+    orders: new ReturnOrderFactsAdapter({
+      lockOrder,
+      orders: orders.orderRepository,
+      fulfilments: fulfillment.fulfillmentOrders,
+      ledger: inventory.adjustmentLog,
+      aliases:
+        deps.prisma !== undefined
+          ? new PrismaOrderRefAliasReader()
+          : new CanonicalOnlyAliasReader(),
+    }),
+    stock:
+      deps.wrapReturnStockPort === undefined
+        ? realReturnStock
+        : deps.wrapReturnStockPort(realReturnStock),
+    tenantUnitOfWork: inventory.tenantUnitOfWork,
+  });
   const reviews = wireReviews(deps);
   const search = wireSearch(deps);
   const security = wireSecurity(deps);

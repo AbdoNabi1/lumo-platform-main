@@ -60,7 +60,11 @@ import {
   buildShipmentCommitReconciler,
   SHIPMENT_COMMIT_RECONCILE_GROUP,
 } from "../inventory/shipment-commit-reconciler";
-import { probeShipmentCommitSchema } from "../inventory/shipment-commit-schema";
+import {
+  KIND_CHECK_SIX_KINDS,
+  normalizeCheckDefinition,
+  probeShipmentCommitSchema,
+} from "../inventory/shipment-commit-schema";
 import { readTenantDirectoryPage } from "../inventory/tenant-directory-reader";
 import { startOutboxDelivery } from "../outbox-delivery-runtime";
 import { startWorker } from "../worker";
@@ -69,6 +73,13 @@ import {
   INVENTORY_CANCEL_CLEANUP_GROUP,
   INVENTORY_SHIPMENT_COMMIT_GROUP,
 } from "./inventory-shipment-commit.consumers";
+import {
+  hasSelectiveAdjustmentProbe,
+  hasTenantBoundedAdjustmentScan,
+  planNodes,
+  seqScansOfAdjustments,
+  usesIndex,
+} from "./explain-plan";
 import {
   InventoryCancelCleanupHandler,
   InventoryShipmentCommitHandler,
@@ -646,6 +657,22 @@ function createKit(
     };
   }
 
+  /**
+   * On-hand / reserved of one seeded line, read from the tenant- and item-scoped inventory item ONLY, with an explicit
+   * projection. Unlike `stockOf` it never touches `inventory_adjustments`: the schema-gating variants that DROP
+   * `return_request_id` must not run a generated-model read of that table (the client selects every column, which would
+   * fail on the very column the variant removed).
+   */
+  async function stockLevelOf(order: SeededOrder, line = 0) {
+    const seeded = order.lines[line];
+    if (seeded === undefined) throw new Error("fixture: no such line");
+    const item = await prisma.inventoryItem.findFirst({
+      where: { id: seeded.itemId, tenantId: order.tenantId },
+      select: { onHand: true, reserved: true },
+    });
+    return { onHand: item?.onHand ?? -1, reserved: item?.reserved ?? -1 };
+  }
+
   const ledgerOf = (tenantId: string, fulfillmentOrderId: string) =>
     prisma.inventoryAdjustment.findMany({
       where: { tenantId, kind: "order_shipment", fulfillmentOrderId },
@@ -676,6 +703,7 @@ function createKit(
     dispatchOutboxRow,
     queueCancellation,
     stockOf,
+    stockLevelOf,
     ledgerOf,
     markers,
   };
@@ -2315,7 +2343,7 @@ describe.runIf(Boolean(databaseUrl))(
         expect(await kit.stockOf(orderOther)).toMatchObject({ onHand: 10, reserved: 2 });
       });
 
-      it("(23h) EXPLAIN evidence on a sized fixture: the candidate query uses fulfillment_orders_dispatched_idx and the anti-join uses inventory_adjustments_order_shipment_once_idx", async () => {
+      it("(23h) EXPLAIN evidence on a sized fixture: the candidate query uses fulfillment_orders_dispatched_idx and the anti-join reaches inventory_adjustments through an index (the once index or the order-ledger index), never a sequential scan", async () => {
         const prefix = `t3c-explain-${crypto.randomUUID().slice(0, 8)}`;
         const explainTenant = `${prefix}-0`;
         tracked.tenants.add(explainTenant);
@@ -2364,7 +2392,15 @@ describe.runIf(Boolean(databaseUrl))(
         const text = JSON.stringify(plan);
         process.stdout.write(`inventory.shipment_commit.explain ${text}\n`);
         expect(text).toContain("fulfillment_orders_dispatched_idx");
-        expect(text).toContain("inventory_adjustments_order_shipment_once_idx");
+        // Both inventory_adjustments_order_shipment_once_idx and the order-ledger partial index
+        // (inventory_adjustments_order_ledger_idx, 3b-1b-3) give tenant-bounded index access to order_shipment rows, so the
+        // planner may legitimately pick either for the anti-join. What must hold: an index on that table, no seq scan of it.
+        const nodes = planNodes(plan);
+        expect(usesIndex(nodes, "fulfillment_orders_dispatched_idx")).toBe(true);
+        // an allowed adjustments index scan whose OWN Index Cond carries the tenant equality (an allowed index with no
+        // tenant condition, or an unlisted index, does not count), and no sequential scan of the table
+        expect(hasTenantBoundedAdjustmentScan(nodes)).toBe(true);
+        expect(seqScansOfAdjustments(nodes)).toEqual([]);
 
         await prisma.inventoryAdjustment.deleteMany({
           where: { tenantId: { startsWith: `${prefix}-` } },
@@ -2373,6 +2409,67 @@ describe.runIf(Boolean(databaseUrl))(
           where: { tenantId: { startsWith: `${prefix}-` } },
         });
       });
+
+      it("(23i) EXPLAIN at scale: ONE tenant with 20,000 dispatched orders (every other one unshipped) probes inventory_adjustments by tenant AND fulfilment in the scan's own Index Cond", async () => {
+        const prefix = `t3c-big-${crypto.randomUUID().slice(0, 8)}`;
+        const bigTenant = `${prefix}-big`;
+        const others = Array.from({ length: 5 }, (_, n) => `${prefix}-other-${n}`);
+        for (const tenant of [bigTenant, ...others]) tracked.tenants.add(tenant);
+        try {
+          // deterministic (no random()): dispatch order is the series order; odd positions of the big tenant are shipped
+          await prisma.$executeRaw`
+          INSERT INTO "fulfillment"."fulfillment_orders"
+            ("id", "tenant_id", "order_ref", "items", "status", "carrier_reference", "packages", "version",
+             "created_at", "updated_at", "dispatched_at")
+          SELECT gen_random_uuid(), ${bigTenant}, gen_random_uuid()::text, '[]'::jsonb,
+                 'shipment_dispatched', '{}'::jsonb, '[]'::jsonb, 0, now(), now(),
+                 timestamp '2026-01-01 00:00:00' + (g || ' seconds')::interval
+            FROM generate_series(1, 20000) g`;
+          // the other tenants stay: fully shipped histories that make tenant_id a skewed, multi-valued column
+          await prisma.$executeRaw`
+          INSERT INTO "fulfillment"."fulfillment_orders"
+            ("id", "tenant_id", "order_ref", "items", "status", "carrier_reference", "packages", "version",
+             "created_at", "updated_at", "dispatched_at")
+          SELECT gen_random_uuid(), ${prefix} || '-other-' || (g % 5), gen_random_uuid()::text, '[]'::jsonb,
+                 'shipment_dispatched', '{}'::jsonb, '[]'::jsonb, 0, now(), now(),
+                 timestamp '2026-01-01 00:00:00' + (g || ' seconds')::interval
+            FROM generate_series(1, 5000) g`;
+          await prisma.$executeRaw`
+          INSERT INTO "inventory"."inventory_adjustments"
+            ("id", "tenant_id", "item_id", "product_ref", "warehouse_id", "kind", "reason", "delta",
+             "on_hand_after", "reserved_after", "order_ref", "fulfillment_order_id")
+          SELECT gen_random_uuid(), ranked."tenant_id", gen_random_uuid(), 'p', 'w', 'order_shipment', 'correction',
+                 -1, 5, 0, ranked."order_ref", ranked."id"
+            FROM (SELECT fo."id", fo."tenant_id", fo."order_ref",
+                         row_number() OVER (PARTITION BY fo."tenant_id" ORDER BY fo."dispatched_at", fo."id") AS position
+                    FROM "fulfillment"."fulfillment_orders" fo
+                   WHERE fo."tenant_id" LIKE ${prefix + "-%"}) ranked
+           WHERE ranked."tenant_id" <> ${bigTenant} OR ranked.position % 2 = 1`;
+          await prisma.$executeRawUnsafe(`ANALYZE "fulfillment"."fulfillment_orders"`);
+          await prisma.$executeRawUnsafe(`ANALYZE "inventory"."inventory_adjustments"`);
+
+          const plan = await runWithRlsEnforced(prisma, bigTenant, RLS_TABLES, (tx) =>
+            tx.$queryRawUnsafe<{ "QUERY PLAN": unknown }[]>(
+              `EXPLAIN (FORMAT JSON) ${candidateSql(bigTenant, 10)}`,
+            ),
+          );
+          process.stdout.write(`inventory.shipment_commit.explain_large ${JSON.stringify(plan)}
+`);
+          const nodes = planNodes(plan);
+          expect(usesIndex(nodes, "fulfillment_orders_dispatched_idx")).toBe(true);
+          expect(seqScansOfAdjustments(nodes)).toEqual([]);
+          // a tenant-wide bitmap (+ Materialize) would be replayed per unmatched outer order: the per-order key must be
+          // in the scan's own Index Cond — a Join Filter or heap Filter does not count
+          expect(hasSelectiveAdjustmentProbe(nodes)).toBe(true);
+        } finally {
+          await prisma.inventoryAdjustment.deleteMany({
+            where: { tenantId: { startsWith: `${prefix}-` } },
+          });
+          await prisma.fulfillmentOrder.deleteMany({
+            where: { tenantId: { startsWith: `${prefix}-` } },
+          });
+        }
+      }, 180_000);
     });
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -2427,21 +2524,39 @@ const DB_PACKAGE = join(REPO_ROOT, "packages", "db");
 const SCHEMA_DIR = join(DB_PACKAGE, "prisma", "schema");
 const PRISMA_CLI = join(DB_PACKAGE, "node_modules", "prisma", "build", "index.js");
 const SHIPMENT_MIGRATION = "20261213000000_inventory_order_shipment";
+const RETURNS_MIGRATION = "20261214000000_returns_restock";
 const LEDGER = `"inventory"."inventory_adjustments"`;
 const KIND_CHECK = `CHECK ("kind" IN ('receive', 'adjust', 'transfer_out', 'transfer_in', 'order_shipment'))`;
 const SHIPMENT_CHECK = `CHECK ("kind" <> 'order_shipment' OR ("order_ref" IS NOT NULL AND "fulfillment_order_id" IS NOT NULL AND "delta" < 0))`;
 const ONCE_INDEX = "inventory_adjustments_order_shipment_once_idx";
+// 3b-1b-3 T1b (migration 20261214000000_returns_restock, inventory half): the six-kind CHECK, the order_return CHECK and
+// the two partial indexes. The probe vouches only for the return_request_id COLUMN; the rest is restored/removed so the
+// disposable database stays equal to what the real migration leaves behind.
+const SIX_KIND_CHECK = `CHECK ("kind" IN ('receive', 'adjust', 'transfer_out', 'transfer_in', 'order_shipment', 'order_return'))`;
+const RETURN_CHECK_NAME = "inventory_adjustments_order_return_check";
+const RETURN_CHECK = `CHECK (("kind" = 'order_return' AND "order_ref" IS NOT NULL AND "order_ref" ~ '[^[:space:]]' AND "return_request_id" IS NOT NULL AND "fulfillment_order_id" IS NULL AND "delta" > 0 AND "reason" = 'return_restock' AND "actor_id" IS NOT NULL AND "actor_id" ~ '[^[:space:]]') OR ("kind" <> 'order_return' AND "return_request_id" IS NULL))`;
+const RETURN_ONCE_INDEX = "inventory_adjustments_order_return_once_idx";
+const ORDER_LEDGER_INDEX = "inventory_adjustments_order_ledger_idx";
+const RETURN_COLUMN_ITEM = "column:inventory.inventory_adjustments.return_request_id";
 const WRONG_TABLE = `"inventory"."t3c_wrong_table"`;
 
 const drop = (name: string) => `ALTER TABLE ${LEDGER} DROP CONSTRAINT IF EXISTS "${name}"`;
+/** The healthy MIGRATED catalog: the shipment objects of 20261213 and the inventory half of 20261214, every variant starts and ends here. */
 const HEAL: readonly string[] = [
   `DROP TABLE IF EXISTS ${WRONG_TABLE}`,
+  `ALTER TABLE ${LEDGER} ADD COLUMN IF NOT EXISTS "return_request_id" UUID`,
   `DROP INDEX IF EXISTS "inventory"."${ONCE_INDEX}"`,
+  `DROP INDEX IF EXISTS "inventory"."${RETURN_ONCE_INDEX}"`,
+  `DROP INDEX IF EXISTS "inventory"."${ORDER_LEDGER_INDEX}"`,
   drop("inventory_adjustments_kind_check"),
   drop("inventory_adjustments_order_shipment_check"),
-  `ALTER TABLE ${LEDGER} ADD CONSTRAINT "inventory_adjustments_kind_check" ${KIND_CHECK}`,
+  drop(RETURN_CHECK_NAME),
+  `ALTER TABLE ${LEDGER} ADD CONSTRAINT "inventory_adjustments_kind_check" ${SIX_KIND_CHECK}`,
   `ALTER TABLE ${LEDGER} ADD CONSTRAINT "inventory_adjustments_order_shipment_check" ${SHIPMENT_CHECK}`,
+  `ALTER TABLE ${LEDGER} ADD CONSTRAINT "${RETURN_CHECK_NAME}" ${RETURN_CHECK}`,
   `CREATE UNIQUE INDEX "${ONCE_INDEX}" ON ${LEDGER} ("tenant_id", "fulfillment_order_id", "item_id") WHERE "kind" = 'order_shipment'`,
+  `CREATE UNIQUE INDEX "${RETURN_ONCE_INDEX}" ON ${LEDGER} ("tenant_id", "return_request_id", "item_id") WHERE "kind" = 'order_return'`,
+  `CREATE INDEX "${ORDER_LEDGER_INDEX}" ON ${LEDGER} ("tenant_id", "order_ref", "item_id") WHERE "kind" IN ('order_shipment', 'order_return')`,
 ];
 
 interface SchemaVariant {
@@ -2518,11 +2633,34 @@ const SCHEMA_VARIANTS: readonly SchemaVariant[] = [
       `ALTER TABLE ${LEDGER} ADD CONSTRAINT "inventory_adjustments_order_shipment_check" ${SHIPMENT_CHECK} NOT VALID`,
     ],
   },
+  {
+    // The worker's generated client selects return_request_id on every read: a database that has the whole shipment
+    // schema AND the six-kind CHECK but not this one column must still withhold delivery (3b-1b-3 T1b, R2.6).
+    name: "(25i) a healthy shipment schema missing ONLY the return_request_id column",
+    missing: [RETURN_COLUMN_ITEM],
+    statements: [`ALTER TABLE ${LEDGER} DROP COLUMN "return_request_id"`],
+  },
 ];
 
 /** What the migration added, taken away again (the "migration not applied" state of a database holding queued rows). */
 const REGRESS: readonly string[] = [
   `DROP TABLE IF EXISTS ${WRONG_TABLE}`,
+  // section 4 of 20261214 (the returns columns) first, in reverse creation order: the migration is replayed whole after
+  // its _prisma_migrations row is deleted below, so every object it creates must be gone or the replay fails
+  // (`column "submission_key" ... already exists`, 42701)
+  `DROP INDEX IF EXISTS "returns"."return_requests_submission_key_idx"`,
+  `ALTER TABLE "returns"."return_requests" DROP CONSTRAINT IF EXISTS "return_requests_submission_digest_check"`,
+  `ALTER TABLE "returns"."return_requests" DROP CONSTRAINT IF EXISTS "return_requests_submission_key_len_check"`,
+  `ALTER TABLE "returns"."return_requests" DROP CONSTRAINT IF EXISTS "return_requests_submission_pair_check"`,
+  `ALTER TABLE "returns"."return_requests" DROP COLUMN IF EXISTS "receipt_evidence"`,
+  `ALTER TABLE "returns"."return_requests" DROP COLUMN IF EXISTS "decision"`,
+  `ALTER TABLE "returns"."return_requests" DROP COLUMN IF EXISTS "submission_digest"`,
+  `ALTER TABLE "returns"."return_requests" DROP COLUMN IF EXISTS "submission_key"`,
+  // the inventory half of 20261214 next (its objects name order_ref / return_request_id), so it can be re-applied
+  `DROP INDEX IF EXISTS "inventory"."${ORDER_LEDGER_INDEX}"`,
+  `DROP INDEX IF EXISTS "inventory"."${RETURN_ONCE_INDEX}"`,
+  drop(RETURN_CHECK_NAME),
+  `ALTER TABLE ${LEDGER} DROP COLUMN IF EXISTS "return_request_id"`,
   `DROP INDEX IF EXISTS "inventory"."${ONCE_INDEX}"`,
   `DROP INDEX IF EXISTS "fulfillment"."fulfillment_orders_dispatched_idx"`,
   drop("inventory_adjustments_order_shipment_check"),
@@ -2533,7 +2671,7 @@ const REGRESS: readonly string[] = [
   `ALTER TABLE "fulfillment"."fulfillment_orders" DROP COLUMN "manual_carrier_name"`,
   `ALTER TABLE "fulfillment"."fulfillment_orders" DROP COLUMN "tracking_url"`,
   `ALTER TABLE "fulfillment"."fulfillment_orders" DROP COLUMN "dispatched_at"`,
-  `DELETE FROM "_prisma_migrations" WHERE "migration_name" = '${SHIPMENT_MIGRATION}'`,
+  `DELETE FROM "_prisma_migrations" WHERE "migration_name" IN ('${SHIPMENT_MIGRATION}', '${RETURNS_MIGRATION}')`,
 ];
 
 const WORKER_ENV = {
@@ -2717,6 +2855,7 @@ describe.runIf(Boolean(databaseUrl))(
         }),
       ).toBe(0);
       expect(await db.deadLetter.count({ where: { consumerGroup: { in: groups } } })).toBe(0);
+      // a tenant-scoped COUNT(*): it selects no column, so it is safe while return_request_id is absent (variant 25i)
       expect(
         await db.inventoryAdjustment.count({
           where: { tenantId: world.order.tenantId, kind: "order_shipment" },
@@ -2769,37 +2908,45 @@ describe.runIf(Boolean(databaseUrl))(
       "$name: the probe names it, the worker stays alive and unready, delivery never starts and the queued dispatch + cancellation rows stay pending",
       async (variant) => {
         await heal();
-        await run(variant.statements);
-        const world = await queueWorld();
+        try {
+          await run(variant.statements);
+          const world = await queueWorld();
 
-        const status = await probeShipmentCommitSchema({ prisma: db } as unknown as RuntimeCore);
-        const worker = await boot();
-        // several relay intervals (200 ms) — a delivery loop would have settled both rows by now
-        await new Promise((resolve) => setTimeout(resolve, 1_500));
+          const status = await probeShipmentCommitSchema({ prisma: db } as unknown as RuntimeCore);
+          const worker = await boot();
+          // several relay intervals (200 ms) — a delivery loop would have settled both rows by now
+          await new Promise((resolve) => setTimeout(resolve, 1_500));
 
-        expect(status.ready).toBe(false);
-        expect(status.missing).toEqual(variant.missing);
-        expect((await worker.readyz()).status).toBe(503);
-        expect((await worker.readyz()).body).toContain("inventory-shipment-commit-schema");
-        expect((await worker.healthz()).status).toBe(200);
-        expect(
-          worker.logs.filter((line) => line.message === "inventory.shipment_commit.schema_missing"),
-        ).toHaveLength(1);
-        expect(
-          worker.logs.some(
-            (line) => line.message === "inventory.shipment_commit.delivery_withheld",
-          ),
-        ).toBe(true);
-        expect(await rowStatuses([world.dispatchRowId, world.cancelRowId])).toEqual(
-          expect.arrayContaining([
-            { id: world.dispatchRowId, status: "pending", attempts: 0 },
-            { id: world.cancelRowId, status: "pending", attempts: 0 },
-          ]),
-        );
-        await noEffectYet(world);
-        expect(await kit.stockOf(world.order)).toMatchObject({ onHand: 10, reserved: 5 });
+          expect(status.ready).toBe(false);
+          expect(status.missing).toEqual(variant.missing);
+          expect((await worker.readyz()).status).toBe(503);
+          expect((await worker.readyz()).body).toContain("inventory-shipment-commit-schema");
+          expect((await worker.healthz()).status).toBe(200);
+          expect(
+            worker.logs.filter(
+              (line) => line.message === "inventory.shipment_commit.schema_missing",
+            ),
+          ).toHaveLength(1);
+          expect(
+            worker.logs.some(
+              (line) => line.message === "inventory.shipment_commit.delivery_withheld",
+            ),
+          ).toBe(true);
+          expect(await rowStatuses([world.dispatchRowId, world.cancelRowId])).toEqual(
+            expect.arrayContaining([
+              { id: world.dispatchRowId, status: "pending", attempts: 0 },
+              { id: world.cancelRowId, status: "pending", attempts: 0 },
+            ]),
+          );
+          await noEffectYet(world);
+          // projected read: `stockOf` would select inventory_adjustments.return_request_id, absent in variant (25i)
+          expect(await kit.stockLevelOf(world.order)).toEqual({ onHand: 10, reserved: 5 });
 
-        await worker.stop();
+          await worker.stop();
+        } finally {
+          await Promise.allSettled(running.splice(0).map((worker) => worker.stop()));
+          await heal();
+        }
       },
       180_000,
     );
@@ -2823,6 +2970,50 @@ describe.runIf(Boolean(databaseUrl))(
         },
       });
 
+    const applySix = async (reordered = false) => {
+      const kinds = reordered
+        ? "'receive', 'adjust', 'transfer_out', 'transfer_in', 'order_return', 'order_shipment'"
+        : "'receive', 'adjust', 'transfer_out', 'transfer_in', 'order_shipment', 'order_return'";
+      await run([
+        drop("inventory_adjustments_kind_check"),
+        `ALTER TABLE ${LEDGER} ADD CONSTRAINT "inventory_adjustments_kind_check" CHECK ("kind" IN (${kinds}))`,
+      ]);
+    };
+    it("six-kind catalog deparses exactly and the real probe is ready", async () => {
+      await heal();
+      try {
+        await applySix();
+        const rows = await db.$queryRaw<
+          { definition: string }[]
+        >`SELECT pg_get_constraintdef(k.oid) AS definition FROM pg_constraint k JOIN pg_class t ON t.oid = k.conrelid JOIN pg_namespace n ON n.oid = t.relnamespace WHERE n.nspname = 'inventory' AND t.relname = 'inventory_adjustments' AND k.conname = 'inventory_adjustments_kind_check'`;
+        expect(rows).toHaveLength(1);
+        process.stdout.write(
+          `inventory.shipment_commit.deparsed_six_kind_check ${JSON.stringify(rows)}\n`,
+        );
+        expect(normalizeCheckDefinition(rows[0]?.definition ?? "")).toBe(
+          normalizeCheckDefinition(KIND_CHECK_SIX_KINDS),
+        );
+        expect(await probeShipmentCommitSchema({ prisma: db } as unknown as RuntimeCore)).toEqual({
+          ready: true,
+          missing: [],
+        });
+      } finally {
+        await heal();
+      }
+    }, 120_000);
+    it("reordered six-kind real catalog is refused", async () => {
+      await heal();
+      try {
+        await applySix(true);
+        expect(await probeShipmentCommitSchema({ prisma: db } as unknown as RuntimeCore)).toEqual({
+          ready: false,
+          missing: ["check:kind"],
+        });
+      } finally {
+        await heal();
+      }
+    }, 120_000);
+
     it("(24) schema ABSENT, truly pre-migration queued rows: withheld and unmarked with /readyz 503; after the migration ALONE (no stamp restored) the dispatch is acknowledged as pre_cutover with no shipment ledger row and the cancellation releases the reservation", async () => {
       await heal();
       // A world seeded while the schema exists, then the schema is taken away WITH its data: `dispatched_at` is the
@@ -2845,6 +3036,7 @@ describe.runIf(Boolean(databaseUrl))(
           "column:fulfillment.fulfillment_orders.tracking_url",
           "column:inventory.inventory_adjustments.fulfillment_order_id",
           "column:inventory.inventory_adjustments.order_ref",
+          RETURN_COLUMN_ITEM,
           "index:unique",
         ].sort(),
       );
@@ -3012,6 +3204,60 @@ describe.runIf(Boolean(databaseUrl))(
       ).toEqual([]); // both ids are inbox hits: the coordinator was never reached again
       await restarted.stop();
     }, 300_000);
+
+    // Run after the four-kind regression: a ready worker can drain earlier pending shipment events.
+    it("six-kind worker is ready and delivers queued dispatch and cancellation exactly once", async () => {
+      await heal();
+      try {
+        await applySix();
+        const world = await queueWorld();
+        const solo = await queueDispatchOnly();
+        const rows = [world.dispatchRowId, world.cancelRowId, solo.dispatchRowId];
+        const worker = await boot();
+        await waitUntilPublished(rows);
+        expect((await worker.readyz()).status).toBe(200);
+        expect(
+          worker.logs.filter((line) => line.message === "inventory.shipment_commit.schema_missing"),
+        ).toEqual([]);
+        const stock = await kit.stockOf(world.order);
+        expect(stock).toMatchObject({ onHand: 7, reserved: 0 });
+        expect(stock.ledger).toHaveLength(1);
+        expect(stock.ledger[0]).toMatchObject({
+          kind: "order_shipment",
+          delta: -3,
+          fulfillmentOrderId: world.fulfilmentId,
+          orderRef: world.order.orderId,
+        });
+        expect(
+          await kit.markers(INVENTORY_SHIPMENT_COMMIT_GROUP, [world.dispatchRowId]),
+        ).toHaveLength(1);
+        expect(await kit.markers(INVENTORY_CANCEL_CLEANUP_GROUP, [world.cancelRowId])).toHaveLength(
+          1,
+        );
+        expect(await kit.markers(INVENTORY_SHIPMENT_COMMIT_GROUP, [world.cancelRowId])).toEqual([]);
+        expect(await kit.markers(INVENTORY_CANCEL_CLEANUP_GROUP, [world.dispatchRowId])).toEqual(
+          [],
+        );
+        const alone = await kit.stockOf(solo.order);
+        expect(alone).toMatchObject({ onHand: 7, reserved: 2 });
+        expect(alone.ledger).toHaveLength(1);
+        expect(alone.ledger[0]).toMatchObject({
+          kind: "order_shipment",
+          delta: -3,
+          fulfillmentOrderId: solo.fulfilmentId,
+          orderRef: solo.order.orderId,
+        });
+        expect(
+          await kit.markers(INVENTORY_SHIPMENT_COMMIT_GROUP, [solo.dispatchRowId]),
+        ).toHaveLength(1);
+        expect(await kit.markers(INVENTORY_CANCEL_CLEANUP_GROUP, [solo.dispatchRowId])).toEqual([]);
+        expect(await deadLettersOf(rows)).toBe(0);
+        await worker.stop();
+      } finally {
+        await Promise.allSettled(running.splice(0).map((worker) => worker.stop()));
+        await heal();
+      }
+    }, 180_000);
 
     it("delivery stop DRAINS: stop() resolves only after the pass in flight finished and settled its row", async () => {
       await heal();
