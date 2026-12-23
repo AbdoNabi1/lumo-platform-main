@@ -12,6 +12,17 @@ import { OperationShell } from "./operation-shell";
 import { canPress, formShown, returnIntent, type ReturnFormProps } from "./return-form";
 import { useReturnOperation, type ReturnIntent } from "./use-return-operation";
 
+/**
+ * "1,250.75" is money; "10,50" is not: read as grouping it would be a hundred times what was meant, so a separator that
+ * does not group thousands is refused and typed again.
+ */
+const DIGIT = "[0-9٠-٩]";
+const GROUPED = new RegExp(`^${DIGIT}{1,3}(?:[,٬ ]${DIGIT}{3})+(?:[.٫]${DIGIT}+)?$`);
+function typedMinor(typed: string, currency: string): number | null {
+  const text = typed.trim();
+  return /[,٬ ]/.test(text) && !GROUPED.test(text) ? null : toMinorUnits(text, currency);
+}
+
 const outcomeOf = (intent: ReturnIntent) => intent.fields.find(([name]) => name === "outcome")?.[1];
 
 /**
@@ -62,7 +73,7 @@ export function ResolutionForm(
   const eligible =
     fresh && returnRequest.status === "items_accepted" && returnRequest.refundOutcome === null;
   const visible = formShown(permitted, eligible, handle);
-  const parsed = outcome === "refund" ? toMinorUnits(typed, currency) : null;
+  const parsed = outcome === "refund" ? typedMinor(typed, currency) : null;
   const minor = parsed !== null && parsed > 0 ? parsed : null;
   const complete = outcome !== "" && (outcome !== "refund" || minor !== null);
   const sendable = canPress(eligible, handle) && complete;

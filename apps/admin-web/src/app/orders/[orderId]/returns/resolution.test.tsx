@@ -238,6 +238,18 @@ describe("who may decide what", () => {
 });
 
 describe("the amount", () => {
+  it.each(["10,50", "10,5", "1,25", "١٠٬٥٠", "10 50", "1,2500", "12,34,567"])(
+    "refuses %s: a comma that does not group thousands may be meant as a decimal point",
+    async (typed) => {
+      await show();
+      await fillRefund(typed);
+      await press(submit());
+      expect(screen.getByText(copy.errorAmount.replace("{currency}", "EGP"))).toBeInTheDocument();
+      expect(dialog()).toBeNull();
+      expect(posts()).toEqual([]);
+    },
+  );
+
   it("is typed as money in the order's currency, which is shown and never typed", async () => {
     await show();
     await set(outcome(), "refund");
@@ -250,6 +262,8 @@ describe("the amount", () => {
     ["EGP", "12.50", 1250],
     ["EGP", "7", 700],
     ["EGP", "١٥٠٫٥", 15050],
+    ["EGP", "1,250.75", 125075],
+    ["EGP", "١٬٢٥٠", 125000],
     ["JPY", "500", 500],
     ["KWD", "1.234", 1234],
   ])("posts %s %s as %d", async (currency, typed, minor) => {
