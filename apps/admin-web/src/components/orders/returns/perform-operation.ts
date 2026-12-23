@@ -81,6 +81,10 @@ export async function performOperation(
       });
     });
 
+  const accept = intent.accept;
+  /** The stored accept taken up again: built from the record alone, so the version and the offer are not judged. */
+  const exact = only !== null && accept !== undefined;
+
   const heldAttempt = (held: HeldAttempt, denial: Unsettled["denial"] = null): Unsettled => ({
     observed: {
       kind: "record",
@@ -89,7 +93,8 @@ export async function performOperation(
       fingerprint: held.fingerprint,
     },
     denial,
-    version,
+    version: accept?.expectedVersion ?? version,
+    accept: accept ?? null,
   });
 
   // what a failure means depends on how far this got: nothing left, possibly sent, or already proven
@@ -98,7 +103,7 @@ export async function performOperation(
   let final: CleanupHold["why"] | null = null;
   const storage = tabStorage();
   const stale = () =>
-    !live.current.mounted || !live.current.allowed || live.current.version !== version;
+    !live.current.mounted || !live.current.allowed || (!exact && live.current.version !== version);
   /** A replay is answered whatever is left; anything else must still be on offer. */
   const withdrawn = (reuse: boolean) => !reuse && live.current.stillOffered?.(intent) === false;
   /** A hold that sends nothing: a fresh one is given back, and the slot is read again as it now is. */
@@ -115,7 +120,7 @@ export async function performOperation(
   try {
     const fingerprint = await intent.fingerprint();
     if (stale() || withdrawn(only !== null)) return abandon();
-    const begun = await beginPending(storage, at, fingerprint, undefined, undefined, {
+    const begun = await beginPending(storage, at, fingerprint, accept, undefined, {
       ...(only === null ? {} : { only }),
       ...(version === null ? {} : { expectedVersion: version }),
     });

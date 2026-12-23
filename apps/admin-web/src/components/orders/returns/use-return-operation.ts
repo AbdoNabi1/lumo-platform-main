@@ -8,6 +8,7 @@ import {
   tabStorage,
   type PendingScope,
 } from "@/lib/returns/pending-operation";
+import { acceptIntent } from "./accept-intent";
 import type { OperationNotice, ReturnIntent, ReturnOperationOptions } from "./operation-types";
 import { performOperation, type LiveFacts } from "./perform-operation";
 import {
@@ -204,6 +205,12 @@ export function useReturnOperation(options: ReturnOperationOptions) {
       discarding !== null ||
       hold !== null,
     submit,
+    /** The unsettled accept again, from its stored record alone. */
+    resendAccept: () => {
+      const observed = unsettled?.observed;
+      if (!unsettled?.accept || observed?.kind !== "record" || returnId === null) return;
+      submit(acceptIntent(returnId, unsettled.accept, observed.fingerprint));
+    },
     /** Reads the page and the slot again; under a hold, first removes that key. Sends nothing. */
     check: () => {
       router.refresh();

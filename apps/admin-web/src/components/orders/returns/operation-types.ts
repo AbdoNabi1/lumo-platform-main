@@ -1,5 +1,5 @@
 import type { ReturnActionResult, ReturnActionState } from "@/lib/returns/action-state";
-import type { ReturnOperation } from "@/lib/returns/pending-operation";
+import type { PendingAccept, ReturnOperation } from "@/lib/returns/pending-operation";
 import type { Dictionary } from "@/messages/en";
 
 /** Wave 3b-1b-3 — what an operation's owner is given and what it says. Types only. */
@@ -14,6 +14,8 @@ export interface ReturnIntent {
   /** Everything posted besides the UI version, the order, the return and the key. */
   readonly fields: readonly (readonly [string, string])[];
   readonly fingerprint: () => Promise<string | null>;
+  /** An accept's version and choices, stored with its key so that exactly them can be sent again. */
+  readonly accept?: PendingAccept;
 }
 
 export type ReturnAction = (

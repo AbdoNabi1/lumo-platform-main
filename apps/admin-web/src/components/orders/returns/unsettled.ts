@@ -1,6 +1,7 @@
 import {
   observedRecord,
   type ObservedRecord,
+  type PendingAccept,
   type PendingRead,
   type PendingRecord,
 } from "@/lib/returns/pending-operation";
@@ -16,6 +17,8 @@ export interface Unsettled {
   readonly denial: "denied" | "unchecked" | null;
   /** The return version the attempt was made on, when the record says. */
   readonly version: number | null;
+  /** An accept's stored version and choices: what a resend is built from, verified against the fingerprint. */
+  readonly accept: PendingAccept | null;
 }
 
 /**
@@ -34,15 +37,17 @@ export function unsettledOf(
   read: PendingRead | { readonly status: "found"; readonly record: PendingRecord },
 ): Unsettled | null {
   if (read.status === "found") {
-    const { denied, expectedVersion } = read.record;
+    const { accept, denied, expectedVersion, scope } = read.record;
     return {
       observed: observedRecord(read.record),
       denial: denied === true ? "denied" : null,
       version: expectedVersion ?? null,
+      // only an accept's own record has been held against its fingerprint
+      accept: scope.operation === "accept-decision" ? (accept ?? null) : null,
     };
   }
   return read.status === "invalid"
-    ? { observed: { kind: "invalid" }, denial: null, version: null }
+    ? { observed: { kind: "invalid" }, denial: null, version: null, accept: null }
     : null;
 }
 
@@ -58,9 +63,13 @@ export function keepDenial(before: Unsettled | null, now: Unsettled | null): Uns
 export const holdsKey = (slot: Unsettled, key: string) =>
   slot.observed.kind === "record" && slot.observed.key === key;
 
-/** `version` is the one on screen; `null` for a create, which has none to drift from. */
+/**
+ * `version` is the one on screen; `null` for a create, which has none to drift from. A stored accept never drifts: it is
+ * sent again with its own version, which is how its stored answer is learnt.
+ */
 export function driftOf(unsettled: Unsettled | null, version: number | null): Drift {
-  if (unsettled === null || unsettled.observed.kind === "invalid") return null;
+  if (unsettled === null || unsettled.observed.kind === "invalid" || unsettled.accept !== null)
+    return null;
   if (version === null || unsettled.version === version) return null;
   return unsettled.version === null ? "unverified" : "changed";
 }
