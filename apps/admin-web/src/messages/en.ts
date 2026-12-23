@@ -1095,6 +1095,7 @@ export const en = {
     storageAfter:
       "This browser couldn't update the saved attempt. Check the returns before you do it again.",
     provenTitle: "Done, but still saved here",
+    settledTitle: "Settled, but still saved here",
     provenBody: "Check again to clear the saved request. Nothing is sent.",
     what: {
       create: "open a return",

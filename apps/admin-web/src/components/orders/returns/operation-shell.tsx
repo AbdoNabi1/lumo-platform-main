@@ -64,7 +64,7 @@ export function OperationShell({
   readonly subject?: { readonly text: string; readonly label: ReactNode };
   readonly children: ReactNode;
 }) {
-  const { notice, unsettled, busy, discarding, problem, provenHeld } = handle;
+  const { notice, unsettled, busy, discarding, problem, hold } = handle;
   const root = useRef<HTMLDivElement>(null);
   const dismiss = useRef<HTMLButtonElement>(null);
   const discard = useRef<HTMLButtonElement>(null);
@@ -118,11 +118,11 @@ export function OperationShell({
 
   // Check again may take its panel away: the same, for whoever pressed it
   useLayoutEffect(() => {
-    if (checked.current === null || unsettled !== null || provenHeld) return;
+    if (checked.current === null || unsettled !== null || hold !== null) return;
     checked.current = null;
     const active = document.activeElement;
     if (active === null || active === document.body) toHeading();
-  }, [unsettled, provenHeld, toHeading]);
+  }, [unsettled, hold, toHeading]);
   // or the whole owner goes with it in the same step
   useLayoutEffect(
     () => () => {
@@ -134,7 +134,7 @@ export function OperationShell({
     [],
   );
 
-  const nothing = notice === null && unsettled === null && problem === null && !provenHeld;
+  const nothing = notice === null && unsettled === null && problem === null && hold === null;
   if (!visible && nothing && !busy) return null;
 
   /** What the panel can honestly say about the attempt. */
@@ -160,18 +160,20 @@ export function OperationShell({
       {ops.checkAgain}
     </Button>
   );
-  // proven and still saved: only clearing it is left
-  const provenPanel = !provenHeld ? null : (
-    <section aria-label={ops.provenTitle} className={panelClass}>
-      <p className="flex items-center gap-2 font-medium">
-        <AlertTriangleIcon aria-hidden="true" className="size-4 shrink-0" />
-        {ops.provenTitle}
-      </p>
-      {subject !== undefined && <p>{subject.label}</p>}
-      <p>{ops.provenBody}</p>
-      <div className="flex flex-wrap gap-2">{checkAgain}</div>
-    </section>
-  );
+  // final and still saved: only clearing it is left, and a settled matter is not said to have been done
+  const holdTitle = hold === "success" ? ops.provenTitle : ops.settledTitle;
+  const holdPanel =
+    hold === null ? null : (
+      <section aria-label={holdTitle} className={panelClass}>
+        <p className="flex items-center gap-2 font-medium">
+          <AlertTriangleIcon aria-hidden="true" className="size-4 shrink-0" />
+          {holdTitle}
+        </p>
+        {subject !== undefined && <p>{subject.label}</p>}
+        <p>{ops.provenBody}</p>
+        <div className="flex flex-wrap gap-2">{checkAgain}</div>
+      </section>
+    );
 
   // a plain denial names no earlier attempt: it is a saved request, no more
   const heading = unsettled?.denied ? ops.deniedTitle : ops.recoveryTitle;
@@ -206,7 +208,7 @@ export function OperationShell({
       </section>
     );
 
-  const panel = recoveryPanel ?? provenPanel;
+  const panel = holdPanel ?? recoveryPanel;
 
   return (
     <div ref={root} className="flex flex-col gap-3">

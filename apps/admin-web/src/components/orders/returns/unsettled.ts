@@ -15,6 +15,15 @@ export interface Unsettled {
   readonly version: number | null;
 }
 
+/**
+ * A final answer whose key may still be in the slot: a proven success, or an error that settled the matter (a final
+ * conflict, a stored decision). Nothing is started until a read shows the key gone.
+ */
+export interface CleanupHold {
+  readonly key: string;
+  readonly why: "success" | "decided";
+}
+
 /** Why an unsettled attempt on a return can no longer be sent from this screen. */
 export type Drift = "changed" | "unverified" | null;
 

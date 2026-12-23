@@ -10,7 +10,7 @@ import {
 } from "@/lib/returns/pending-operation";
 import type { OperationNotice, ReturnIntent, ReturnOperationOptions } from "./operation-types";
 import { performOperation, type LiveFacts } from "./perform-operation";
-import { driftOf, unsettledOf, type Unsettled } from "./unsettled";
+import { driftOf, holdsKey, unsettledOf, type CleanupHold, type Unsettled } from "./unsettled";
 import { useDiscard } from "./use-discard";
 
 export type {
@@ -51,9 +51,11 @@ export function useReturnOperation(options: ReturnOperationOptions) {
   /** What the storage could not do, said apart from the result of the request. */
   const [problem, setProblem] = useState<string | null>(null);
   const [unsettled, setUnsettled] = useState<Unsettled | null>(null);
-  /** The key of a proven success whose record is still in the slot: nothing is started until it is cleared. */
-  const [proven, setProven] = useState<string | null>(null);
+  /** A final answer whose key may still be in the slot: only cleaning it up is offered. */
+  const [hold, setHold] = useState<CleanupHold | null>(null);
   const lock = useRef(false);
+  /** A submit, a check and the discard dialog each count: a read they overtook changes nothing. */
+  const epoch = useRef(0);
   /** What is true NOW, for a submit that is still on its way out: its own closure holds what was true at the press. */
   const live = useRef<LiveFacts>({
     allowed,
@@ -99,16 +101,28 @@ export function useReturnOperation(options: ReturnOperationOptions) {
 
   /**
    * The one way the slot is taken into the screen after the first restore. Only a read that succeeded may change what
-   * is known, or end recovery: an unreadable slot keeps the previous observation and is said. `null`: overtaken.
+   * is known, end recovery or release a hold, and it does both in one update: an unreadable slot keeps what was known
+   * and is said. `null`: overtaken.
    */
-  const reconcile = async (at: PendingScope, current: () => boolean = () => true) => {
+  const reconcile = async (
+    at: PendingScope,
+    current: () => boolean = () => true,
+    holding: CleanupHold | null = null,
+  ) => {
     const read = await readPending(tabStorage(), at);
     if (!current()) return null;
-    if (read.status === "unavailable") setProblem(t.returnOps.storage);
-    else {
-      setProblem(null);
-      setUnsettled(unsettledOf(read));
+    if (read.status === "unavailable") {
+      setProblem(holding === null ? t.returnOps.storage : t.returnOps.storageAfter);
+      return read;
     }
+    const now = unsettledOf(read);
+    if (holding !== null && now !== null && holdsKey(now, holding.key)) {
+      setProblem(t.returnOps.storageAfter);
+      return read;
+    }
+    setProblem(null);
+    setHold(null);
+    setUnsettled(now);
     return read;
   };
 
@@ -116,6 +130,7 @@ export function useReturnOperation(options: ReturnOperationOptions) {
     scope,
     t,
     lock,
+    epoch,
     reconcile,
     failed,
     setUnsettled,
@@ -126,10 +141,11 @@ export function useReturnOperation(options: ReturnOperationOptions) {
 
   /** The form's submit: a new attempt, or the unsettled one again. */
   const submit = (intent: ReturnIntent) => {
-    if (scope === null || !allowed || lock.current || dialogOpen.current || proven !== null) return;
+    if (scope === null || !allowed || lock.current || dialogOpen.current || hold !== null) return;
     const observed = unsettled?.observed ?? null;
     if (observed?.kind === "invalid" || drift !== null) return;
     lock.current = true;
+    epoch.current += 1;
     setBusy(true);
     setNotice(null);
     setProblem(null);
@@ -142,7 +158,7 @@ export function useReturnOperation(options: ReturnOperationOptions) {
       setNotice,
       setProblem,
       setUnsettled,
-      setProven,
+      setHold,
     };
     void performOperation(screen, scope, intent, observed).finally(() => {
       lock.current = false;
@@ -158,7 +174,7 @@ export function useReturnOperation(options: ReturnOperationOptions) {
     drift,
     recovering,
     discarding,
-    provenHeld: proven !== null,
+    hold: hold?.why ?? null,
     discardOfDenial,
     /** Why nothing can be started here, when it is not about the return's own state. */
     blocked: unusable ? t.returnOps.storage : null,
@@ -168,7 +184,7 @@ export function useReturnOperation(options: ReturnOperationOptions) {
       restored &&
       !unusable &&
       !busy &&
-      proven === null &&
+      hold === null &&
       (unsettled === null || recovering),
     /** Something a person still has to see or settle: its owner stays on screen whatever else changes. */
     outstanding:
@@ -177,18 +193,16 @@ export function useReturnOperation(options: ReturnOperationOptions) {
       problem !== null ||
       unsettled !== null ||
       discarding !== null ||
-      proven !== null,
+      hold !== null,
     submit,
-    /** Reads the page and the slot again; for a proven key, removes that record. Sends nothing. */
+    /** Reads the page and the slot again; under a hold, first removes that key. Sends nothing. */
     check: () => {
       router.refresh();
       if (scope === null) return;
-      if (proven !== null) {
-        if (clearProven(tabStorage(), scope, proven).status === "unavailable")
-          return setProblem(t.returnOps.storage);
-        setProven(null);
-      }
-      void reconcile(scope, () => !lock.current);
+      const mine = ++epoch.current;
+      // what the removal answers proves nothing: only the read that follows decides
+      if (hold !== null) clearProven(tabStorage(), scope, hold.key);
+      void reconcile(scope, () => mine === epoch.current, hold);
     },
     dismiss: () => {
       setNotice(null);

@@ -18,6 +18,7 @@ export function useDiscard({
   scope,
   t,
   lock,
+  epoch,
   reconcile,
   failed,
   setUnsettled,
@@ -28,6 +29,8 @@ export function useDiscard({
   readonly t: Dictionary;
   /** Held while a submit is out. */
   readonly lock: { readonly current: boolean };
+  /** Counts every later read of the slot; a read that was overtaken decides nothing. */
+  readonly epoch: { current: number };
   readonly reconcile: (at: PendingScope, current: () => boolean) => Promise<PendingRead | null>;
   readonly failed: (text: string) => void;
   readonly setUnsettled: (unsettled: Unsettled | null) => void;
@@ -39,13 +42,11 @@ export function useDiscard({
   const [discardOfDenial, setDiscardOfDenial] = useState(false);
   /** Open from the press on Start over / Forget until the dialog is gone. */
   const dialogOpen = useRef(false);
-  /** A later open or a Cancel makes an earlier read's answer void. */
-  const generation = useRef(0);
   /** The slot's text behind the discard dialog. It stays here: never rendered, logged or put in state. */
   const shown = useRef<string | null>(null);
 
   const closeDiscard = () => {
-    generation.current += 1;
+    epoch.current += 1;
     shown.current = null;
     dialogOpen.current = false;
     setDiscarding(null);
@@ -54,9 +55,9 @@ export function useDiscard({
   /** Shows what is in the slot now in the discard dialog, or closes it when there is nothing to give up. */
   const showSlot = async (changed: boolean) => {
     if (scope === null) return;
-    const mine = ++generation.current;
+    const mine = ++epoch.current;
     shown.current = null;
-    const now = await reconcile(scope, () => mine === generation.current);
+    const now = await reconcile(scope, () => mine === epoch.current);
     if (now === null) return;
     if (now.status === "unavailable") return closeDiscard();
     if (now.status === "none") {

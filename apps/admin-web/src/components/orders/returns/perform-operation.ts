@@ -16,7 +16,7 @@ import {
 } from "@/lib/returns/pending-operation";
 import { RETURNS_UI_VERSION, RETURNS_UI_VERSION_FIELD } from "@/lib/returns/ui-version";
 import type { OperationNotice, ReturnIntent, ReturnOperationOptions } from "./operation-types";
-import { holdsKey, unsettledOf, type Unsettled } from "./unsettled";
+import { holdsKey, unsettledOf, type CleanupHold, type Unsettled } from "./unsettled";
 
 /** Wave 3b-1b-3 — ONE submit of an operation, from the fingerprint to what the slot and the screen keep of it. */
 
@@ -40,7 +40,7 @@ export interface OperationScreen {
   readonly setNotice: (notice: OperationNotice) => void;
   readonly setProblem: (text: string) => void;
   readonly setUnsettled: (unsettled: Unsettled | null) => void;
-  readonly setProven: (key: string | null) => void;
+  readonly setHold: (hold: CleanupHold | null) => void;
 }
 
 type HeldAttempt = PendingAttempt & { readonly fingerprint: string };
@@ -90,6 +90,7 @@ export async function performOperation(
   // what a failure means depends on how far this got: nothing left, possibly sent, or already proven
   let phase: "before" | "sent" | "proven" = "before";
   let held: HeldAttempt | null = null;
+  let final: CleanupHold["why"] | null = null;
   const storage = tabStorage();
   const stale = () =>
     !live.current.mounted || !live.current.allowed || live.current.version !== version;
@@ -141,6 +142,8 @@ export async function performOperation(
 
     phase = "sent";
     const answer = await call(data);
+    if (answer.status === "success") final = "success";
+    else if (answer.status === "error" && answer.pending === "clear") final = "decided";
     if (answer.status === "success") {
       phase = "proven";
       setNotice({
@@ -154,23 +157,25 @@ export async function performOperation(
     if (settled.status === "unavailable" || read.status === "unavailable")
       setProblem(t.returnOps.storageAfter);
 
-    if (answer.status === "success") {
-      // proven: nothing is offered again for this key; while the slot may still hold it, nothing is started
+    if (final !== null) {
+      // final: nothing is offered again for this key; while the slot may still hold it, nothing is started
       const left = read.status === "unavailable" ? undefined : unsettledOf(read);
-      const stillHeld =
+      const mayHold =
         left === undefined
           ? settled.status !== "cleared"
           : left !== null && holdsKey(left, held.key);
-      screen.setProven(stillHeld ? held.key : null);
-      setUnsettled(!stillHeld && left ? left : null);
+      screen.setHold(mayHold ? { key: held.key, why: final } : null);
+      setUnsettled(!mayHold && left ? left : null);
+    }
+    if (answer.status === "success") {
       options.onSuccess?.();
       screen.refresh();
       return;
     }
     if (answer.status !== "error") return;
     // an unreadable storage after a send: the key this submit holds is still the unsettled one
-    if (read.status !== "unavailable") setUnsettled(unsettledOf(read));
-    else setUnsettled(answer.pending === "clear" ? null : heldAttempt(held));
+    if (final === null)
+      setUnsettled(read.status === "unavailable" ? heldAttempt(held) : unsettledOf(read));
     setNotice({
       tone: "error",
       text: answerMessage(at.operation, answer, settled, t.returnGuard),
@@ -181,10 +186,13 @@ export async function performOperation(
       // a slot taken for a request that never left is given back
       await giveBack();
       failed(t.returnOps.notSent);
-    } else if (phase === "sent") {
+    } else if (final === null) {
       setUnsettled(held === null ? null : heldAttempt(held));
       setNotice({ tone: "error", text: t.returnGuard.unknownResult, state: unknownAnswer() });
     } else {
+      // the answer was final and something failed after it: the key may still be there
+      screen.setHold(held === null ? null : { key: held.key, why: final });
+      setUnsettled(null);
       setProblem(t.returnOps.storageAfter);
     }
   }
