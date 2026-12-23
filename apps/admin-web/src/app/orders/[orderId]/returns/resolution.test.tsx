@@ -60,6 +60,7 @@ const mocks = vi.hoisted(() => ({
   fetchOrder: vi.fn(),
   readSession: vi.fn(),
   refresh: vi.fn(),
+  locale: "en",
 }));
 
 vi.mock("@/lib/returns/pending-operation", async (original) => {
@@ -80,7 +81,9 @@ vi.mock("@/lib/auth/session", () => ({
 }));
 vi.mock("@/lib/auth/current-user", () => ({ getCurrentUser: async () => null }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
-vi.mock("next/headers", () => ({ cookies: async () => ({ get: () => ({ value: "en" }) }) }));
+vi.mock("next/headers", () => ({
+  cookies: async () => ({ get: () => ({ value: mocks.locale }) }),
+}));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: mocks.refresh }) }));
 vi.mock("@/components/app-shell", () => ({
   AppShell: ({ children }: { children: ReactNode }) => <main>{children}</main>,
@@ -193,6 +196,7 @@ beforeEach(() => {
   expect.hasAssertions();
   vi.resetAllMocks();
   drop.answer = false;
+  mocks.locale = "en";
   storage = installStorage();
   world = accepted();
   api.fetchReturnsByOrder.mockImplementation(async () => ({ outcome: "ok", list: world }));
@@ -318,6 +322,109 @@ describe("the amount", () => {
     expect(outcome()).toHaveAccessibleDescription(copy.errorOutcome);
     expect(document.activeElement).toBe(outcome());
     expect(dialog()).toBeNull();
+  });
+});
+
+/** Written out, not formatted by the code under test: what a person reads before the press that sends it. */
+describe("the amount that is confirmed is the amount that is sent", () => {
+  it.each<["en" | "ar", string, string, string, number]>([
+    ["en", "EGP", "12.50", "EGP 12.50", 1250],
+    ["en", "JPY", "500", "¥500", 500],
+    ["en", "KWD", "1.234", "KWD 1.234", 1234],
+    ["ar", "EGP", "12.50", "\u200f12.50 ج.م.\u200f", 1250],
+    ["ar", "JPY", "500", "\u200f500 JP¥", 500],
+    ["ar", "KWD", "1.234", "\u200f1.234 د.ك.\u200f", 1234],
+  ])(
+    "in %s, %s %s reads %s and sends %d, also again",
+    async (locale, currency, typed, said, minor) => {
+      const t = locale === "ar" ? ar : en;
+      mocks.locale = locale;
+      mocks.fetchOrder.mockResolvedValue({ outcome: "ok", order: { ...ORDER, currency } });
+      await show();
+      const open = async () => {
+        const trigger = screen
+          .getByLabelText(t.returnLifecycle.resolutionOutcomeLabel)
+          .closest("form")!
+          .querySelector<HTMLButtonElement>('button[type="submit"]')!;
+        await press(trigger);
+      };
+      await set(screen.getByLabelText(t.returnLifecycle.resolutionOutcomeLabel), "refund");
+      await set(screen.getByLabelText(t.returnResolution.amountLabel), typed);
+      const summary = t.returnResolution.summaryRefund.replace("{amount}", said);
+      await open();
+      expect(within(dialog()!).getByText(summary)).toBeInTheDocument();
+      await press(inDialog(t.returnResolution.confirm));
+      const sent = { outcome: "refund", amountMinor: minor, currency };
+      expect(posts().map((call) => call[1])).toEqual([sent]);
+      await press(inDialog(t.returnOps.cancel));
+      await open();
+      expect(within(dialog()!).getByText(summary)).toBeInTheDocument();
+      await press(inDialog(t.returnOps.sendAgain));
+      expect(posts().map((call) => call[1])).toEqual([sent, sent]);
+      expect(posts()[1]![2]).toBe(posts()[0]![2]);
+    },
+  );
+
+  it.each(["90071992547409.91", "10000000000000.00"])(
+    "refuses %s, which the action would refuse, beside the field",
+    async (typed) => {
+      await show();
+      await fillRefund(typed);
+      await press(submit());
+      expect(screen.getByText(copy.errorAmount.replace("{currency}", "EGP"))).toBeInTheDocument();
+      expect(amount()).toHaveAttribute("aria-invalid", "true");
+      expect(dialog()).toBeNull();
+      expect(posts()).toEqual([]);
+    },
+  );
+
+  it("sends the largest amount the action takes", async () => {
+    await show();
+    await fillRefund("9999999999999.99");
+    await press(submit());
+    expect(within(dialog()!).getByText("Refund: EGP 9,999,999,999,999.99")).toBeInTheDocument();
+    await press(inDialog(copy.confirm));
+    expect(posts()[0]![1]).toMatchObject({ amountMinor: 999999999999999 });
+  });
+});
+
+describe("a card whose return has left the list states no stored fact", () => {
+  async function decided() {
+    api.submitResolution.mockImplementation(async () => {
+      world = refunded();
+      return { outcome: "unknown" };
+    });
+    const view = await show();
+    await send();
+    await finishedWith(guard.refundCheckPayments);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      copy.storedAmount.replace("{amount}", money),
+    );
+    return view;
+  }
+
+  it("keeps the Payments warning, drops the amount, and has it again with the return", async () => {
+    const view = await decided();
+    const before = world;
+    world = returnListJson({ items: [], returnable: [returnableLine(LINE_A, 0)] });
+    await reread(view);
+    expect(screen.getByRole("alert")).toHaveTextContent(guard.refundCheckPayments);
+    expect(document.body).not.toHaveTextContent(money);
+    expect(button(ops.dismiss)).toBeInTheDocument();
+    world = before;
+    await reread(view);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      copy.storedAmount.replace("{amount}", money),
+    );
+  });
+
+  it("does not take a list that cannot be read for a return that is gone", async () => {
+    const view = await decided();
+    api.fetchReturnsByOrder.mockResolvedValueOnce({ outcome: "error", message: "down" });
+    await reread(view);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      copy.storedAmount.replace("{amount}", money),
+    );
   });
 });
 

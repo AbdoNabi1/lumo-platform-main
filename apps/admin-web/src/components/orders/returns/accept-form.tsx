@@ -14,6 +14,7 @@ import { AcceptResult, type ResultLine } from "./accept-result";
 import {
   acceptable,
   acceptWithheld,
+  inspectable,
   inspectionGaps,
   restockBlock,
   settleDraft,
@@ -230,8 +231,8 @@ export function AcceptForm(props: AcceptFormProps) {
             {gaps.map(({ line, gap }) => (
               <li key={line.orderItemRef}>
                 {needs[gap].replace("{item}", lineText(nameOf(line.orderItemRef), line.quantity))}{" "}
-                {gap !== "review" &&
-                  canRecord.inspection &&
+                {canRecord.inspection &&
+                  inspectable(returnRequest, line) &&
                   link(
                     inspectionControlId(returnRequest.id, line.orderItemRef),
                     copy.goToInspection,
@@ -243,7 +244,7 @@ export function AcceptForm(props: AcceptFormProps) {
       )}
       {permitted && eligible && !withheld && noReceipt && (
         <p className="text-muted-foreground text-sm">
-          {copy.needReceipt}{" "}
+          {receipt === null ? copy.needReceipt : copy.receiptAgain}{" "}
           {canRecord.receipt && link(receiveControlId(returnRequest.id), copy.goToReceipt)}
         </p>
       )}

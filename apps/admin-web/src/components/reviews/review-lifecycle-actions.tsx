@@ -31,8 +31,7 @@ function FormError({ state }: { readonly state: FormState }) {
  * The shared moderatorRef/reason form (`POST /reviews/:reviewId/moderate`) — one submit button per
  * action `lib/review-lifecycle.ts` allows at the review's current status, all sharing the same
  * `moderatorRef`/`reason` inputs and the same `moderateReviewAction`, which reads which button was
- * pressed off the submitter's `name="action"`/`value` pair (same "multiple submit buttons, one
- * form" technique `ReturnLifecycleActions`' own `DecisionForm` uses).
+ * pressed off the submitter's `name="action"`/`value` pair ("multiple submit buttons, one form").
  */
 function ModerateForm({
   reviewId,

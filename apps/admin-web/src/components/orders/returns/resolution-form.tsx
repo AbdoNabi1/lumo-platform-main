@@ -7,6 +7,7 @@ import { formatCurrency } from "@/lib/format";
 import type { Locale } from "@/lib/i18n";
 import { toMinorUnits } from "@/lib/products/money";
 import { RESOLUTION_OUTCOMES, type ResolutionOutcomeValue } from "@/lib/returns/list-dto";
+import { wholeNumber } from "@/lib/returns/whole-number";
 import { AcceptDialog } from "./accept-dialog";
 import { OperationShell } from "./operation-shell";
 import { canPress, formShown, returnIntent, type ReturnFormProps } from "./return-form";
@@ -37,10 +38,12 @@ export function ResolutionForm(
     readonly currency: string;
     readonly canRefund: boolean;
     readonly locale: Locale;
+    /** This return is no longer in the readable list: nothing stored of it is stated. */
+    readonly gone: boolean;
   },
 ) {
   const { orderId, returnRequest, identity, permitted, fresh, headingId, panelHost, t } = props;
-  const { currency, canRefund, locale } = props;
+  const { currency, canRefund, locale, gone } = props;
   const copy = t.returnResolution;
   const life = t.returnLifecycle;
   const [outcome, setOutcome] = useState<ResolutionOutcomeValue | "">("");
@@ -77,7 +80,8 @@ export function ResolutionForm(
     fresh && returnRequest.status === "items_accepted" && returnRequest.refundOutcome === null;
   const visible = formShown(permitted, eligible, handle);
   const parsed = outcome === "refund" ? typedMinor(typed, currency) : null;
-  const minor = parsed !== null && parsed > 0 ? parsed : null;
+  // the action's own limit, so nothing is confirmed that it would then refuse
+  const minor = parsed === null ? null : wholeNumber(String(parsed));
   const complete = outcome !== "" && (outcome !== "refund" || minor !== null);
   const sendable = canPress(eligible, handle) && complete;
   const state = handle.notice?.state;
@@ -150,6 +154,7 @@ export function ResolutionForm(
         handle.notice === null ? <p>{copy.ifRefund}</p> : null
       }
       notice={
+        !gone &&
         stored !== undefined &&
         stored.amountMinor !== null &&
         stored.currency !== null && (

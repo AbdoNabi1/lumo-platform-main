@@ -1164,6 +1164,7 @@ export const en = {
     needInspection: "{item}: the inspection isn't recorded.",
     needInspectionAgain: "{item}: the inspection was recorded the old way. Record it again.",
     needInspectionReview: "{item}: the inspection records need a manual review.",
+    receiptAgain: "Record the receipt again to put items back into stock.",
     needReceipt: "This return isn't marked as received, so nothing can be restocked.",
     goToInspection: "Go to its inspection",
     goToReceipt: "Go to the receipt",

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { acceptIntent } from "@/components/orders/returns/accept-intent";
 import { OperationShell } from "@/components/orders/returns/operation-shell";
@@ -429,18 +429,15 @@ describe("two starts of one accept, settled in either order", () => {
     fireEvent.click(button("again"));
     await act(() => resent.taken);
     expect(posts()[1]).toEqual(posts()[0]);
-    const settle = (which: Deferred<Reply>, reply: Reply) =>
-      act(async () => {
-        which.resolve(reply);
-        await new Promise((yes) => setTimeout(yes, 0));
-      });
+    /** Gives one of the two its answer; each test waits for what that answer leaves behind. */
+    const settle = (which: Deferred<Reply>, reply: Reply) => act(async () => which.resolve(reply));
     return { original, resent, settle };
   }
 
   it("the original first: the replay is proven and nothing stays", async () => {
     const { original, resent, settle } = await twice();
     await settle(original, proven(answer()));
-    expect(records()).toEqual([]);
+    await waitFor(() => expect(records()).toEqual([]));
     await settle(resent, proven(answer({ replay: true })));
     expect(await screen.findByText("accepted here")).toBeInTheDocument();
     expect(records()).toEqual([]);
@@ -454,7 +451,7 @@ describe("two starts of one accept, settled in either order", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(guard.attemptUnconfirmed);
     expect(records()).toMatchObject([{ accept: STORED, starts: 2 }]);
     await settle(original, proven(answer()));
-    expect(records()).toEqual([]);
+    await waitFor(() => expect(records()).toEqual([]));
     await press(button(ops.checkAgain));
     expect(panel()).toBeNull();
     expect(posts()).toHaveLength(2);

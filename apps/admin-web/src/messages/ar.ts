@@ -1099,6 +1099,7 @@ export const ar: Dictionary = {
     needInspection: "{item}: الفحص لسه ماتسجّلش.",
     needInspectionAgain: "{item}: الفحص متسجّل بالطريقة القديمة. سجّله تاني.",
     needInspectionReview: "{item}: سجلات الفحص محتاجة مراجعة يدوي.",
+    receiptAgain: "لازم تسجّل الاستلام بالطريقة الجديدة عشان الأصناف ترجع المخزون.",
     needReceipt: "المرتجع مش متسجّل إنه وصل، فمفيش حاجة ترجع المخزون.",
     goToInspection: "روح للفحص",
     goToReceipt: "روح للاستلام",

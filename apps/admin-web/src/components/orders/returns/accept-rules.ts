@@ -82,6 +82,16 @@ function previewFor(returnRequest: ReturnV2Dto, line: ReturnLineDto) {
   return entry === undefined ? undefined : { lines: [entry] };
 }
 
+/** Whether this line's inspection control is on its card: what offers it and what links to it ask the same. */
+export function inspectable(returnRequest: ReturnV2Dto, line: ReturnLineDto): boolean {
+  const { status, inspectionReview } = returnRequest;
+  return (
+    !inspectionReview &&
+    (status === "package_received" || status === "inspection_completed") &&
+    (line.inspection === null || line.inspection.state === "legacy")
+  );
+}
+
 /** The lines the server would refuse for want of inspection evidence. */
 export function inspectionGaps(returnRequest: ReturnV2Dto) {
   return returnRequest.items.flatMap((line) => {

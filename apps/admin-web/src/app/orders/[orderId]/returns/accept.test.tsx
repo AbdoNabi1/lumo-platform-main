@@ -313,25 +313,50 @@ describe("missing evidence", () => {
   });
 
   it.each([
-    ["no receipt", null],
-    ["an old-way receipt", receipt("legacy_staff_receipt")],
-  ])("with %s only restock is missing, and the receipt control is linked", async (_n, given) => {
-    world = inspected({ receipt: given });
+    ["no receipt", null, copy.blockedReceipt, copy.needReceipt],
+    ["an old-way receipt", receipt("legacy_staff_receipt"), copy.receiptAgain, copy.receiptAgain],
+  ])(
+    "with %s only restock is missing, and the receipt control is linked",
+    async (_n, given, onLine, below) => {
+      world = inspected({ receipt: given });
+      await show();
+      expect(options(select())).toEqual(["", "discard", "refurbish", "return_to_vendor"]);
+      expect(line().getByText(onLine)).toBeInTheDocument();
+      // said on the line and again under the list, where the link is
+      const link0 = screen.getByRole("link", { name: copy.goToReceipt });
+      expect(link0.closest("p")).toHaveTextContent(below);
+      if (given !== null) {
+        expect(document.body).not.toHaveTextContent(copy.needReceipt);
+        expect(document.body).not.toHaveTextContent(copy.blockedReceipt);
+      }
+      const link = screen.getByRole("link", { name: copy.goToReceipt });
+      expect(document.getElementById(link.getAttribute("href")!.slice(1))).toBe(
+        button(en.returnLifecycle.markReceived),
+      );
+      await choose(select(), "discard");
+      await press(button(acceptLabel));
+      await press(confirm());
+      expect(posts()[0]![1].lines).toMatchObject([{ disposition: "discard", itemId: null }]);
+    },
+  );
+
+  it("links no inspection that is not on screen: one line under review, another not inspected", async () => {
+    world = inspected({
+      items: [
+        returnItemJson({ inspection: { ...full(), state: "review", passed: null } }),
+        returnItemJson({ orderItemRef: LINE_B, productRef: "product-b", inspection: null }),
+      ],
+      more: { inspectionReview: true },
+    });
     await show();
-    expect(options(select())).toEqual(["", "discard", "refurbish", "return_to_vendor"]);
-    expect(line().getByText(copy.blockedReceipt)).toBeInTheDocument();
-    expect(screen.getByText(copy.needReceipt)).toBeInTheDocument();
-    const link = screen.getByRole("link", { name: copy.goToReceipt });
-    expect(document.getElementById(link.getAttribute("href")!.slice(1))).toBe(
-      button(en.returnLifecycle.markReceived),
-    );
-    await choose(select(), "discard");
-    await press(button(acceptLabel));
-    await press(confirm());
-    expect(posts()[0]![1].lines).toMatchObject([{ disposition: "discard", itemId: null }]);
+    const need = screen.getByRole("list", { name: copy.needed });
+    expect(within(need).getAllByRole("listitem")).toHaveLength(2);
+    expect(need).toHaveTextContent(copy.needInspection.replace("{item}", "Plate × 2"));
+    expect(within(need).queryByRole("link")).toBeNull();
+    expect(document.querySelector('input[type="checkbox"][id^="inspection"]')).toBeNull();
   });
 
-  it("names what is missing without a link for someone who cannot record it", async () => {
+  it("shows a viewer no accept and no evidence guidance", async () => {
     mocks.readSession.mockResolvedValue({ roles: ["viewer"], tenantId: "t", principalId: "p" });
     world = inspected({ items: [returnItemJson()], preview: { unavailable: true } });
     await show();

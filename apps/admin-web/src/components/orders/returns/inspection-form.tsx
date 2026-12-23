@@ -7,6 +7,7 @@ import type { ReturnLineDto } from "@/lib/returns/list-dto";
 import { inspectionControlId } from "./control-ids";
 import { LineLabel, lineText, type LineName } from "./line-label";
 import { OperationShell } from "./operation-shell";
+import { inspectable } from "./accept-rules";
 import { canPress, formShown, noteField, returnIntent, type ReturnFormProps } from "./return-form";
 import { useReturnOperation } from "./use-return-operation";
 
@@ -42,12 +43,7 @@ export function InspectionForm(
       setConfirmed(false);
     },
   });
-  const { status, inspectionReview } = returnRequest;
-  const eligible =
-    fresh &&
-    !inspectionReview &&
-    (status === "package_received" || status === "inspection_completed") &&
-    (line.inspection === null || line.inspection.state === "legacy");
+  const eligible = fresh && inspectable(returnRequest, line);
   // an old record is attested only as it was recorded: services/returns/src/domain/return-request.ts:644 refuses the other
   const recorded = line.inspection?.state === "legacy" ? line.inspection.passed : null;
 

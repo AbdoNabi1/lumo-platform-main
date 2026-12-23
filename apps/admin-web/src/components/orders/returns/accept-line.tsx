@@ -89,7 +89,8 @@ export function AcceptLine({
   const blocked = {
     capacity: copy.blockedCapacity,
     failed: copy.blockedFailed,
-    receipt: copy.blockedReceipt,
+    // recorded the old way is recorded, only not in the way a restock needs
+    receipt: returnRequest.receipt === null ? copy.blockedReceipt : copy.receiptAgain,
     unavailable: copy.blockedUnavailable,
     pending: copy.blockedPending,
     review: copy.blockedReview,

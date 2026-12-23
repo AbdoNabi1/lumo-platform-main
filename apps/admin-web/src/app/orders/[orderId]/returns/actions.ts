@@ -41,6 +41,7 @@ import {
   type ReturnGuard,
 } from "@/lib/returns/write-guard";
 import { createdReturnMatches, type SubmittedCreateLine } from "@/lib/returns/write-proof";
+import { wholeNumber } from "@/lib/returns/whole-number";
 import type { Dictionary } from "@/messages/en";
 
 /**
@@ -63,11 +64,6 @@ function stringField(formData: FormData, name: string): string {
 function optionalNote(formData: FormData): { readonly note?: string } {
   const note = stringField(formData, "note").trim();
   return note.length > 0 ? { note } : {};
-}
-
-function wholeNumber(value: string): number | null {
-  const parsed = /^\d{1,15}$/.test(value) ? Number(value) : 0;
-  return parsed > 0 ? parsed : null;
 }
 
 async function dictionary(): Promise<Dictionary> {

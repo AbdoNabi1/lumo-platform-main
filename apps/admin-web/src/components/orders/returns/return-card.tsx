@@ -252,6 +252,7 @@ export function ReturnCard({
               {...owner}
               permitted={may(permissions.canResolve)}
               canRefund={may(permissions.canRefund)}
+              gone={gone}
               currency={currency}
               locale={locale}
             />
