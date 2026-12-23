@@ -58,6 +58,9 @@ export function ResolutionForm(
     version: returnRequest.version,
     allowed: permitted && fresh,
     action: resolveReturnAction,
+    once: true,
+    lostText: (intent) =>
+      outcomeOf(intent) === "refund" ? t.returnGuard.refundCheckPayments : null,
     t,
     successText: (_result, sent) => {
       const kind = outcomeOf(sent);
@@ -80,7 +83,7 @@ export function ResolutionForm(
   const succeeded = handle.notice?.tone === "success";
   const state = handle.notice?.state;
   const stored = state?.status === "error" ? state.decision : undefined;
-  if (asking && (!permitted || outcome === "")) setAsking(false);
+  if (asking && (!permitted || handle.finished || outcome === "")) setAsking(false);
   useEffect(() => {
     if (succeeded) setAsking(false);
   }, [succeeded]);
@@ -132,6 +135,10 @@ export function ResolutionForm(
       eligible={eligible}
       visible={visible}
       reenterHint={t.returnOps.reenter}
+      recoveryExtra={
+        // a restored attempt says nothing of what it was: nothing of it is stored but its key
+        handle.notice === null ? <p>{copy.ifRefund}</p> : null
+      }
       notice={
         stored !== undefined &&
         stored.amountMinor !== null &&

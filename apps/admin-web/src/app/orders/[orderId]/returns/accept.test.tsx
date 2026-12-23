@@ -782,6 +782,59 @@ describe("a lost accept", () => {
   });
 });
 
+describe("a final answer finishes the accept", () => {
+  const conflict = {
+    outcome: "conflict",
+    code: "RETURN_DECISION_CONFLICT",
+    message: "server text",
+  };
+  async function pressEveryWay() {
+    await choose(select(), "restock");
+    expect(button(acceptLabel).disabled).toBe(true);
+    await press(button(acceptLabel));
+    await act(async () => {
+      fireEvent.submit(button(acceptLabel).closest("form")!);
+    });
+    expect(dialog()).toBeNull();
+    expect(posts()).toHaveLength(1);
+  }
+
+  it.each<[string, unknown, string]>([
+    ["a success", okAnswer, copy.done],
+    ["a final conflict", conflict, en.returnGuard.codes.RETURN_DECISION_CONFLICT],
+  ])("after %s nothing starts from a list that has not caught up", async (_n, reply, said) => {
+    api.submitAcceptDecision.mockResolvedValue(reply);
+    const view = await show();
+    await restockAndOpen();
+    await press(confirm());
+    expect(await screen.findByText(said)).toBeInTheDocument();
+    expect(dialog()).toBeNull();
+    await press(button(ops.dismiss));
+    await reread(view);
+    await pressEveryWay();
+    expect(storage.data.size).toBe(0);
+  });
+
+  it("stays finished after Check clears a key that was stuck", async () => {
+    api.submitAcceptDecision.mockImplementation(async () => {
+      storage.failing.add("removeItem");
+      return okAnswer;
+    });
+    const view = await show();
+    await restockAndOpen();
+    await press(confirm());
+    const held = () => screen.queryByRole("region", { name: ops.provenTitle });
+    expect(held()).toBeInTheDocument();
+    storage.failing.clear();
+    await press(within(held()!).getByRole("button", { name: ops.checkAgain }));
+    expect(held()).toBeNull();
+    expect(storage.data.size).toBe(0);
+    await press(button(ops.dismiss));
+    await reread(view);
+    await pressEveryWay();
+  });
+});
+
 describe("the reads of a stored accept", () => {
   const panel = () => screen.queryByRole("region", { name: ops.recoveryTitle });
   const inPanel = (name: string) => within(panel()!).getByRole("button", { name });

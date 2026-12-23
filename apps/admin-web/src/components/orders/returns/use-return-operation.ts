@@ -51,6 +51,11 @@ export function useReturnOperation(options: ReturnOperationOptions) {
     [tenantId, principalId, orderId, returnId, operation, lineRef],
   );
 
+  /** A one-way operation that had its final answer; the ref refuses at once, the state redraws. */
+  const scopeKey = scope === null ? null : JSON.stringify(scope);
+  const done = useRef<string | null>(null);
+  const [finishedFor, setFinishedFor] = useState<string | null>(null);
+  const finished = finishedFor !== null && finishedFor === scopeKey;
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [restored, setRestored] = useState(false);
@@ -153,6 +158,7 @@ export function useReturnOperation(options: ReturnOperationOptions) {
   /** The form's submit: a new attempt, or the unsettled one again. */
   const submit = (intent: ReturnIntent) => {
     if (scope === null || !allowed || lock.current || dialogOpen.current || hold !== null) return;
+    if (done.current === scopeKey) return;
     const observed = unsettled?.observed ?? null;
     if (observed?.kind === "invalid" || drift !== null) return;
     lock.current = true;
@@ -171,6 +177,11 @@ export function useReturnOperation(options: ReturnOperationOptions) {
       setUnsettled,
       denial: unsettled?.denial ?? null,
       setHold,
+      finish: () => {
+        if (!options.once) return;
+        done.current = scopeKey;
+        setFinishedFor(scopeKey);
+      },
     };
     void performOperation(screen, scope, intent, observed).finally(() => {
       lock.current = false;
@@ -187,6 +198,8 @@ export function useReturnOperation(options: ReturnOperationOptions) {
     recovering,
     discarding,
     hold: hold?.why ?? null,
+    /** A one-way operation is over: results, Check and discard still work. */
+    finished,
     discardOfDenial,
     /** Why nothing can be started here, when it is not about the return's own state. */
     blocked: unusable ? t.returnOps.storage : null,
@@ -196,6 +209,7 @@ export function useReturnOperation(options: ReturnOperationOptions) {
       restored &&
       !unusable &&
       !busy &&
+      !finished &&
       hold === null &&
       (unsettled === null || recovering),
     /** Something a person still has to see or settle: its owner stays on screen whatever else changes. */

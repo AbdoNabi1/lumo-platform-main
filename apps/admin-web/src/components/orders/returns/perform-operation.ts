@@ -47,6 +47,8 @@ export interface OperationScreen {
   /** What was known of a denial at the press. */
   readonly denial: Unsettled["denial"];
   readonly setHold: (hold: CleanupHold | null) => void;
+  /** The answer was final: said before the lock is given back. */
+  readonly finish: () => void;
 }
 
 type HeldAttempt = PendingAttempt & { readonly fingerprint: string };
@@ -60,15 +62,23 @@ export async function performOperation(
   const { options, live, reconcile, failed, setNotice, setProblem, setUnsettled } = screen;
   const { orderId, returnId, version, t } = options;
 
+  /** What an answer that never arrived is called; some intents must say more than "not confirmed". */
+  const lost = options.lostText?.(intent) ?? null;
   const unknownAnswer = () =>
     ({
       status: "error",
-      message: t.returnGuard.unknownResult,
+      message: lost ?? t.returnGuard.unknownResult,
       fieldErrors: {},
-      kind: "unknown",
+      kind: lost === null ? "unknown" : "check_payments",
       sent: true,
       pending: "keep",
     }) as const;
+  /** The action threw or its answer was dropped: nothing is known of what it did. */
+  let vanished = false;
+  /** Reads the page again after such a loss, where there was something particular to say. It sends nothing. */
+  const readAgain = () => {
+    if (lost !== null) screen.refresh();
+  };
 
   const call = (data: FormData) =>
     new Promise<ReturnActionState>((resolve) => {
@@ -77,6 +87,7 @@ export async function performOperation(
           resolve(await options.action({ status: "idle" }, data));
         } catch {
           // a thrown or lost response may still have been carried out
+          vanished = true;
           resolve(unknownAnswer());
         }
       });
@@ -207,6 +218,7 @@ export async function performOperation(
       text: answerMessage(at.operation, answer, settled, t.returnGuard),
       state: answer,
     });
+    if (vanished) readAgain();
   } catch {
     if (phase === "before") {
       // a slot taken for a request that never left is given back
@@ -214,12 +226,16 @@ export async function performOperation(
       failed(t.returnOps.notSent);
     } else if (final === null) {
       setUnsettled(held === null ? null : heldAttempt(held));
-      setNotice({ tone: "error", text: t.returnGuard.unknownResult, state: unknownAnswer() });
+      const state = unknownAnswer();
+      setNotice({ tone: "error", text: state.message, state });
+      readAgain();
     } else {
       // the answer was final and something failed after it: the key may still be there
       screen.setHold(held === null ? null : { key: held.key, why: final });
       setUnsettled(null);
       setProblem(t.returnOps.storageAfter);
     }
+  } finally {
+    if (final !== null) screen.finish();
   }
 }

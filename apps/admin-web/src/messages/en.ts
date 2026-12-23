@@ -1185,6 +1185,7 @@ export const en = {
   },
   /** Wave 3b-1b-3 — the resolution: a recorded decision. A refund decision never says the money moved. */
   returnResolution: {
+    ifRefund: "If this was a refund, check Payments before you send anything again.",
     title: "Decide the outcome",
     amountLabel: "Refund amount",
     errorOutcome: "Choose an outcome.",

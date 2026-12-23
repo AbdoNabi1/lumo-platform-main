@@ -36,7 +36,8 @@ vi.mock("@/lib/api/client", () => ({ getAdminApi: http.get, mutateAdminApi: http
 vi.mock("@/lib/api/orders", () => ({ fetchOrder: vi.fn() }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("next/headers", () => ({ cookies: async () => ({ get: () => ({ value: "en" }) }) }));
-vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
+const nav = vi.hoisted(() => ({ refresh: vi.fn() }));
+vi.mock("next/navigation", () => ({ useRouter: () => nav }));
 
 const ops = en.returnOps;
 const guard = en.returnGuard;
@@ -56,11 +57,13 @@ function Owner({
   permitted = true,
   fresh = true,
   offered,
+  seen,
 }: {
   readonly version?: number;
   readonly permitted?: boolean;
   readonly fresh?: boolean;
   readonly offered?: Offered;
+  readonly seen?: (handle: ReturnType<typeof useReturnOperation>) => void;
 }) {
   const handle = useReturnOperation({
     operation: "accept-decision",
@@ -73,7 +76,9 @@ function Owner({
     t: en,
     successText: () => "accepted here",
     stillOffered: offered,
+    once: true,
   });
+  seen?.(handle);
   const first = (disposition: "restock" | "discard") =>
     handle.submit(
       acceptIntent(RETURN_ID, {
@@ -497,7 +502,30 @@ describe("a final conflict whose record stays", () => {
     await press(within(settled()).getByRole("button", { name: ops.checkAgain }));
     expect(screen.queryByRole("region", { name: ops.settledTitle })).toBeNull();
     expect(storage.data.size).toBe(0);
-    expect(button("first").disabled).toBe(false);
+    expect(button("first").disabled).toBe(true);
+    expect(button("again").disabled).toBe(true);
     expect(posts()).toHaveLength(1);
+  });
+
+  it("refuses a press made after the lock is given back and before the screen redraws", async () => {
+    http.mutate.mockImplementation(proven(answer()));
+    let latest: ReturnType<typeof useReturnOperation> | undefined;
+    const next = acceptIntent(RETURN_ID, STORED);
+    const fingerprint = vi.fn(next.fingerprint);
+    let pressed = false;
+    // two turns after the answer's last step: the lock is free and nothing has been redrawn
+    nav.refresh.mockImplementation(() =>
+      queueMicrotask(() =>
+        queueMicrotask(() => {
+          pressed = true;
+          latest!.submit({ ...next, fingerprint });
+        }),
+      ),
+    );
+    await show({ seen: (handle) => (latest = handle) });
+    await press(button("first"));
+    expect(await screen.findByText("accepted here")).toBeInTheDocument();
+    expect(pressed).toBe(true);
+    expect(fingerprint).not.toHaveBeenCalled();
   });
 });

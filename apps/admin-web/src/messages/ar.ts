@@ -1119,6 +1119,7 @@ export const ar: Dictionary = {
     at: "في {name}.",
   },
   returnResolution: {
+    ifRefund: "لو كان ده استرداد، راجع المدفوعات قبل ما تبعت أي حاجة تاني.",
     title: "حدّد النتيجة",
     amountLabel: "مبلغ الاسترداد",
     errorOutcome: "اختار النتيجة.",

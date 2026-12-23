@@ -22,6 +22,7 @@ import {
   returnListJson,
 } from "@/lib/returns/test-fixtures";
 import type * as Pending from "@/lib/returns/pending-operation";
+import type * as Actions from "./actions";
 import { ar } from "@/messages/ar";
 import { en } from "@/messages/en";
 
@@ -42,6 +43,19 @@ const api = vi.hoisted(() => ({
   submitResolution: vi.fn(),
   submitRma: vi.fn(),
 }));
+/** The action runs whole; only its answer is lost on the way back. */
+const drop = vi.hoisted(() => ({ answer: false }));
+vi.mock("./actions", async (original) => {
+  const real = await original<typeof Actions>();
+  return {
+    ...real,
+    resolveReturnAction: async (...args: Parameters<typeof real.resolveReturnAction>) => {
+      const state = await real.resolveReturnAction(...args);
+      if (drop.answer) throw new Error("the connection dropped");
+      return state;
+    },
+  };
+});
 const mocks = vi.hoisted(() => ({
   fetchOrder: vi.fn(),
   readSession: vi.fn(),
@@ -162,6 +176,11 @@ async function answeredWith(text: string) {
   expect(await within(dialog()!).findByRole("alert")).toHaveTextContent(text);
   await press(inDialog(ops.cancel));
 }
+/** A final answer closes the confirm; the page says it. */
+async function finishedWith(text: string) {
+  expect(await screen.findByRole("alert")).toHaveTextContent(text);
+  expect(dialog()).toBeNull();
+}
 /** Fills, opens the confirm and confirms. */
 async function send(kind: "refund" | "replacement" | "repair" = "refund") {
   if (kind === "refund") await fillRefund();
@@ -173,6 +192,7 @@ async function send(kind: "refund" | "replacement" | "repair" = "refund") {
 beforeEach(() => {
   expect.hasAssertions();
   vi.resetAllMocks();
+  drop.answer = false;
   storage = installStorage();
   world = accepted();
   api.fetchReturnsByOrder.mockImplementation(async () => ({ outcome: "ok", list: world }));
@@ -363,6 +383,109 @@ describe("every send is confirmed", () => {
   });
 });
 
+describe("a final answer finishes the resolution", () => {
+  it.each<[string, () => Promise<unknown>, string]>([
+    ["a success", async () => ({ outcome: "ok", data: {} }), copy.refundDone],
+    [
+      "a decision read back after a lost answer",
+      async () => {
+        world = refunded();
+        return { outcome: "unknown" };
+      },
+      guard.refundCheckPayments,
+    ],
+  ])("after %s nothing starts from a list that has not caught up", async (_n, reply, said) => {
+    api.submitResolution.mockImplementation(reply);
+    const view = await show();
+    await send();
+    expect(await screen.findByText(said)).toBeInTheDocument();
+    expect(dialog()).toBeNull();
+    await press(button(ops.dismiss));
+    world = accepted();
+    await reread(view);
+    await fillRefund();
+    expect(submit().disabled).toBe(true);
+    await press(submit());
+    await act(async () => {
+      fireEvent.submit(submit().closest("form")!);
+    });
+    expect(dialog()).toBeNull();
+    expect(posts()).toHaveLength(1);
+    expect(storage.data.size).toBe(0);
+  });
+});
+
+describe("the answer of the action itself is lost", () => {
+  /** The API records the refund; the browser never hears of it. */
+  async function lose(kind: "refund" | "replacement" = "refund") {
+    api.submitResolution.mockResolvedValue({ outcome: "ok", data: {} });
+    drop.answer = true;
+    const view = await show();
+    await send(kind);
+    return view;
+  }
+
+  it("says to check Payments, reads the page again, keeps the key and sends nothing more", async () => {
+    await lose();
+    await answeredWith(guard.refundCheckPayments);
+    expect(screen.getByRole("alert")).toHaveTextContent(guard.refundCheckPayments);
+    expect(screen.getByRole("alert")).not.toHaveTextContent(guard.checkFirst);
+    expect(mocks.refresh).toHaveBeenCalledTimes(1);
+    expect(panel()).toBeInTheDocument();
+    expect(onlyRecord(storage).starts).toBe(1);
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("keeps the record when the list then shows a decision, which the card states", async () => {
+    const view = await lose();
+    await answeredWith(guard.refundCheckPayments);
+    world = refunded("items_accepted");
+    await reread(view);
+    expect(
+      screen.getByText(en.returnScreen.refundDecision.replace("{amount}", money)),
+    ).toBeInTheDocument();
+    expect(panel()).toBeInTheDocument();
+    expect(onlyRecord(storage).starts).toBe(1);
+  });
+
+  it("still warns once the notice is gone and after a reload, and resends only when asked", async () => {
+    const view = await lose();
+    await answeredWith(guard.refundCheckPayments);
+    const { key } = onlyRecord(storage);
+    expect(panel()).not.toHaveTextContent(copy.ifRefund);
+    await press(button(ops.dismiss));
+    expect(panel()).toHaveTextContent(copy.ifRefund);
+    view.unmount();
+    drop.answer = false;
+    api.fetchReturnsByOrder.mockResolvedValueOnce({ outcome: "error", message: "down" });
+    await show();
+    view.unmount();
+    await show();
+    await screen.findByRole("region", { name: ops.recoveryTitle });
+    expect(panel()).toHaveTextContent(copy.ifRefund);
+    await press(within(panel()!).getByRole("button", { name: ops.checkAgain }));
+    expect(posts()).toHaveLength(1);
+    await fillRefund();
+    await press(submit());
+    await press(inDialog(ops.sendAgain));
+    expect(await screen.findByText(copy.refundDone)).toBeInTheDocument();
+    expect(posts()).toHaveLength(2);
+    expect(posts()[1]).toEqual([posts()[0]![0], posts()[0]![1], key]);
+  });
+
+  it("says nothing of Payments when what was lost was no refund", async () => {
+    await lose("replacement");
+    await answeredWith(guard.unknownResult);
+    expect(screen.getByRole("alert")).toHaveTextContent(guard.unknownResult);
+    expect(mocks.refresh).not.toHaveBeenCalled();
+  });
+
+  it("says the conditional warning in Arabic", () => {
+    expect(ar.returnResolution.ifRefund).toContain("المدفوعات");
+    expect(ar.returnResolution.ifRefund).not.toMatch(/[A-Za-z]/);
+  });
+});
+
 describe("the reads of a kept refund", () => {
   const inPanel = (name: string) => within(panel()!).getByRole("button", { name });
   async function lose() {
@@ -460,8 +583,7 @@ describe("a lost or refused refund is never sent again by itself", () => {
     });
     const view = await show();
     await send();
-    await answeredWith(guard.refundCheckPayments);
-    expect(screen.getByRole("alert")).toHaveTextContent(guard.refundCheckPayments);
+    await finishedWith(guard.refundCheckPayments);
     expect(screen.getByRole("alert")).toHaveTextContent(
       copy.storedAmount.replace("{amount}", money),
     );
@@ -530,7 +652,7 @@ describe("a lost or refused refund is never sent again by itself", () => {
     });
     await show();
     await send();
-    await answeredWith(guard.refundCheckPayments);
+    await finishedWith(guard.refundCheckPayments);
     expect(settled()).toBeInTheDocument();
     expect(screen.getByRole("alert")).toHaveTextContent(guard.refundCheckPayments);
     expect(panel()).toBeNull();
@@ -561,7 +683,7 @@ describe("a lost or refused refund is never sent again by itself", () => {
     await press(submit());
     world = refunded("items_accepted");
     await press(inDialog(copy.confirm));
-    await answeredWith(guard.refundCheckPayments);
+    await finishedWith(guard.refundCheckPayments);
     expect(posts()).toEqual([]);
   });
 

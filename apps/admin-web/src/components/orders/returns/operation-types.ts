@@ -56,4 +56,11 @@ export interface ReturnOperationOptions {
    * refund permission every time).
    */
   readonly permits?: (intent: ReturnIntent) => boolean;
+  /**
+   * A one-way operation: after a final answer (success, a final conflict, a stored decision that was read) this owner
+   * starts nothing more, whatever the list on screen or the slot says. Only another scope lifts it.
+   */
+  readonly once?: boolean;
+  /** What to say for THIS intent when its answer never arrived; `null` for the ordinary "not confirmed". */
+  readonly lostText?: (intent: ReturnIntent) => string | null;
 }

@@ -73,6 +73,7 @@ export function AcceptForm(props: AcceptFormProps) {
     version: returnRequest.version,
     allowed: permitted && fresh,
     action: acceptDecisionAction,
+    once: true,
     t,
     successText: () => copy.done,
     onSuccess: () => setDraft({}),
@@ -107,7 +108,8 @@ export function AcceptForm(props: AcceptFormProps) {
   const succeeded = handle.notice?.tone === "success";
   const refusal = handle.notice?.tone === "error" ? handle.notice.text : null;
   // a dialog with nothing left to ask about is closed for good, not waiting to come back
-  if (asking !== null && (!permitted || (asking === "resend" && stored === null && !handle.busy))) {
+  const over = !permitted || handle.finished;
+  if (asking !== null && (over || (asking === "resend" && stored === null && !handle.busy))) {
     setAsking(null);
   }
   useEffect(() => {
