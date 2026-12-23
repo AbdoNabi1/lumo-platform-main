@@ -150,10 +150,15 @@ function failureState(failure: Failure, t: Dictionary, operation: ReturnOperatio
       const details = parseRefusalDetails(code, failure.details);
       const fields = failure.outcome === "invalid" ? failure.fields : [];
       const known = code !== undefined && Object.hasOwn(t.returnGuard.codes, code);
+      // "the highlighted fields" is said only where a form can highlight one: the resolution its amount (and, as before,
+      // whatever else it is refused for), the RMA its number
+      const marked =
+        operation === "resolution" ||
+        (operation === "rma" && fields.some((f) => f.field === "rmaNumber"));
       return {
         ...refused,
         message:
-          !known && failure.outcome === "invalid"
+          !known && marked && failure.outcome === "invalid"
             ? t.formErrors.invalid
             : refusalMessage(code, t.returnGuard),
         fieldErrors: Object.fromEntries(
@@ -616,5 +621,9 @@ async function resolve(formData: FormData): Promise<ReturnActionState> {
         : state;
     }
   }
-  return failureState(result, t, "resolution");
+  const state = failureState(result, t, "resolution");
+  // the API refuses an amount for two reasons it does not tell apart: more than can be refunded, or not verifiable
+  return result.outcome === "invalid" && result.fields.some((f) => f.field === "amountMinor")
+    ? { ...state, message: t.returnGuard.refundAmountRefused }
+    : state;
 }

@@ -45,6 +45,7 @@ export function OperationShell({
   subject,
   recoveryExtra,
   overlay,
+  noticeId,
   children,
 }: {
   readonly operation: ReturnOperation;
@@ -68,6 +69,8 @@ export function OperationShell({
   readonly recoveryExtra?: ReactNode;
   /** A dialog of this operation: it stays while the form is hidden. */
   readonly overlay?: ReactNode;
+  /** For a field that the notice describes. */
+  readonly noticeId?: string;
   readonly children: ReactNode;
 }) {
   const { notice, unsettled, busy, discarding, problem, hold } = handle;
@@ -251,7 +254,7 @@ export function OperationShell({
             <CheckCircle2Icon aria-hidden="true" className="size-4 shrink-0" />
           )}
           {subject !== undefined && <span className="font-medium">{subject.label}</span>}
-          <span>{notice.text}</span>
+          <span id={noticeId}>{notice.text}</span>
           {extra}
           <Button
             ref={dismiss}

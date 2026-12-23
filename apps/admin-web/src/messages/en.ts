@@ -1382,6 +1382,8 @@ export const en = {
    * exactly the backend's refusal codes (`lib/returns/refusals.test.ts` compares them with its source).
    */
   returnGuard: {
+    refundAmountRefused:
+      "This amount is more than can be refunded on this order now, or we couldn't confirm it. Check the order's payments, then enter another amount.",
     reloadRequired: "This page is out of date. Reload it to continue — nothing was changed.",
     capabilityUnavailable:
       "We couldn't read this order's returns, so nothing was changed. Try again.",

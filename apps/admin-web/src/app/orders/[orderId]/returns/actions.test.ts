@@ -1458,3 +1458,128 @@ describe("a refused first submit while a second one is still out", () => {
     );
   });
 });
+
+/* -- T5 D4: a refusal says what is wrong, and never "highlighted fields" with none highlighted ------------------ */
+
+const refused422 = (...fields: string[]) => ({
+  outcome: "invalid",
+  message: "Refund amount exceeds the refundable amount for this order",
+  code: "VALIDATION",
+  fields: fields.map((field) => ({
+    field,
+    message: "could not be verified against Payments/Orders",
+  })),
+});
+
+describe("a refund the API refuses for its amount (T5 D4)", () => {
+  const REFUND = { ...TARGET, outcome: "refund", amountMinor: "500", currency: "EGP" };
+  const submit = (extra: Record<string, string> = {}) =>
+    actions.resolveReturnAction(IDLE, form({ ...REFUND, ...extra }));
+  beforeEach(() => {
+    serveReturn({ status: "items_accepted" });
+  });
+
+  it.each([["en", en] as const, ["ar", ar] as const])(
+    "says so in our words, naming neither cause (%s)",
+    async (locale, copy) => {
+      next.locale = locale;
+      api.submitResolution.mockResolvedValue(refused422("amountMinor"));
+      const state = await submit();
+      expect(state).toMatchObject({
+        message: copy.returnGuard.refundAmountRefused,
+        fieldErrors: { amountMinor: copy.formErrors.invalid },
+        kind: "refused",
+        sent: true,
+        pending: "clear_if_new",
+      });
+      expect(JSON.stringify(state)).not.toMatch(/exceeds|Payments\/Orders/);
+    },
+  );
+
+  it("reads as written, in Egyptian Arabic for Arabic", () => {
+    expect(en.returnGuard.refundAmountRefused).toBe(
+      "This amount is more than can be refunded on this order now, or we couldn't confirm it. Check the order's payments, then enter another amount.",
+    );
+    expect(ar.returnGuard.refundAmountRefused).toBe(
+      "المبلغ ده أكتر من اللي ينفع يترجّع على الطلب دلوقتي، أو ما قدرناش نتأكد منه. راجع مدفوعات الطلب واكتب مبلغ تاني.",
+    );
+  });
+
+  it("keeps the earlier-attempt warning for a reused key", async () => {
+    api.submitResolution.mockResolvedValue(refused422("amountMinor"));
+    expect(await submit({ pendingReused: "true" })).toMatchObject({
+      message: `${en.returnGuard.refundAmountRefused} ${en.returnGuard.attemptUnconfirmed}`,
+    });
+  });
+
+  it.each([
+    ["no field", []],
+    ["another field", ["currency"]],
+  ])("leaves a 422 that names %s as it was", async (_n, fields) => {
+    api.submitResolution.mockResolvedValue(refused422(...fields));
+    expect(await submit()).toMatchObject({ message: en.formErrors.invalid });
+  });
+});
+
+describe("a 422 whose field the form cannot highlight (T5 D4)", () => {
+  const OTHERS = [
+    [
+      "create",
+      actions.createReturnAction,
+      { ...POSTED, ...CREATE_FIELDS },
+      {},
+      "submitCreateReturn",
+    ],
+    ["decision", actions.decideReturnAction, { ...TARGET, approved: "true" }, {}, "submitDecision"],
+    [
+      "rma",
+      actions.generateRmaAction,
+      { ...TARGET, rmaNumber: "R-1" },
+      { status: "approved" },
+      "submitRma",
+    ],
+    ["mark received", actions.markReceivedAction, TARGET, {}, "submitMarkReceived"],
+    [
+      "inspection",
+      actions.recordInspectionAction,
+      { ...TARGET, itemRef: LINE_A, passed: "true", confirmedQuantity: "2" },
+      {},
+      "submitInspection",
+    ],
+    ["reject items", actions.rejectItemsAction, TARGET, {}, "submitRejectItems"],
+    [
+      "accept",
+      actions.acceptDecisionAction,
+      { ...TARGET, ...ACCEPT_FIELDS },
+      {},
+      "submitAcceptDecision",
+    ],
+    ["close", actions.advanceReturnAction, { ...TARGET, toStatus: "closed" }, {}, "submitClose"],
+  ] as const;
+
+  it.each(OTHERS)(
+    "%s says the server refused it, pointing at nothing",
+    async (_n, action, fields, stored, write) => {
+      serveReturn(stored);
+      api[write].mockResolvedValue(refused422("amountMinor"));
+      expect(await action(IDLE, form(fields))).toMatchObject({
+        message: en.returnGuard.refused,
+        kind: "refused",
+      });
+      expect(await action(IDLE, form({ ...fields, pendingReused: "true" }))).toMatchObject({
+        message: expect.stringMatching(`^${en.returnGuard.reasons.refused} `),
+      });
+    },
+  );
+
+  it("points at the RMA number, which its form does highlight", async () => {
+    serveReturn({ status: "approved" });
+    api.submitRma.mockResolvedValue(refused422("rmaNumber"));
+    expect(
+      await actions.generateRmaAction(IDLE, form({ ...TARGET, rmaNumber: "R-1" })),
+    ).toMatchObject({
+      message: en.formErrors.invalid,
+      fieldErrors: { rmaNumber: en.formErrors.invalid },
+    });
+  });
+});

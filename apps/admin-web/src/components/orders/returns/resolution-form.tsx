@@ -86,6 +86,18 @@ export function ResolutionForm(
   const sendable = canPress(eligible, handle) && complete;
   const state = handle.notice?.state;
   const stored = state?.status === "error" ? state.decision : undefined;
+  // an amount the API refused stays marked until it or the outcome is edited, or something is sent again
+  const [refused, setRefused] = useState<{ answer: typeof state; text: string } | null>(null);
+  const [seen, setSeen] = useState(state);
+  if (state !== seen) {
+    setSeen(state);
+    if (state?.status === "error" && state.fieldErrors["amountMinor"] !== undefined) {
+      setRefused({ answer: state, text: handle.notice!.text });
+    }
+  }
+  /** The sentence is on screen once: in the notice while that is this answer's, else at the field. */
+  const inNotice = refused !== null && refused.answer === state;
+  const refusedId = `${id}-refused`;
   const names = {
     refund: life.resolutionOutcomeRefund,
     replacement: life.resolutionOutcomeReplacement,
@@ -150,6 +162,7 @@ export function ResolutionForm(
       eligible={eligible}
       visible={visible}
       reenterHint={t.returnOps.reenter}
+      noticeId={inNotice ? refusedId : undefined}
       recoveryExtra={
         // a restored attempt says nothing of what it was: nothing of it is stored but its key. An answer to an attempt
         // speaks for it; a press that sent nothing does not
@@ -182,7 +195,12 @@ export function ResolutionForm(
           pending={handle.busy}
           disabled={!confirmer.stands}
           refusal={handle.notice?.tone === "error" ? handle.notice.text : null}
-          onConfirm={() => confirmer.confirm(({ intent }) => handle.submit(intent))}
+          onConfirm={() =>
+            confirmer.confirm(({ intent }) => {
+              setRefused(null);
+              handle.submit(intent);
+            })
+          }
         >
           <p className="text-sm font-medium">{ticket?.payload.said}</p>
         </AcceptDialog>
@@ -204,6 +222,7 @@ export function ResolutionForm(
             onChange={(event) => {
               setOutcome(event.target.value as ResolutionOutcomeValue | "");
               setWrong(null);
+              setRefused(null);
             }}
           >
             <option value="">{t.returnAccept.choose}</option>
@@ -226,13 +245,15 @@ export function ResolutionForm(
                 className="w-32"
                 value={typed}
                 disabled={handle.busy}
-                aria-invalid={wrong === "amount" || undefined}
-                aria-describedby={
-                  wrong === "amount" ? `${id}-currency ${errorId}` : `${id}-currency`
-                }
+                aria-invalid={wrong === "amount" || refused !== null || undefined}
+                aria-describedby={[
+                  `${id}-currency`,
+                  ...(wrong === "amount" ? [errorId] : refused !== null ? [refusedId] : []),
+                ].join(" ")}
                 onChange={(event) => {
                   setTyped(event.target.value);
                   setWrong(null);
+                  setRefused(null);
                 }}
               />
               <span id={`${id}-currency`} className="text-muted-foreground text-sm">
@@ -240,6 +261,11 @@ export function ResolutionForm(
               </span>
             </div>
           </div>
+        )}
+        {refused !== null && !inNotice && wrong === null && (
+          <p id={refusedId} className="text-destructive text-xs">
+            {refused.text}
+          </p>
         )}
         {wrong !== null && (
           <p id={errorId} className="text-destructive text-xs">

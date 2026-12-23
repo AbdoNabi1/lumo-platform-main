@@ -903,6 +903,81 @@ describe("an order that cannot be read after a lost refund", () => {
   });
 });
 
+/** T5 D4: the API's 422 on the amount, seen on the page. */
+describe("a refund amount the API refuses", () => {
+  const OVER = {
+    outcome: "invalid",
+    message: "Refund amount exceeds the refundable amount for this order",
+    code: "VALIDATION",
+    fields: [{ field: "amountMinor", message: "could not be verified against Payments/Orders" }],
+  };
+  const said = en.returnGuard.refundAmountRefused;
+  const marked = () => {
+    expect(amount()).toHaveAttribute("aria-invalid", "true");
+    expect(amount()).toHaveAccessibleDescription(`EGP ${said}`);
+    // one visible copy on the page behind the dialog
+    expect(screen.getAllByText(said)).toHaveLength(1);
+  };
+  const unmarked = () => {
+    expect(amount()).not.toHaveAttribute("aria-invalid");
+    expect(amount()).toHaveAccessibleDescription("EGP");
+  };
+
+  async function refuse() {
+    api.submitResolution.mockResolvedValue(OVER);
+    const view = await show();
+    await send();
+    await answeredWith(said);
+    return view;
+  }
+
+  it("says so in the dialog and marks the amount with that sentence, once", async () => {
+    await refuse();
+    marked();
+    expect(screen.queryByText(en.formErrors.invalid)).toBeNull();
+  });
+
+  it("keeps the mark and its reason when the notice is dismissed", async () => {
+    await refuse();
+    await press(button(ops.dismiss));
+    marked();
+  });
+
+  it("drops the mark when the amount is edited", async () => {
+    await refuse();
+    await set(amount()!, "1.00");
+    unmarked();
+  });
+
+  it("drops the mark when the outcome is edited", async () => {
+    await refuse();
+    await set(outcome(), "repair");
+    await set(outcome(), "refund");
+    unmarked();
+  });
+
+  it("does not mark the amount for a refusal that names no amount", async () => {
+    api.submitResolution.mockResolvedValue({ ...OVER, fields: [] });
+    await show();
+    await send();
+    await answeredWith(en.formErrors.invalid);
+    unmarked();
+  });
+
+  it("sends another amount under a new key after a first refusal", async () => {
+    await refuse();
+    api.submitResolution.mockResolvedValue({ outcome: "ok", data: {} });
+    await set(amount()!, "10.00");
+    await press(submit());
+    await press(inDialog(copy.confirm));
+    expect(await screen.findByText(copy.refundDone)).toBeInTheDocument();
+    expect(posts()).toHaveLength(2);
+    expect(posts()[1]![1]).toMatchObject({ amountMinor: 1000 });
+    expect(posts()[1]![2]).not.toBe(posts()[0]![2]);
+    expect(screen.queryByText(said)).toBeNull();
+  });
+});
+
 describe("a lost or refused refund is never sent again by itself", () => {
   const FAILURES: [string, () => Promise<unknown>][] = [
     ["a thrown call", () => Promise.reject(new Error("network"))],
