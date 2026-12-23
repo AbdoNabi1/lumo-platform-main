@@ -127,8 +127,6 @@ auditConfig:
     # moving is a major upgrade across every service. JSON request bodies stay under Fastify's
     # default 1 MiB body limit, which bounds the array size. Revisit with the zod 4 upgrade.
     - GHSA-mrhx-c7xc-m3w5
-    # 2026-12-21: parse5 <8.1.1 (low-surrogate pairing DoS). Every patched release is parse5 8, while
-    # jsdom (the vitest DOM environment) pins parse5 ^7. Reached only via jsdom <- vitest /
-    # @vitest/coverage-v8 in test runs; `pnpm why parse5 -r --prod` finds no production path, so no
-    # built image or service parses HTML with it. Revisit when jsdom moves to parse5 8.
-    - GHSA-wp8c-jm64-5g84
+
+patchedDependencies:
+  next@15.5.28: patches/next@15.5.28.patch

@@ -20,9 +20,12 @@ WORKDIR /app
 # ---- builder: deterministic install (frozen lockfile) + Prisma client generation (postinstall) ----
 FROM base AS builder
 ENV CI=1
-# Cacheable dependency layer: `pnpm fetch` needs only the lockfile, so it is re-run only when the
-# lockfile changes — not on every source edit (BuildKit-friendly layering).
-COPY pnpm-lock.yaml .npmrc ./
+# Cacheable dependency layer: `pnpm fetch` needs no source, so it is re-run only when the lockfile,
+# the workspace settings or a patch change — not on every source edit (BuildKit-friendly layering).
+# pnpm-workspace.yaml `patchedDependencies` names files under patches/; fetch fails without both.
+# With the workspace file present, fetch also runs the `allowBuilds` dependency build scripts.
+COPY pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
+COPY patches ./patches
 RUN pnpm fetch
 COPY . .
 RUN pnpm install --frozen-lockfile --prefer-offline

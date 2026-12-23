@@ -16,6 +16,8 @@ WORKDIR /app
 # ── Dependencies ──────────────────────────────────────────────────────────────
 FROM base AS deps
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
+# pnpm-workspace.yaml `patchedDependencies` names files under patches/; the install needs them.
+COPY patches ./patches
 COPY apps/admin-web/package.json ./apps/admin-web/package.json
 COPY packages ./packages
 # No `--mount=type=cache` here. Railway's builder rejects a cache mount whose id lacks its own
