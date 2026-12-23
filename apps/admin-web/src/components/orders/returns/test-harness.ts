@@ -122,24 +122,33 @@ export function returnableLine(ref: string, available: number, ordered = 2, bloc
   };
 }
 
-let heldRead: { operation: string; wait: Promise<void> } | null = null;
+let heldRead: { operation: string; wait: Promise<void>; read?: Promise<unknown> } | null = null;
 
 /** For a `readPending` mock: the slot is read now, and a held read hands over what it saw only on release. */
 export async function gatedRead<T>(operation: string, read: Promise<T>): Promise<T> {
-  const held = heldRead?.operation === operation ? heldRead.wait : null;
-  if (held !== null) heldRead = null;
+  const held = heldRead?.operation === operation ? heldRead : null;
+  if (held !== null) {
+    held.read = read;
+    heldRead = null;
+  }
   const seen = await read;
-  await held;
+  await held?.wait;
   return seen;
 }
 
 /** Holds the next read of that operation's slot; what is returned lets it go, stale by then. */
 export function holdNextRead(operation: string): () => Promise<void> {
   let release!: () => void;
-  heldRead = { operation, wait: new Promise<void>((yes) => (release = yes)) };
+  const hold: NonNullable<typeof heldRead> = {
+    operation,
+    wait: new Promise<void>((yes) => (release = yes)),
+  };
+  heldRead = hold;
   return () =>
     act(async () => {
       release();
+      // the read may still be on its digest: it has to have arrived for what follows to mean anything
+      await hold.read;
       await new Promise((yes) => setTimeout(yes, 0));
     });
 }

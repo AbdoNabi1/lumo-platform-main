@@ -246,6 +246,9 @@ const choose = (element: HTMLElement, value: string) =>
 const options = (element: HTMLSelectElement) => [...element.options].map((option) => option.value);
 const dialog = () => screen.queryByRole("dialog");
 const confirm = (name: string = acceptLabel) => within(dialog()!).getByRole("button", { name });
+/** A send waits for its digest, so it has left and been answered only once the screen says what with. */
+const answered = async (said: string = en.returnGuard.unknownResult) =>
+  expect((await screen.findAllByText(said, { exact: false })).length).toBeGreaterThan(0);
 const posts = () =>
   api.submitAcceptDecision.mock.calls as [
     string,
@@ -336,6 +339,7 @@ describe("missing evidence", () => {
       await choose(select(), "discard");
       await press(button(acceptLabel));
       await press(confirm());
+      await answered();
       expect(posts()[0]![1].lines).toMatchObject([{ disposition: "discard", itemId: null }]);
     },
   );
@@ -398,6 +402,7 @@ describe("the choices", () => {
     await choose(select(), "refurbish");
     await press(button(acceptLabel));
     await press(confirm());
+    await answered();
     expect(posts()[0]![1].lines).toMatchObject([{ disposition: "refurbish", itemId: null }]);
   });
 
@@ -421,6 +426,7 @@ describe("the choices", () => {
     expect(line().getByText(said)).toBeInTheDocument();
     await press(button(acceptLabel));
     await press(confirm());
+    await answered();
     expect(posts()[0]![1].lines).toMatchObject([{ disposition: "restock", itemId: null }]);
   });
 
@@ -457,6 +463,7 @@ describe("the location", () => {
     );
     await press(button(acceptLabel));
     await press(confirm());
+    await answered();
     expect(posts()[0]![1]).toEqual({
       expectedVersion: 3,
       lines: [{ orderItemRef: LINE_A, disposition: "restock", itemId: ITEM_1, quantity: 2 }],
@@ -476,6 +483,7 @@ describe("the location", () => {
     await choose(location()!, ITEM_2);
     await press(button(acceptLabel));
     await press(confirm());
+    await answered();
     expect(posts()[0]![1].lines).toMatchObject([{ itemId: ITEM_2 }]);
   });
 
@@ -561,6 +569,7 @@ describe("the location", () => {
     expect(dialog()).not.toBeNull();
     expect(dialog()!.textContent).not.toBe(said);
     await press(confirm());
+    await answered();
     expect(posts()).toHaveLength(1);
   });
 
@@ -682,6 +691,7 @@ describe("the confirm", () => {
     await choose(location()!, ITEM_2);
     await press(button(acceptLabel));
     await press(confirm());
+    await answered(en.returnGuard.codes.RESTOCK_LOCATION_REQUIRED);
     expect(posts()[1]![1].lines).toMatchObject([{ itemId: ITEM_2 }]);
   });
 });
@@ -713,6 +723,7 @@ describe("what the server did", () => {
     const view = await show();
     await restockAndOpen();
     await press(confirm());
+    expect(await screen.findByText(copy.done)).toBeInTheDocument();
     await reread(view);
     expect(result()).toHaveTextContent(capped);
     expect(result()).not.toHaveTextContent(restocked);
@@ -822,6 +833,7 @@ describe("a lost accept", () => {
     expect(screen.queryByRole("region", { name: ops.recoveryTitle })).toBeNull();
     await press(button(acceptLabel));
     await press(confirm());
+    await answered();
     expect(posts()[1]![2]).not.toBe(key);
   });
 
@@ -877,6 +889,7 @@ describe("what the server will refuse is not offered", () => {
     }
     await press(button(acceptLabel));
     await press(confirm());
+    await answered();
     expect(posts()).toHaveLength(1);
   });
 
@@ -963,6 +976,7 @@ describe("what the server will refuse is not offered", () => {
     const view = await show();
     await restockAndOpen();
     await press(confirm());
+    await answered();
     await press(confirm(ops.cancel));
     world = { ...listWith({ more: { approved: false } }, blockedA()), unreadable: [unreadable] };
     await reread(view);
@@ -1016,7 +1030,7 @@ describe("a final answer finishes the accept", () => {
     await restockAndOpen();
     await press(confirm());
     const held = () => screen.queryByRole("region", { name: ops.provenTitle });
-    expect(held()).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: ops.provenTitle })).toBeInTheDocument();
     storage.failing.clear();
     await press(within(held()!).getByRole("button", { name: ops.checkAgain }));
     expect(held()).toBeNull();
@@ -1034,6 +1048,7 @@ describe("the reads of a stored accept", () => {
     const view = await show();
     await restockAndOpen();
     await press(confirm());
+    await answered();
     await press(confirm(ops.cancel));
     expect(panel()).toBeInTheDocument();
     return view;
@@ -1115,6 +1130,7 @@ describe("one dialog on the page", () => {
     const view = await show();
     await restockAndOpen();
     await press(confirm());
+    await answered();
     await press(confirm(ops.cancel));
     return view;
   }
@@ -1164,6 +1180,7 @@ describe("one dialog on the page", () => {
     await choose(card(RETURN_ID).getByLabelText(copy.dispositionLabel), "restock");
     await press(card(RETURN_ID).getByRole("button", { name: acceptLabel }));
     await press(confirm());
+    await answered();
     await press(confirm(ops.cancel));
     await choose(card(other).getByLabelText(copy.dispositionLabel), "restock");
     const digest = holdDigest();
