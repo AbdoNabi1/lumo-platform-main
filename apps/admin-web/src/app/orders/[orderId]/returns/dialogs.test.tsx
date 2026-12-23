@@ -452,6 +452,8 @@ describe("the shell leaves another dialog's focus alone (blocker 7)", () => {
         await press(within(opened).getByRole("button", { name: copy.rejectItems }));
       }
       await act(async () => answer.resolve({ outcome: "forbidden" }));
+      // a send waits for its digest: the refusal on screen is what says it has been answered
+      await (opened ? within(opened) : screen).findByRole("alert");
       if (opened) await press(within(opened).getByRole("button", { name: ops.cancel }));
       await press(button(trigger()));
       const dialog = screen.getByRole("dialog");

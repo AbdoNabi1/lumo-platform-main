@@ -174,6 +174,9 @@ async function fillRefund(text = "12.50") {
   await set(outcome(), "refund");
   await set(amount()!, text);
 }
+/** A send waits for its digest, so it has left and been answered only once the confirm says what with. */
+const saidInDialog = async (said: string = guard.unknownResult) =>
+  expect(await within(dialog()!).findByRole("alert")).toHaveTextContent(said);
 /** The confirm says what answered; then it is closed to read the page behind it. */
 async function answeredWith(text: string) {
   expect(await within(dialog()!).findByRole("alert")).toHaveTextContent(text);
@@ -297,6 +300,7 @@ describe("the amount", () => {
     await fillRefund(typed);
     await press(submit());
     await press(inDialog(copy.confirm));
+    await saidInDialog();
     expect(posts()[0]![1]).toEqual({ outcome: "refund", amountMinor: minor, currency });
   });
 
@@ -355,12 +359,14 @@ describe("the amount that is confirmed is the amount that is sent", () => {
       await open();
       expect(within(dialog()!).getByText(summary)).toBeInTheDocument();
       await press(inDialog(t.returnResolution.confirm));
+      await saidInDialog(t.returnGuard.unknownResult);
       const sent = { outcome: "refund", amountMinor: minor, currency };
       expect(posts().map((call) => call[1])).toEqual([sent]);
       await press(inDialog(t.returnOps.cancel));
       await open();
       expect(within(dialog()!).getByText(summary)).toBeInTheDocument();
       await press(inDialog(t.returnOps.sendAgain));
+      await saidInDialog(t.returnGuard.unknownResult);
       expect(posts().map((call) => call[1])).toEqual([sent, sent]);
       expect(posts()[1]![2]).toBe(posts()[0]![2]);
     },
@@ -385,6 +391,7 @@ describe("the amount that is confirmed is the amount that is sent", () => {
     await press(submit());
     expect(within(dialog()!).getByText("Refund: EGP 9,999,999,999,999.99")).toBeInTheDocument();
     await press(inDialog(copy.confirm));
+    await saidInDialog();
     expect(posts()[0]![1]).toMatchObject({ amountMinor: 999999999999999 });
   });
 });

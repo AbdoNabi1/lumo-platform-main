@@ -281,6 +281,8 @@ describe("losing a permission hides controls and forgets nothing (blocker 4)", (
     const view = await show();
     fill();
     await press(screen.getByRole("button", { name: copy.submit }));
+    // the role is lowered only once the create has left and been answered: before that it is not sent at all
+    expect(await screen.findByText(guard.unknownResult)).toBeInTheDocument();
     who = { ...who, roles: ["viewer"] };
     await refresh(view);
     await press(button(ops.startOver));
@@ -394,6 +396,7 @@ describe("a stale screen starts and links nothing (blocker 4)", () => {
     api.submitDecision.mockResolvedValue({ outcome: "unknown" });
     const view = await show();
     await press(button(life.approve));
+    expect(await screen.findByText(guard.unknownResult)).toBeInTheDocument();
     failing = true;
     await refresh(view);
     expect(panelButtons()).toEqual([ops.checkAgain, ops.forget]);

@@ -110,6 +110,7 @@ describe("two sizes of one product are told apart (blocker 10)", () => {
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: copy.submit }));
     });
+    expect(await screen.findByText(en.returnGuard.unknownResult)).toBeInTheDocument();
     expect(api.submitCreateReturn.mock.calls[0]![0]).toMatchObject({
       items: [{ orderItemRef: LINE_B }],
     });

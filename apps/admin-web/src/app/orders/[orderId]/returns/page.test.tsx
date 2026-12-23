@@ -293,7 +293,7 @@ describe("a create whose reply was lost", () => {
     await press(createButton());
     expect(await screen.findByText(ops.mismatch)).toBeInTheDocument();
     await press(createButton());
-    expect(screen.getByText(ops.mismatch)).toBeInTheDocument();
+    expect(await screen.findByText(ops.mismatch)).toBeInTheDocument();
     expect(creates()).toHaveLength(1);
   });
 
