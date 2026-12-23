@@ -228,17 +228,13 @@ async function resolveStaffNames(
   if (ids.length === 0) return new Map();
   try {
     const found = await admin.actorLabels.labels(tenantId, ids);
-    const names = new Map(
+    return new Map(
       ids.flatMap((id) => {
         const name = found.get(id)?.trim() ?? "";
         // an invited account is called by its address until someone renames it
         return name === "" || name.includes("@") ? [] : [[id, name] as const];
       }),
     );
-    if (names.size < ids.length) {
-      logger.warn("return staff names missing", { tenantId, missing: ids.length - names.size });
-    }
-    return names;
   } catch (error) {
     logger.warn("return staff names unavailable", {
       tenantId,

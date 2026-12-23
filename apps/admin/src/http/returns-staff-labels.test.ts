@@ -187,7 +187,7 @@ describe("staff names on the plural returns read", () => {
       ],
     ],
   ] as [string, [string, string][]][])(
-    "leaves the label out for %s, and warns with a count only",
+    "leaves the label out for %s, which is ordinary and not warned about",
     async (_n, known) => {
       answer = async () => new Map(known);
       const { list } = await twoDecided();
@@ -196,9 +196,7 @@ describe("staff names on the plural returns read", () => {
         expect(label).toBe(actorId === "staff-admin" ? "Amira" : undefined);
       }
       expect(JSON.stringify(listed)).not.toContain("@");
-      expect(warn.mock.calls).toEqual([
-        ["return staff names missing", { tenantId: HARNESS_TENANT, missing: 1 }],
-      ]);
+      expect(warn).not.toHaveBeenCalled();
     },
   );
 

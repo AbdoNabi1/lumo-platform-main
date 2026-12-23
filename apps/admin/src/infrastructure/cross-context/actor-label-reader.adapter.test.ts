@@ -69,6 +69,18 @@ describe("PrismaActorLabelReader", () => {
     expect([...labels]).toEqual([["staff-1", "Amira"]]);
   });
 
+  it("a display name that is an email address is omitted", async () => {
+    const { prisma } = recorder([
+      { externalId: "staff-1", displayName: "Amira" },
+      { externalId: "staff-2", displayName: "owner@example.test" },
+    ]);
+    const labels = await new PrismaActorLabelReader({ prisma }).labels("tenant-a", [
+      "staff-1",
+      "staff-2",
+    ]);
+    expect([...labels]).toEqual([["staff-1", "Amira"]]);
+  });
+
   it("an unknown id is absent, not an error", async () => {
     const { prisma } = recorder([{ externalId: "staff-1", displayName: "Amira" }]);
     const labels = await new PrismaActorLabelReader({ prisma }).labels("tenant-a", [
