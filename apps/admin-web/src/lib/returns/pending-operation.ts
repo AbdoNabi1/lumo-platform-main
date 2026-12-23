@@ -21,7 +21,7 @@ import type { SubmittedCreateLine } from "./write-proof";
  * operation and line. It holds a key and a fingerprint (plus an accept's canonical choices): never notes, never
  * credentials. A storage that cannot be used is REPORTED; a new key is never minted in its place. One slot holds one key:
  * a start writes only over the slot it read. A record leaves it on positive final proof, on the answer to a sole fresh
- * start, or when a person discards what they were shown: a refusal says nothing about a call that has not finished.
+ * start, or when a person discards the exact text they were shown: a refusal says nothing about a call that has not finished.
  * Client-safe.
  */
 
@@ -72,15 +72,13 @@ export interface PendingRecord {
   readonly denied?: true;
 }
 
-/** Exactly what a person was shown in a slot: a record, or the text of one that cannot be read. */
+/** What a reuse-only start takes up again, compared after the slot has been validated. */
 export type ObservedRecord = {
   readonly kind: "record";
   readonly key: string;
   readonly starts: number;
   readonly fingerprint: string;
 };
-
-export type ObservedSlot = ObservedRecord | { readonly kind: "invalid"; readonly raw: string };
 
 export function observedRecord(record: PendingRecord): ObservedRecord {
   const { key, starts, fingerprint } = record;
@@ -190,7 +188,7 @@ const acceptShape = shape({
   ),
 });
 
-/** `observed` is the slot's text as read: what a person who reconciles it hands back to {@link discardPending}. */
+/** `observed` is the slot's text as read: what a person who reconciles it hands back to {@link discardPending}. Never shown. */
 export interface InvalidSlot {
   readonly status: "invalid";
   readonly observed: string;
@@ -201,7 +199,7 @@ export type PendingRead =
   | { readonly status: "unavailable" }
   /** Unreadable, edited or another scope's record: the earlier operation must be reconciled by a person. */
   | InvalidSlot
-  | { readonly status: "found"; readonly record: PendingRecord };
+  | { readonly status: "found"; readonly record: PendingRecord; readonly observed: string };
 
 /** The slot's text, `null` when empty, `undefined` when the storage cannot be read. */
 function readSlot(storage: PendingStorage, scope: PendingScope): string | null | undefined {
@@ -249,7 +247,7 @@ async function parseSlot(raw: string | null, scope: PendingScope): Promise<Pendi
     if ((await acceptFingerprint(scope.returnId, expectedVersion, lines)) !== record["fingerprint"])
       return invalid;
   }
-  return { status: "found", record: record as unknown as PendingRecord };
+  return { status: "found", record: record as unknown as PendingRecord, observed: raw };
 }
 
 /** One submit's hold on a slot: what it posts, and what it may later settle. */
@@ -388,7 +386,7 @@ export interface PendingSettled extends PendingRemoval {
 function removeIf(
   storage: PendingStorage | null,
   scope: PendingScope,
-  matches: (record: Readonly<Record<string, unknown>> | null, raw: string) => boolean,
+  matches: (record: Readonly<Record<string, unknown>> | null) => boolean,
 ): PendingRemoval {
   if (storage === null) return { status: "unavailable" };
   const raw = readSlot(storage, scope);
@@ -400,7 +398,7 @@ function removeIf(
   } catch {
     // unreadable: only a person who saw this text may remove it
   }
-  if (!matches(isRecord(record) ? record : null, raw)) return { status: "kept" };
+  if (!matches(isRecord(record) ? record : null)) return { status: "kept" };
   try {
     storage.removeItem(storageKey(scope));
   } catch {
@@ -455,21 +453,34 @@ function markDenied(storage: PendingStorage | null, scope: PendingScope, key: st
   }
 }
 
+/** Drops the record of a proven success that could not be removed when it was proven. Sends nothing. */
+export function clearProven(
+  storage: PendingStorage | null,
+  scope: PendingScope,
+  key: string,
+): PendingRemoval {
+  return removeIf(storage, scope, (record) => record !== null && record["key"] === key);
+}
+
 /**
  * The explicit discard: a person has reconciled the earlier operation and gives its key up. The slot must still hold
- * exactly what they were shown — the same key, starts and intent, or the same unreadable text — and it is compared in
- * the step that removes it.
+ * exactly the text they were shown — a record that changed in any way, or stopped being valid, is asked about again —
+ * and it is read once and compared in the step that removes it.
  */
 export function discardPending(
   storage: PendingStorage | null,
   scope: PendingScope,
-  observed: ObservedSlot,
+  seen: string,
 ): PendingDiscard {
   if (storage === null) return { status: "unavailable" };
-  if (readSlot(storage, scope) === null) return { status: "gone" };
-  return removeIf(storage, scope, (record, raw) =>
-    observed.kind === "invalid"
-      ? raw === observed.raw
-      : record !== null && isObserved(record, observed),
-  );
+  const raw = readSlot(storage, scope);
+  if (raw === undefined) return { status: "unavailable" };
+  if (raw === null) return { status: "gone" };
+  if (raw !== seen) return { status: "kept" };
+  try {
+    storage.removeItem(storageKey(scope));
+  } catch {
+    return { status: "unavailable" };
+  }
+  return { status: "cleared" };
 }

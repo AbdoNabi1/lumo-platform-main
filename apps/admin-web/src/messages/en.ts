@@ -1091,6 +1091,8 @@ export const en = {
     factsChanged: "The page changed before this could be sent, so nothing was sent.",
     storageAfter:
       "This browser couldn't update the saved attempt. Check the returns before you do it again.",
+    provenTitle: "Done, but still saved here",
+    provenBody: "Check again to clear the saved request. Nothing is sent.",
     what: {
       create: "open a return",
       decision: "approve or reject this return",

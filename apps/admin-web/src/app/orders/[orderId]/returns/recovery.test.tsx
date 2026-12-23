@@ -285,22 +285,24 @@ describe("the discard takes exactly what was shown (blocker 5)", () => {
   const confirm = (dialog: HTMLElement) =>
     press(within(dialog).getByRole("button", { name: ops.startOver }));
 
-  it("does not take a hold that another start took while it was being removed", async () => {
+  it("takes nothing when the slot is replaced on the read that compares", async () => {
     const dialog = await openDiscard();
     const getItem = storage.getItem;
     const newer = JSON.stringify({ ...record(), starts: 2 });
     const name = slot();
-    let read = false;
+    let replaced = false;
     storage.getItem = (key) => {
-      const value = getItem(key);
-      if (!read) {
-        read = true;
-        queueMicrotask(() => storage.data.set(name, newer));
+      if (!replaced) {
+        replaced = true;
+        storage.data.set(name, newer);
       }
-      return value;
+      return getItem(key);
     };
+    const removals = vi.spyOn(storage, "removeItem");
     await confirm(dialog);
+    expect(removals).not.toHaveBeenCalled();
     expect([...storage.data.values()]).toEqual([newer]);
+    expect(within(dialog).getByText(ops.changed)).toBeInTheDocument();
   });
 
   it("says the attempt was settled elsewhere when it has gone, not that it was discarded", async () => {
@@ -431,12 +433,11 @@ describe("a failure on the way is said, and never read as nothing (blocker 6)", 
     expect(screen.getByText(ops.storageAfter)).toBeInTheDocument();
     expect(noPanel()).toBeNull();
     expect(document.body.textContent).not.toContain("nothing was sent");
-    // the key is still held: the same entry cannot mint a second one
-    const key = creates()[0]![1];
+    // the key is still held: nothing can be started until the record has been cleared
     fill();
-    await press(createSubmit());
-    await waitFor(() => expect(creates()).toHaveLength(2));
-    expect(creates()[1]![1]).toBe(key);
+    expect(createSubmit()).toBeDisabled();
+    fireEvent.submit(createSubmit().closest("form")!);
+    expect(creates()).toHaveLength(1);
   });
 });
 

@@ -238,7 +238,8 @@ describe("the facts are checked again before anything is taken or posted (blocke
       once = true;
       act(() => view.rerender(lowered));
     };
-    await press(button(life.approve));
+    // not inside an act: the take happens after the digest, and the wait below must see it as it lands
+    fireEvent.click(button(life.approve));
     expect(await screen.findByText(ops.factsChanged)).toBeInTheDocument();
     expect(once).toBe(true);
     expect(api.submitDecision).not.toHaveBeenCalled();

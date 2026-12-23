@@ -2,24 +2,31 @@
 
 import { startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import type { ReturnActionResult, ReturnActionState } from "@/lib/returns/action-state";
+import type { ReturnActionState } from "@/lib/returns/action-state";
 import { answerMessage } from "@/lib/returns/open-attempt";
 import {
   beginPending,
+  clearProven,
   discardPending,
   PENDING_REUSED_FIELD,
   readPending,
   settlePending,
   tabStorage,
   type ObservedRecord,
-  type ObservedSlot,
   type PendingAttempt,
   type PendingScope,
-  type ReturnOperation,
 } from "@/lib/returns/pending-operation";
 import { RETURNS_UI_VERSION, RETURNS_UI_VERSION_FIELD } from "@/lib/returns/ui-version";
-import type { Dictionary } from "@/messages/en";
+import type { OperationNotice, ReturnIntent, ReturnOperationOptions } from "./operation-types";
 import { driftOf, holdsKey, unsettledOf, type Unsettled } from "./unsettled";
+
+export type {
+  OperationNotice,
+  ReturnAction,
+  ReturnIdentity,
+  ReturnIntent,
+  ReturnOperationOptions,
+} from "./operation-types";
 
 /**
  * Wave 3b-1b-3 — the ONE client owner of a return operation: restore, a synchronous lock, the pending record, the
@@ -29,48 +36,6 @@ import { driftOf, holdsKey, unsettledOf, type Unsettled } from "./unsettled";
  * While the slot holds an unsettled attempt there is one way to send: the form itself, reuse-only. It takes that exact
  * record up again with what was entered this time, or it sends nothing.
  */
-
-/** Both from the server's session; either one missing turns every operation off. */
-export interface ReturnIdentity {
-  readonly tenantId: string | null;
-  readonly principalId: string | null;
-}
-
-export interface ReturnIntent {
-  /** Everything posted besides the UI version, the order, the return and the key. */
-  readonly fields: readonly (readonly [string, string])[];
-  readonly fingerprint: () => Promise<string | null>;
-}
-
-export type ReturnAction = (
-  previous: ReturnActionState,
-  formData: FormData,
-) => Promise<ReturnActionState>;
-
-export interface OperationNotice {
-  readonly tone: "success" | "error";
-  readonly text: string;
-  readonly state: ReturnActionState;
-}
-
-export interface ReturnOperationOptions {
-  readonly operation: ReturnOperation;
-  readonly identity: ReturnIdentity;
-  readonly orderId: string;
-  readonly returnId: string | null;
-  readonly lineRef?: string | null;
-  readonly action: ReturnAction;
-  readonly t: Dictionary;
-  readonly successText: (result: ReturnActionResult | undefined, intent: ReturnIntent) => string;
-  readonly onSuccess?: () => void;
-  /** The return version on screen, for an operation on a return; `null` for a create. */
-  readonly version: number | null;
-  /**
-   * The role may, and a successful current read still has what this acts on. It gates every start and resend; checking
-   * and discarding stay open without it.
-   */
-  readonly allowed: boolean;
-}
 
 type HeldAttempt = PendingAttempt & { readonly fingerprint: string };
 
@@ -96,12 +61,15 @@ export function useReturnOperation(options: ReturnOperationOptions) {
   const [problem, setProblem] = useState<string | null>(null);
   const [unsettled, setUnsettled] = useState<Unsettled | null>(null);
   const [discarding, setDiscarding] = useState<{ readonly changed: boolean } | null>(null);
+  /** The key of a proven success whose record is still in the slot: nothing is started until it is cleared. */
+  const [proven, setProven] = useState<string | null>(null);
   const lock = useRef(false);
   /** Open from the press on Start over / Forget until the dialog is gone. */
   const dialogOpen = useRef(false);
   /** A later open or a Cancel makes an earlier read's answer void. */
   const generation = useRef(0);
-  const shown = useRef<ObservedSlot | null>(null);
+  /** The slot's text behind the discard dialog. It stays here: never rendered, logged or put in state. */
+  const shown = useRef<string | null>(null);
   /** What is true NOW, for a submit that is still on its way out: its own closure holds what was true at the press. */
   const live = useRef({ allowed, version, mounted: false });
 
@@ -172,6 +140,21 @@ export function useReturnOperation(options: ReturnOperationOptions) {
     version,
   });
 
+  /**
+   * The one way the slot is taken into the screen after the first restore. Only a read that succeeded may change what
+   * is known, or end recovery: an unreadable slot keeps the previous observation and is said. `null`: overtaken.
+   */
+  const reconcile = async (at: PendingScope, current: () => boolean = () => true) => {
+    const read = await readPending(tabStorage(), at);
+    if (!current()) return null;
+    if (read.status === "unavailable") setProblem(t.returnOps.storage);
+    else {
+      setProblem(null);
+      setUnsettled(unsettledOf(read));
+    }
+    return read;
+  };
+
   const perform = async (
     at: PendingScope,
     intent: ReturnIntent,
@@ -183,9 +166,15 @@ export function useReturnOperation(options: ReturnOperationOptions) {
     const storage = tabStorage();
     const stale = () =>
       !live.current.mounted || !live.current.allowed || live.current.version !== version;
+    /** A hold that sends nothing: a fresh one is given back, and the slot is read again as it now is. */
+    const giveBack = async () => {
+      if (held === null) return;
+      settlePending(storage, at, held, { ...unknownAnswer(), sent: false });
+      if (live.current.mounted) await reconcile(at);
+    };
     /** Nothing leaves; said only to a screen that is still there. */
-    const abandon = () => {
-      if (held !== null) settlePending(storage, at, held, { ...unknownAnswer(), sent: false });
+    const abandon = async () => {
+      await giveBack();
       if (live.current.mounted) failed(t.returnOps.factsChanged);
     };
     try {
@@ -197,9 +186,10 @@ export function useReturnOperation(options: ReturnOperationOptions) {
       });
       if (begun.status === "unavailable") return failed(t.returnOps.storage);
       if (begun.status === "moved") {
-        const now = unsettledOf(await readPending(storage, at));
-        setUnsettled(now);
-        return failed(now === null ? t.returnOps.settledElsewhere : t.returnOps.movedNotSent);
+        const now = await reconcile(at);
+        return failed(
+          now?.status === "none" ? t.returnOps.settledElsewhere : t.returnOps.movedNotSent,
+        );
       }
       if (begun.status === "mismatch") {
         setUnsettled(unsettledOf({ status: "found", record: begun.record }));
@@ -236,9 +226,14 @@ export function useReturnOperation(options: ReturnOperationOptions) {
         setProblem(t.returnOps.storageAfter);
 
       if (answer.status === "success") {
-        // proven: nothing is offered again for this key, whatever is left in the slot
-        const left = unsettledOf(read);
-        setUnsettled(left !== null && !holdsKey(left, held.key) ? left : null);
+        // proven: nothing is offered again for this key; while the slot may still hold it, nothing is started
+        const left = read.status === "unavailable" ? undefined : unsettledOf(read);
+        const stillHeld =
+          left === undefined
+            ? settled.status !== "cleared"
+            : left !== null && holdsKey(left, held.key);
+        setProven(stillHeld ? held.key : null);
+        setUnsettled(!stillHeld && left ? left : null);
         options.onSuccess?.();
         router.refresh();
         return;
@@ -255,7 +250,7 @@ export function useReturnOperation(options: ReturnOperationOptions) {
     } catch {
       if (phase === "before") {
         // a slot taken for a request that never left is given back
-        if (held !== null) settlePending(storage, at, held, { ...unknownAnswer(), sent: false });
+        await giveBack();
         failed(t.returnOps.notSent);
       } else if (phase === "sent") {
         setUnsettled(held === null ? null : heldAttempt(held));
@@ -268,7 +263,7 @@ export function useReturnOperation(options: ReturnOperationOptions) {
 
   /** The form's submit: a new attempt, or the unsettled one again. */
   const submit = (intent: ReturnIntent) => {
-    if (scope === null || !allowed || lock.current || dialogOpen.current) return;
+    if (scope === null || !allowed || lock.current || dialogOpen.current || proven !== null) return;
     const observed = unsettled?.observed ?? null;
     if (observed?.kind === "invalid" || drift !== null) return;
     lock.current = true;
@@ -281,18 +276,6 @@ export function useReturnOperation(options: ReturnOperationOptions) {
     });
   };
 
-  /** The slot now; `undefined` when it cannot be read, which is not the same as nothing saved. */
-  const read = async (): Promise<Unsettled | null | undefined> => {
-    if (scope === null) return undefined;
-    const now = await readPending(tabStorage(), scope);
-    if (now.status !== "unavailable") {
-      setProblem(null);
-      return unsettledOf(now);
-    }
-    setProblem(t.returnOps.storage);
-    return undefined;
-  };
-
   const closeDiscard = () => {
     generation.current += 1;
     shown.current = null;
@@ -302,13 +285,13 @@ export function useReturnOperation(options: ReturnOperationOptions) {
 
   /** Shows what is in the slot now in the discard dialog, or closes it when there is nothing to give up. */
   const showSlot = async (changed: boolean) => {
+    if (scope === null) return;
     const mine = ++generation.current;
     shown.current = null;
-    const now = await read();
-    if (mine !== generation.current) return;
-    if (now === undefined) return closeDiscard();
-    setUnsettled(now);
-    if (now === null) {
+    const now = await reconcile(scope, () => mine === generation.current);
+    if (now === null) return;
+    if (now.status === "unavailable") return closeDiscard();
+    if (now.status === "none") {
       closeDiscard();
       return failed(t.returnOps.settledElsewhere);
     }
@@ -324,6 +307,7 @@ export function useReturnOperation(options: ReturnOperationOptions) {
     drift,
     recovering,
     discarding,
+    provenHeld: proven !== null,
     /** Why nothing can be started here, when it is not about the return's own state. */
     blocked: unusable ? t.returnOps.storage : null,
     ready:
@@ -332,16 +316,27 @@ export function useReturnOperation(options: ReturnOperationOptions) {
       restored &&
       !unusable &&
       !busy &&
+      proven === null &&
       (unsettled === null || recovering),
     /** Something a person still has to see or settle: its owner stays on screen whatever else changes. */
     outstanding:
-      busy || notice !== null || problem !== null || unsettled !== null || discarding !== null,
+      busy ||
+      notice !== null ||
+      problem !== null ||
+      unsettled !== null ||
+      discarding !== null ||
+      proven !== null,
     submit,
+    /** Reads the page and the slot again; for a proven key, removes that record. Sends nothing. */
     check: () => {
       router.refresh();
-      void read().then((now) => {
-        if (now !== undefined) setUnsettled(now);
-      });
+      if (scope === null) return;
+      if (proven !== null) {
+        if (clearProven(tabStorage(), scope, proven).status === "unavailable")
+          return setProblem(t.returnOps.storage);
+        setProven(null);
+      }
+      void reconcile(scope, () => !lock.current);
     },
     dismiss: () => {
       setNotice(null);

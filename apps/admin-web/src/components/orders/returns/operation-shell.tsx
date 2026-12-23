@@ -63,7 +63,7 @@ export function OperationShell({
   readonly subject?: { readonly text: string; readonly label: ReactNode };
   readonly children: ReactNode;
 }) {
-  const { notice, unsettled, busy, discarding, problem } = handle;
+  const { notice, unsettled, busy, discarding, problem, provenHeld } = handle;
   const root = useRef<HTMLDivElement>(null);
   const dismiss = useRef<HTMLButtonElement>(null);
   const discard = useRef<HTMLButtonElement>(null);
@@ -110,7 +110,8 @@ export function OperationShell({
     if (discarding === null && discarded.current) document.getElementById(headingId)?.focus();
   }, [discarding, headingId]);
 
-  if (!visible && notice === null && unsettled === null && problem === null && !busy) return null;
+  const nothing = notice === null && unsettled === null && problem === null && !provenHeld;
+  if (!visible && nothing && !busy) return null;
 
   /** What the panel can honestly say about the attempt. */
   const about = (now: Unsettled) => {
@@ -120,13 +121,33 @@ export function OperationShell({
     return now.denied ? ops.recoveryDenied : ops.recoveryBody;
   };
 
-  const panel =
+  const panelClass =
+    "border-warning bg-warning-subtle text-warning-subtle-foreground flex flex-col gap-2 rounded-xl border px-4 py-3 text-sm";
+  const checkAgain = (
+    <Button type="button" size="sm" variant="outline" onClick={handle.check}>
+      {ops.checkAgain}
+    </Button>
+  );
+  // proven and still saved: only clearing it is left
+  const provenPanel = !provenHeld ? null : (
+    <section aria-label={ops.provenTitle} className={panelClass}>
+      <p className="flex items-center gap-2 font-medium">
+        <AlertTriangleIcon aria-hidden="true" className="size-4 shrink-0" />
+        {ops.provenTitle}
+      </p>
+      {subject !== undefined && <p>{subject.label}</p>}
+      <p>{ops.provenBody}</p>
+      <div className="flex flex-wrap gap-2">{checkAgain}</div>
+    </section>
+  );
+
+  const recoveryPanel =
     unsettled === null || busy ? null : (
       <section
         aria-label={
           subject === undefined ? ops.recoveryTitle : `${ops.recoveryTitle}: ${subject.text}`
         }
-        className="border-warning bg-warning-subtle text-warning-subtle-foreground flex flex-col gap-2 rounded-xl border px-4 py-3 text-sm"
+        className={panelClass}
       >
         <p className="flex items-center gap-2 font-medium">
           <AlertTriangleIcon aria-hidden="true" className="size-4 shrink-0" />
@@ -136,9 +157,7 @@ export function OperationShell({
         <p>{about(unsettled).replace("{what}", ops.what[operation])}</p>
         {handle.recovering && handle.ready && visible && reenterHint && <p>{reenterHint}</p>}
         <div className="flex flex-wrap gap-2">
-          <Button type="button" size="sm" variant="outline" onClick={handle.check}>
-            {ops.checkAgain}
-          </Button>
+          {checkAgain}
           <Button
             ref={discard}
             type="button"
@@ -154,6 +173,8 @@ export function OperationShell({
         </div>
       </section>
     );
+
+  const panel = recoveryPanel ?? provenPanel;
 
   return (
     <div ref={root} className="flex flex-col gap-3">

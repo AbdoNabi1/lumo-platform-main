@@ -1,12 +1,14 @@
 import {
   observedRecord,
-  type ObservedSlot,
+  type ObservedRecord,
   type PendingRead,
+  type PendingRecord,
 } from "@/lib/returns/pending-operation";
 
 /** Wave 3b-1b-3 — a pending slot as a person is shown it. Client-safe. */
 export interface Unsettled {
-  readonly observed: ObservedSlot;
+  /** The record a reuse may take up, or that the slot cannot be read as one. The slot's text is never kept here. */
+  readonly observed: ObservedRecord | { readonly kind: "invalid" };
   /** The last start was refused with a plain denial: nothing else is claimed about it. */
   readonly denied: boolean;
   /** The return version the attempt was made on, when the record says. */
@@ -16,7 +18,9 @@ export interface Unsettled {
 /** Why an unsettled attempt on a return can no longer be sent from this screen. */
 export type Drift = "changed" | "unverified" | null;
 
-export function unsettledOf(read: PendingRead): Unsettled | null {
+export function unsettledOf(
+  read: PendingRead | { readonly status: "found"; readonly record: PendingRecord },
+): Unsettled | null {
   if (read.status === "found") {
     const { denied, expectedVersion } = read.record;
     return {
@@ -26,7 +30,7 @@ export function unsettledOf(read: PendingRead): Unsettled | null {
     };
   }
   return read.status === "invalid"
-    ? { observed: { kind: "invalid", raw: read.observed }, denied: false, version: null }
+    ? { observed: { kind: "invalid" }, denied: false, version: null }
     : null;
 }
 

@@ -6,8 +6,8 @@ import {
   createFingerprint,
   discardPending,
   intentFingerprint,
+  clearProven,
   observedRecord,
-  type ObservedSlot,
   type PendingRecord,
   readPending,
   settlePending,
@@ -56,14 +56,15 @@ async function print(value = accept): Promise<string> {
   return (await acceptFingerprint(RETURN_ID, value.expectedVersion, value.lines)) ?? "";
 }
 
-const gone: ObservedSlot = { kind: "record", key: "key-1", starts: 1, fingerprint: "f" };
+const gone = "a text no slot holds";
 
 function stored(at: PendingScope): PendingRecord {
   return JSON.parse(storage.data.get(storageKey(at))!) as PendingRecord;
 }
 
 /** What a person looking at the slot now would hand to a discard or a resend. */
-const seenNow = (at: PendingScope) => observedRecord(stored(at));
+const seenNow = (at: PendingScope) => storage.data.get(storageKey(at))!;
+const recordNow = (at: PendingScope) => observedRecord(stored(at));
 
 describe("fingerprints", () => {
   it("are canonical: line order and id case do not matter", async () => {
@@ -117,6 +118,7 @@ describe("beginPending / readPending / discardPending", () => {
     expect(await readPending(storage, scope)).toEqual({
       status: "found",
       record: { v: 1, scope, key: "key-1", fingerprint, starts: 2, accept },
+      observed: storage.data.get(storageKey(scope)),
     });
   });
 
@@ -531,11 +533,11 @@ describe("discardPending removes only the record a person was shown", () => {
     const read = await readPending(storage, createScope);
     if (read.status !== "invalid") throw new Error(read.status);
     storage.setItem(storageKey(createScope), "other junk");
-    expect(discardPending(storage, createScope, { kind: "invalid", raw: read.observed })).toEqual({
+    expect(discardPending(storage, createScope, read.observed)).toEqual({
       status: "kept",
     });
     storage.setItem(storageKey(createScope), "not json");
-    expect(discardPending(storage, createScope, { kind: "invalid", raw: read.observed })).toEqual({
+    expect(discardPending(storage, createScope, read.observed)).toEqual({
       status: "cleared",
     });
   });
@@ -549,7 +551,7 @@ describe("discardPending removes only the record a person was shown", () => {
         throw new Error("blocked");
       },
     };
-    expect(discardPending(broken, createScope, { kind: "invalid", raw: "x" })).toEqual({
+    expect(discardPending(broken, createScope, "x")).toEqual({
       status: "unavailable",
     });
   });
@@ -663,7 +665,7 @@ const put = (at: PendingScope, record: unknown) =>
 
 describe("a start that may only reuse the record a person is looking at", () => {
   const only = (at: PendingScope, fingerprint: string) =>
-    beginPending(storage, at, fingerprint, undefined, mint, { only: seenNow(at) });
+    beginPending(storage, at, fingerprint, undefined, mint, { only: recordNow(at) });
 
   it("takes the same record up again under the same key", async () => {
     await start(createScope, "f");
@@ -687,7 +689,7 @@ describe("a start that may only reuse the record a person is looking at", () => 
     ],
   ])("refuses a record that is now %s, writing and minting nothing", async (_n, change) => {
     await start(createScope, "f");
-    const seen = seenNow(createScope);
+    const seen = recordNow(createScope);
     change();
     const before = [...storage.data.entries()];
     expect(await beginPending(storage, createScope, "f", undefined, mint, { only: seen })).toEqual({
@@ -707,7 +709,7 @@ describe("a start that may only reuse the record a person is looking at", () => 
 
   it("checks again on every turn: a record settled during the read is not replaced", async () => {
     await start(createScope, "f");
-    const seen = seenNow(createScope);
+    const seen = recordNow(createScope);
     let reads = 0;
     const getItem = storage.getItem;
     // the first turn reads the record; it is gone by that turn's compare
@@ -812,13 +814,53 @@ describe("discard compares the whole record in the step that removes it", () => 
     expect(storage.data.size).toBe(1);
   });
 
-  it("never takes an unreadable slot's text for a record, or a record for text", async () => {
+  it("takes the text it was given and nothing that only resembles it", async () => {
     await start(createScope, "f");
-    const raw = storage.data.get(storageKey(createScope))!;
-    expect(discardPending(storage, createScope, { kind: "invalid", raw: `${raw} ` })).toEqual({
-      status: "kept",
-    });
+    const seen = seenNow(createScope);
+    expect(discardPending(storage, createScope, `${seen} `)).toEqual({ status: "kept" });
     storage.data.set(storageKey(createScope), "key-1");
-    expect(discardPending(storage, createScope, gone)).toEqual({ status: "kept" });
+    expect(discardPending(storage, createScope, seen)).toEqual({ status: "kept" });
+  });
+
+  it.each([
+    ["its scope gone", { scope: null }],
+    ["another scope", { scope: { ...createScope, tenantId: "tenant-9" } }],
+    ["a version that is not a count", { expectedVersion: -1 }],
+  ])("leaves a record with the same key, starts and intent but %s", async (_n, change) => {
+    await start(createScope, "f");
+    const seen = seenNow(createScope);
+    put(createScope, { ...stored(createScope), ...change });
+    expect(discardPending(storage, createScope, seen)).toEqual({ status: "kept" });
+    expect(storage.data.size).toBe(1);
+  });
+
+  it("compares and removes on one read", async () => {
+    await start(createScope, "f");
+    const seen = seenNow(createScope);
+    let reads = 0;
+    const getItem = storage.getItem;
+    storage.getItem = (key) => {
+      reads += 1;
+      return getItem(key);
+    };
+    expect(discardPending(storage, createScope, seen)).toEqual({ status: "cleared" });
+    expect(reads).toBe(1);
+  });
+});
+
+describe("clearProven removes only the proven key", () => {
+  it("removes it, leaves another, and says when it cannot", async () => {
+    const first = await start(createScope, "f");
+    expect(clearProven(storage, createScope, "another")).toEqual({ status: "kept" });
+    expect(storage.data.size).toBe(1);
+    const removeItem = storage.removeItem;
+    storage.removeItem = () => {
+      throw new Error("blocked");
+    };
+    expect(clearProven(storage, createScope, first.key)).toEqual({ status: "unavailable" });
+    storage.removeItem = removeItem;
+    expect(clearProven(storage, createScope, first.key)).toEqual({ status: "cleared" });
+    expect(storage.data.size).toBe(0);
+    expect(clearProven(null, createScope, first.key)).toEqual({ status: "unavailable" });
   });
 });
