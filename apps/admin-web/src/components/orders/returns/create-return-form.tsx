@@ -9,6 +9,7 @@ import type { SubmittedCreateLine } from "@/lib/returns/write-proof";
 import type { Dictionary } from "@/messages/en";
 import { LineLabel } from "./line-label";
 import { OperationShell } from "./operation-shell";
+import { RETURNS_TITLE_ID } from "./page-title";
 import { useReturnOperation, type ReturnIdentity, type ReturnIntent } from "./use-return-operation";
 
 /** One order line as the server counts it, with the names the order shows. */
@@ -189,7 +190,8 @@ export function CreateReturnForm({
           operation="create"
           handle={handle}
           t={t}
-          headingId={CREATE_HEADING_ID}
+          // without the role this card may go with its last message: focus then needs the page's own title
+          headingId={permitted ? CREATE_HEADING_ID : RETURNS_TITLE_ID}
           visible={permitted && lines.length > 0}
           reenterHint={t.returnOps.reenterCreate}
           notice={

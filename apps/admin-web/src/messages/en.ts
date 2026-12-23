@@ -1070,8 +1070,11 @@ export const en = {
     storage: "This browser can't safely remember the attempt, so nothing was sent.",
     mismatch:
       "What you entered doesn't match the earlier attempt, so nothing was sent. Enter the same values, or drop the earlier attempt first.",
+    mismatchDenied:
+      "What you entered doesn't match the saved request, so nothing was sent. Enter the same values, or remove the saved request first.",
     unreadable: "A saved record of an earlier attempt can't be read, so nothing was sent.",
     recoveryTitle: "An earlier attempt isn't confirmed",
+    deniedTitle: "Saved request",
     recoveryBody:
       "A request to {what} was sent and its result isn't confirmed. It may still finish.",
     recoveryUnreadable:
@@ -1112,6 +1115,7 @@ export const en = {
     forgetTitle: "Forget this attempt?",
     discardWarning:
       "The earlier request may still finish. If you send a new one, it could happen twice. Check the returns first.",
+    discardDenied: "This request was refused. Its saved details will be removed.",
     cancel: "Cancel",
     changed: "The attempt changed while you were reading. Check again, then confirm.",
     settledElsewhere:

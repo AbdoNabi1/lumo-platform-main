@@ -169,19 +169,23 @@ export function ReturnCard({
                 {returnRequest.refundOutcome === "repair" && <p>{copy.repairDecision}</p>}
               </div>
             )}
-            <ul className="flex flex-col gap-2">
+            {/* a kept card states nothing: the same elements stay, so no line's owner starts over */}
+            <ul role={gone ? "presentation" : undefined} className="flex flex-col gap-2">
               {returnRequest.items.map((line) => (
                 <li
                   key={line.orderItemRef}
-                  aria-labelledby={`${returnHeadingId(id)}-${line.orderItemRef}`}
-                  className="border-border rounded-xl border p-3"
+                  role={gone ? "presentation" : undefined}
+                  aria-labelledby={gone ? undefined : `${returnHeadingId(id)}-${line.orderItemRef}`}
+                  className={gone ? undefined : "border-border rounded-xl border p-3"}
                 >
-                  <p className="font-medium">
-                    <span id={`${returnHeadingId(id)}-${line.orderItemRef}`}>
-                      <LineLabel line={nameOf(line)} />
-                    </span>{" "}
-                    <span className="tabular-nums">× {line.quantity}</span>
-                  </p>
+                  {!gone && (
+                    <p className="font-medium">
+                      <span id={`${returnHeadingId(id)}-${line.orderItemRef}`}>
+                        <LineLabel line={nameOf(line)} />
+                      </span>{" "}
+                      <span className="tabular-nums">× {line.quantity}</span>
+                    </p>
+                  )}
                   {!gone && (
                     <>
                       <p className="text-muted-foreground">

@@ -259,11 +259,13 @@ describe("a create whose reply was lost", () => {
     const view = await show();
     fill({ quantity: "2", note: "chipped" });
     await press(createButton());
+    expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
     view.unmount();
     world = createdWorld(1, 1);
     await show();
     fill({ quantity: "2", note: "chipped" });
     await press(createButton());
+    expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
     await waitFor(() => expect(creates()).toHaveLength(2));
     expect(creates()[0]![0].items).toMatchObject([{ quantity: 2 }]);
     expect(creates()[1]).toEqual(creates()[0]);
@@ -530,7 +532,7 @@ describe("one create at a time", () => {
     await press(createButton());
     expect((await screen.findByRole("alert")).textContent).toContain(en.formErrors.forbidden);
     expect(screen.queryByText(en.returnGuard.createUnconfirmed, { exact: false })).toBeNull();
-    expect(screen.getByRole("region", { name: ops.recoveryTitle })).toHaveTextContent(
+    expect(screen.getByRole("region", { name: ops.deniedTitle })).toHaveTextContent(
       ops.recoveryDenied.replace("{what}", ops.what.create),
     );
   });

@@ -338,7 +338,8 @@ describe("a return that leaves the readable list (blocker 4)", () => {
     expect(gone.getByText(guard.unknownResult)).toBeInTheDocument();
     expect(panelButtons()).toEqual([ops.checkAgain, ops.forget]);
     expect(gone.queryByRole("button", { name: life.approve })).toBeNull();
-    expect(gone.queryByRole("list")).not.toHaveTextContent("damaged");
+    expect(gone.queryByRole("list")).toBeNull();
+    expect(card(1).queryByText("damaged")).toBeNull();
     expect(heading(2)).toBeInTheDocument();
   });
 

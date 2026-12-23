@@ -61,6 +61,8 @@ export function useReturnOperation(options: ReturnOperationOptions) {
   const [problem, setProblem] = useState<string | null>(null);
   const [unsettled, setUnsettled] = useState<Unsettled | null>(null);
   const [discarding, setDiscarding] = useState<{ readonly changed: boolean } | null>(null);
+  /** What the dialog was last opened on; it outlives the close, so the text cannot change as the dialog leaves. */
+  const [discardOfDenial, setDiscardOfDenial] = useState(false);
   /** The key of a proven success whose record is still in the slot: nothing is started until it is cleared. */
   const [proven, setProven] = useState<string | null>(null);
   const lock = useRef(false);
@@ -196,7 +198,7 @@ export function useReturnOperation(options: ReturnOperationOptions) {
       }
       if (begun.status === "mismatch") {
         setUnsettled(unsettledOf({ status: "found", record: begun.record }));
-        return failed(t.returnOps.mismatch);
+        return failed(begun.record.denied ? t.returnOps.mismatchDenied : t.returnOps.mismatch);
       }
       if (begun.status === "invalid") {
         setUnsettled(unsettledOf(begun));
@@ -299,6 +301,7 @@ export function useReturnOperation(options: ReturnOperationOptions) {
       return failed(t.returnOps.settledElsewhere);
     }
     shown.current = now.observed;
+    setDiscardOfDenial(unsettledOf(now)?.denied === true);
     setDiscarding({ changed });
   };
 
@@ -311,6 +314,7 @@ export function useReturnOperation(options: ReturnOperationOptions) {
     recovering,
     discarding,
     provenHeld: proven !== null,
+    discardOfDenial,
     /** Why nothing can be started here, when it is not about the return's own state. */
     blocked: unusable ? t.returnOps.storage : null,
     ready:

@@ -2,6 +2,7 @@
 
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
   useId,
@@ -68,10 +69,15 @@ export function OperationShell({
   const dismiss = useRef<HTMLButtonElement>(null);
   const discard = useRef<HTMLButtonElement>(null);
   const discarded = useRef(false);
+  /** The Check again button that was pressed, until what it found has been followed. */
+  const checked = useRef<HTMLElement | null>(null);
   const ops = t.returnOps;
   const startsOver = operation === "create" || operation === "accept-decision";
-  const toHeading = () =>
-    (document.getElementById(headingId) ?? document.getElementById(RETURNS_TITLE_ID))?.focus();
+  const toHeading = useCallback(
+    () =>
+      (document.getElementById(headingId) ?? document.getElementById(RETURNS_TITLE_ID))?.focus(),
+    [headingId],
+  );
   const report = useContext(OutstandingContext);
   const owner = useId();
   const { outstanding } = handle;
@@ -110,6 +116,24 @@ export function OperationShell({
     if (discarding === null && discarded.current) document.getElementById(headingId)?.focus();
   }, [discarding, headingId]);
 
+  // Check again may take its panel away: the same, for whoever pressed it
+  useLayoutEffect(() => {
+    if (checked.current === null || unsettled !== null || provenHeld) return;
+    checked.current = null;
+    const active = document.activeElement;
+    if (active === null || active === document.body) toHeading();
+  }, [unsettled, provenHeld, toHeading]);
+  // or the whole owner goes with it in the same step
+  useLayoutEffect(
+    () => () => {
+      const pressed = checked.current;
+      const active = document.activeElement;
+      if (pressed !== null && (active === pressed || active === document.body))
+        document.getElementById(RETURNS_TITLE_ID)?.focus();
+    },
+    [],
+  );
+
   const nothing = notice === null && unsettled === null && problem === null && !provenHeld;
   if (!visible && nothing && !busy) return null;
 
@@ -124,7 +148,15 @@ export function OperationShell({
   const panelClass =
     "border-warning bg-warning-subtle text-warning-subtle-foreground flex flex-col gap-2 rounded-xl border px-4 py-3 text-sm";
   const checkAgain = (
-    <Button type="button" size="sm" variant="outline" onClick={handle.check}>
+    <Button
+      type="button"
+      size="sm"
+      variant="outline"
+      onClick={(event) => {
+        checked.current = event.currentTarget;
+        handle.check();
+      }}
+    >
       {ops.checkAgain}
     </Button>
   );
@@ -141,17 +173,17 @@ export function OperationShell({
     </section>
   );
 
+  // a plain denial names no earlier attempt: it is a saved request, no more
+  const heading = unsettled?.denied ? ops.deniedTitle : ops.recoveryTitle;
   const recoveryPanel =
     unsettled === null || busy ? null : (
       <section
-        aria-label={
-          subject === undefined ? ops.recoveryTitle : `${ops.recoveryTitle}: ${subject.text}`
-        }
+        aria-label={subject === undefined ? heading : `${heading}: ${subject.text}`}
         className={panelClass}
       >
         <p className="flex items-center gap-2 font-medium">
           <AlertTriangleIcon aria-hidden="true" className="size-4 shrink-0" />
-          {ops.recoveryTitle}
+          {heading}
         </p>
         {subject !== undefined && <p>{subject.label}</p>}
         <p>{about(unsettled).replace("{what}", ops.what[operation])}</p>
@@ -203,6 +235,7 @@ export function OperationShell({
           ) : (
             <CheckCircle2Icon aria-hidden="true" className="size-4 shrink-0" />
           )}
+          {subject !== undefined && <span className="font-medium">{subject.label}</span>}
           <span>{notice.text}</span>
           {extra}
           <Button
@@ -230,7 +263,7 @@ export function OperationShell({
           else discard.current.focus();
         }}
         title={startsOver ? ops.startOverTitle : ops.forgetTitle}
-        description={ops.discardWarning}
+        description={handle.discardOfDenial ? ops.discardDenied : ops.discardWarning}
         cancelLabel={ops.cancel}
         confirmLabel={startsOver ? ops.startOver : ops.forget}
         refusal={discarding?.changed ? ops.changed : null}

@@ -90,6 +90,8 @@ const press = async (element: HTMLElement) => {
 const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
 const panel = () => screen.getByRole("region", { name: ops.recoveryTitle });
 const noPanel = () => screen.queryByRole("region", { name: ops.recoveryTitle });
+/** A sole plain denial keeps its key under a neutral title. */
+const deniedPanel = () => screen.getByRole("region", { name: ops.deniedTitle });
 const panelButtons = () =>
   within(panel())
     .getAllByRole("button")
@@ -505,17 +507,20 @@ describe("a retained key after a plain denial is visible (blocker 9)", () => {
     expect((await screen.findByRole("alert")).textContent).toContain(reason);
     expect(screen.getByRole("alert").textContent).not.toContain(guard.createUnconfirmed);
     const neutral = ops.recoveryDenied.replace("{what}", ops.what.create);
-    expect(panel()).toHaveTextContent(neutral);
-    expect(panel()).not.toHaveTextContent(ops.recoveryBody.replace("{what}", ops.what.create));
+    expect(deniedPanel()).toHaveTextContent(neutral);
+    expect(deniedPanel()).not.toHaveTextContent(
+      ops.recoveryBody.replace("{what}", ops.what.create),
+    );
+    expect(noPanel()).toBeNull();
 
     fill("edited");
     await press(createSubmit());
-    expect(await screen.findByText(ops.mismatch)).toBeInTheDocument();
+    expect(await screen.findByText(ops.mismatchDenied)).toBeInTheDocument();
     expect(creates()).toHaveLength(1);
 
     view.unmount();
     await show();
-    expect(panel()).toHaveTextContent(neutral);
+    expect(deniedPanel()).toHaveTextContent(neutral);
     const key = creates()[0]![1];
     api.submitCreateReturn.mockResolvedValue(answer);
     fill("chipped");

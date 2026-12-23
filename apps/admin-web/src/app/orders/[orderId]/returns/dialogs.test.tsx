@@ -143,6 +143,11 @@ const REJECTIONS = [
     warning: copy.rejectReturnWarning,
     confirm: copy.rejectReturnConfirm,
     calls: () => api.submitDecision.mock.calls,
+    // in the form behind the dialog
+    noteInput: () =>
+      within(
+        screen.getByRole("button", { name: copy.approve, hidden: true }).closest("form")!,
+      ).getByLabelText(copy.decisionNoteLabel),
     done: "rejected",
     moved: () => returnJson({ status: "approved", approved: true, version: 4 }),
   },
@@ -157,6 +162,7 @@ const REJECTIONS = [
     warning: copy.rejectWarning,
     confirm: copy.rejectItems,
     calls: () => api.submitRejectItems.mock.calls,
+    noteInput: () => within(screen.getByRole("dialog")).getByLabelText(copy.rejectNoteLabel),
     done: "items_rejected",
     moved: () => received("items_accepted", { version: 4 }),
   },
@@ -287,16 +293,26 @@ describe.each(REJECTIONS)("$name asks first (blocker 7)", (rejection) => {
   });
 
   it("asks again when it is an unsettled attempt being sent again", async () => {
+    const write = () => fireEvent.change(rejection.noteInput(), { target: { value: "wet box" } });
     const view = await open();
+    write();
     await confirmByKeyboard();
     await act(async () => answer.resolve({ outcome: "unknown" }));
+    expect(await within(dialog()).findByRole("alert")).toHaveTextContent(
+      en.returnGuard.unknownResult,
+    );
     view.unmount();
     answer = deferred<unknown>();
     await open();
     expect(dialog()).toBeInTheDocument();
     expect(rejection.calls()).toHaveLength(1);
+    write();
     await confirmByKeyboard();
-    expect(rejection.calls()).toHaveLength(2);
+    await act(async () => answer.resolve({ outcome: "unknown" }));
+    expect(await within(dialog()).findByRole("alert")).toBeInTheDocument();
+    const [first, again] = rejection.calls() as unknown as unknown[][];
+    expect(JSON.stringify(first)).toContain("wet box");
+    expect(again).toEqual(first);
   });
 });
 
@@ -484,6 +500,7 @@ describe("inspection (blocker 13)", () => {
       fireEvent.click(within(block).getByRole("checkbox"));
       await press(within(block).getByRole("button", { name: copy.inspectionPass }));
     }
+    await waitFor(() => expect(screen.getAllByText(en.returnGuard.unknownResult)).toHaveLength(2));
     view.unmount();
     await show();
     expect(
