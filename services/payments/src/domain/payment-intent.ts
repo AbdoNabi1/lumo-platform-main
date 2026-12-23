@@ -1,5 +1,11 @@
 import { createHash } from "node:crypto";
-import { AggregateRoot, BusinessRuleError, Money, UniqueEntityId } from "@platform/domain";
+import {
+  AggregateRoot,
+  BusinessRuleError,
+  deterministicEntityId,
+  Money,
+  UniqueEntityId,
+} from "@platform/domain";
 import { Charge } from "./charge";
 import { PaymentCaptured } from "./events/payment-captured.event";
 import { PaymentFailed } from "./events/payment-failed.event";
@@ -12,7 +18,12 @@ import {
   type PaymentAttemptKind,
   type PaymentAttemptOutcome,
 } from "./payment-attempt";
-import { Refund } from "./refund";
+import { Refund, refundHoldsCapacity } from "./refund";
+import {
+  RefundNotPaidError,
+  RefundNotSettleableError,
+  RefundUnconfirmedError,
+} from "./refund-errors";
 import {
   canTransitionPayment,
   PaymentStatus,
@@ -388,10 +399,13 @@ export class PaymentIntent extends AggregateRoot<PaymentIntentProps> {
    * full-request retries too, not only retries of one reservation's settlement step (closes the gap
    * left open by Phase A.4's report, Retry Analysis). Reusing the key with a different amount is
    * rejected (the identity must always describe the same money movement — Task 11 tamper
-   * protection). Reusing the key after the prior attempt definitively `failed` is also rejected: a
-   * failed PSP attempt must not be silently resurrected under the same identity, and this codebase
-   * has no caller that needs an explicit new attempt today (no speculative engineering) — a genuine
-   * retry-after-failure would need a new key, by design.
+   * protection). Reusing the key after the prior attempt definitively `failed` is also rejected
+   * (`RefundNotPaidError`): a refused attempt must not be silently resurrected under the same
+   * identity; a retry needs a new key.
+   *
+   * A NEW reservation (another key, or none) is refused while a sent refund is unconfirmed (M6,
+   * `RefundUnconfirmedError`), and first settles every never-sent reservation older than 60 s as
+   * failed (N5) — the only place such a row's amount is freed. Its own key still finds it above.
    *
    * `sentAt` is stored on a NEW reservation only (unset = never sent); a replay keeps the stored one.
    */
@@ -411,7 +425,7 @@ export class PaymentIntent extends AggregateRoot<PaymentIntentProps> {
           );
         }
         if (existing.status === "failed") {
-          throw new BusinessRuleError(
+          throw new RefundNotPaidError(
             `Refund idempotency key "${idempotencyKey}" already failed — a new attempt requires a new key`,
           );
         }
@@ -419,6 +433,9 @@ export class PaymentIntent extends AggregateRoot<PaymentIntentProps> {
       }
     }
 
+    // M6 before capacity: a fully reserved payment must say "unconfirmed", not "exceeds".
+    if (this.unconfirmedRefund !== undefined) throw new RefundUnconfirmedError();
+    this.releaseAbandoned(occurredAt);
     if (amount.isGreaterThan(this.remaining())) {
       throw new BusinessRuleError("Refund exceeds the captured amount");
     }
@@ -446,6 +463,62 @@ export class PaymentIntent extends AggregateRoot<PaymentIntentProps> {
       ),
     );
     return { refund, isNew: true };
+  }
+
+  /** N5: never-sent reservations that no longer hold money are settled as failed, so it is free. */
+  private releaseAbandoned(now: Date): void {
+    for (const refund of this.props.refunds) {
+      if (refundHoldsCapacity(refund, now)) continue;
+      if (refund.status !== "pending") continue;
+      const refundId = refund.id.toString();
+      // An event id of its own, the same on a retried attempt: a refund is released at most once.
+      const eventId = deterministicEntityId(`${refundId}:released`).toString();
+      this.failRefund(refundId, eventId, now, "never sent: abandoned");
+    }
+  }
+
+  findRefund(refundId: string): Refund | undefined {
+    return this.props.refunds.find((r) => r.id.toString() === refundId);
+  }
+
+  /** The sent refund whose outcome is not known yet, if any (M6, M10, M14). */
+  get unconfirmedRefund(): Refund | undefined {
+    return this.props.refunds.find((refund) => refund.isUnconfirmed);
+  }
+
+  /**
+   * Claim the right to send a reservation (M3); the caller persists it under the version check before
+   * calling the provider. `false` = someone already sent it.
+   */
+  markSent(refundId: string, sentAt: Date): boolean {
+    const refund = this.findReservedRefund(refundId);
+    if (refund.status !== "pending") {
+      throw new BusinessRuleError(`Refund ${refundId} is already ${refund.status}`);
+    }
+    if (refund.sentAt !== undefined) return false;
+    // M6 again: two reservations can both be made before either is sent (N4).
+    if (this.unconfirmedRefund !== undefined) throw new RefundUnconfirmedError();
+    refund.markSent(sentAt);
+    return true;
+  }
+
+  /** Staff settle a refund the provider could not confirm (M5). */
+  settleByStaff(
+    refundId: string,
+    outcome: "paid" | "not_paid",
+    by: { readonly actorId: string; readonly note: string },
+    eventId: string,
+    now: Date,
+  ): void {
+    const refund = this.findReservedRefund(refundId);
+    if (!refund.canSettle(now)) {
+      throw new RefundNotSettleableError(
+        "Only a sent, unconfirmed refund can be settled, 10 minutes or more after it was sent",
+      );
+    }
+    refund.recordStaffSettlement(by.actorId, by.note, now);
+    if (outcome === "paid") this.completeRefund(refundId, eventId, now);
+    else this.failRefund(refundId, eventId, now, "staff: not paid");
   }
 
   private findReservedRefund(refundId: string): Refund {
@@ -483,7 +556,7 @@ export class PaymentIntent extends AggregateRoot<PaymentIntentProps> {
   /** Releases a `pending` reservation after the PSP call fails — excludes it from `remaining()`, emits `refund.transitioned` (`failed`). Does not change the intent's own status. */
   failRefund(refundId: string, eventId: string, occurredAt: Date, reason: string): void {
     const refund = this.findReservedRefund(refundId);
-    refund.markFailed();
+    refund.markFailed(reason);
     this.recordAttempt("refund", "failed", occurredAt, reason);
     this.addDomainEvent(
       new RefundTransitioned(
@@ -531,6 +604,18 @@ export class PaymentIntent extends AggregateRoot<PaymentIntentProps> {
   /** Captured − non-failed refunds (pending reservations count), in minor units. Public twin of the private remaining(). */
   get refundableMinor(): number {
     return this.remaining().amountMinor;
+  }
+
+  /** What can still be refunded at `now`, by the shared rule (N5): a stale never-sent row holds nothing. */
+  refundableMinorAt(now: Date): number {
+    const held = this.props.refunds
+      .filter((refund) => refundHoldsCapacity(refund, now))
+      .reduce((sum, refund) => sum + refund.amount.amountMinor, 0);
+    return this.capturedMinor() - held;
+  }
+
+  private capturedMinor(): number {
+    return this.props.charges.reduce((sum, charge) => sum + charge.amount.amountMinor, 0);
   }
 
   private recordAttempt(

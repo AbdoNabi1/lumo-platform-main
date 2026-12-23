@@ -43,6 +43,7 @@ import {
   EnvelopePaymentCredentialVault,
   PrismaPaymentSealedCredentialStore,
   wirePayments,
+  refundHoldsCapacity,
   type PaymentController,
   type PaymentCredentialVault,
   type ProviderRegistration,
@@ -785,17 +786,20 @@ export class PrismaPaymentVerificationAdapter implements PaymentVerificationPort
  * payment intent for the order (same `payment_intents`/`charges`/`refunds` schema
  * `PrismaPaymentIntentRepository` already writes, reused not duplicated) to derive the refundable
  * ceiling — captured minus already-refunded, in the requested currency — and compares the
- * caller-supplied amount against it. Read-only, tenant-scoped; never imports `@platform/payments`
+ * caller-supplied amount against it. Read-only, tenant-scoped; takes only the pure rule of which
+ * refunds hold money (`refundHoldsCapacity`) from `@platform/payments`
  * (same decoupling convention as `PrismaPaymentVerificationAdapter` above). This mirrors that
  * adapter's exact shape: Returns asks Payments' own authoritative ledger, Returns computes nothing
  * itself.
  */
 export class PrismaRefundVerificationAdapter implements RefundVerificationPort {
   private readonly prisma: RuntimeCore["prisma"];
+  private readonly clock: RuntimeCore["clock"];
 
   /** ADR-0014 (WP-10, T10.3): stateless per tenant — `RefundVerificationPort.isRefundable` carries `tenantId` per call. */
-  constructor(prisma: RuntimeCore["prisma"]) {
+  constructor(prisma: RuntimeCore["prisma"], clock: RuntimeCore["clock"] = new SystemClock()) {
     this.prisma = prisma;
+    this.clock = clock;
   }
 
   async isRefundable(
@@ -815,14 +819,14 @@ export class PrismaRefundVerificationAdapter implements RefundVerificationPort {
         sum + intent.charges.reduce((chargeSum, charge) => chargeSum + charge.amountMinor, 0),
       0,
     );
-    // Phase A.10 (Task 3): same fix as `PrismaPaymentsPortAdapter.requestRefund` below — a `failed`
-    // refund's reservation was released domain-side and must not shrink the refundable ceiling this
-    // check reports back to Returns' `DecideResolution`.
+    // Payments' own rule (N5) says which refunds still hold money: a `failed` one does not, and
+    // neither does a reservation nobody sent within 60 s.
+    const now = this.clock.now();
     const totalRefunded = intents.reduce(
       (sum, intent) =>
         sum +
         intent.refunds
-          .filter((refund) => refund.status !== "failed")
+          .filter((refund) => refundHoldsCapacity(refund, now))
           .reduce((refundSum, refund) => refundSum + refund.amountMinor, 0),
       0,
     );
@@ -879,11 +883,17 @@ export class PrismaRefundVerificationAdapter implements RefundVerificationPort {
 export class PrismaPaymentsPortAdapter implements ReturnsPaymentsPort {
   private readonly prisma: RuntimeCore["prisma"];
   private readonly payments: PaymentController;
+  private readonly clock: RuntimeCore["clock"];
 
   /** ADR-0014 (WP-10, T10.3): stateless per tenant — `PaymentsPort.requestRefund` carries `tenantId` per call. */
-  constructor(prisma: RuntimeCore["prisma"], payments: PaymentController) {
+  constructor(
+    prisma: RuntimeCore["prisma"],
+    payments: PaymentController,
+    clock: RuntimeCore["clock"] = new SystemClock(),
+  ) {
     this.prisma = prisma;
     this.payments = payments;
+    this.clock = clock;
   }
 
   async requestRefund(
@@ -899,18 +909,13 @@ export class PrismaPaymentsPortAdapter implements ReturnsPaymentsPort {
         include: { charges: true, refunds: true },
       }),
     );
+    const now = this.clock.now();
     const target = intents.find((intent) => {
       const captured = intent.charges.reduce((sum, charge) => sum + charge.amountMinor, 0);
-      // Phase A.10 (Task 3): mirrors `PaymentIntent.remaining()` (`services/payments/src/domain/
-      // payment-intent.ts`) — a `failed` refund's reservation was released and must not shrink the
-      // capacity this pre-check computes. Pre-fix this summed every refund row unconditionally, so
-      // an order with a prior failed refund attempt could be wrongly reported as having
-      // insufficient remaining amount even though the domain's own authoritative check would have
-      // allowed it — a false rejection, never an over-refund (the domain check downstream is
-      // unaffected), but still a real selection-layer miscount worth closing with the same filter
-      // the domain already applies.
+      // Payments' own rule (N5), not a copy of it: the domain check downstream agrees, and releases a
+      // stale never-sent row before it reserves against its amount.
       const refunded = intent.refunds
-        .filter((refund) => refund.status !== "failed")
+        .filter((refund) => refundHoldsCapacity(refund, now))
         .reduce((sum, refund) => sum + refund.amountMinor, 0);
       return captured - refunded >= amountMinor;
     });
@@ -956,7 +961,7 @@ export function buildReturnsPaymentsPortAdapter(core: RuntimeCore): PrismaPaymen
     providerRegistrations: core.providerRegistrations,
     paymentCredentialVault: core.paymentCredentialVault,
   });
-  return new PrismaPaymentsPortAdapter(core.prisma, payments);
+  return new PrismaPaymentsPortAdapter(core.prisma, payments, core.clock);
 }
 
 /**

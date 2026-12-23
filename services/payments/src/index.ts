@@ -3,6 +3,7 @@ export type { PaymentsWiringDeps, WiredPayments } from "./composition";
 export { PaymentController } from "./interfaces/payment.controller";
 export type { ControllerResponse } from "./interfaces/presenter";
 export { PaymentIntent } from "./domain/payment-intent";
+export { refundHoldsCapacity, type RefundCapacityRow } from "./domain/refund";
 export {
   RefundNotPaidError,
   RefundNotSettleableError,

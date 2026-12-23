@@ -130,10 +130,11 @@ describe("RefundPaymentLifecycle — concurrency proof (Phase A.4)", () => {
     const outcomes = [a, b];
     expect(outcomes.filter((r) => r.ok)).toHaveLength(1);
     expect(outcomes.filter((r) => !r.ok)).toHaveLength(1);
-    // The rejected side must be a clean domain rejection (409 BUSINESS_RULE), never a raw throw.
+    // The rejected side must be a clean domain rejection (409), never a raw throw: which of the two
+    // depends on whether the winner had already claimed the send when the loser re-read (M6).
     const rejected = outcomes.find((r) => !r.ok);
     if (rejected?.ok === false) {
-      expect(rejected.error.code).toBe("BUSINESS_RULE");
+      expect(["BUSINESS_RULE", "REFUND_UNCONFIRMED"]).toContain(rejected.error.code);
     }
     // The critical financial assertion: the PSP was never asked to refund 1400. It was called
     // exactly once, because the loser's reservation was rejected BEFORE any PSP call.
@@ -148,10 +149,44 @@ describe("RefundPaymentLifecycle — concurrency proof (Phase A.4)", () => {
     expect(totalRefunded).toBe(700);
   });
 
-  it("Case 2: captured=1000, concurrent 500+500 — both succeed via retry, totaling exactly 1000, TWO PSP calls", async () => {
+  it("Case 2: captured=1000, 500 then 500 - both succeed, totaling exactly 1000, TWO PSP calls", async () => {
     const repo = new PostgresLikePaymentIntentRepository();
     seedCapturedIntent(repo, "pi-2", 1000);
     const provider = new RecordingPaymentProvider();
+    const lifecycle = new RefundPaymentLifecycle(buildDeps(repo, provider));
+
+    const a = await lifecycle.execute({
+      tenantId: "tenant-a",
+      paymentIntentId: "pi-2",
+      amountMinor: 500,
+      currency: "USD",
+    });
+    const b = await lifecycle.execute({
+      tenantId: "tenant-a",
+      paymentIntentId: "pi-2",
+      amountMinor: 500,
+      currency: "USD",
+    });
+
+    expect(a.ok).toBe(true);
+    expect(b.ok).toBe(true);
+    expect(provider.calls).toHaveLength(2);
+    expect(provider.calls.map((c) => c.amountMinor)).toEqual([500, 500]);
+    // Two distinct reservations must never share one idempotency key.
+    expect(new Set(provider.calls.map((c) => c.idempotencyKey)).size).toBe(2);
+    const finalIntent = await repo.findById("pi-2", "tenant-a");
+    const totalRefunded = finalIntent?.refunds
+      .filter((r) => r.status !== "failed")
+      .reduce((sum, r) => sum + r.amount.amountMinor, 0);
+    expect(totalRefunded).toBe(1000);
+    expect(finalIntent?.status.value).toBe("refunded");
+  });
+
+  it("Case 2 overlapping: captured=1000, concurrent 500+500 - the second is refused while the first is open (M6)", async () => {
+    // The provider answers slowly, so the second request arrives while the first is open.
+    const repo = new PostgresLikePaymentIntentRepository();
+    seedCapturedIntent(repo, "pi-2", 1000);
+    const provider = new RecordingPaymentProvider(20);
     const lifecycle = new RefundPaymentLifecycle(buildDeps(repo, provider));
 
     const [a, b] = await Promise.all([
@@ -169,19 +204,15 @@ describe("RefundPaymentLifecycle — concurrency proof (Phase A.4)", () => {
       }),
     ]);
 
-    expect(a.ok).toBe(true);
-    expect(b.ok).toBe(true);
-    expect(provider.calls).toHaveLength(2);
-    expect(provider.calls.map((c) => c.amountMinor).sort()).toEqual([500, 500]);
-    // Two distinct reservations must never share one idempotency key.
-    expect(new Set(provider.calls.map((c) => c.idempotencyKey)).size).toBe(2);
-
+    expect([a.ok, b.ok].filter(Boolean)).toHaveLength(1);
+    const refused = [a, b].find((r) => !r.ok);
+    if (refused?.ok === false) expect(refused.error.code).toBe("REFUND_UNCONFIRMED");
+    expect(provider.calls).toHaveLength(1);
     const finalIntent = await repo.findById("pi-2", "tenant-a");
     const totalRefunded = finalIntent?.refunds
       .filter((r) => r.status !== "failed")
       .reduce((sum, r) => sum + r.amount.amountMinor, 0);
-    expect(totalRefunded).toBe(1000);
-    expect(finalIntent?.status.value).toBe("refunded");
+    expect(totalRefunded).toBe(500);
   });
 
   it("Case 3: captured=1000, concurrent 500+600 — exactly one succeeds (500), the other fails cleanly, never 1100", async () => {

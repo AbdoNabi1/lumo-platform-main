@@ -117,7 +117,10 @@ class RecordingPaymentProvider implements PaymentProvider {
     [];
   private readonly seenKeys = new Set<string>();
   realEffects = 0;
-  constructor(private readonly failFor?: (amountMinor: number) => boolean) {}
+  constructor(
+    private readonly failFor?: (amountMinor: number) => boolean,
+    private readonly delayMs = 0,
+  ) {}
 
   async createIntent(): Promise<ProviderIntent> {
     throw new Error("not used by this test");
@@ -131,6 +134,7 @@ class RecordingPaymentProvider implements PaymentProvider {
     idempotencyKey: string,
   ): Promise<void> {
     this.calls.push({ providerIntentId, amountMinor, idempotencyKey });
+    if (this.delayMs > 0) await new Promise((resolve) => setTimeout(resolve, this.delayMs));
     if (this.seenKeys.has(idempotencyKey)) {
       return; // real-PSP dedup: replays the original outcome, does not move money again
     }
@@ -359,7 +363,7 @@ describe("Task 8/13/14 — Phase A.5 fix: idempotencyKey makes a full-request re
       idempotencyKey,
     });
     expect(reused.ok).toBe(false);
-    if (!reused.ok) expect(reused.error.code).toBe("BUSINESS_RULE");
+    if (!reused.ok) expect(reused.error.code).toBe("REFUND_REFUSED");
     expect(provider2.calls).toHaveLength(0); // rejected before ever reaching the PSP
 
     // A genuinely NEW key is a legitimate new attempt and succeeds.
@@ -402,10 +406,45 @@ describe("Task 8/13/14 — Phase A.5 fix: idempotencyKey makes a full-request re
     expect(provider.calls).toHaveLength(1); // the tampered retry never reached the PSP
   });
 
-  it("two different logical refunds (different idempotencyKeys) never share a PSP identity, even concurrently (Scenario D)", async () => {
+  it("two different logical refunds (different idempotencyKeys) never share a PSP identity (Scenario D)", async () => {
     const repo = new PostgresLikePaymentIntentRepository();
     seedCapturedIntent(repo, "pi-distinct", 1000);
     const provider = new RecordingPaymentProvider();
+    const lifecycle = new RefundPaymentLifecycle(buildDeps(repo, provider));
+
+    const a = await lifecycle.execute({
+      tenantId: "tenant-a",
+      paymentIntentId: "pi-distinct",
+      amountMinor: 400,
+      currency: "USD",
+      idempotencyKey: "return-a:refund",
+    });
+    const b = await lifecycle.execute({
+      tenantId: "tenant-a",
+      paymentIntentId: "pi-distinct",
+      amountMinor: 400,
+      currency: "USD",
+      idempotencyKey: "return-b:refund",
+    });
+
+    expect(a.ok).toBe(true);
+    expect(b.ok).toBe(true);
+    expect(provider.calls).toHaveLength(2);
+    expect(provider.calls.map((c) => c.amountMinor)).toEqual([400, 400]);
+    // Two distinct reservations must never share one idempotency key.
+    expect(new Set(provider.calls.map((c) => c.idempotencyKey)).size).toBe(2);
+    const finalIntent = await repo.findById("pi-distinct", "tenant-a");
+    const totalRefunded = finalIntent?.refunds
+      .filter((r) => r.status !== "failed")
+      .reduce((sum, r) => sum + r.amount.amountMinor, 0);
+    expect(totalRefunded).toBe(800);
+  });
+
+  it("two different keys overlapping: the second is refused while the first is open (M6)", async () => {
+    // The provider answers slowly, so the second request arrives while the first is open.
+    const repo = new PostgresLikePaymentIntentRepository();
+    seedCapturedIntent(repo, "pi-distinct", 1000);
+    const provider = new RecordingPaymentProvider(undefined, 20);
     const lifecycle = new RefundPaymentLifecycle(buildDeps(repo, provider));
 
     const [a, b] = await Promise.all([
@@ -425,17 +464,15 @@ describe("Task 8/13/14 — Phase A.5 fix: idempotencyKey makes a full-request re
       }),
     ]);
 
-    expect(a.ok).toBe(true);
-    expect(b.ok).toBe(true);
-    expect(provider.calls).toHaveLength(2);
-    expect(new Set(provider.calls.map((c) => c.idempotencyKey)).size).toBe(2);
-
+    expect([a.ok, b.ok].filter(Boolean)).toHaveLength(1);
+    const refused = [a, b].find((r) => !r.ok);
+    if (refused?.ok === false) expect(refused.error.code).toBe("REFUND_UNCONFIRMED");
+    expect(provider.calls).toHaveLength(1);
     const finalIntent = await repo.findById("pi-distinct", "tenant-a");
-    expect(
-      finalIntent?.refunds
-        .filter((r) => r.status !== "failed")
-        .reduce((s, r) => s + r.amount.amountMinor, 0),
-    ).toBe(800);
+    const totalRefunded = finalIntent?.refunds
+      .filter((r) => r.status !== "failed")
+      .reduce((sum, r) => sum + r.amount.amountMinor, 0);
+    expect(totalRefunded).toBe(400);
   });
 
   it("concurrent retries of the SAME logical refund (same idempotencyKey, racing) collapse into exactly ONE reservation and ONE PSP call — both callers observe success", async () => {
@@ -525,10 +562,44 @@ describe("Task 14 — A4 concurrency regression, unaffected by the A.5 idempoten
     expect(provider.calls).toHaveLength(1);
   });
 
-  it("captured=1000, concurrent 500+500 (no idempotencyKey) — both succeed, TWO PSP calls, totaling 1000", async () => {
+  it("captured=1000, 500 then 500 (no idempotencyKey) - both succeed, TWO PSP calls, totaling 1000", async () => {
     const repo = new PostgresLikePaymentIntentRepository();
     seedCapturedIntent(repo, "pi-a4-2", 1000);
     const provider = new RecordingPaymentProvider();
+    const lifecycle = new RefundPaymentLifecycle(buildDeps(repo, provider));
+
+    const a = await lifecycle.execute({
+      tenantId: "tenant-a",
+      paymentIntentId: "pi-a4-2",
+      amountMinor: 500,
+      currency: "USD",
+    });
+    const b = await lifecycle.execute({
+      tenantId: "tenant-a",
+      paymentIntentId: "pi-a4-2",
+      amountMinor: 500,
+      currency: "USD",
+    });
+
+    expect(a.ok).toBe(true);
+    expect(b.ok).toBe(true);
+    expect(provider.calls).toHaveLength(2);
+    expect(provider.calls.map((c) => c.amountMinor)).toEqual([500, 500]);
+    // Two distinct reservations must never share one idempotency key.
+    expect(new Set(provider.calls.map((c) => c.idempotencyKey)).size).toBe(2);
+    const finalIntent = await repo.findById("pi-a4-2", "tenant-a");
+    const totalRefunded = finalIntent?.refunds
+      .filter((r) => r.status !== "failed")
+      .reduce((sum, r) => sum + r.amount.amountMinor, 0);
+    expect(totalRefunded).toBe(1000);
+    expect(finalIntent?.status.value).toBe("refunded");
+  });
+
+  it("captured=1000, concurrent 500+500 (no idempotencyKey) - one is refused while the other is open (M6)", async () => {
+    // The provider answers slowly, so the second request arrives while the first is open.
+    const repo = new PostgresLikePaymentIntentRepository();
+    seedCapturedIntent(repo, "pi-a4-2", 1000);
+    const provider = new RecordingPaymentProvider(undefined, 20);
     const lifecycle = new RefundPaymentLifecycle(buildDeps(repo, provider));
 
     const [a, b] = await Promise.all([
@@ -546,11 +617,15 @@ describe("Task 14 — A4 concurrency regression, unaffected by the A.5 idempoten
       }),
     ]);
 
-    expect(a.ok).toBe(true);
-    expect(b.ok).toBe(true);
-    expect(provider.calls).toHaveLength(2);
+    expect([a.ok, b.ok].filter(Boolean)).toHaveLength(1);
+    const refused = [a, b].find((r) => !r.ok);
+    if (refused?.ok === false) expect(refused.error.code).toBe("REFUND_UNCONFIRMED");
+    expect(provider.calls).toHaveLength(1);
     const finalIntent = await repo.findById("pi-a4-2", "tenant-a");
-    expect(finalIntent?.status.value).toBe("refunded");
+    const totalRefunded = finalIntent?.refunds
+      .filter((r) => r.status !== "failed")
+      .reduce((sum, r) => sum + r.amount.amountMinor, 0);
+    expect(totalRefunded).toBe(500);
   });
 
   it("PSP failure still releases the reservation (capacity is not permanently locked)", async () => {
