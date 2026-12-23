@@ -190,6 +190,129 @@ describe("FulfillItemsForm — quantities per line", () => {
     expect(action).toHaveBeenCalledTimes(2);
   });
 
+  describe("after a creation, this form creates nothing more until it is closed", () => {
+    const created = { status: "success", fulfillmentOrderId: "ful-1" } as const;
+    const submitButton = () =>
+      screen.getByRole("button", { name: copy.submit }) as HTMLButtonElement;
+    /** A press the way a person or Enter makes it: the button, and the form behind a disabled button. */
+    const pressAgain = async () => {
+      await act(async () => {
+        submitButton().click();
+        submitButton().form!.requestSubmit();
+      });
+    };
+    /** Shirt 1 of 3 and no Hat, submitted; the answer is still out. */
+    async function submitOneShirt() {
+      action.mockImplementation(
+        () =>
+          new Promise<CreateFulfillmentFormState>((resolve) => {
+            inFlight.push(resolve);
+          }),
+      );
+      const view = render(<FulfillItemsForm orderId="order-1" lines={LINES} t={en} />);
+      open();
+      fireEvent.change(qty("Shirt"), { target: { value: "1" } });
+      fireEvent.change(qty("Hat"), { target: { value: "0" } });
+      submit();
+      await screen.findByRole("button", { name: copy.submitting });
+      return view;
+    }
+    const succeed = async () => {
+      await act(async () => inFlight.shift()!(created));
+      await waitFor(() => expect(push).toHaveBeenCalledTimes(1));
+    };
+    /** The host's refresh after the creation: less remains, and there is still capacity. */
+    const refreshed = LINES.map((line) =>
+      line.orderItemRef === "a" ? { ...line, remaining: 2 } : line,
+    );
+
+    it("ignores a press made the instant the success shows", async () => {
+      await submitOneShirt();
+      let pressed = false;
+      const observer = new MutationObserver(() => {
+        const button = screen.queryByRole<HTMLButtonElement>("button", { name: copy.submit });
+        if (pressed || button === null) return;
+        pressed = true;
+        button.click();
+        button.form!.requestSubmit();
+      });
+      observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+      inFlight.shift()!(created);
+      try {
+        await waitFor(() => expect(push).toHaveBeenCalledTimes(1));
+      } finally {
+        observer.disconnect();
+      }
+      await act(async () => undefined);
+      expect(pressed).toBe(true);
+      expect(action).toHaveBeenCalledTimes(1);
+      expect(push).toHaveBeenCalledTimes(1);
+    });
+
+    it("ignores a press while the navigation is slow", async () => {
+      await submitOneShirt();
+      await succeed();
+      await pressAgain();
+      expect(action).toHaveBeenCalledTimes(1);
+      expect(push).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(["the instant it shows", "while the navigation is slow"])(
+      "ignores a press %s once the refreshed offer still has capacity",
+      async (when) => {
+        const view = await submitOneShirt();
+        view.rerender(<FulfillItemsForm orderId="order-1" lines={refreshed} t={en} />);
+        let observer: MutationObserver | null = null;
+        if (when === "the instant it shows") {
+          let pressed = false;
+          observer = new MutationObserver(() => {
+            const button = screen.queryByRole<HTMLButtonElement>("button", { name: copy.submit });
+            if (pressed || button === null) return;
+            pressed = true;
+            button.form!.requestSubmit();
+          });
+          observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+          inFlight.shift()!(created);
+          await waitFor(() => expect(push).toHaveBeenCalledTimes(1));
+          observer.disconnect();
+          await act(async () => undefined);
+        } else {
+          await succeed();
+          await pressAgain();
+        }
+        // both lines now offer two
+        expect(screen.getAllByText(copy.ofRemaining.replace("{remaining}", "2"))).toHaveLength(2);
+        expect(action).toHaveBeenCalledTimes(1);
+        expect(push).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it("locks the whole form, and leaves closing it open", async () => {
+      await submitOneShirt();
+      await succeed();
+      expect(submitButton()).toBeDisabled();
+      expect(qty("Shirt")).toBeDisabled();
+      expect(qty("Hat")).toBeDisabled();
+      for (const stepper of [copy.increase, copy.decrease]) {
+        for (const button of screen.getAllByRole("button", { name: stepper })) {
+          expect(button).toBeDisabled();
+        }
+      }
+      expect(screen.getByRole("button", { name: copy.cancel })).toBeEnabled();
+    });
+
+    it("starts a new creation only after Cancel and reopening", async () => {
+      await submitOneShirt();
+      await succeed();
+      fireEvent.click(screen.getByRole("button", { name: copy.cancel }));
+      open();
+      expect(qty("Shirt")).toBeEnabled();
+      await act(async () => submit());
+      expect(action).toHaveBeenCalledTimes(2);
+      expect(screen.getByRole("button", { name: copy.submitting })).toBeInTheDocument();
+    });
+  });
+
   it("one request at a time: a second submit while the first is pending is ignored", async () => {
     action.mockImplementation(
       () =>
