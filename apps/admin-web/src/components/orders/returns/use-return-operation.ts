@@ -10,7 +10,14 @@ import {
 } from "@/lib/returns/pending-operation";
 import type { OperationNotice, ReturnIntent, ReturnOperationOptions } from "./operation-types";
 import { performOperation, type LiveFacts } from "./perform-operation";
-import { driftOf, holdsKey, unsettledOf, type CleanupHold, type Unsettled } from "./unsettled";
+import {
+  driftOf,
+  holdsKey,
+  keepDenial,
+  unsettledOf,
+  type CleanupHold,
+  type Unsettled,
+} from "./unsettled";
 import { useDiscard } from "./use-discard";
 
 export type {
@@ -122,13 +129,14 @@ export function useReturnOperation(options: ReturnOperationOptions) {
     }
     setProblem(null);
     setHold(null);
-    setUnsettled(now);
+    setUnsettled((before) => keepDenial(before, now));
     return read;
   };
 
   const discard = useDiscard({
     scope,
     t,
+    unsettled,
     lock,
     epoch,
     reconcile,
@@ -158,6 +166,7 @@ export function useReturnOperation(options: ReturnOperationOptions) {
       setNotice,
       setProblem,
       setUnsettled,
+      denial: unsettled?.denial ?? null,
       setHold,
     };
     void performOperation(screen, scope, intent, observed).finally(() => {

@@ -8,7 +8,7 @@ import {
   type PendingScope,
 } from "@/lib/returns/pending-operation";
 import type { Dictionary } from "@/messages/en";
-import { unsettledOf, type Unsettled } from "./unsettled";
+import { keepDenial, unsettledOf, type Unsettled } from "./unsettled";
 
 /**
  * Wave 3b-1b-3 — the explicit discard of an operation's saved attempt: what the dialog was opened on, and the removal
@@ -17,6 +17,7 @@ import { unsettledOf, type Unsettled } from "./unsettled";
 export function useDiscard({
   scope,
   t,
+  unsettled,
   lock,
   epoch,
   reconcile,
@@ -27,6 +28,8 @@ export function useDiscard({
 }: {
   readonly scope: PendingScope | null;
   readonly t: Dictionary;
+  /** What the screen knows of the attempt. */
+  readonly unsettled: Unsettled | null;
   /** Held while a submit is out. */
   readonly lock: { readonly current: boolean };
   /** Counts every later read of the slot; a read that was overtaken decides nothing. */
@@ -39,7 +42,7 @@ export function useDiscard({
 }) {
   const [discarding, setDiscarding] = useState<{ readonly changed: boolean } | null>(null);
   /** What the dialog was last opened on; it outlives the close, so the text cannot change as the dialog leaves. */
-  const [discardOfDenial, setDiscardOfDenial] = useState(false);
+  const [discardOfDenial, setDiscardOfDenial] = useState<Unsettled["denial"]>(null);
   /** Open from the press on Start over / Forget until the dialog is gone. */
   const dialogOpen = useRef(false);
   /** The slot's text behind the discard dialog. It stays here: never rendered, logged or put in state. */
@@ -65,7 +68,7 @@ export function useDiscard({
       return failed(t.returnOps.settledElsewhere);
     }
     shown.current = now.observed;
-    setDiscardOfDenial(unsettledOf(now)?.denied === true);
+    setDiscardOfDenial(keepDenial(unsettled, unsettledOf(now))?.denial ?? null);
     setDiscarding({ changed });
   };
 

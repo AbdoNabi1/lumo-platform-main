@@ -1085,6 +1085,7 @@ export const en = {
       "Notes aren't saved in this browser. Enter the same items and note again, then press the button below.",
     recoveryDenied:
       "The last request to {what} was refused. Its details are kept so you can send it again.",
+    recoveryUnchecked: "The saved request to {what} couldn't be checked. Check the returns first.",
     recoveryChanged:
       "This return changed since the attempt to {what}, so it can't be sent again. Check the return, then forget the attempt.",
     recoveryUnverified:
@@ -1117,6 +1118,8 @@ export const en = {
     discardWarning:
       "The earlier request may still finish. If you send a new one, it could happen twice. Check the returns first.",
     discardDenied: "This request was refused. Its saved details will be removed.",
+    discardUnchecked:
+      "The saved request couldn't be checked. Check the returns first. Its saved details will be removed.",
     cancel: "Cancel",
     changed: "The attempt changed while you were reading. Check again, then confirm.",
     settledElsewhere:

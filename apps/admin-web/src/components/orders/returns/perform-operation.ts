@@ -5,6 +5,7 @@ import type { ReturnActionState } from "@/lib/returns/action-state";
 import { answerMessage } from "@/lib/returns/open-attempt";
 import {
   beginPending,
+  isSoleDenial,
   PENDING_REUSED_FIELD,
   readPending,
   settlePending,
@@ -16,7 +17,7 @@ import {
 } from "@/lib/returns/pending-operation";
 import { RETURNS_UI_VERSION, RETURNS_UI_VERSION_FIELD } from "@/lib/returns/ui-version";
 import type { OperationNotice, ReturnIntent, ReturnOperationOptions } from "./operation-types";
-import { holdsKey, unsettledOf, type CleanupHold, type Unsettled } from "./unsettled";
+import { holdsKey, keepDenial, unsettledOf, type CleanupHold, type Unsettled } from "./unsettled";
 
 /** Wave 3b-1b-3 — ONE submit of an operation, from the fingerprint to what the slot and the screen keep of it. */
 
@@ -39,7 +40,11 @@ export interface OperationScreen {
   readonly failed: (text: string) => void;
   readonly setNotice: (notice: OperationNotice) => void;
   readonly setProblem: (text: string) => void;
-  readonly setUnsettled: (unsettled: Unsettled | null) => void;
+  readonly setUnsettled: (
+    next: Unsettled | null | ((before: Unsettled | null) => Unsettled | null),
+  ) => void;
+  /** What was known of a denial at the press. */
+  readonly denial: Unsettled["denial"];
   readonly setHold: (hold: CleanupHold | null) => void;
 }
 
@@ -76,14 +81,14 @@ export async function performOperation(
       });
     });
 
-  const heldAttempt = (held: HeldAttempt): Unsettled => ({
+  const heldAttempt = (held: HeldAttempt, denial: Unsettled["denial"] = null): Unsettled => ({
     observed: {
       kind: "record",
       key: held.key,
       starts: held.start,
       fingerprint: held.fingerprint,
     },
-    denied: false,
+    denial,
     version,
   });
 
@@ -122,8 +127,10 @@ export async function performOperation(
       );
     }
     if (begun.status === "mismatch") {
-      setUnsettled(unsettledOf({ status: "found", record: begun.record }));
-      return failed(begun.record.denied ? t.returnOps.mismatchDenied : t.returnOps.mismatch);
+      const found = unsettledOf({ status: "found", record: begun.record });
+      setUnsettled((before) => keepDenial(before, found));
+      const denied = begun.record.denied === true || screen.denial !== null;
+      return failed(denied ? t.returnOps.mismatchDenied : t.returnOps.mismatch);
     }
     if (begun.status === "invalid") {
       setUnsettled(unsettledOf(begun));
@@ -174,8 +181,18 @@ export async function performOperation(
     }
     if (answer.status !== "error") return;
     // an unreadable storage after a send: the key this submit holds is still the unsettled one
-    if (final === null)
-      setUnsettled(read.status === "unavailable" ? heldAttempt(held) : unsettledOf(read));
+    if (final === null) {
+      const denial = settled.marked
+        ? "denied"
+        : isSoleDenial(held, answer) && settled.status === "unavailable"
+          ? "unchecked"
+          : null;
+      setUnsettled(
+        read.status === "unavailable"
+          ? heldAttempt(held, denial)
+          : keepDenial(heldAttempt(held, denial), unsettledOf(read)),
+      );
+    }
     setNotice({
       tone: "error",
       text: answerMessage(at.operation, answer, settled, t.returnGuard),

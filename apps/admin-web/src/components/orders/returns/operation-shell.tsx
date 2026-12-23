@@ -137,12 +137,18 @@ export function OperationShell({
   const nothing = notice === null && unsettled === null && problem === null && hold === null;
   if (!visible && nothing && !busy) return null;
 
+  const discardText = {
+    denied: ops.discardDenied,
+    unchecked: ops.discardUnchecked,
+  };
+
   /** What the panel can honestly say about the attempt. */
   const about = (now: Unsettled) => {
     if (now.observed.kind === "invalid") return ops.recoveryUnreadable;
     if (handle.drift === "changed") return ops.recoveryChanged;
     if (handle.drift === "unverified") return ops.recoveryUnverified;
-    return now.denied ? ops.recoveryDenied : ops.recoveryBody;
+    if (now.denial === "unchecked") return ops.recoveryUnchecked;
+    return now.denial === "denied" ? ops.recoveryDenied : ops.recoveryBody;
   };
 
   const panelClass =
@@ -176,7 +182,7 @@ export function OperationShell({
     );
 
   // a plain denial names no earlier attempt: it is a saved request, no more
-  const heading = unsettled?.denied ? ops.deniedTitle : ops.recoveryTitle;
+  const heading = unsettled?.denial ? ops.deniedTitle : ops.recoveryTitle;
   const recoveryPanel =
     unsettled === null || busy ? null : (
       <section
@@ -265,7 +271,9 @@ export function OperationShell({
           else discard.current.focus();
         }}
         title={startsOver ? ops.startOverTitle : ops.forgetTitle}
-        description={handle.discardOfDenial ? ops.discardDenied : ops.discardWarning}
+        description={
+          handle.discardOfDenial ? discardText[handle.discardOfDenial] : ops.discardWarning
+        }
         cancelLabel={ops.cancel}
         confirmLabel={startsOver ? ops.startOver : ops.forget}
         refusal={discarding?.changed ? ops.changed : null}

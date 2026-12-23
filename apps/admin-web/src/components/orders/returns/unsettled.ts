@@ -9,8 +9,11 @@ import {
 export interface Unsettled {
   /** The record a reuse may take up, or that the slot cannot be read as one. The slot's text is never kept here. */
   readonly observed: ObservedRecord | { readonly kind: "invalid" };
-  /** The last start was refused with a plain denial: nothing else is claimed about it. */
-  readonly denied: boolean;
+  /**
+   * The last start was refused with a plain denial: nothing else is claimed about it. `unchecked`: the slot could not be
+   * read or marked then, so it is not known whether that was the only start.
+   */
+  readonly denial: "denied" | "unchecked" | null;
   /** The return version the attempt was made on, when the record says. */
   readonly version: number | null;
 }
@@ -34,13 +37,22 @@ export function unsettledOf(
     const { denied, expectedVersion } = read.record;
     return {
       observed: observedRecord(read.record),
-      denied: denied === true,
+      denial: denied === true ? "denied" : null,
       version: expectedVersion ?? null,
     };
   }
   return read.status === "invalid"
-    ? { observed: { kind: "invalid" }, denied: false, version: null }
+    ? { observed: { kind: "invalid" }, denial: null, version: null }
     : null;
+}
+
+/** A denial that could not be recorded stays one for as long as the slot holds that same start. */
+export function keepDenial(before: Unsettled | null, now: Unsettled | null): Unsettled | null {
+  if (before?.denial !== "unchecked" || now === null || now.denial !== null) return now;
+  const [was, is] = [before.observed, now.observed];
+  const same =
+    was.kind === "record" && is.kind === "record" && was.key === is.key && was.starts === is.starts;
+  return same ? { ...now, denial: "unchecked" } : now;
 }
 
 export const holdsKey = (slot: Unsettled, key: string) =>

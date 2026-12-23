@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReturnActionState } from "./action-state";
 import {
   acceptFingerprint,
@@ -752,6 +752,7 @@ describe("what a record says about its attempt", () => {
     expect(settlePending(storage, createScope, attempt, DENIED)).toEqual({
       status: "kept",
       shared: false,
+      marked: true,
     });
     expect(stored(createScope).denied).toBe(true);
     await start(createScope, "f");
@@ -862,5 +863,36 @@ describe("clearProven removes only the proven key", () => {
     expect(clearProven(storage, createScope, first.key)).toEqual({ status: "cleared" });
     expect(storage.data.size).toBe(0);
     expect(clearProven(null, createScope, first.key)).toEqual({ status: "unavailable" });
+  });
+});
+
+describe("settlePending says when it positively marked a denial", () => {
+  const first = { key: "key-1", reused: false, start: 1 };
+  const DENIED: ReturnActionState = { ...refusal("keep", true), plain: true };
+
+  it("marks a sole plain denial and says so", async () => {
+    await start(createScope, "f");
+    expect(settlePending(storage, createScope, first, DENIED)).toEqual({
+      status: "kept",
+      shared: false,
+      marked: true,
+    });
+    expect(stored(createScope).denied).toBe(true);
+  });
+
+  it.each(["getItem", "setItem"] as const)("does not say so when %s fails", async (method) => {
+    await start(createScope, "f");
+    const fault = vi.spyOn(storage, method).mockImplementation(() => {
+      throw new Error("blocked");
+    });
+    const settled = settlePending(storage, createScope, first, DENIED);
+    fault.mockRestore();
+    expect(settled).toEqual({ status: "unavailable", shared: false });
+  });
+
+  it("does not say so for a start that is not the only one", async () => {
+    await start(createScope, "f");
+    await start(createScope, "f");
+    expect(settlePending(storage, createScope, first, DENIED)).not.toHaveProperty("marked");
   });
 });

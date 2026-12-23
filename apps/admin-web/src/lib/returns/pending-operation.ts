@@ -380,6 +380,8 @@ export interface PendingSettled extends PendingRemoval {
    * more than one. An absent, replaced or unreadable slot is not proof of another start. It only chooses the wording.
    */
   readonly shared: boolean;
+  /** This answer's plain denial was written on the record. Absent when it was not, or could not be. */
+  readonly marked?: true;
 }
 
 /** Removes the slot's record when `matches` accepts it, in the same step as the read. */
@@ -431,25 +433,39 @@ export function settlePending(
   // an answer that proves nothing removes nothing, but a storage that failed is still said
   let status: PendingRemoval["status"] =
     removal.status === "unavailable" ? "unavailable" : proof === "none" ? "kept" : removal.status;
-  const soleDenial =
-    state.status === "error" && state.plain === true && !attempt.reused && attempt.start === 1;
-  if (soleDenial && status === "kept" && !markDenied(storage, scope, attempt.key))
-    status = "unavailable";
-  return { status, shared };
+  let marked = false;
+  if (isSoleDenial(attempt, state) && status === "kept") {
+    const written = markDenied(storage, scope, attempt.key);
+    if (written === undefined) status = "unavailable";
+    else marked = written;
+  }
+  return marked ? { status, shared, marked: true } : { status, shared };
 }
 
-/** In one step with the read, and only while the slot still holds that key's one start. `false`: not writable. */
-function markDenied(storage: PendingStorage | null, scope: PendingScope, key: string): boolean {
-  if (storage === null) return false;
+/** A plain denial of the only start there was: nothing else is claimed about it. */
+export function isSoleDenial(attempt: PendingAttempt, state: ReturnActionState): boolean {
+  return state.status === "error" && state.plain === true && !attempt.reused && attempt.start === 1;
+}
+
+/**
+ * In one step with the read, and only while the slot still holds that key's one start. `true`: marked; `false`: there is
+ * no such start to mark; `undefined`: the storage could not be used.
+ */
+function markDenied(
+  storage: PendingStorage | null,
+  scope: PendingScope,
+  key: string,
+): boolean | undefined {
+  if (storage === null) return undefined;
   const raw = readSlot(storage, scope);
-  if (typeof raw !== "string") return raw === null;
+  if (typeof raw !== "string") return raw === null ? false : undefined;
   try {
     const record: unknown = JSON.parse(raw);
-    if (isRecord(record) && record["key"] === key && record["starts"] === 1)
-      storage.setItem(storageKey(scope), JSON.stringify({ ...record, denied: true }));
+    if (!isRecord(record) || record["key"] !== key || record["starts"] !== 1) return false;
+    storage.setItem(storageKey(scope), JSON.stringify({ ...record, denied: true }));
     return true;
   } catch {
-    return false;
+    return undefined;
   }
 }
 

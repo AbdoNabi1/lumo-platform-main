@@ -416,7 +416,10 @@ describe("a failure on the way is said, and never read as nothing (blocker 6)", 
     await press(createSubmit());
     expect(await screen.findByText(ops.storageAfter)).toBeInTheDocument();
     expect(document.body.textContent).toContain(guard.checkListFirst);
-    expect(panel()).toBeInTheDocument();
+    // a plain denial the slot could not record: neutral, and said to be unchecked
+    expect(deniedPanel()).toHaveTextContent(
+      ops.recoveryUnchecked.replace("{what}", ops.what.create),
+    );
     expect(screen.queryByText(ops.storage)).toBeNull();
     const key = creates()[0]![1];
     storage.failing.clear();

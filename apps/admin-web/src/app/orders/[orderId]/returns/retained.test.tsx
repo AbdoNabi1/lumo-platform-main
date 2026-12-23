@@ -382,6 +382,96 @@ describe.each([
   },
 );
 
+describe.each([
+  ["en", en, /earlier|may still finish/i],
+  ["ar", ar, /قديمة|اللي فات|ممكن لسه يخلص/],
+] as [string, Dictionary, RegExp][])(
+  "a denial stays a denial when the slot fails on the way, in %s (M2)",
+  (locale, t, claim) => {
+    const words = t.returnOps;
+    const what = words.what.create;
+    const noClaim = () => expect(document.body.innerHTML).not.toMatch(claim);
+    const saved = () => screen.getByRole("region", { name: words.deniedTitle });
+    const checkAgain = () => press(within(saved()).getByRole("button", { name: words.checkAgain }));
+
+    /** A refused create, with the storage failing in the given way once the request is out. */
+    async function refused(fault: () => void) {
+      mocks.locale = locale;
+      api.submitCreateReturn.mockImplementation(async () => {
+        fault();
+        return { outcome: "forbidden" };
+      });
+      await show();
+      fill(t);
+      await press(button(t.returnCreateForm.submit));
+      expect(await screen.findByRole("alert")).toBeInTheDocument();
+    }
+    const restore: (() => void)[] = [];
+    afterEach(() => restore.splice(0).forEach((undo) => undo()));
+
+    it("keeps the neutral words when only the read after the marking fails", async () => {
+      await refused(() => {
+        const getItem = storage.getItem;
+        let reads = 0;
+        restore.push(() => void (storage.getItem = getItem));
+        // the settlement reads, the marking reads, and the next read fails
+        storage.getItem = (key) => {
+          reads += 1;
+          if (reads > 2) throw new Error("storage refused");
+          return getItem(key);
+        };
+      });
+      expect(saved()).toHaveTextContent(words.recoveryDenied.replace("{what}", what));
+      noClaim();
+      restore.splice(0).forEach((undo) => undo());
+      await press(button(words.startOver));
+      const dialog = await screen.findByRole("dialog", { name: words.startOverTitle });
+      expect(dialog).toHaveAccessibleDescription(words.discardDenied);
+      noClaim();
+    });
+
+    it.each(["getItem", "setItem"] as const)(
+      "says it could not be checked, and claims nothing, when %s fails at settlement",
+      async (method) => {
+        await refused(() => void storage.failing.add(method));
+        const unchecked = words.recoveryUnchecked.replace("{what}", what);
+        expect(saved()).toHaveTextContent(unchecked);
+        noClaim();
+        storage.failing.clear();
+        await checkAgain();
+        expect(saved()).toHaveTextContent(unchecked);
+        noClaim();
+        await press(button(words.startOver));
+        const dialog = await screen.findByRole("dialog", { name: words.startOverTitle });
+        expect(dialog).toHaveAccessibleDescription(words.discardUnchecked);
+        noClaim();
+      },
+    );
+
+    it("stays neutral when something else is then entered", async () => {
+      await refused(() => void storage.failing.add("getItem"));
+      storage.failing.clear();
+      const mug = within(screen.getByRole("group", { name: /^Mug/ }));
+      fireEvent.change(mug.getByLabelText(t.returnCreateForm.reasonCodeLabel), {
+        target: { value: "other" },
+      });
+      await press(button(words.sendAgain));
+      expect(await screen.findByText(words.mismatchDenied)).toBeInTheDocument();
+      expect(saved()).toBeInTheDocument();
+      noClaim();
+    });
+
+    it("warns again once the same key has been sent twice", async () => {
+      await refused(() => void storage.failing.add("getItem"));
+      storage.failing.clear();
+      await press(button(words.sendAgain));
+      expect(await screen.findByRole("region", { name: words.recoveryTitle })).toHaveTextContent(
+        words.recoveryBody.replace("{what}", what),
+      );
+    });
+  },
+);
+
 describe("a lost inspection is resent only as the verdict it was (test note)", () => {
   it("refuses the other verdict, then sends the same verdict, note and key", async () => {
     items = [received({ items: [returnItemJson()] })];

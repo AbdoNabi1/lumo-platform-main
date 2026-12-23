@@ -310,6 +310,7 @@ describe.each(REJECTIONS)("$name asks first (blocker 7)", (rejection) => {
     await confirmByKeyboard();
     await act(async () => answer.resolve({ outcome: "unknown" }));
     expect(await within(dialog()).findByRole("alert")).toBeInTheDocument();
+    expect(rejection.calls()).toHaveLength(2);
     const [first, again] = rejection.calls() as unknown as unknown[][];
     expect(JSON.stringify(first)).toContain("wet box");
     expect(again).toEqual(first);
