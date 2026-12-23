@@ -104,8 +104,11 @@ async function show() {
 type Scope = ReturnType<typeof within> | typeof screen;
 
 const line = (name: string, scope: Scope = screen) => within(scope.getByRole("group", { name }));
+/** The form's one submit: while an attempt is unsettled it reads "Send the same again". */
 const createButton = (scope: Scope = screen) =>
-  scope.getByRole("button", { name: copy.submit }) as HTMLButtonElement;
+  scope.getByRole("button", {
+    name: new RegExp(`^(${copy.submit}|${ops.sendAgain})$`),
+  }) as HTMLButtonElement;
 
 function fill(
   values: { quantity?: string; reason?: string; note?: string } = {},
@@ -244,7 +247,7 @@ describe("a create whose reply was lost", () => {
     const panel = screen.getByRole("region", { name: ops.recoveryTitle });
     expect(within(panel).getByText(ops.reenterCreate)).toBeInTheDocument();
     fill({ note: "chipped" });
-    await press(within(panel).getByRole("button", { name: ops.sendAgain }));
+    await press(createButton());
     expect(await screen.findByText(copy.openedBefore)).toBeInTheDocument();
     expect(creates()[1]![1]).toBe(key);
     expect(screen.queryByRole("region", { name: ops.recoveryTitle })).toBeNull();
@@ -271,8 +274,7 @@ describe("a create whose reply was lost", () => {
     fill({ note: "something else" });
     await press(createButton());
     expect(await screen.findByText(ops.mismatch)).toBeInTheDocument();
-    const panel = screen.getByRole("region", { name: ops.recoveryTitle });
-    await press(within(panel).getByRole("button", { name: ops.sendAgain }));
+    await press(createButton());
     expect(screen.getByText(ops.mismatch)).toBeInTheDocument();
     expect(creates()).toHaveLength(1);
   });
@@ -313,8 +315,7 @@ describe("a create whose reply was lost", () => {
     fill({ note: "chipped" });
     // an earlier owner of this tab has since had its answer and settled the slot
     storage.clear();
-    const panel = screen.getByRole("region", { name: ops.recoveryTitle });
-    await press(within(panel).getByRole("button", { name: ops.sendAgain }));
+    await press(createButton());
     expect(await screen.findByText(ops.settledElsewhere)).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: ops.recoveryTitle })).toBeNull();
     expect(creates()).toHaveLength(1);
@@ -392,8 +393,8 @@ describe("an unreadable saved attempt", () => {
     expect(within(panel).queryByRole("button", { name: ops.sendAgain })).toBeNull();
     expect(view.container.textContent).not.toContain("garbled");
     fill();
-    await press(createButton());
-    expect(await screen.findByText(ops.unreadable)).toBeInTheDocument();
+    expect(createButton()).toBeDisabled();
+    fireEvent.submit(createButton().closest("form")!);
     expect(creates()).toHaveLength(0);
     expect(storage.data.get(slot)).toBe("{garbled private words");
 
@@ -486,14 +487,16 @@ describe("one create at a time", () => {
     expect(onlyRecord(storage).key).toBe(second![1]);
   });
 
-  it("says a plain denial alone, with no earlier attempt and no panel", async () => {
+  it("says a plain denial alone, with no earlier attempt, and a neutral panel for the kept key", async () => {
     api.submitCreateReturn.mockResolvedValue({ outcome: "forbidden" });
     await show();
     fill();
     await press(createButton());
     expect((await screen.findByRole("alert")).textContent).toContain(en.formErrors.forbidden);
     expect(screen.queryByText(en.returnGuard.createUnconfirmed, { exact: false })).toBeNull();
-    expect(screen.queryByRole("region", { name: ops.recoveryTitle })).toBeNull();
+    expect(screen.getByRole("region", { name: ops.recoveryTitle })).toHaveTextContent(
+      ops.recoveryDenied.replace("{what}", ops.what.create),
+    );
   });
 
   it("links the return a reused key created only when that return is on this order", async () => {

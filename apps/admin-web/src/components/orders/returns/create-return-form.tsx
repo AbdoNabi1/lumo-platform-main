@@ -59,6 +59,7 @@ export function CreateReturnForm({
     identity,
     orderId,
     returnId: null,
+    version: null,
     action: createReturnAction,
     t,
     successText: (result) =>
@@ -66,7 +67,7 @@ export function CreateReturnForm({
     onSuccess: () => setDraft({}),
   });
 
-  const replay = handle.unsettled !== null;
+  const replay = handle.recovering;
   const returnable = lines.some((line) => !line.blocked && line.available > 0);
   const offered = canStart && returnable;
   const enabled = (line: CreateLine) => replay || (canStart && !line.blocked && line.available > 0);
@@ -136,11 +137,6 @@ export function CreateReturnForm({
     if (intent !== null) handle.submit(intent);
   };
 
-  const sendAgain = () => {
-    const intent = read();
-    if (intent !== null) handle.resend([intent]);
-  };
-
   const state = handle.notice?.state;
   const created =
     state?.status === "success" && state.result?.operation === "create"
@@ -168,7 +164,6 @@ export function CreateReturnForm({
           t={t}
           headingId={CREATE_HEADING_ID}
           visible={lines.length > 0}
-          onSendAgain={sendAgain}
           reenterHint={t.returnOps.reenterCreate}
           notice={
             linked !== undefined && (
@@ -286,14 +281,14 @@ export function CreateReturnForm({
                 </fieldset>
               );
             })}
-            {(offered || replay || handle.notice?.tone === "error") && (
+            {(offered || handle.unsettled !== null || handle.notice?.tone === "error") && (
               <Button
                 type="submit"
                 className="self-start"
                 loading={handle.busy}
                 disabled={!handle.ready || (!offered && !replay)}
               >
-                {handle.busy ? copy.submitting : copy.submit}
+                {handle.busy ? copy.submitting : replay ? t.returnOps.sendAgain : copy.submit}
               </Button>
             )}
           </form>

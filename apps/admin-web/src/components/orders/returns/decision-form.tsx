@@ -4,7 +4,7 @@ import { useId, useState } from "react";
 import { Button, Input, Label } from "@platform/ui";
 import { decideReturnAction } from "@/app/orders/[orderId]/returns/actions";
 import { OperationShell } from "./operation-shell";
-import { formShown, noteField, returnIntent, type ReturnFormProps } from "./return-form";
+import { canPress, formShown, noteField, returnIntent, type ReturnFormProps } from "./return-form";
 import { useReturnOperation } from "./use-return-operation";
 
 /** requested -> approved or rejected, with an optional note. Enter in the note chooses neither. */
@@ -19,6 +19,7 @@ export function DecisionForm(props: ReturnFormProps) {
     identity,
     orderId,
     returnId: returnRequest.id,
+    version: returnRequest.version,
     action: decideReturnAction,
     t,
     successText: (_result, sent) =>
@@ -33,7 +34,7 @@ export function DecisionForm(props: ReturnFormProps) {
     returnIntent("decision", returnRequest, [["approved", String(approved)], ...noteField(note)]);
 
   const send = (approved: boolean) => {
-    if (!handle.ready || !eligible) return;
+    if (!canPress(eligible, handle)) return;
     setChosen(approved);
     handle.submit(intent(approved));
   };
@@ -46,7 +47,6 @@ export function DecisionForm(props: ReturnFormProps) {
       headingId={headingId}
       panelHost={panelHost}
       visible={formShown(permitted, eligible, handle)}
-      onSendAgain={permitted ? () => handle.resend([intent(true), intent(false)]) : undefined}
       reenterHint={t.returnOps.reenter}
     >
       <form onSubmit={(event) => event.preventDefault()} className="flex flex-col gap-2">
@@ -67,7 +67,7 @@ export function DecisionForm(props: ReturnFormProps) {
             type="button"
             size="sm"
             loading={handle.busy && chosen === true}
-            disabled={!handle.ready || !eligible}
+            disabled={!canPress(eligible, handle)}
             onClick={() => send(true)}
           >
             {handle.busy && chosen === true ? copy.approving : copy.approve}
@@ -77,7 +77,7 @@ export function DecisionForm(props: ReturnFormProps) {
             size="sm"
             variant="destructive"
             loading={handle.busy && chosen === false}
-            disabled={!handle.ready || !eligible}
+            disabled={!canPress(eligible, handle)}
             onClick={() => send(false)}
           >
             {handle.busy && chosen === false ? copy.rejecting : copy.reject}

@@ -1,10 +1,14 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import type { ReturnActionState } from "./action-state";
 import {
   acceptFingerprint,
   beginPending,
   createFingerprint,
   discardPending,
   intentFingerprint,
+  observedRecord,
+  type ObservedSlot,
+  type PendingRecord,
   readPending,
   settlePending,
   storageKey,
@@ -51,6 +55,15 @@ const accept = {
 async function print(value = accept): Promise<string> {
   return (await acceptFingerprint(RETURN_ID, value.expectedVersion, value.lines)) ?? "";
 }
+
+const gone: ObservedSlot = { kind: "record", key: "key-1", starts: 1, fingerprint: "f" };
+
+function stored(at: PendingScope): PendingRecord {
+  return JSON.parse(storage.data.get(storageKey(at))!) as PendingRecord;
+}
+
+/** What a person looking at the slot now would hand to a discard or a resend. */
+const seenNow = (at: PendingScope) => observedRecord(stored(at));
 
 describe("fingerprints", () => {
   it("are canonical: line order and id case do not matter", async () => {
@@ -168,7 +181,7 @@ describe("beginPending / readPending / discardPending", () => {
         record: { key: "key-1", fingerprint },
       });
       expect(keys).toBe(1);
-      expect(discardPending(storage, at, "key-1")).toEqual({ status: "cleared" });
+      expect(discardPending(storage, at, seenNow(at))).toEqual({ status: "cleared" });
       expect(await beginPending(storage, at, fingerprint, accept, mint)).toMatchObject({
         key: "key-2",
         reused: false,
@@ -215,7 +228,7 @@ describe("beginPending / readPending / discardPending", () => {
 
   it("reports an unreadable or unclearable storage and a missing fingerprint", async () => {
     expect(await readPending(null, scope)).toEqual({ status: "unavailable" });
-    expect(discardPending(null, scope, "key-1")).toEqual({ status: "unavailable" });
+    expect(discardPending(null, scope, gone)).toEqual({ status: "unavailable" });
     expect(await beginPending(storage, scope, null, accept, mint)).toEqual({
       status: "unavailable",
     });
@@ -331,7 +344,7 @@ describe("settlePending on positive final proof", () => {
 
   it.each([...PROOF, ...NEGATIVE])("leaves a replacement alone on a late %s", async (_n, state) => {
     const old = await start(createScope, "f");
-    discardPending(storage, createScope, old.key);
+    discardPending(storage, createScope, seenNow(createScope));
     const next = await start(createScope, "g");
     expect(settlePending(storage, createScope, old, state)).toMatchObject({ status: "kept" });
     expect(await storedKey()).toBe(next.key);
@@ -501,12 +514,15 @@ describe("settlePending reports another start of the same key", () => {
 
 describe("discardPending removes only the record a person was shown", () => {
   it("leaves a slot that now holds another key", async () => {
-    const shown = await start(createScope, "f");
-    discardPending(storage, createScope, shown.key);
+    await start(createScope, "f");
+    const first = seenNow(createScope);
+    discardPending(storage, createScope, first);
     const next = await start(createScope, "g");
-    expect(discardPending(storage, createScope, shown.key)).toEqual({ status: "kept" });
+    expect(discardPending(storage, createScope, first)).toEqual({ status: "kept" });
     expect(await storedKey()).toBe(next.key);
-    expect(discardPending(storage, createScope, next.key)).toEqual({ status: "cleared" });
+    expect(discardPending(storage, createScope, seenNow(createScope))).toEqual({
+      status: "cleared",
+    });
     expect(storage.data.size).toBe(0);
   });
 
@@ -515,13 +531,17 @@ describe("discardPending removes only the record a person was shown", () => {
     const read = await readPending(storage, createScope);
     if (read.status !== "invalid") throw new Error(read.status);
     storage.setItem(storageKey(createScope), "other junk");
-    expect(discardPending(storage, createScope, read.observed)).toEqual({ status: "kept" });
+    expect(discardPending(storage, createScope, { kind: "invalid", raw: read.observed })).toEqual({
+      status: "kept",
+    });
     storage.setItem(storageKey(createScope), "not json");
-    expect(discardPending(storage, createScope, read.observed)).toEqual({ status: "cleared" });
+    expect(discardPending(storage, createScope, { kind: "invalid", raw: read.observed })).toEqual({
+      status: "cleared",
+    });
   });
 
-  it("answers `kept` for an empty slot and `unavailable` for a storage that fails", () => {
-    expect(discardPending(storage, createScope, "key-1")).toEqual({ status: "kept" });
+  it("answers `gone` for an empty slot and `unavailable` for a storage that fails", () => {
+    expect(discardPending(storage, createScope, gone)).toEqual({ status: "gone" });
     const broken: PendingStorage = {
       getItem: () => "x",
       setItem: () => undefined,
@@ -529,7 +549,9 @@ describe("discardPending removes only the record a person was shown", () => {
         throw new Error("blocked");
       },
     };
-    expect(discardPending(broken, createScope, "x")).toEqual({ status: "unavailable" });
+    expect(discardPending(broken, createScope, { kind: "invalid", raw: "x" })).toEqual({
+      status: "unavailable",
+    });
   });
 });
 
@@ -629,5 +651,174 @@ describe("a stored scope of the wrong types", () => {
   it("still reads a create's scope, which has no return and no line", async () => {
     await start(createScope, "f");
     expect(await readPending(storage, createScope)).toMatchObject({ status: "found" });
+  });
+});
+
+/* -- T4b-1 fix round 1: reuse-only starts, record metadata, exact discard -------------------------------------- */
+
+const decisionScope: PendingScope = { ...scope, operation: "decision" };
+
+const put = (at: PendingScope, record: unknown) =>
+  void storage.data.set(storageKey(at), JSON.stringify(record));
+
+describe("a start that may only reuse the record a person is looking at", () => {
+  const only = (at: PendingScope, fingerprint: string) =>
+    beginPending(storage, at, fingerprint, undefined, mint, { only: seenNow(at) });
+
+  it("takes the same record up again under the same key", async () => {
+    await start(createScope, "f");
+    expect(await only(createScope, "f")).toEqual({
+      status: "ready",
+      key: "key-1",
+      reused: true,
+      start: 2,
+    });
+    expect(keys).toBe(1);
+  });
+
+  it.each([
+    ["absent", () => storage.data.clear()],
+    ["unreadable", () => void storage.data.set(storageKey(createScope), "junk")],
+    ["under another key", () => put(createScope, { ...stored(createScope), key: "key-9" })],
+    ["taken up again", () => put(createScope, { ...stored(createScope), starts: 2 })],
+    [
+      "holding another intent",
+      () => put(createScope, { ...stored(createScope), fingerprint: "g" }),
+    ],
+  ])("refuses a record that is now %s, writing and minting nothing", async (_n, change) => {
+    await start(createScope, "f");
+    const seen = seenNow(createScope);
+    change();
+    const before = [...storage.data.entries()];
+    expect(await beginPending(storage, createScope, "f", undefined, mint, { only: seen })).toEqual({
+      status: "moved",
+    });
+    expect([...storage.data.entries()]).toEqual(before);
+    expect(keys).toBe(1);
+  });
+
+  it("refuses another intent for the same record as a mismatch, on any operation", async () => {
+    await start(decisionScope, "approve");
+    const before = [...storage.data.entries()];
+    expect(await only(decisionScope, "reject")).toMatchObject({ status: "mismatch" });
+    expect([...storage.data.entries()]).toEqual(before);
+    expect(keys).toBe(1);
+  });
+
+  it("checks again on every turn: a record settled during the read is not replaced", async () => {
+    await start(createScope, "f");
+    const seen = seenNow(createScope);
+    let reads = 0;
+    const getItem = storage.getItem;
+    // the first turn reads the record; it is gone by that turn's compare
+    storage.getItem = (key) => {
+      const value = getItem(key);
+      if ((reads += 1) === 1) storage.data.clear();
+      return value;
+    };
+    expect(await beginPending(storage, createScope, "f", undefined, mint, { only: seen })).toEqual({
+      status: "moved",
+    });
+    expect(storage.data.size).toBe(0);
+    expect(keys).toBe(1);
+  });
+});
+
+describe("what a record says about its attempt", () => {
+  const DENIED: ReturnActionState = { ...refusal("keep", true), plain: true };
+
+  it("keeps the version a return operation was made on, and no version for a create", async () => {
+    await beginPending(storage, decisionScope, "f", undefined, mint, { expectedVersion: 3 });
+    await beginPending(storage, createScope, "f", undefined, mint);
+    expect(stored(decisionScope).expectedVersion).toBe(3);
+    expect(stored(createScope)).not.toHaveProperty("expectedVersion");
+  });
+
+  it.each([
+    ["expectedVersion", "3"],
+    ["expectedVersion", -1],
+    ["denied", false],
+    ["denied", "true"],
+  ])("calls a record with %s = %j unreadable", async (field, value) => {
+    await start(decisionScope, "f");
+    put(decisionScope, { ...stored(decisionScope), [field]: value });
+    expect(await readPending(storage, decisionScope)).toMatchObject({ status: "invalid" });
+  });
+
+  it("marks a sole fresh plain denial, and any new start removes the mark", async () => {
+    const attempt = await start(createScope, "f");
+    expect(settlePending(storage, createScope, attempt, DENIED)).toEqual({
+      status: "kept",
+      shared: false,
+    });
+    expect(stored(createScope).denied).toBe(true);
+    await start(createScope, "f");
+    expect(stored(createScope)).not.toHaveProperty("denied");
+  });
+
+  it("does not mark a denial that another start of the key shares", async () => {
+    const first = await start(createScope, "f");
+    const second = await start(createScope, "f");
+    settlePending(storage, createScope, first, DENIED);
+    settlePending(storage, createScope, second, DENIED);
+    expect(stored(createScope)).not.toHaveProperty("denied");
+  });
+
+  it("does not mark a lost reply", async () => {
+    const attempt = await start(createScope, "f");
+    settlePending(storage, createScope, attempt, refusal("keep", true));
+    expect(stored(createScope)).not.toHaveProperty("denied");
+  });
+
+  it("reports a storage that fails under a lost reply, which proves nothing", async () => {
+    const attempt = await start(createScope, "f");
+    const broken: PendingStorage = {
+      getItem: () => {
+        throw new Error("blocked");
+      },
+      setItem: () => undefined,
+      removeItem: () => undefined,
+    };
+    expect(settlePending(broken, createScope, attempt, refusal("keep", true))).toMatchObject({
+      status: "unavailable",
+    });
+  });
+
+  it("reports a storage that fails at settlement, whatever the answer proves", async () => {
+    const attempt = await start(createScope, "f");
+    const broken: PendingStorage = {
+      getItem: () => {
+        throw new Error("blocked");
+      },
+      setItem: () => undefined,
+      removeItem: () => undefined,
+    };
+    expect(settlePending(broken, createScope, attempt, DENIED)).toMatchObject({
+      status: "unavailable",
+    });
+  });
+});
+
+describe("discard compares the whole record in the step that removes it", () => {
+  it.each([
+    ["starts", { starts: 2 }],
+    ["fingerprint", { fingerprint: "g" }],
+    ["key", { key: "key-9" }],
+  ])("leaves a record whose %s moved on", async (_n, change) => {
+    await start(createScope, "f");
+    const seen = seenNow(createScope);
+    put(createScope, { ...stored(createScope), ...change });
+    expect(discardPending(storage, createScope, seen)).toEqual({ status: "kept" });
+    expect(storage.data.size).toBe(1);
+  });
+
+  it("never takes an unreadable slot's text for a record, or a record for text", async () => {
+    await start(createScope, "f");
+    const raw = storage.data.get(storageKey(createScope))!;
+    expect(discardPending(storage, createScope, { kind: "invalid", raw: `${raw} ` })).toEqual({
+      status: "kept",
+    });
+    storage.data.set(storageKey(createScope), "key-1");
+    expect(discardPending(storage, createScope, gone)).toEqual({ status: "kept" });
   });
 });

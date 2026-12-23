@@ -14,7 +14,7 @@ import {
 } from "@platform/ui";
 import type { Dictionary } from "@/messages/en";
 import type { ReturnOperation } from "@/lib/returns/pending-operation";
-import type { ReturnOperationHandle } from "./use-return-operation";
+import type { ReturnOperationHandle, Unsettled } from "./use-return-operation";
 
 /**
  * Wave 3b-1b-3 — what surrounds every operation's form: the result (it stays until Dismiss), the panel of an attempt
@@ -26,7 +26,6 @@ export function OperationShell({
   t,
   headingId,
   visible,
-  onSendAgain,
   reenterHint,
   panelHost,
   eligible,
@@ -40,8 +39,7 @@ export function OperationShell({
   readonly headingId: string;
   /** Whether the form may be shown at all (eligibility and role); results and panels show regardless. */
   readonly visible: boolean;
-  /** Absent when this viewer may not send: the panel then only offers to check and to discard. */
-  readonly onSendAgain?: () => void;
+  /** How to send the same again, said only while the form can do it. */
   readonly reenterHint?: string;
   /** Where the panel goes: above the return it belongs to. */
   readonly panelHost?: HTMLElement | null;
@@ -51,7 +49,7 @@ export function OperationShell({
   readonly notice?: ReactNode;
   readonly children: ReactNode;
 }) {
-  const { notice, unsettled, busy, discarding } = handle;
+  const { notice, unsettled, busy, discarding, problem } = handle;
   const root = useRef<HTMLDivElement>(null);
   const dismiss = useRef<HTMLButtonElement>(null);
   const discard = useRef<HTMLButtonElement>(null);
@@ -81,7 +79,15 @@ export function OperationShell({
     if (discarding === null && discarded.current) document.getElementById(headingId)?.focus();
   }, [discarding, headingId]);
 
-  if (!visible && notice === null && unsettled === null && !busy) return null;
+  if (!visible && notice === null && unsettled === null && problem === null && !busy) return null;
+
+  /** What the panel can honestly say about the attempt. */
+  const about = (now: Unsettled) => {
+    if (now.observed.kind === "invalid") return ops.recoveryUnreadable;
+    if (handle.drift === "changed") return ops.recoveryChanged;
+    if (handle.drift === "unverified") return ops.recoveryUnverified;
+    return now.denied ? ops.recoveryDenied : ops.recoveryBody;
+  };
 
   const panel =
     unsettled === null || busy ? null : (
@@ -93,30 +99,12 @@ export function OperationShell({
           <AlertTriangleIcon aria-hidden="true" className="size-4 shrink-0" />
           {ops.recoveryTitle}
         </p>
-        <p>
-          {(unsettled.fingerprint === null ? ops.recoveryUnreadable : ops.recoveryBody).replace(
-            "{what}",
-            ops.what[operation],
-          )}
-        </p>
-        {unsettled.fingerprint !== null && onSendAgain !== undefined && reenterHint && (
-          <p>{reenterHint}</p>
-        )}
+        <p>{about(unsettled).replace("{what}", ops.what[operation])}</p>
+        {handle.recovering && visible && reenterHint && <p>{reenterHint}</p>}
         <div className="flex flex-wrap gap-2">
           <Button type="button" size="sm" variant="outline" onClick={handle.check}>
             {ops.checkAgain}
           </Button>
-          {unsettled.fingerprint !== null && onSendAgain !== undefined && (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={!handle.ready}
-              onClick={onSendAgain}
-            >
-              {ops.sendAgain}
-            </Button>
-          )}
           <Button
             ref={discard}
             type="button"
@@ -139,6 +127,11 @@ export function OperationShell({
       {handle.blocked !== null && (
         <p role="alert" className="text-destructive text-sm">
           {handle.blocked}
+        </p>
+      )}
+      {problem !== null && (
+        <p role="status" className="text-destructive text-sm">
+          {problem}
         </p>
       )}
       {notice !== null && (
@@ -201,11 +194,8 @@ export function OperationShell({
               type="button"
               variant="destructive"
               onClick={() => {
-                // set before the dialog closes: its close handler decides where focus goes
-                discarded.current = true;
-                void handle.confirmDiscard().then((done) => {
-                  discarded.current = done;
-                });
+                // known before the dialog closes: its close handler decides where focus goes
+                discarded.current = handle.confirmDiscard();
               }}
             >
               {startsOver ? ops.startOver : ops.forget}

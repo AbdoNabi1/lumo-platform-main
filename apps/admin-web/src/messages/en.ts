@@ -1065,7 +1065,7 @@ export const en = {
     sending: "Sending…",
     storage: "This browser can't safely remember the attempt, so nothing was sent.",
     mismatch:
-      "What you entered doesn't match the earlier attempt, so nothing was sent. Enter the same values, or start over.",
+      "What you entered doesn't match the earlier attempt, so nothing was sent. Enter the same values, or drop the earlier attempt first.",
     unreadable: "A saved record of an earlier attempt can't be read, so nothing was sent.",
     recoveryTitle: "An earlier attempt isn't confirmed",
     recoveryBody:
@@ -1073,9 +1073,19 @@ export const en = {
     recoveryUnreadable:
       "A saved record of an earlier attempt to {what} can't be read. Check the returns before you discard it.",
     reenter:
-      "What you typed isn't saved in this browser. Enter the same values again before sending.",
+      "What you typed isn't saved in this browser. Enter the same values again and press the button below.",
     reenterCreate:
-      "Notes aren't saved in this browser. Enter the same items and note again, then send.",
+      "Notes aren't saved in this browser. Enter the same items and note again, then press the button below.",
+    recoveryDenied:
+      "The last request to {what} was refused. Its details are kept so you can send it again.",
+    recoveryChanged:
+      "This return changed since the attempt to {what}, so it can't be sent again. Check the return, then forget the attempt.",
+    recoveryUnverified:
+      "The attempt to {what} was saved without what is needed to check it, so it can't be sent again. Check the return, then forget the attempt.",
+    movedNotSent: "The saved attempt changed, so nothing was sent.",
+    notSent: "Something went wrong before anything was sent.",
+    storageAfter:
+      "This browser couldn't update the saved attempt. Check the returns before you do it again.",
     what: {
       create: "open a return",
       decision: "approve or reject this return",

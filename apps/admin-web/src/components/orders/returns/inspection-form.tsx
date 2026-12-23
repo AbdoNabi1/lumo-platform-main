@@ -5,7 +5,7 @@ import { Button, Input, Label } from "@platform/ui";
 import { recordInspectionAction } from "@/app/orders/[orderId]/returns/actions";
 import type { ReturnLineDto } from "@/lib/returns/list-dto";
 import { OperationShell } from "./operation-shell";
-import { formShown, noteField, returnIntent, type ReturnFormProps } from "./return-form";
+import { canPress, formShown, noteField, returnIntent, type ReturnFormProps } from "./return-form";
 import { useReturnOperation } from "./use-return-operation";
 
 /**
@@ -27,6 +27,7 @@ export function InspectionForm(props: ReturnFormProps & { readonly line: ReturnL
     identity,
     orderId,
     returnId: returnRequest.id,
+    version: returnRequest.version,
     lineRef: line.orderItemRef,
     action: recordInspectionAction,
     t,
@@ -60,7 +61,7 @@ export function InspectionForm(props: ReturnFormProps & { readonly line: ReturnL
   };
 
   const send = (passed: boolean) => {
-    if (!handle.ready || !eligible || !confirmedOrShown()) return;
+    if (!canPress(eligible, handle) || !confirmedOrShown()) return;
     setChosen(passed);
     handle.submit(intent(passed));
   };
@@ -71,7 +72,7 @@ export function InspectionForm(props: ReturnFormProps & { readonly line: ReturnL
       size="sm"
       variant={passed ? "primary" : "destructive"}
       loading={handle.busy && chosen === passed}
-      disabled={!handle.ready || !eligible}
+      disabled={!canPress(eligible, handle)}
       onClick={() => send(passed)}
     >
       {handle.busy && chosen === passed
@@ -91,13 +92,6 @@ export function InspectionForm(props: ReturnFormProps & { readonly line: ReturnL
       panelHost={panelHost}
       eligible={eligible}
       visible={formShown(permitted, eligible, handle)}
-      onSendAgain={
-        permitted
-          ? () => {
-              if (confirmedOrShown()) handle.resend([intent(true), intent(false)]);
-            }
-          : undefined
-      }
       reenterHint={t.returnOps.reenter}
     >
       <form onSubmit={(event) => event.preventDefault()} className="mt-2 flex flex-col gap-2">

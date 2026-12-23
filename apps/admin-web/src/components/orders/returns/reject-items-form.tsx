@@ -15,7 +15,7 @@ import {
 } from "@platform/ui";
 import { rejectItemsAction } from "@/app/orders/[orderId]/returns/actions";
 import { OperationShell } from "./operation-shell";
-import { formShown, noteField, returnIntent, type ReturnFormProps } from "./return-form";
+import { canPress, formShown, noteField, returnIntent, type ReturnFormProps } from "./return-form";
 import { useReturnOperation } from "./use-return-operation";
 
 /**
@@ -35,6 +35,7 @@ export function RejectItemsForm(props: ReturnFormProps) {
     identity,
     orderId,
     returnId: returnRequest.id,
+    version: returnRequest.version,
     action: rejectItemsAction,
     t,
     successText: () => copy.rejectDone,
@@ -51,7 +52,7 @@ export function RejectItemsForm(props: ReturnFormProps) {
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (handle.ready && eligible) handle.submit(intent());
+    if (canPress(eligible, handle)) handle.submit(intent());
   };
 
   return (
@@ -63,11 +64,10 @@ export function RejectItemsForm(props: ReturnFormProps) {
       panelHost={panelHost}
       eligible={eligible}
       visible={formShown(permitted, eligible, handle)}
-      onSendAgain={permitted ? () => handle.resend([intent()]) : undefined}
       reenterHint={t.returnOps.reenter}
     >
       <Dialog open={open} onOpenChange={setOpen}>
-        {(eligible || handle.busy) && (
+        {(eligible || handle.busy || handle.recovering) && (
           <DialogTrigger asChild>
             <Button
               ref={trigger}
@@ -124,7 +124,7 @@ export function RejectItemsForm(props: ReturnFormProps) {
                 type="submit"
                 variant="destructive"
                 loading={handle.busy}
-                disabled={!handle.ready || !eligible}
+                disabled={!canPress(eligible, handle)}
               >
                 {handle.busy ? copy.rejectingItems : copy.rejectItems}
               </Button>

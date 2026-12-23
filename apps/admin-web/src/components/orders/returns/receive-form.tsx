@@ -4,7 +4,7 @@ import { useId, useState, type FormEvent } from "react";
 import { Button, Input, Label } from "@platform/ui";
 import { markReceivedAction } from "@/app/orders/[orderId]/returns/actions";
 import { OperationShell } from "./operation-shell";
-import { formShown, noteField, returnIntent, type ReturnFormProps } from "./return-form";
+import { canPress, formShown, noteField, returnIntent, type ReturnFormProps } from "./return-form";
 import { useReturnOperation } from "./use-return-operation";
 
 /**
@@ -21,6 +21,7 @@ export function ReceiveForm(props: ReturnFormProps) {
     identity,
     orderId,
     returnId: returnRequest.id,
+    version: returnRequest.version,
     action: markReceivedAction,
     t,
     successText: () => copy.receivedDone,
@@ -36,7 +37,7 @@ export function ReceiveForm(props: ReturnFormProps) {
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (handle.ready && eligible) handle.submit(intent());
+    if (canPress(eligible, handle)) handle.submit(intent());
   };
 
   return (
@@ -48,7 +49,6 @@ export function ReceiveForm(props: ReturnFormProps) {
       panelHost={panelHost}
       eligible={eligible}
       visible={formShown(permitted, eligible, handle)}
-      onSendAgain={permitted ? () => handle.resend([intent()]) : undefined}
       reenterHint={t.returnOps.reenter}
     >
       <form onSubmit={submit} className="flex flex-col gap-2">
@@ -73,7 +73,7 @@ export function ReceiveForm(props: ReturnFormProps) {
           size="sm"
           className="self-start"
           loading={handle.busy}
-          disabled={!handle.ready || !eligible}
+          disabled={!canPress(eligible, handle)}
         >
           {handle.busy ? copy.markingReceived : copy.markReceived}
         </Button>

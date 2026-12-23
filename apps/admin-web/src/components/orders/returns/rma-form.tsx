@@ -4,7 +4,7 @@ import { useId, useState, type FormEvent } from "react";
 import { Button, Input, Label } from "@platform/ui";
 import { generateRmaAction } from "@/app/orders/[orderId]/returns/actions";
 import { OperationShell } from "./operation-shell";
-import { formShown, returnIntent, type ReturnFormProps } from "./return-form";
+import { canPress, formShown, returnIntent, type ReturnFormProps } from "./return-form";
 import { useReturnOperation } from "./use-return-operation";
 
 /** approved -> the return gets its number. */
@@ -19,6 +19,7 @@ export function RmaForm(props: ReturnFormProps) {
     identity,
     orderId,
     returnId: returnRequest.id,
+    version: returnRequest.version,
     action: generateRmaAction,
     t,
     successText: () => copy.rmaDone,
@@ -41,7 +42,7 @@ export function RmaForm(props: ReturnFormProps) {
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!handle.ready || !eligible) return;
+    if (!canPress(eligible, handle)) return;
     const intent = read();
     if (intent !== null) handle.submit(intent);
   };
@@ -54,14 +55,6 @@ export function RmaForm(props: ReturnFormProps) {
       headingId={headingId}
       panelHost={panelHost}
       visible={formShown(permitted, eligible, handle)}
-      onSendAgain={
-        permitted
-          ? () => {
-              const intent = read();
-              if (intent !== null) handle.resend([intent]);
-            }
-          : undefined
-      }
       reenterHint={t.returnOps.reenter}
     >
       <form noValidate onSubmit={submit} className="flex flex-wrap items-end gap-2">
@@ -87,7 +80,12 @@ export function RmaForm(props: ReturnFormProps) {
             </p>
           )}
         </div>
-        <Button type="submit" size="sm" loading={handle.busy} disabled={!handle.ready || !eligible}>
+        <Button
+          type="submit"
+          size="sm"
+          loading={handle.busy}
+          disabled={!canPress(eligible, handle)}
+        >
           {handle.busy ? copy.generatingRma : copy.generateRma}
         </Button>
       </form>

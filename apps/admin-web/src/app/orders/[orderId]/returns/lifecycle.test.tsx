@@ -184,8 +184,9 @@ describe("decision", () => {
       panel.compareDocumentPosition(heading(2)) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
 
-    // nothing re-entered: the record's intent cannot be rebuilt
-    await press(within(panel).getByRole("button", { name: ops.sendAgain }));
+    // the panel sends nothing, and the other verdict is not the saved attempt
+    expect(within(panel).queryByRole("button", { name: ops.sendAgain })).toBeNull();
+    await press(block(2).getByRole("button", { name: copy.approve }));
     expect(await block(2).findByText(ops.mismatch)).toBeInTheDocument();
     expect(api.submitDecision).toHaveBeenCalledTimes(1);
 
@@ -196,11 +197,7 @@ describe("decision", () => {
       code: "BUSINESS_RULE",
     });
     type(block(2), copy.decisionNoteLabel, "why");
-    await press(
-      within(block(2).getByRole("region", { name: ops.recoveryTitle })).getByRole("button", {
-        name: ops.sendAgain,
-      }),
-    );
+    await press(block(2).getByRole("button", { name: copy.reject }));
     expect((await block(2).findByRole("alert")).textContent).toContain(
       en.returnGuard.attemptUnconfirmed,
     );

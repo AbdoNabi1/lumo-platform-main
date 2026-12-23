@@ -2,12 +2,15 @@
  * Wave 3b-1b-3 — what the returns screen tests share: a tab storage that survives unmount (and can be made to fail), a
  * deferred server answer, and an order with two lines. Test-only.
  */
+import { vi } from "vitest";
 import { LINE_A, LINE_B, ORDER_ID } from "@/lib/returns/test-fixtures";
 
 export interface FakeStorage {
   readonly data: Map<string, string>;
   /** When true every access throws, as a browser that refuses storage does. */
   broken: boolean;
+  /** The methods that throw while the others still work. */
+  readonly failing: Set<"getItem" | "setItem" | "removeItem">;
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
   removeItem(key: string): void;
@@ -17,15 +20,17 @@ export interface FakeStorage {
 /** Puts a fresh fake behind `window.sessionStorage`; it lives until the next call, whatever unmounts. */
 export function installStorage(): FakeStorage {
   const data = new Map<string, string>();
-  const guard = () => {
-    if (storage.broken) throw new Error("storage refused");
+  const failing: FakeStorage["failing"] = new Set();
+  const guard = (method: "getItem" | "setItem" | "removeItem") => {
+    if (storage.broken || failing.has(method)) throw new Error("storage refused");
   };
   const storage: FakeStorage = {
     data,
     broken: false,
-    getItem: (key) => (guard(), data.get(key) ?? null),
-    setItem: (key, value) => (guard(), void data.set(key, value)),
-    removeItem: (key) => (guard(), void data.delete(key)),
+    failing,
+    getItem: (key) => (guard("getItem"), data.get(key) ?? null),
+    setItem: (key, value) => (guard("setItem"), void data.set(key, value)),
+    removeItem: (key) => (guard("removeItem"), void data.delete(key)),
     clear: () => data.clear(),
   };
   Object.defineProperty(window, "sessionStorage", { configurable: true, get: () => storage });
@@ -60,6 +65,22 @@ export function deferred<T>(): Deferred<T> {
     took = yes;
   });
   return { promise, taken, take: () => (took(), promise), resolve, reject };
+}
+
+/** The next digest waits until released: the gap in which another owner of the tab can act. */
+export function holdDigest(): { readonly held: Promise<void>; release(): void } {
+  const subtle = globalThis.crypto.subtle;
+  const digest = subtle.digest.bind(subtle);
+  let release!: () => void;
+  let started!: () => void;
+  const gate = new Promise<void>((yes) => (release = yes));
+  const held = new Promise<void>((yes) => (started = yes));
+  vi.spyOn(subtle, "digest").mockImplementationOnce(async (algorithm, data) => {
+    started();
+    await gate;
+    return digest(algorithm, data);
+  });
+  return { held, release };
 }
 
 export const ORDER = {

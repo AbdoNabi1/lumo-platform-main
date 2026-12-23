@@ -42,7 +42,7 @@ export function noteField(note: string): readonly (readonly [string, string])[] 
 
 /**
  * The form is shown while it may start something, and kept (with its draft) while a request is out, a refusal is on
- * screen or an earlier attempt has to be entered again.
+ * screen or an unsettled attempt can be sent again by pressing it.
  */
 export function formShown(
   permitted: boolean,
@@ -50,7 +50,11 @@ export function formShown(
   handle: ReturnOperationHandle,
 ): boolean {
   return (
-    permitted &&
-    (eligible || handle.busy || handle.notice?.tone === "error" || handle.unsettled !== null)
+    permitted && (eligible || handle.busy || handle.notice?.tone === "error" || handle.recovering)
   );
+}
+
+/** A press does something: a new attempt where one may start, else the unsettled one again. */
+export function canPress(eligible: boolean, handle: ReturnOperationHandle): boolean {
+  return handle.ready && (eligible || handle.recovering);
 }
