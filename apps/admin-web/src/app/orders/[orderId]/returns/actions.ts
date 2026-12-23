@@ -222,14 +222,6 @@ async function write<T>(
     : failureState(result, context.t, operation);
 }
 
-/** The answer for the old receive and accept forms: they can no longer do anything but ask for a reload. */
-export async function outdatedReturnFormAction(
-  _previous: ReturnActionState,
-  _formData: FormData,
-): Promise<ReturnActionState> {
-  return reloadState(await dictionary());
-}
-
 /**
  * A key that was used before may belong to a call that changed something, whatever this submit was answered: the message
  * then keeps the reason, drops any "nothing was changed" and says the earlier attempt is not confirmed. A check-Payments

@@ -43,6 +43,8 @@ export function OperationShell({
   eligible,
   notice: extra,
   subject,
+  recoveryExtra,
+  overlay,
   children,
 }: {
   readonly operation: ReturnOperation;
@@ -62,6 +64,10 @@ export function OperationShell({
   readonly notice?: ReactNode;
   /** Which line an operation of one line is about. */
   readonly subject?: { readonly text: string; readonly label: ReactNode };
+  /** More of an unsettled attempt, inside its panel. */
+  readonly recoveryExtra?: ReactNode;
+  /** A dialog of this operation: it stays while the form is hidden. */
+  readonly overlay?: ReactNode;
   readonly children: ReactNode;
 }) {
   const { notice, unsettled, busy, discarding, problem, hold } = handle;
@@ -196,6 +202,7 @@ export function OperationShell({
         {subject !== undefined && <p>{subject.label}</p>}
         <p>{about(unsettled).replace("{what}", ops.what[operation])}</p>
         {handle.recovering && handle.ready && visible && reenterHint && <p>{reenterHint}</p>}
+        {recoveryExtra}
         <div className="flex flex-wrap gap-2">
           {checkAgain}
           <Button
@@ -262,6 +269,7 @@ export function OperationShell({
       )}
       <CloseFocusContext.Provider value={closeFocus}>
         {visible && children}
+        {overlay}
       </CloseFocusContext.Provider>
       <ConfirmDialog
         open={discarding !== null}

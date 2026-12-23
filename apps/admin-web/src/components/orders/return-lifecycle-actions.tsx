@@ -2,12 +2,8 @@
 
 import { useActionState, useId, type ReactNode } from "react";
 import { Button, Card, CardContent, CardHeader, CardTitle, Input, Label } from "@platform/ui";
-import {
-  outdatedReturnFormAction,
-  resolveReturnAction,
-} from "@/app/orders/[orderId]/returns/actions";
+import { resolveReturnAction } from "@/app/orders/[orderId]/returns/actions";
 import type { FormState } from "@/lib/api/mutation";
-import type { ReturnItemDto } from "@/lib/api/returns";
 import type { ReturnActionState } from "@/lib/returns/action-state";
 import type { Dictionary } from "@/messages/en";
 
@@ -19,63 +15,6 @@ function FormError({ state }: { readonly state: FormState }) {
     <p role="alert" className="text-destructive text-xs">
       {state.message}
     </p>
-  );
-}
-
-/**
- * inspection_completed → items_accepted/items_rejected (`POST /returns/:returnId/accept`). One row
- * per return item with a disposition text input; a row left blank is simply not submitted (a
- * partial accept), per `parseAcceptItems`'s own doc comment in `actions.ts`.
- */
-function AcceptForm({
-  orderId,
-  returnId,
-  items,
-  t,
-}: {
-  readonly orderId: string;
-  readonly returnId: string;
-  readonly items: readonly ReturnItemDto[];
-  readonly t: Dictionary;
-}) {
-  const [state, formAction, isPending] = useActionState(outdatedReturnFormAction, INITIAL_STATE);
-  const formId = useId();
-  const fieldErrors = state.status === "error" ? state.fieldErrors : {};
-
-  return (
-    <form action={formAction} className="flex flex-col gap-3">
-      <input type="hidden" name="orderId" value={orderId} />
-      <input type="hidden" name="returnId" value={returnId} />
-      {fieldErrors["items"] !== undefined && (
-        <p className="text-destructive text-xs">{fieldErrors["items"]}</p>
-      )}
-      <div className="flex flex-col gap-2">
-        {items.map((item) => (
-          <div key={item.orderItemRef} className="flex items-end gap-2">
-            <input type="hidden" name="candidateItemRef" value={item.orderItemRef} />
-            <p className="text-muted-foreground w-40 shrink-0 truncate text-xs">
-              {item.productRef} × {item.quantity}
-            </p>
-            <div className="flex flex-col gap-1">
-              <Label htmlFor={`${formId}-disposition-${item.orderItemRef}`} className="text-xs">
-                {t.returnLifecycle.acceptDispositionLabel}
-              </Label>
-              <Input
-                id={`${formId}-disposition-${item.orderItemRef}`}
-                name={`disposition_${item.orderItemRef}`}
-                className="h-8 text-xs"
-              />
-            </div>
-          </div>
-        ))}
-      </div>
-      <div>
-        <Button type="submit" size="sm" loading={isPending} disabled={isPending}>
-          {isPending ? t.returnLifecycle.accepting : t.returnLifecycle.acceptItems}
-        </Button>
-      </div>
-      <FormError state={state} />
-    </form>
   );
 }
 
@@ -146,27 +85,22 @@ function ResolutionForm({
 }
 
 /**
- * The two forms wave 3b-1b-3 (T4b-2) still has to replace: accept and resolution. Both post no version or key, so the
- * server action refuses them with "reload the page" and calls nothing. Every other operation lives in
- * `components/orders/returns/`.
+ * The form wave 3b-1b-3 (T4b-2) still has to replace: resolution. It posts no version or key, so the server action
+ * refuses it with "reload the page" and calls nothing. Every other operation lives in `components/orders/returns/`.
  */
 export function ReturnLifecycleActions({
   orderId,
   returnId,
   status,
-  items,
   t,
 }: {
   readonly orderId: string;
   readonly returnId: string;
   readonly status: string;
-  readonly items: readonly ReturnItemDto[];
   readonly t: Dictionary;
 }) {
   let body: ReactNode = null;
-  if (status === "inspection_completed") {
-    body = <AcceptForm orderId={orderId} returnId={returnId} items={items} t={t} />;
-  } else if (status === "items_accepted") {
+  if (status === "items_accepted") {
     body = <ResolutionForm orderId={orderId} returnId={returnId} t={t} />;
   }
 

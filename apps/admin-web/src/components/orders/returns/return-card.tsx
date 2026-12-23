@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useCallback, useState, type ReactNode } from "react";
+import { useCallback, useState } from "react";
 import { Badge, Card, CardContent, CardHeader, CardTitle } from "@platform/ui";
 import { ReturnStatusBadge } from "@/components/orders/order-status-badge";
 import { ReturnLifecycleActions } from "@/components/orders/return-lifecycle-actions";
@@ -10,6 +10,7 @@ import type { ReturnActionPermissions } from "@/lib/orders/order-views";
 import { canonicalRef } from "@/lib/returns/check";
 import type { ReturnLineDto, ReturnV2Dto } from "@/lib/returns/list-dto";
 import type { Dictionary } from "@/messages/en";
+import { AcceptForm } from "./accept-form";
 import { CloseForm } from "./close-form";
 import { DecisionForm } from "./decision-form";
 import { InspectionForm } from "./inspection-form";
@@ -19,17 +20,10 @@ import { RETURNS_TITLE_ID } from "./page-title";
 import { ReceiveForm } from "./receive-form";
 import { RejectItemsForm } from "./reject-items-form";
 import { RmaForm } from "./rma-form";
+import { sentence } from "./sentence";
 import type { ReturnIdentity } from "./use-return-operation";
 
 export const returnHeadingId = (returnId: string) => `return-${returnId}-heading`;
-
-/** A sentence with a name and a date in it, the name isolated for its own direction. */
-function sentence(template: string, values: Readonly<Record<string, ReactNode>>): ReactNode {
-  return template.split(/(\{\w+\})/).map((part, index) => {
-    const name = part.startsWith("{") ? part.slice(1, -1) : "";
-    return <Fragment key={index}>{name in values ? values[name] : part}</Fragment>;
-  });
-}
 
 function inspectionText(line: ReturnLineDto, t: Dictionary): string {
   const copy = t.returnScreen;
@@ -78,8 +72,12 @@ export function ReturnCard({
   const copy = t.returnScreen;
   const { id, status, receipt, rejection, rmaNumber, approved, approvalNote } = returnRequest;
   const fresh = latest && !gone;
-  const nameOf = (line: ReturnLineDto): LineName =>
-    names[canonicalRef(line.orderItemRef)] ?? { name: line.productRef, variantTitle: null };
+  /** A line the order no longer names is called by its product. */
+  const productOf = (ref: string) =>
+    returnRequest.items.find((line) => canonicalRef(line.orderItemRef) === canonicalRef(ref))
+      ?.productRef ?? "";
+  const lineName = (ref: string): LineName =>
+    names[canonicalRef(ref)] ?? { name: productOf(ref), variantTitle: null };
   /** A kept card offers only checking and discarding. */
   const may = (permitted: boolean) => permitted && !gone;
   const report = useCallback(
@@ -181,7 +179,7 @@ export function ReturnCard({
                   {!gone && (
                     <p className="font-medium">
                       <span id={`${returnHeadingId(id)}-${line.orderItemRef}`}>
-                        <LineLabel line={nameOf(line)} />
+                        <LineLabel line={lineName(line.orderItemRef)} />
                       </span>{" "}
                       <span className="tabular-nums">× {line.quantity}</span>
                     </p>
@@ -204,7 +202,7 @@ export function ReturnCard({
                   <InspectionForm
                     {...owner}
                     line={line}
-                    name={nameOf(line)}
+                    name={lineName(line.orderItemRef)}
                     permitted={may(permissions.canInspect)}
                   />
                 </li>
@@ -212,21 +210,32 @@ export function ReturnCard({
             </ul>
             {!gone && returnRequest.inspectionReview && <p>{copy.inspectionReviewReturn}</p>}
             <ReceiveForm {...owner} permitted={may(permissions.canReceive)} />
+            <AcceptForm
+              {...owner}
+              permitted={may(permissions.canAccept)}
+              gone={gone}
+              nameOf={lineName}
+              canRecord={{
+                inspection: may(permissions.canInspect),
+                receipt: may(permissions.canReceive),
+              }}
+              decidedBy={
+                returnRequest.acceptDecision === null
+                  ? null
+                  : by(
+                      t.returnAccept.acceptedBy,
+                      returnRequest.acceptDecision.actorId,
+                      returnRequest.acceptDecision.decidedAt,
+                    )
+              }
+            />
             <RejectItemsForm {...owner} permitted={may(permissions.canAccept)} />
             <DecisionForm {...owner} permitted={may(permissions.canDecide)} />
             <RmaForm {...owner} permitted={may(permissions.canIssueRma)} />
             <CloseForm {...owner} permitted={may(permissions.canClose)} />
           </CardContent>
         </Card>
-        {!gone && (
-          <ReturnLifecycleActions
-            orderId={orderId}
-            returnId={id}
-            status={status}
-            items={returnRequest.items}
-            t={t}
-          />
-        )}
+        {!gone && <ReturnLifecycleActions orderId={orderId} returnId={id} status={status} t={t} />}
       </div>
     </OutstandingContext.Provider>
   );

@@ -813,19 +813,24 @@ describe("the other inputs and the retired actions", () => {
     expect(writeCalls()).toBe(0);
   });
 
-  it("keeps no legacy receive or accept action, only a `reload` answer for their old forms", async () => {
+  it("keeps no legacy receive, accept or outdated-form action", () => {
     const exported = actions as Record<string, unknown>;
     expect(exported["receiveReturnAction"]).toBeUndefined();
     expect(exported["acceptReturnItemsAction"]).toBeUndefined();
-    const receive = form({
-      orderId: ORDER_ID,
-      returnId: RETURN_ID,
-      source: "warehouse",
-      callbackId: "c",
-    });
-    expect(await actions.outdatedReturnFormAction(IDLE, receive)).toEqual(
-      RELOAD(en.returnGuard.reloadRequired),
-    );
+    expect(exported["outdatedReturnFormAction"]).toBeUndefined();
+  });
+
+  // what a page left open from before the rebuild posts
+  it.each([
+    [
+      "accept",
+      actions.acceptDecisionAction,
+      { candidateItemRef: LINE_A, [`disposition_${LINE_A}`]: "restock" },
+    ],
+    ["resolution", actions.resolveReturnAction, { outcome: "refund", amountMinor: "100" }],
+  ])("answers an old %s form with reload and calls nothing", async (_name, action, fields) => {
+    const old = form({ orderId: ORDER_ID, returnId: RETURN_ID, ...fields });
+    expect(await action(IDLE, old)).toEqual(RELOAD(en.returnGuard.reloadRequired));
     expect(api.fetchReturnsByOrder).not.toHaveBeenCalled();
     expect(writeCalls()).toBe(0);
   });

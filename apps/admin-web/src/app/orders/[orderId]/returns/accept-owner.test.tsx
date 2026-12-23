@@ -181,6 +181,13 @@ async function show(props: Parameters<typeof Owner>[0] = {}) {
   return view;
 }
 
+/** The screen again, once the stored attempt has been read back. */
+async function reopen(props: Parameters<typeof Owner>[0] = {}) {
+  const view = await show(props);
+  await screen.findByRole("region", { name: ops.recoveryTitle });
+  return view;
+}
+
 /** A first send whose reply was lost, and its component gone. */
 async function loseAndUnmount() {
   http.mutate.mockImplementationOnce(lost);
@@ -229,7 +236,7 @@ describe("the accept is stored whole and posted from it", () => {
     await loseAndUnmount();
     world = inspected({ status, version: 7 });
     http.mutate.mockImplementationOnce(proven(answer({ status, version: 7, replay: true })));
-    await show({ version: 7, offered: () => false });
+    await reopen({ version: 7, offered: () => false });
     expect(shown()).toEqual(STORED);
     await press(button("again"));
     expect(await screen.findByText("accepted here")).toBeInTheDocument();
@@ -256,7 +263,7 @@ describe("the accept is stored whole and posted from it", () => {
 
   it("never takes the stored attempt up with other choices", async () => {
     await loseAndUnmount();
-    await show();
+    await reopen();
     await press(button("edited"));
     expect(await screen.findByRole("alert")).toHaveTextContent(ops.mismatch);
     expect(posts()).toHaveLength(1);
@@ -270,7 +277,7 @@ describe("an exact resend still needs the role, a current read and the screen", 
     ["the list can no longer be read", { fresh: false }],
   ])("sends nothing when %s after the press", async (_n, change) => {
     await loseAndUnmount();
-    const view = await show();
+    const view = await reopen();
     const digest = holdDigest();
     fireEvent.click(button("again"));
     await digest.held;
@@ -284,7 +291,7 @@ describe("an exact resend still needs the role, a current read and the screen", 
   it("still sends it when the return moves while it is on its way", async () => {
     await loseAndUnmount();
     http.mutate.mockImplementationOnce(proven(answer({ replay: true })));
-    const view = await show();
+    const view = await reopen();
     const digest = holdDigest();
     fireEvent.click(button("again"));
     await digest.held;
@@ -297,7 +304,7 @@ describe("an exact resend still needs the role, a current read and the screen", 
 
   it("sends nothing when the screen is gone before the post", async () => {
     await loseAndUnmount();
-    const view = await show();
+    const view = await reopen();
     const digest = holdDigest();
     fireEvent.click(button("again"));
     await digest.held;
@@ -309,7 +316,7 @@ describe("an exact resend still needs the role, a current read and the screen", 
 
   it("offers nothing without the role", async () => {
     await loseAndUnmount();
-    await show({ permitted: false });
+    await reopen({ permitted: false });
     expect(panel()).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "again" })).toBeNull();
   });
@@ -356,7 +363,7 @@ describe("a stored accept is believed only as it was fingerprinted", () => {
     const record = JSON.parse(text) as Stored;
     edit(record);
     storage.data.set(slot, JSON.stringify(record));
-    await show();
+    await reopen();
     expect(screen.getByRole("region", { name: ops.recoveryTitle })).toHaveTextContent(
       ops.recoveryUnreadable.replace("{what}", ops.what["accept-decision"]),
     );
@@ -379,7 +386,7 @@ describe("a stored accept is believed only as it was fingerprinted", () => {
   it("does not believe a stored one where the browser cannot fingerprint", async () => {
     await loseAndUnmount();
     vi.spyOn(globalThis.crypto.subtle, "digest").mockRejectedValue(new Error("no digest"));
-    await show();
+    await reopen();
     expect(panel()).toBeInTheDocument();
     expect(shown()).toBeNull();
     await press(button("again"));
@@ -413,7 +420,7 @@ describe("two starts of one accept, settled in either order", () => {
     fireEvent.click(button("first"));
     await act(() => original.taken);
     view.unmount();
-    await show();
+    await reopen();
     fireEvent.click(button("again"));
     await act(() => resent.taken);
     expect(posts()[1]).toEqual(posts()[0]);

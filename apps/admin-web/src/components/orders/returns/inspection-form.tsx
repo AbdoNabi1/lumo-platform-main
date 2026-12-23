@@ -4,6 +4,7 @@ import { useId, useState } from "react";
 import { Button, Input, Label } from "@platform/ui";
 import { recordInspectionAction } from "@/app/orders/[orderId]/returns/actions";
 import type { ReturnLineDto } from "@/lib/returns/list-dto";
+import { inspectionControlId } from "./control-ids";
 import { LineLabel, lineText, type LineName } from "./line-label";
 import { OperationShell } from "./operation-shell";
 import { canPress, formShown, noteField, returnIntent, type ReturnFormProps } from "./return-form";
@@ -24,6 +25,7 @@ export function InspectionForm(
   const [confirmed, setConfirmed] = useState(false);
   const [chosen, setChosen] = useState<boolean | null>(null);
   const id = useId();
+  const tickId = inspectionControlId(returnRequest.id, line.orderItemRef);
   const handle = useReturnOperation({
     operation: "inspection",
     identity,
@@ -105,12 +107,12 @@ export function InspectionForm(
         <div className="flex items-center gap-2">
           <input
             type="checkbox"
-            id={`${id}-confirm`}
+            id={tickId}
             checked={confirmed}
             disabled={handle.busy}
             onChange={(event) => setConfirmed(event.target.checked)}
           />
-          <Label htmlFor={`${id}-confirm`}>
+          <Label htmlFor={tickId}>
             {copy.inspectionConfirm.replace("{quantity}", String(line.quantity))}
           </Label>
         </div>

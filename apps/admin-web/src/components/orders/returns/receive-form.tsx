@@ -3,6 +3,7 @@
 import { useId, useState, type FormEvent } from "react";
 import { Button, Input, Label } from "@platform/ui";
 import { markReceivedAction } from "@/app/orders/[orderId]/returns/actions";
+import { receiveControlId } from "./control-ids";
 import { OperationShell } from "./operation-shell";
 import { canPress, formShown, noteField, returnIntent, type ReturnFormProps } from "./return-form";
 import { useReturnOperation } from "./use-return-operation";
@@ -70,6 +71,7 @@ export function ReceiveForm(props: ReturnFormProps) {
           </p>
         </div>
         <Button
+          id={receiveControlId(returnRequest.id)}
           type="submit"
           size="sm"
           className="self-start"
