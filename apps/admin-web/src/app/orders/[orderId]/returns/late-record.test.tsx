@@ -158,6 +158,8 @@ interface Operation {
   readonly other: string;
   /** The same attempt again, from a page that shows the saved one. */
   readonly again: () => Promise<void>;
+  /** What this operation's panel must also say of the saved attempt, with the refusal still on screen. */
+  readonly panelSays?: readonly string[];
 }
 
 const resolutionSubmit = () =>
@@ -204,6 +206,7 @@ async function fillCreate(value: string) {
 const OPERATIONS: Operation[] = [
   {
     name: "resolution",
+    panelSays: [en.returnResolution.ifRefund],
     world: () =>
       returnListJson({
         items: [
@@ -349,6 +352,9 @@ describe.each(OPERATIONS)("a record that arrives under a first $name", (operatio
     expect(operation.api()).not.toHaveBeenCalled();
     await closeDialog();
     expect(panel()).toBeInTheDocument();
+    // the refusal says nothing of what the saved attempt was: the panel still does, without Dismiss
+    expect(screen.getByRole("alert")).toHaveTextContent(ops.movedNotSent);
+    for (const line of operation.panelSays ?? []) expect(panel()).toHaveTextContent(line);
   });
 
   it("then sends the saved attempt under its own key, on a new press", async () => {

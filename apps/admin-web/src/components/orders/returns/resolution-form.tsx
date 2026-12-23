@@ -151,8 +151,9 @@ export function ResolutionForm(
       visible={visible}
       reenterHint={t.returnOps.reenter}
       recoveryExtra={
-        // a restored attempt says nothing of what it was: nothing of it is stored but its key
-        handle.notice === null ? <p>{copy.ifRefund}</p> : null
+        // a restored attempt says nothing of what it was: nothing of it is stored but its key. An answer to an attempt
+        // speaks for it; a press that sent nothing does not
+        handle.notice?.state.status === "error" ? null : <p>{copy.ifRefund}</p>
       }
       notice={
         !gone &&

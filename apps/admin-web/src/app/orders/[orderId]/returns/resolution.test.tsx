@@ -981,6 +981,22 @@ describe("a lost or refused refund is never sent again by itself", () => {
     expect(posts()).toHaveLength(1);
   });
 
+  it("keeps the Payments sentence on a restored attempt after a press that sent nothing", async () => {
+    const view = await show();
+    await send();
+    await answeredWith(guard.unknownResult);
+    view.unmount();
+    await show();
+    await screen.findByRole("region", { name: ops.recoveryTitle });
+    await fillRefund("21.30");
+    await press(submit());
+    await press(inDialog(ops.sendAgain));
+    await answeredWith(ops.mismatch);
+    expect(screen.getByRole("alert")).toHaveTextContent(ops.mismatch);
+    expect(panel()).toHaveTextContent(copy.ifRefund);
+    expect(posts()).toHaveLength(1);
+  });
+
   it("holds a stored decision whose record stays, and clears it without a second post", async () => {
     api.submitResolution.mockImplementation(async () => {
       world = refunded();
