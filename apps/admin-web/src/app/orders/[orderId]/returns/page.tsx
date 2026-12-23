@@ -54,6 +54,8 @@ export default async function OrderReturnsPage({ params }: OrderReturnsPageProps
                 ? t.orderDetail.notFound
                 : t.orderDetail.error
           }
+          // the refresh after a lost refund can land here, without the card that carried the warning
+          note={orderResult.outcome === "error" ? t.returnScreen.refundUnread : null}
           backLabel={t.orderDetail.back}
         />
       </AppShell>
@@ -125,10 +127,12 @@ export default async function OrderReturnsPage({ params }: OrderReturnsPageProps
 function StatePanel({
   icon,
   message,
+  note,
   backLabel,
 }: {
   readonly icon: ReactNode;
   readonly message: string;
+  readonly note: string | null;
   readonly backLabel: string;
 }) {
   return (
@@ -137,6 +141,7 @@ function StatePanel({
         <CardContent className="text-muted-foreground flex flex-col items-center gap-4 px-4 py-12 text-center sm:px-5">
           {icon}
           <p role="note">{message}</p>
+          {note !== null && <p>{note}</p>}
           <Button variant="outline" asChild>
             <Link href="/orders">
               <ArrowLeftIcon aria-hidden="true" className="rtl:-scale-x-100" />

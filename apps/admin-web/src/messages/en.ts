@@ -1006,6 +1006,7 @@ export const en = {
    * screen's own chrome, the create-a-return item picker, and the gated write actions bar.
    */
   returnScreen: {
+    refundUnread: "If you just tried a refund, check Payments before you send anything again.",
     title: "Returns",
     back: "Back to order",
     empty: "No return has been opened for this order yet.",

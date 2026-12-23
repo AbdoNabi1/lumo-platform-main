@@ -954,6 +954,7 @@ export const ar: Dictionary = {
     requestingFulfillment: "جارٍ طلب التنفيذ…",
   },
   returnScreen: {
+    refundUnread: "لو لسه مجرّب ترجّع فلوس، راجع المدفوعات قبل ما تبعت أي حاجة تاني.",
     title: "المرتجعات",
     back: "ارجع للطلب",
     empty: "مفيش مرتجع اتفتح للطلب ده لسه.",

@@ -378,7 +378,7 @@ describe("a create whose reply was lost", () => {
   });
 
   it("offers the check-then-discard even when the order can no longer take a return", async () => {
-    vi.stubGlobal("fetch", async () => new Response("{}"));
+    vi.stubGlobal("fetch", async () => new Response('{"status":"ok"}'));
     await loseOne();
     world = emptyWorld({
       createRefusal: "RETURN_ORDER_NOT_SHIPPED",

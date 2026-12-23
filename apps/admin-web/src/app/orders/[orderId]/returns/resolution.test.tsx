@@ -687,7 +687,7 @@ describe("the answer of the action itself is lost", () => {
   );
 
   it("says to check Payments, reads the page again, keeps the key and sends nothing more", async () => {
-    vi.stubGlobal("fetch", async () => new Response("{}"));
+    vi.stubGlobal("fetch", async () => new Response('{"status":"ok"}'));
     await lose();
     await answeredWith(guard.refundCheckPayments);
     expect(screen.getByRole("alert")).toHaveTextContent(guard.refundCheckPayments);
@@ -825,6 +825,76 @@ describe("the reads of a kept refund", () => {
     expect(await screen.findByText(copy.refundDone)).toBeInTheDocument();
     expect(panel()).toBeNull();
     expect(posts()).toHaveLength(2);
+  });
+});
+
+/** The order read can fail on the very refresh that follows the loss: the board and its warning are then not there. */
+describe("an order that cannot be read after a lost refund", () => {
+  const down = { outcome: "error", message: "down" };
+  const said = () => screen.queryByText(en.returnScreen.refundUnread);
+
+  async function lose() {
+    vi.stubGlobal("fetch", async () => new Response('{"status":"ok"}'));
+    api.submitResolution.mockResolvedValue({ outcome: "ok", data: {} });
+    drop.answer = true;
+    const view = await show();
+    await send();
+    await answeredWith(guard.refundCheckPayments);
+    await waitFor(() => expect(mocks.refresh).toHaveBeenCalledTimes(1));
+    return view;
+  }
+
+  it.each<["en" | "ar", "the refresh after the loss" | "Check again"]>([
+    ["en", "the refresh after the loss"],
+    ["ar", "the refresh after the loss"],
+    ["en", "Check again"],
+    ["ar", "Check again"],
+  ])("keeps the Payments guidance in %s on %s, and the attempt", async (locale, path) => {
+    const t = locale === "ar" ? ar : en;
+    const view = await lose();
+    const kept = [...storage.data.entries()];
+    if (path === "Check again") {
+      await press(within(panel()!).getByRole("button", { name: ops.checkAgain }));
+      await waitFor(() => expect(mocks.refresh).toHaveBeenCalledTimes(2));
+    }
+    mocks.locale = locale;
+    mocks.fetchOrder.mockResolvedValueOnce(down);
+    await reread(view);
+    expect(screen.getByText(t.returnScreen.refundUnread)).toBeInTheDocument();
+    expect(screen.getByText(t.orderDetail.error)).toBeInTheDocument();
+    // nothing of the order, no amount, and no claim that anything was sent
+    expect(document.body).not.toHaveTextContent(ORDER.orderNumber);
+    expect(document.body).not.toHaveTextContent("12.50");
+    expect([...storage.data.entries()]).toEqual(kept);
+    expect(posts()).toHaveLength(1);
+
+    mocks.locale = "en";
+    await reread(view);
+    expect(said()).toBeNull();
+    await screen.findByRole("region", { name: ops.recoveryTitle });
+    expect(panel()).toHaveTextContent(copy.ifRefund);
+    expect([...storage.data.entries()]).toEqual(kept);
+    expect(posts()).toHaveLength(1);
+  });
+
+  it.each([
+    ["unauthorized", en.orderDetail.unauthorized],
+    ["not_found", en.orderDetail.notFound],
+  ])("says nothing of refunds for an order read that answers %s", async (result, message) => {
+    mocks.fetchOrder.mockResolvedValue({ outcome: result });
+    await show();
+    expect(screen.getByText(message)).toBeInTheDocument();
+    expect(said()).toBeNull();
+    expect(document.body).not.toHaveTextContent("Payments");
+  });
+
+  it("says it in both languages, the Arabic one in Arabic", () => {
+    expect(en.returnScreen.refundUnread).toBe(
+      "If you just tried a refund, check Payments before you send anything again.",
+    );
+    expect(ar.returnScreen.refundUnread).toBe(
+      "لو لسه مجرّب ترجّع فلوس، راجع المدفوعات قبل ما تبعت أي حاجة تاني.",
+    );
   });
 });
 
