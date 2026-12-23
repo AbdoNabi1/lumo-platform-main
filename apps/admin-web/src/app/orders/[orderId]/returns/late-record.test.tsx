@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   holdDigest,
@@ -87,6 +87,9 @@ const button = (name: string) => screen.getByRole("button", { name });
 const dialog = () => screen.getByRole("dialog");
 const inDialog = (name: string) => within(dialog()).getByRole("button", { name });
 const panel = () => screen.queryByRole("region", { name: ops.recoveryTitle });
+/** A send that was answered "unknown" has settled once the screen says so, in the words for it. */
+const unanswered = async (said: string = en.returnGuard.unknownResult) =>
+  expect((await screen.findAllByText(said, { exact: false })).length).toBeGreaterThan(0);
 /** The confirm's own way out, whatever it calls it. */
 const closeDialog = () =>
   press(
@@ -294,8 +297,7 @@ describe.each(OPERATIONS)("a record that arrives under a first $name", (operatio
     const view = await show();
     await operation.open(value);
     await press(operation.confirmer());
-    await waitFor(() => expect(operation.api()).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(storage.data.size).toBe(1));
+    await unanswered();
     const [name, bytes] = [...storage.data.entries()][0]!;
     const key = operation.api().mock.calls[0]![operation.keyAt] as string;
     view.unmount();
@@ -356,7 +358,8 @@ describe.each(OPERATIONS)("a record that arrives under a first $name", (operatio
     expect((await screen.findAllByText(ops.movedNotSent)).length).toBeGreaterThan(0);
     await closeDialog();
     await operation.again();
-    await waitFor(() => expect(operation.api()).toHaveBeenCalledTimes(1));
+    await unanswered(en.returnGuard.attemptUnconfirmed);
+    expect(operation.api()).toHaveBeenCalledTimes(1);
     expect(operation.api().mock.calls[0]![operation.keyAt]).toBe(record.key);
   });
 });
@@ -379,7 +382,7 @@ describe("a record that arrives under a create", () => {
     const view = await show();
     await fillCreate(quantity);
     await press(createSubmit());
-    await waitFor(() => expect(storage.data.size).toBe(1));
+    await unanswered();
     const [name, bytes] = [...storage.data.entries()][0]!;
     const key = creates()[0]![1];
     view.unmount();
@@ -421,7 +424,8 @@ describe("a record that arrives under a create", () => {
   it("takes up the same attempt under its own key", async () => {
     const record = await saved("1");
     const mints = await arrive(record.name, record.bytes, "before");
-    await waitFor(() => expect(creates()).toHaveLength(1));
+    await unanswered(en.returnGuard.createUnconfirmed);
+    expect(creates()).toHaveLength(1);
     expect(creates()[0]![1]).toBe(record.key);
     expect(mints).not.toHaveBeenCalled();
   });

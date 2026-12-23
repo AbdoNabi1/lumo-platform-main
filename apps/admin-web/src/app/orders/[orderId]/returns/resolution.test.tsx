@@ -832,15 +832,19 @@ describe("the reads of a kept refund", () => {
 describe("an order that cannot be read after a lost refund", () => {
   const down = { outcome: "error", message: "down" };
   const said = () => screen.queryByText(en.returnScreen.refundUnread);
+  /** Settles when the page is next asked to read again. */
+  const nextRefresh = () =>
+    new Promise<void>((yes) => void mocks.refresh.mockImplementationOnce(() => yes()));
 
   async function lose() {
     vi.stubGlobal("fetch", async () => new Response('{"status":"ok"}'));
     api.submitResolution.mockResolvedValue({ outcome: "ok", data: {} });
     drop.answer = true;
     const view = await show();
+    const refreshed = nextRefresh();
     await send();
     await answeredWith(guard.refundCheckPayments);
-    await waitFor(() => expect(mocks.refresh).toHaveBeenCalledTimes(1));
+    await act(() => refreshed);
     return view;
   }
 
@@ -854,8 +858,9 @@ describe("an order that cannot be read after a lost refund", () => {
     const view = await lose();
     const kept = [...storage.data.entries()];
     if (path === "Check again") {
+      const again = nextRefresh();
       await press(within(panel()!).getByRole("button", { name: ops.checkAgain }));
-      await waitFor(() => expect(mocks.refresh).toHaveBeenCalledTimes(2));
+      await act(() => again);
     }
     mocks.locale = locale;
     mocks.fetchOrder.mockResolvedValueOnce(down);
