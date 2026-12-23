@@ -731,6 +731,7 @@ export class RefundPaymentLifecycle implements UseCase<
             this.deps.idGenerator.generate(),
             this.deps.clock.now(),
             idempotencyKey,
+            this.deps.clock.now(), // sent_at: this reservation is sent right away (T2b: a separate claim)
           );
         } catch (error) {
           if (isDomainError(error)) return err(error);

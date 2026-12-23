@@ -392,12 +392,15 @@ export class PaymentIntent extends AggregateRoot<PaymentIntentProps> {
    * failed PSP attempt must not be silently resurrected under the same identity, and this codebase
    * has no caller that needs an explicit new attempt today (no speculative engineering) — a genuine
    * retry-after-failure would need a new key, by design.
+   *
+   * `sentAt` is stored on a NEW reservation only (unset = never sent); a replay keeps the stored one.
    */
   requestRefund(
     amount: Money,
     eventId: string,
     occurredAt: Date,
     idempotencyKey?: string,
+    sentAt?: Date,
   ): { readonly refund: Refund; readonly isNew: boolean } {
     if (idempotencyKey !== undefined) {
       const existing = this.props.refunds.find((r) => r.idempotencyKey === idempotencyKey);
@@ -425,6 +428,7 @@ export class PaymentIntent extends AggregateRoot<PaymentIntentProps> {
       occurredAt,
       "pending",
       idempotencyKey,
+      { sentAt },
     );
     this.props.refunds.push(refund);
     this.addDomainEvent(

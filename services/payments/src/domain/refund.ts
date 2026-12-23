@@ -9,7 +9,19 @@ import { Entity, type Money, type UniqueEntityId } from "@platform/domain";
  */
 export type RefundStatus = "pending" | "completed" | "failed";
 
-interface RefundProps {
+/** When a refund was sent to the provider and how it was settled. Carried and stored; no rule reads it yet. */
+export interface RefundSettlementFields {
+  /** When the refund was claimed for sending; unset on a pending refund = never sent. */
+  readonly sentAt?: Date;
+  /** Staff settlement: when, who (principal id) and why. */
+  readonly settledAt?: Date;
+  readonly settledBy?: string;
+  readonly settlementNote?: string;
+  /** Why a `failed` refund is known unpaid. */
+  readonly failureReason?: string;
+}
+
+interface RefundProps extends RefundSettlementFields {
   readonly amount: Money;
   readonly occurredAt: Date;
   status: RefundStatus;
@@ -31,8 +43,9 @@ export class Refund extends Entity<RefundProps> {
     occurredAt: Date,
     status: RefundStatus = "completed",
     idempotencyKey?: string,
+    settlement: RefundSettlementFields = {},
   ): Refund {
-    return new Refund({ amount, occurredAt, status, idempotencyKey }, id);
+    return new Refund({ ...settlement, amount, occurredAt, status, idempotencyKey }, id);
   }
 
   get amount(): Money {
@@ -49,6 +62,26 @@ export class Refund extends Entity<RefundProps> {
 
   get idempotencyKey(): string | undefined {
     return this.props.idempotencyKey;
+  }
+
+  get sentAt(): Date | undefined {
+    return this.props.sentAt;
+  }
+
+  get settledAt(): Date | undefined {
+    return this.props.settledAt;
+  }
+
+  get settledBy(): string | undefined {
+    return this.props.settledBy;
+  }
+
+  get settlementNote(): string | undefined {
+    return this.props.settlementNote;
+  }
+
+  get failureReason(): string | undefined {
+    return this.props.failureReason;
   }
 
   /** PSP confirmed the refund — settles the reservation. */

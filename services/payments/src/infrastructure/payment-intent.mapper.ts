@@ -39,6 +39,11 @@ export interface RefundRow {
   readonly status: string;
   readonly occurredAt: Date;
   readonly idempotencyKey?: string | null;
+  readonly sentAt?: Date | null;
+  readonly settledAt?: Date | null;
+  readonly settledBy?: string | null;
+  readonly settlementNote?: string | null;
+  readonly failureReason?: string | null;
 }
 export interface AttemptRow {
   readonly id: string;
@@ -94,6 +99,13 @@ export class PaymentIntentMapper {
           r.occurredAt,
           r.status as RefundStatus,
           r.idempotencyKey ?? undefined,
+          {
+            sentAt: r.sentAt ?? undefined,
+            settledAt: r.settledAt ?? undefined,
+            settledBy: r.settledBy ?? undefined,
+            settlementNote: r.settlementNote ?? undefined,
+            failureReason: r.failureReason ?? undefined,
+          },
         ),
       ),
       row.version,
@@ -168,6 +180,12 @@ export class PaymentIntentMapper {
       status: r.status,
       occurredAt: r.occurredAt,
       idempotencyKey: r.idempotencyKey ?? null,
+      // Always explicit: an omitted `sentAt` would take the column default and read as sent.
+      sentAt: r.sentAt ?? null,
+      settledAt: r.settledAt ?? null,
+      settledBy: r.settledBy ?? null,
+      settlementNote: r.settlementNote ?? null,
+      failureReason: r.failureReason ?? null,
     }));
   }
 
