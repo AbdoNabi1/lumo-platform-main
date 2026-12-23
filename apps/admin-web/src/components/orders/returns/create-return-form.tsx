@@ -7,6 +7,7 @@ import { canonicalRef } from "@/lib/returns/check";
 import { createFingerprint } from "@/lib/returns/pending-operation";
 import type { SubmittedCreateLine } from "@/lib/returns/write-proof";
 import type { Dictionary } from "@/messages/en";
+import { LineLabel } from "./line-label";
 import { OperationShell } from "./operation-shell";
 import { useReturnOperation, type ReturnIdentity, type ReturnIntent } from "./use-return-operation";
 
@@ -203,7 +204,7 @@ export function CreateReturnForm({
                   className="border-border grid gap-3 rounded-xl border p-4 sm:grid-cols-3"
                 >
                   <legend className="px-1 font-medium">
-                    <bdi dir="auto">{line.name}</bdi>
+                    <LineLabel line={line} />
                   </legend>
                   <div className="flex flex-col gap-1 sm:col-span-3">
                     <div className="flex items-center gap-2">

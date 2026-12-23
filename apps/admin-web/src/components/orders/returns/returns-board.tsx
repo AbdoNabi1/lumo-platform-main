@@ -100,6 +100,19 @@ export function ReturnsBoard({
     };
   });
   const identified = Boolean(identity.tenantId) && Boolean(identity.principalId);
+  const present = new Set(shown.items.map((item) => item.id));
+  const newest = shown.items.at(-1)?.id;
+  const cards = held.rows
+    .map((returnRequest, index) => ({ returnRequest, number: index + 1 }))
+    .filter(({ returnRequest }) => present.has(returnRequest.id) || kept(returnRequest.id));
+  // only a fresh, readable, open and really empty list is "no returns"
+  const empty =
+    list !== null &&
+    cards.length === 0 &&
+    list.items.length === 0 &&
+    list.unreadable.length === 0 &&
+    list.blocked === null &&
+    list.createRefusal === null;
 
   return (
     <div className="flex flex-col gap-6">
@@ -121,27 +134,24 @@ export function ReturnsBoard({
       )}
       {shown.blocked !== null && notice(copy.blocked)}
       {shown.createRefusal !== null && notice(copy.createRefused)}
-      {shown.items.length === 0 && shown.unreadable.length === 0 && notice(copy.empty)}
-      {held.rows.map((returnRequest, index) => {
-        const gone = !shown.items.some((item) => item.id === returnRequest.id);
-        if (gone && !kept(returnRequest.id)) return null;
-        return (
-          <ReturnCard
-            key={returnRequest.id}
-            orderId={orderId}
-            returnRequest={returnRequest}
-            number={index + 1}
-            names={names}
-            identity={identity}
-            permissions={permissions}
-            fresh={list !== null}
-            gone={gone}
-            onOutstanding={onOutstanding}
-            locale={locale}
-            t={t}
-          />
-        );
-      })}
+      {empty && notice(copy.empty)}
+      {cards.map(({ returnRequest, number }) => (
+        <ReturnCard
+          key={returnRequest.id}
+          orderId={orderId}
+          returnRequest={returnRequest}
+          number={number}
+          names={names}
+          identity={identity}
+          permissions={permissions}
+          fresh={list !== null}
+          gone={!present.has(returnRequest.id)}
+          newest={returnRequest.id === newest}
+          onOutstanding={onOutstanding}
+          locale={locale}
+          t={t}
+        />
+      ))}
       <CreateReturnForm
         orderId={orderId}
         identity={identity}

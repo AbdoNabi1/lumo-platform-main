@@ -70,7 +70,7 @@ export default async function OrderReturnsPage({ params }: OrderReturnsPageProps
 
   let body: ReactNode;
   if (read.outcome === "legacy") {
-    body = await LegacyReturn({ orderId, t, locale });
+    body = await LegacyReturn({ orderId, orderLines, t, locale });
   } else {
     const session = await readSession();
     body = (

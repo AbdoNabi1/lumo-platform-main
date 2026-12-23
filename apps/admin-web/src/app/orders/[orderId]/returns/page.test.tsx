@@ -254,6 +254,21 @@ describe("a create whose reply was lost", () => {
     expect(storage.data.size).toBe(0);
   });
 
+  it("replays the exact body when more was asked than is now left", async () => {
+    api.submitCreateReturn.mockResolvedValue({ outcome: "unknown" });
+    const view = await show();
+    fill({ quantity: "2", note: "chipped" });
+    await press(createButton());
+    view.unmount();
+    world = createdWorld(1, 1);
+    await show();
+    fill({ quantity: "2", note: "chipped" });
+    await press(createButton());
+    await waitFor(() => expect(creates()).toHaveLength(2));
+    expect(creates()[0]![0].items).toMatchObject([{ quantity: 2 }]);
+    expect(creates()[1]).toEqual(creates()[0]);
+  });
+
   it("treats a thrown action as a lost reply: the record is kept and the form stays", async () => {
     api.submitCreateReturn.mockResolvedValue({ outcome: "unknown" });
     mocks.revalidatePath.mockImplementation(() => {
@@ -392,6 +407,7 @@ describe("an unreadable saved attempt", () => {
     expect(panel).toHaveTextContent(ops.recoveryUnreadable.replace("{what}", ops.what.create));
     expect(within(panel).queryByRole("button", { name: ops.sendAgain })).toBeNull();
     expect(view.container.textContent).not.toContain("garbled");
+    expect(document.body.textContent).not.toContain("garbled");
     fill();
     expect(createButton()).toBeDisabled();
     fireEvent.submit(createButton().closest("form")!);
@@ -400,6 +416,7 @@ describe("an unreadable saved attempt", () => {
 
     await press(screen.getByRole("button", { name: ops.startOver }));
     const dialog = await screen.findByRole("dialog");
+    expect(document.body.innerHTML).not.toContain("garbled");
     await press(within(dialog).getByRole("button", { name: ops.startOver }));
     expect(storage.data.size).toBe(0);
     expect(screen.queryByRole("region", { name: ops.recoveryTitle })).toBeNull();
@@ -462,6 +479,25 @@ describe("one create at a time", () => {
       await screen.findByText(en.returnGuard.createUnconfirmed, { exact: false }),
     ).toBeInTheDocument();
     expect(creates()).toHaveLength(2);
+  });
+
+  it("sends one request for Enter on the focused button, pressed twice", async () => {
+    const answer = deferred<unknown>();
+    api.submitCreateReturn.mockImplementation(() => answer.take());
+    await show();
+    fill();
+    const submit = createButton();
+    submit.focus();
+    expect(document.activeElement).toBe(submit);
+    await act(async () => {
+      for (let press = 0; press < 2; press += 1) {
+        // what a browser does with Enter on a focused button
+        if (fireEvent.keyDown(document.activeElement!, { key: "Enter" })) fireEvent.click(submit);
+      }
+    });
+    await act(async () => answer.taken);
+    await act(async () => answer.resolve({ outcome: "unknown" }));
+    expect(creates()).toHaveLength(1);
   });
 
   it("after a refusal, the second submit carries the edited values under a new key", async () => {

@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, useCallback, useState, type ReactNode } from "react";
-import { Card, CardContent, CardHeader, CardTitle } from "@platform/ui";
+import { Badge, Card, CardContent, CardHeader, CardTitle } from "@platform/ui";
 import { ReturnStatusBadge } from "@/components/orders/order-status-badge";
 import { ReturnLifecycleActions } from "@/components/orders/return-lifecycle-actions";
 import { formatCurrency, formatDateTime } from "@/lib/format";
@@ -52,6 +52,7 @@ export function ReturnCard({
   permissions,
   fresh: latest,
   gone,
+  newest,
   onOutstanding,
   locale,
   t,
@@ -68,6 +69,8 @@ export function ReturnCard({
   readonly fresh: boolean;
   /** This return is no longer in the readable list: no facts, nothing to start. */
   readonly gone: boolean;
+  /** The latest of the returns that can be read. */
+  readonly newest: boolean;
   readonly onOutstanding: (returnId: string, owner: string, value: boolean) => void;
   readonly locale: Locale;
   readonly t: Dictionary;
@@ -96,8 +99,9 @@ export function ReturnCard({
     t,
   };
 
+  // an id is not a name: until the server names staff, nobody else's is shown
   const staff = (actorId: string) =>
-    actorId === identity.principalId ? copy.you : <bdi dir="auto">{actorId}</bdi>;
+    actorId === identity.principalId ? copy.you : copy.staffMember;
   const by = (template: string, actorId: string, at: string) =>
     sentence(template, { name: staff(actorId), date: formatDateTime(locale, at) });
 
@@ -115,6 +119,7 @@ export function ReturnCard({
             <CardTitle as="h2" id={returnHeadingId(id)} tabIndex={-1}>
               {copy.returnTitle.replace("{number}", String(number))}
             </CardTitle>
+            {newest && <Badge>{copy.newest}</Badge>}
             {!gone && <ReturnStatusBadge status={status} t={t} />}
           </CardHeader>
           <CardContent className="flex flex-col gap-4 text-sm">
