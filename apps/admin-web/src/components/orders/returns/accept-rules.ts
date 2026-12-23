@@ -15,7 +15,23 @@ import type { PendingAcceptLine } from "@/lib/returns/pending-operation";
  */
 
 /** Why a line cannot be restocked; `null` when it can. */
-export type RestockBlock = "failed" | "receipt" | "unavailable" | "pending" | "review";
+export type RestockBlock = "capacity" | "failed" | "receipt" | "unavailable" | "pending" | "review";
+
+/** What the order and its list say of this return's lines, which the return itself does not carry. */
+export interface OrderFacts {
+  /** Capacity of one of its lines, or of the whole order, needs a manual review: the server refuses any restock. */
+  readonly capacityBlocked: boolean;
+  /** A line is not on the order, or names another product or variant than the order's line. */
+  readonly lineMismatch: boolean;
+}
+
+/**
+ * The server refuses a fresh accept of this return whatever is chosen (`accept-items.use-case.ts` :177-195, :216-249).
+ * What the list does not project, a stored reject key or a failed attempt, stays the server's own check.
+ */
+export function acceptWithheld(returnRequest: ReturnV2Dto, facts: OrderFacts): boolean {
+  return returnRequest.approved === false || returnRequest.rejection !== null || facts.lineMismatch;
+}
 
 export interface DraftLine {
   readonly disposition: ReturnDispositionValue | "";
@@ -44,7 +60,12 @@ export function manualRestockOf(returnRequest: ReturnV2Dto, ref: string) {
   return previewOf(returnRequest, ref)?.manualReturnRestock;
 }
 
-export function restockBlock(returnRequest: ReturnV2Dto, line: ReturnLineDto): RestockBlock | null {
+export function restockBlock(
+  returnRequest: ReturnV2Dto,
+  line: ReturnLineDto,
+  facts: OrderFacts,
+): RestockBlock | null {
+  if (facts.capacityBlocked) return "capacity";
   if (line.inspection?.state === "full" && line.inspection.passed !== true) return "failed";
   if (returnRequest.receipt?.kind !== "manual") return "receipt";
   // the summary's own reading of the preview, asked as if the line were restocked
@@ -76,14 +97,18 @@ export function inspectionGaps(returnRequest: ReturnV2Dto) {
  * (never moved to another row), and the only row of a restock is pinned as soon as it is shown. The same object when
  * nothing changes.
  */
-export function settleDraft(returnRequest: ReturnV2Dto, draft: AcceptDraft): AcceptDraft {
+export function settleDraft(
+  returnRequest: ReturnV2Dto,
+  draft: AcceptDraft,
+  facts: OrderFacts,
+): AcceptDraft {
   const changed: Record<string, DraftLine> = {};
   for (const line of returnRequest.items) {
     const chosen = draft[line.orderItemRef];
     if (chosen?.disposition !== "restock") continue;
     const rows = rowsOf(returnRequest, line.orderItemRef);
     const { itemId } = chosen;
-    if (restockBlock(returnRequest, line) !== null) {
+    if (restockBlock(returnRequest, line, facts) !== null) {
       changed[line.orderItemRef] = { disposition: "", itemId: null };
     } else if (itemId !== null && !rows.some((row) => sameRow(row.itemId, itemId))) {
       changed[line.orderItemRef] = { disposition: "", itemId: null, gone: true };
@@ -98,9 +123,11 @@ export function settleDraft(returnRequest: ReturnV2Dto, draft: AcceptDraft): Acc
 export function acceptable(
   returnRequest: ReturnV2Dto,
   lines: readonly PendingAcceptLine[],
+  facts: OrderFacts,
 ): boolean {
   const { items, status, inspectionReview, acceptPreview } = returnRequest;
   if (status !== "inspection_completed" || inspectionReview) return false;
+  if (acceptWithheld(returnRequest, facts)) return false;
   if (inspectionGaps(returnRequest).length > 0 || lines.length !== items.length) return false;
   const chosen = new Map(lines.map((line) => [canonicalRef(line.ref), line]));
   const summary = acceptSummary(
@@ -118,6 +145,6 @@ export function acceptable(
     // the row that would be used is the one that was confirmed
     const confirmed =
       row === null || line.itemId === null ? row === line.itemId : sameRow(row, line.itemId);
-    return restockBlock(returnRequest, item) === null && confirmed;
+    return restockBlock(returnRequest, item, facts) === null && confirmed;
   });
 }

@@ -10,6 +10,7 @@ import { canonicalRef } from "@/lib/returns/check";
 import type { ReturnLineDto, ReturnV2Dto } from "@/lib/returns/list-dto";
 import type { Dictionary } from "@/messages/en";
 import { AcceptForm } from "./accept-form";
+import type { OrderFacts } from "./accept-rules";
 import { CloseForm } from "./close-form";
 import { DecisionForm } from "./decision-form";
 import { InspectionForm } from "./inspection-form";
@@ -42,6 +43,7 @@ export function ReturnCard({
   returnRequest,
   number,
   names,
+  facts,
   identity,
   permissions,
   fresh: latest,
@@ -60,6 +62,8 @@ export function ReturnCard({
   readonly number: number;
   /** Order line ref (canonical) -> the product and variant the order names. */
   readonly names: Readonly<Record<string, LineName>>;
+  /** What the order and its list say of this return's lines. */
+  readonly facts: OrderFacts;
   readonly identity: ReturnIdentity;
   readonly permissions: ReturnActionPermissions;
   /** The list on screen is the latest read. */
@@ -225,6 +229,7 @@ export function ReturnCard({
               {...owner}
               permitted={may(permissions.canAccept)}
               gone={gone}
+              facts={facts}
               nameOf={lineName}
               canRecord={{
                 inspection: may(permissions.canInspect),

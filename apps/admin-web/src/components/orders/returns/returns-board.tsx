@@ -7,6 +7,7 @@ import type { ReturnActionPermissions } from "@/lib/orders/order-views";
 import { canonicalRef } from "@/lib/returns/check";
 import type { ReturnListDto, ReturnV2Dto } from "@/lib/returns/list-dto";
 import type { Dictionary } from "@/messages/en";
+import type { OrderFacts } from "./accept-rules";
 import { CreateReturnForm, type CreateLine } from "./create-return-form";
 import { DialogSlotContext } from "./dialog-slot";
 import { ReturnCard } from "./return-card";
@@ -33,6 +34,9 @@ export interface OrderLineName {
   readonly ref: string;
   readonly name: string;
   readonly variantTitle: string | null;
+  /** What the order sold; absent where the read does not carry it. */
+  readonly productRef?: string;
+  readonly variantRef?: string | null;
 }
 
 /**
@@ -103,6 +107,24 @@ export function ReturnsBoard({
       blocked: line.blocked,
     };
   });
+  /** Only this return's own lines and an order-wide block count; never what is left to return. */
+  const factsOf = (returnRequest: ReturnV2Dto): OrderFacts => ({
+    capacityBlocked:
+      shown.unreadable.length > 0 ||
+      returnRequest.items.some((item) =>
+        shown.returnable.some(
+          (line) =>
+            line.blocked && canonicalRef(line.orderItemRef) === canonicalRef(item.orderItemRef),
+        ),
+      ),
+    lineMismatch: returnRequest.items.some((item) => {
+      const sold = names[canonicalRef(item.orderItemRef)];
+      if (sold === undefined) return true;
+      // compared only where both sides carry it; anything else is the server's to judge
+      if (sold.productRef && item.productRef && sold.productRef !== item.productRef) return true;
+      return Boolean(sold.variantRef && item.variantRef && sold.variantRef !== item.variantRef);
+    }),
+  });
   const identified = Boolean(identity.tenantId) && Boolean(identity.principalId);
   const present = new Set(shown.items.map((item) => item.id));
   const newest = shown.items.at(-1)?.id;
@@ -147,6 +169,7 @@ export function ReturnsBoard({
             returnRequest={returnRequest}
             number={number}
             names={names}
+            facts={factsOf(returnRequest)}
             identity={identity}
             permissions={permissions}
             fresh={list !== null}

@@ -13,10 +13,12 @@ import { AcceptLine, estimateText, fieldId, manualText } from "./accept-line";
 import { AcceptResult, type ResultLine } from "./accept-result";
 import {
   acceptable,
+  acceptWithheld,
   inspectionGaps,
   restockBlock,
   settleDraft,
   type AcceptDraft,
+  type OrderFacts,
 } from "./accept-rules";
 import { lineText, type LineName } from "./line-label";
 import { OperationShell } from "./operation-shell";
@@ -45,6 +47,8 @@ type AcceptFormProps = ReturnFormProps & {
   readonly nameOf: (ref: string) => LineName;
   /** This return is no longer in the readable list: nothing of it is stated. */
   readonly gone: boolean;
+  /** What the order says of these lines: see {@link OrderFacts}. */
+  readonly facts: OrderFacts;
   /** Whether the role may also record what is missing. */
   readonly canRecord: { readonly inspection: boolean; readonly receipt: boolean };
   /** Who decided and when, once the list says. */
@@ -58,7 +62,7 @@ type AcceptFormProps = ReturnFormProps & {
  */
 export function AcceptForm(props: AcceptFormProps) {
   const { orderId, returnRequest, identity, permitted, fresh, headingId, panelHost, t } = props;
-  const { nameOf, gone, canRecord, decidedBy } = props;
+  const { nameOf, gone, canRecord, decidedBy, facts } = props;
   const copy = t.returnAccept;
   const [draft, setDraft] = useState<AcceptDraft>({});
   const [errors, setErrors] = useState<Errors>({});
@@ -78,14 +82,14 @@ export function AcceptForm(props: AcceptFormProps) {
     successText: () => copy.done,
     onSuccess: () => setDraft({}),
     stillOffered: (intent) =>
-      intent.accept !== undefined && acceptable(returnRequest, intent.accept.lines),
+      intent.accept !== undefined && acceptable(returnRequest, intent.accept.lines, facts),
   });
   const { status, items, inspectionReview, receipt } = returnRequest;
   const eligible = fresh && status === "inspection_completed";
   const seen = placesSeen(places, props);
   if (seen !== places) setPlaces(seen);
   if (eligible) {
-    const settled = settleDraft(returnRequest, draft);
+    const settled = settleDraft(returnRequest, draft, facts);
     if (settled !== draft) setDraft(settled);
   }
 
@@ -97,7 +101,8 @@ export function AcceptForm(props: AcceptFormProps) {
     return [{ ref: line.orderItemRef, disposition, itemId }];
   });
   const gaps = inspectionGaps(returnRequest);
-  const complete = !inspectionReview && gaps.length === 0;
+  const withheld = acceptWithheld(returnRequest, facts);
+  const complete = !withheld && !inspectionReview && gaps.length === 0;
   const visible =
     permitted &&
     handle.unsettled === null &&
@@ -108,7 +113,7 @@ export function AcceptForm(props: AcceptFormProps) {
   const refusal = handle.notice?.tone === "error" ? handle.notice.text : null;
   /** What a press would have confirmed: the chosen lines as they would be posted, or the stored ones again. */
   const asked = () => {
-    if (canSend && acceptable(returnRequest, lines)) {
+    if (canSend && acceptable(returnRequest, lines, facts)) {
       const basis = JSON.stringify(["first", returnRequest.id, returnRequest.version, lines]);
       return { mode: "first", basis, payload: lines } as const;
     }
@@ -217,7 +222,8 @@ export function AcceptForm(props: AcceptFormProps) {
           t={t}
         />
       )}
-      {permitted && eligible && gaps.length > 0 && (
+      {permitted && eligible && withheld && <p className="text-sm">{copy.withheld}</p>}
+      {permitted && eligible && !withheld && gaps.length > 0 && (
         <div className="flex flex-col gap-1 text-sm">
           <p className="font-medium">{copy.needed}</p>
           <ul aria-label={copy.needed} className="flex flex-col gap-1">
@@ -235,7 +241,7 @@ export function AcceptForm(props: AcceptFormProps) {
           </ul>
         </div>
       )}
-      {permitted && eligible && noReceipt && (
+      {permitted && eligible && !withheld && noReceipt && (
         <p className="text-muted-foreground text-sm">
           {copy.needReceipt}{" "}
           {canRecord.receipt && link(receiveControlId(returnRequest.id), copy.goToReceipt)}
@@ -309,7 +315,7 @@ export function AcceptForm(props: AcceptFormProps) {
                 quantity={line.quantity}
                 name={nameOf(line.orderItemRef)}
                 chosen={draft[line.orderItemRef]}
-                block={restockBlock(returnRequest, line)}
+                block={restockBlock(returnRequest, line, facts)}
                 summary={summary[index]!}
                 error={errors[line.orderItemRef]}
                 disabled={handle.busy}

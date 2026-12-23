@@ -87,6 +87,7 @@ export function AcceptLine({
   const restock = disposition === "restock";
   const placeName = (warehouseName: string | null) => warehouseName ?? copy.unnamedLocation;
   const blocked = {
+    capacity: copy.blockedCapacity,
     failed: copy.blockedFailed,
     receipt: copy.blockedReceipt,
     unavailable: copy.blockedUnavailable,

@@ -66,6 +66,8 @@ export default async function OrderReturnsPage({ params }: OrderReturnsPageProps
     ref: item.id,
     name: item.name,
     variantTitle: item.variantTitle,
+    productRef: item.productId,
+    variantRef: item.variantRef,
   }));
 
   let body: ReactNode;

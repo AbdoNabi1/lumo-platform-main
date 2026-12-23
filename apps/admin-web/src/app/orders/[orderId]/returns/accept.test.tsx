@@ -816,6 +816,139 @@ describe("a lost accept", () => {
   });
 });
 
+describe("what the server will refuse is not offered", () => {
+  const listWith = (setup: Setup, ...returnable: Json[]) => ({ ...inspected(setup), returnable });
+  const blockedA = () => returnableLine(LINE_A, 0, 2, true);
+  const free = () => returnableLine(LINE_A, 0);
+  const bothLines: Setup = {
+    items: two(),
+    preview: {
+      lines: [previewLine(), previewLine({ orderItemRef: LINE_B, candidates: [stockRow()] })],
+    },
+  };
+  const unreadable = { returnId: "00000000-0000-4000-8000-000000000099", orderRef: ORDER_ID };
+  const offersRestock = (name = "Mug") => options(select(name)).includes("restock");
+
+  it.each<[string, () => Json, readonly string[]]>([
+    ["its line is blocked", () => listWith({}, blockedA()), ["Mug"]],
+    [
+      "another of its lines is blocked",
+      () => listWith(bothLines, free(), returnableLine(LINE_B, 0, 1, true)),
+      ["Mug", "Plate"],
+    ],
+    [
+      "a return of the order cannot be read",
+      () => ({ ...listWith(bothLines, free()), unreadable: [unreadable] }),
+      ["Mug", "Plate"],
+    ],
+  ])("withholds restock on every line when %s", async (_n, given, names) => {
+    world = given();
+    await show();
+    for (const name of names) {
+      expect(offersRestock(name)).toBe(false);
+      expect(line(name).getByText(copy.blockedCapacity)).toBeInTheDocument();
+      expect(options(select(name))).toContain("discard");
+      await choose(select(name), "discard");
+    }
+    await press(button(acceptLabel));
+    await press(confirm());
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("keeps restock when the block is on a line outside this return", async () => {
+    world = listWith({}, free(), returnableLine(LINE_B, 0, 1, true));
+    await show();
+    expect(offersRestock()).toBe(true);
+    expect(screen.queryByText(copy.blockedCapacity)).toBeNull();
+  });
+
+  it("closes an unsent confirm, and forgets the restock, when the line is blocked under it", async () => {
+    const view = await show();
+    await restockAndOpen();
+    world = listWith({}, blockedA());
+    await reread(view);
+    expect(dialog()).toBeNull();
+    expect(select().value).toBe("");
+    expect(posts()).toEqual([]);
+  });
+
+  it("sends nothing when the line is blocked while the accept is on its way", async () => {
+    const view = await show();
+    await restockAndOpen();
+    const digest = holdDigest();
+    fireEvent.click(confirm());
+    await act(() => digest.held);
+    world = listWith({}, blockedA());
+    await reread(view);
+    await digest.release();
+    expect(await within(dialog()!).findByRole("alert")).toHaveTextContent(ops.factsChanged);
+    expect(posts()).toEqual([]);
+    expect(storage.data.size).toBe(0);
+  });
+
+  const variantOrder = (variantRef: string) => ({
+    ...ORDER,
+    items: ORDER.items.map((item) => ({ ...item, variantRef })),
+  });
+  const rejection = { actorId: "staff-2", decidedAt: "2026-12-02T11:00:00.000Z", note: null };
+  const oneLine = (overrides: Json) => [returnItemJson({ inspection: full(), ...overrides })];
+
+  it.each<[string, Setup, object?]>([
+    ["it was not approved", { more: { approved: false } }],
+    ["a rejection is recorded", { more: { rejection } }],
+    ["a line is not on the order", { items: oneLine({ orderItemRef: PLATE_ITEM }) }],
+    ["a line names another product", { items: oneLine({ productRef: "product-x" }) }],
+    [
+      "a line names another variant",
+      { items: oneLine({ variantRef: "variant-1" }) },
+      variantOrder("variant-2"),
+    ],
+  ])("withholds the whole accept when %s", async (_n, setup, order) => {
+    world = inspected(setup);
+    if (order) mocks.fetchOrder.mockResolvedValue({ outcome: "ok", order });
+    await show();
+    expect(screen.getByText(copy.withheld)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: acceptLabel })).toBeNull();
+    expect(screen.queryByRole("list", { name: copy.needed })).toBeNull();
+  });
+
+  it.each<[string, Json, object]>([
+    ["the order read carries no variant", { variantRef: "variant-1" }, ORDER],
+    ["the return line carries none", { variantRef: null }, variantOrder("variant-2")],
+    ["both name the same one", { variantRef: "variant-1" }, variantOrder("variant-1")],
+  ])("offers it when %s", async (_n, overrides, order) => {
+    world = inspected({ items: oneLine(overrides) });
+    mocks.fetchOrder.mockResolvedValue({ outcome: "ok", order });
+    await show();
+    expect(button(acceptLabel)).toBeInTheDocument();
+    expect(screen.queryByText(copy.withheld)).toBeNull();
+  });
+
+  it("closes an unsent confirm when a rejection appears under it", async () => {
+    const view = await show();
+    await restockAndOpen();
+    world = inspected({ more: { rejection } });
+    await reread(view);
+    expect(dialog()).toBeNull();
+    expect(screen.getByText(copy.withheld)).toBeInTheDocument();
+    expect(posts()).toEqual([]);
+  });
+
+  it("still sends a stored accept again, whatever is now withheld", async () => {
+    const view = await show();
+    await restockAndOpen();
+    await press(confirm());
+    await press(confirm(ops.cancel));
+    world = { ...listWith({ more: { approved: false } }, blockedA()), unreadable: [unreadable] };
+    await reread(view);
+    await press(button(ops.sendAgain));
+    api.submitAcceptDecision.mockResolvedValue(okAnswer);
+    await press(confirm(ops.sendAgain));
+    expect(await screen.findByText(copy.done)).toBeInTheDocument();
+    expect(posts()[1]).toEqual(posts()[0]);
+  });
+});
+
 describe("a final answer finishes the accept", () => {
   const conflict = {
     outcome: "conflict",

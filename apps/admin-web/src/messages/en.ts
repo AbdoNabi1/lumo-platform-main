@@ -1141,6 +1141,8 @@ export const en = {
     unnamedLocation: "Unnamed location",
     locationThen: "the location chosen then",
     locationGone: "The location you chose is no longer available. Choose again.",
+    blockedCapacity:
+      "This order's return quantities need a manual review, so restock isn't offered.",
     blockedFailed: "It failed inspection, so it can't go back to stock.",
     blockedReceipt: "It isn't marked as received, so it can't go back to stock.",
     blockedUnavailable:
@@ -1157,6 +1159,7 @@ export const en = {
     manualAdded:
       "{count} units of this item were already added back by hand since it first shipped. Check you aren't counting them twice.",
     manualUnknown: "We couldn't check for units added back by hand. Check before you restock.",
+    withheld: "These items can't be accepted from here: the return's records need a manual review.",
     needed: "Before these items can be accepted:",
     needInspection: "{item}: the inspection isn't recorded.",
     needInspectionAgain: "{item}: the inspection was recorded the old way. Record it again.",
