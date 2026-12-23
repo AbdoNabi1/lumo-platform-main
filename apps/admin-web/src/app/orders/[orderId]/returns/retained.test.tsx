@@ -402,7 +402,8 @@ describe("a lost inspection is resent only as the verdict it was (test note)", (
     expect(api.submitInspection.mock.calls).toHaveLength(1);
     fireEvent.click(lineBlock(/^Mug/).getByRole("checkbox"));
     await verdict(life.inspectionFail);
-    await waitFor(() => expect(api.submitInspection.mock.calls).toHaveLength(2));
+    expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    expect(api.submitInspection.mock.calls).toHaveLength(2);
     const [sent, again] = api.submitInspection.mock.calls;
     expect(sent![1]).toMatchObject({ passed: false, note: "cracked" });
     expect(again).toEqual(sent);

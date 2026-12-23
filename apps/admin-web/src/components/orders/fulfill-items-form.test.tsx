@@ -219,7 +219,7 @@ describe("FulfillItemsForm — quantities per line", () => {
     }
     const succeed = async () => {
       await act(async () => inFlight.shift()!(created));
-      await waitFor(() => expect(push).toHaveBeenCalledTimes(1));
+      expect(push).toHaveBeenCalledTimes(1);
     };
     /** The host's refresh after the creation: less remains, and there is still capacity. */
     const refreshed = LINES.map((line) =>
@@ -239,7 +239,7 @@ describe("FulfillItemsForm — quantities per line", () => {
       observer.observe(document.body, { childList: true, subtree: true, characterData: true });
       inFlight.shift()!(created);
       try {
-        await waitFor(() => expect(push).toHaveBeenCalledTimes(1));
+        await screen.findByRole("button", { name: copy.submit });
       } finally {
         observer.disconnect();
       }
@@ -273,7 +273,7 @@ describe("FulfillItemsForm — quantities per line", () => {
           });
           observer.observe(document.body, { childList: true, subtree: true, characterData: true });
           inFlight.shift()!(created);
-          await waitFor(() => expect(push).toHaveBeenCalledTimes(1));
+          await screen.findByRole("button", { name: copy.submit });
           observer.disconnect();
           await act(async () => undefined);
         } else {

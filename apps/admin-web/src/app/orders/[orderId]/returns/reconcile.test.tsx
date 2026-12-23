@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   installStorage,
@@ -181,7 +181,8 @@ describe("only a read that succeeded ends recovery (R1)", () => {
     await press(within(panel()).getByRole("button", { name: ops.checkAgain }));
     fill();
     await press(createSubmit());
-    await waitFor(() => expect(creates()).toHaveLength(2));
+    expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    expect(creates()).toHaveLength(2);
     expect(creates()[1]![1]).toBe(key);
   });
 
@@ -257,7 +258,8 @@ describe("an abandoned reuse is read again, so the first retry goes out under it
     expect(await screen.findByText(ops.notSent)).toBeInTheDocument();
     expect(record()["starts"]).toBe(2);
     await press(createSubmit());
-    await waitFor(() => expect(creates()).toHaveLength(2));
+    expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    expect(creates()).toHaveLength(2);
     expect(creates()[1]![1]).toBe(key);
     expect(screen.queryByText(ops.movedNotSent)).toBeNull();
   });
@@ -288,7 +290,8 @@ describe("an abandoned reuse is read again, so the first retry goes out under it
     expect(decisions()).toHaveLength(1);
     await act(async () => view.rerender(restored));
     await press(button(life.approve));
-    await waitFor(() => expect(decisions()).toHaveLength(2));
+    expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    expect(decisions()).toHaveLength(2);
     expect(decisions()[1]![2]).toBe(decisions()[0]![2]);
   });
 
@@ -302,7 +305,8 @@ describe("an abandoned reuse is read again, so the first retry goes out under it
     storage.failing.clear();
     await press(within(panel()).getByRole("button", { name: ops.checkAgain }));
     await press(createSubmit());
-    await waitFor(() => expect(creates()).toHaveLength(2));
+    expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    expect(creates()).toHaveLength(2);
     expect(creates()[1]![1]).toBe(key);
   });
 });
@@ -388,7 +392,8 @@ describe("a proven key still in the slot starts nothing (proven cleanup)", () =>
     await checkAgain();
     fill();
     await press(createSubmit());
-    await waitFor(() => expect(creates()).toHaveLength(2));
+    expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    expect(creates()).toHaveLength(2);
     expect(creates()[1]![1]).not.toBe(key);
   });
 

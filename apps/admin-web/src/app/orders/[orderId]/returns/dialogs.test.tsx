@@ -462,6 +462,7 @@ describe("inspection (blocker 13)", () => {
   ])(
     "re-attests an old %s result only as it was recorded",
     async (_n, passed, offered, refused) => {
+      api.submitInspection.mockResolvedValue({ outcome: "unknown" });
       items = [
         received("package_received", {
           items: [returnItemJson({ inspection: inspected("legacy", passed) })],
@@ -471,7 +472,7 @@ describe("inspection (blocker 13)", () => {
       expect(verdict(refused)).toBeNull();
       fireEvent.click(tick());
       await press(verdict(offered)!);
-      await waitFor(() => expect(api.submitInspection).toHaveBeenCalled());
+      expect(await screen.findByText(en.returnGuard.unknownResult)).toBeInTheDocument();
       expect(api.submitInspection.mock.calls[0]![1]).toMatchObject({
         passed,
         confirmedQuantity: 2,

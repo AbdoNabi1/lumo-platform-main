@@ -266,7 +266,8 @@ describe("a create whose reply was lost", () => {
     fill({ quantity: "2", note: "chipped" });
     await press(createButton());
     expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
-    await waitFor(() => expect(creates()).toHaveLength(2));
+    expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    expect(creates()).toHaveLength(2);
     expect(creates()[0]![0].items).toMatchObject([{ quantity: 2 }]);
     expect(creates()[1]).toEqual(creates()[0]);
   });

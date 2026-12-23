@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   holdDigest,
@@ -182,7 +182,8 @@ describe("a fresh create asks for what is still offered (R3)", () => {
     await pressAndChangeDuringDigest(
       () => void (returnable = [returnableLine(LINE_A, 2), returnableLine(LINE_B, 0, 1)]),
     );
-    await waitFor(() => expect(creates()).toHaveLength(1));
+    expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    expect(creates()).toHaveLength(1);
     expect(screen.queryByText(ops.factsChanged)).toBeNull();
   });
 });
@@ -203,14 +204,16 @@ describe("an exact reuse replays whatever is left (R3)", () => {
   it("when the capacity goes during the digest", async () => {
     const key = await lose();
     await pressAndChangeDuringDigest(taken);
-    await waitFor(() => expect(creates()).toHaveLength(2));
+    expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    expect(creates()).toHaveLength(2);
     expect(creates()[1]).toEqual([creates()[0]![0], key]);
   });
 
   it("when the capacity goes at the take", async () => {
     const key = await lose();
     await pressAndChangeAtTake(taken);
-    await waitFor(() => expect(creates()).toHaveLength(2));
+    expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    expect(creates()).toHaveLength(2);
     expect(creates()[1]![1]).toBe(key);
     expect(screen.queryByText(ops.factsChanged)).toBeNull();
   });

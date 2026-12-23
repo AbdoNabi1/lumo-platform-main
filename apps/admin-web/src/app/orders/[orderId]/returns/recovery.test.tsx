@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   holdDigest,
@@ -205,7 +205,8 @@ describe("sending an unsettled attempt again only ever reuses its key (blocker 1
     api.submitCreateReturn.mockResolvedValue({ outcome: "unknown" });
     expect(createSubmit()).toHaveTextContent(copy.submit);
     await press(createSubmit());
-    await waitFor(() => expect(creates()).toHaveLength(2));
+    expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    expect(creates()).toHaveLength(2);
     expect(creates()[1]![1]).not.toBe(creates()[0]![1]);
   });
 
@@ -246,7 +247,8 @@ describe("only what was entered again is sent (blocker 2)", () => {
     fill("chipped");
     api.submitCreateReturn.mockResolvedValue({ outcome: "unknown" });
     await press(createSubmit());
-    await waitFor(() => expect(creates()).toHaveLength(2));
+    expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    expect(creates()).toHaveLength(2);
     expect(creates()[1]).toEqual([creates()[0]![0], key]);
   });
 
@@ -271,7 +273,8 @@ describe("only what was entered again is sent (blocker 2)", () => {
     expect(decisions()).toHaveLength(1);
     api.submitDecision.mockResolvedValue({ outcome: "unknown" });
     await press(button(life.approve));
-    await waitFor(() => expect(decisions()).toHaveLength(2));
+    expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    expect(decisions()).toHaveLength(2);
     expect(decisions()[1]![1]).toMatchObject({ approved: true });
     expect(decisions()[1]![2]).toBe(key);
   });
@@ -367,7 +370,8 @@ describe("a failure on the way is said, and never read as nothing (blocker 6)", 
     expect(await screen.findByText(ops.notSent)).toBeInTheDocument();
     expect(creates()).toHaveLength(0);
     await press(createSubmit());
-    await waitFor(() => expect(creates()).toHaveLength(1));
+    expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    expect(creates()).toHaveLength(1);
   });
 
   it("a failure after the slot was taken gives it back: nothing was sent", async () => {
@@ -382,7 +386,8 @@ describe("a failure on the way is said, and never read as nothing (blocker 6)", 
     expect(storage.data.size).toBe(0);
     api.submitCreateReturn.mockResolvedValue({ outcome: "unknown" });
     await press(createSubmit());
-    await waitFor(() => expect(creates()).toHaveLength(1));
+    expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    expect(creates()).toHaveLength(1);
   });
 
   it("a browser that cannot fingerprint the retry says so, not that the values differ", async () => {
@@ -396,7 +401,8 @@ describe("a failure on the way is said, and never read as nothing (blocker 6)", 
     expect(creates()).toHaveLength(1);
     api.submitCreateReturn.mockResolvedValue({ outcome: "unknown" });
     await press(createSubmit());
-    await waitFor(() => expect(creates()).toHaveLength(2));
+    expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    expect(creates()).toHaveLength(2);
     expect(creates()[1]![1]).toBe(creates()[0]![1]);
   });
 
@@ -417,7 +423,8 @@ describe("a failure on the way is said, and never read as nothing (blocker 6)", 
     await press(button(ops.checkAgain));
     api.submitCreateReturn.mockResolvedValue({ outcome: "unknown" });
     await press(createSubmit());
-    await waitFor(() => expect(creates()).toHaveLength(2));
+    expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    expect(creates()).toHaveLength(2);
     expect(creates()[1]![1]).toBe(key);
   });
 
@@ -478,7 +485,8 @@ describe("a return that moved on since the attempt is not sent again (blocker 8)
     await press(within(dialog).getByRole("button", { name: ops.forget }));
     api.submitDecision.mockResolvedValue({ outcome: "unknown" });
     await press(button(life.approve));
-    await waitFor(() => expect(decisions()).toHaveLength(2));
+    expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    expect(decisions()).toHaveLength(2);
     expect(decisions()[1]![2]).not.toBe(decisions()[0]![2]);
   });
 
@@ -545,7 +553,8 @@ describe("a retained key after a plain denial is visible (blocker 9)", () => {
     api.submitCreateReturn.mockResolvedValue({ outcome: "unknown" });
     fill("edited");
     await press(createSubmit());
-    await waitFor(() => expect(creates()).toHaveLength(2));
+    expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    expect(creates()).toHaveLength(2);
     expect(creates()[1]![1]).not.toBe(creates()[0]![1]);
   });
 });
