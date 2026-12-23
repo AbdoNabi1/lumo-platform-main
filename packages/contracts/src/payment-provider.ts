@@ -19,12 +19,28 @@ export interface ProviderIntent {
   readonly clientHandle?: string;
 }
 
+/** Passed with a refund so a provider can tag its own record with our id (Stripe `metadata[refund_id]`). */
+export interface RefundRequestContext {
+  readonly refundId: string;
+}
+
 export interface PaymentProvider {
   createIntent(request: PaymentIntentRequest): Promise<ProviderIntent>;
   capture(providerIntentId: string, idempotencyKey: string): Promise<void>;
   /** Idempotent; a cancel of a never-captured/already-cancelled intent is a no-op success. */
   cancel(providerIntentId: string, idempotencyKey: string): Promise<void>;
-  refund(providerIntentId: string, amountMinor: number, idempotencyKey: string): Promise<void>;
+  /**
+   * Resolves ONLY when the provider reports the refund completed.
+   * Throws `RefundRefusedError` when it is PROVEN the money was not returned (the request was never
+   * sent, or the provider refused it definitely).
+   * ANY other throw means "not confirmed": the money may or may not have moved.
+   */
+  refund(
+    providerIntentId: string,
+    amountMinor: number,
+    idempotencyKey: string,
+    context?: RefundRequestContext,
+  ): Promise<void>;
   /** Constant-time webhook signature verification (doc 24 §5 conventions). */
   verifyWebhook(payload: Uint8Array, signature: string): Promise<boolean>;
 }

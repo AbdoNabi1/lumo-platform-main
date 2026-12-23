@@ -67,7 +67,9 @@ describe("StripePaymentProvider (C2-2 Task 2/8)", () => {
   });
 
   it("refunds with payment_intent + amount", async () => {
-    const fetch = vi.fn<HttpFetch>().mockResolvedValue(jsonResponse(200, { id: "re_1" }));
+    const fetch = vi
+      .fn<HttpFetch>()
+      .mockResolvedValue(jsonResponse(200, { id: "re_1", status: "succeeded" }));
     const provider = new StripePaymentProvider({
       secretKey: "sk_test_123",
       webhookSecret: "whsec_x",
