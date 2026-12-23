@@ -119,6 +119,7 @@ describe("OrderReturnsCard", () => {
     api.fetchReturnsByOrder.mockResolvedValue({ outcome: "error", message: "x" });
     await show();
     expect(screen.getByText(en.orderDetail.returnsUnavailable)).toBeInTheDocument();
+    expect(screen.queryByText(en.orderDetail.returnsNotRequested)).toBeNull();
   });
 
   it("falls back to the single old read on an old API, with the update note", async () => {

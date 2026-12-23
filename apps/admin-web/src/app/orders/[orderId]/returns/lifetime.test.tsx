@@ -177,6 +177,21 @@ describe("a change of identity starts the screen over (blocker 3)", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
+  it("settles an answer that arrives after the switch, and shows the new person nothing", async () => {
+    const answer = deferred<unknown>();
+    api.submitDecision.mockImplementation(() => answer.take());
+    const view = await show();
+    await press(button(life.approve));
+    await act(async () => answer.taken);
+    who = { ...who, principalId: "staff-2" };
+    await refresh(view);
+    await act(async () => answer.resolve({ outcome: "ok", data: { returnId: RETURN_ID } }));
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.queryByRole("region", { name: ops.recoveryTitle })).toBeNull();
+    expect(storage.data.size).toBe(0);
+    expect(button(life.approve)).toBeEnabled();
+  });
+
   it("sends nothing when the screen is left during the digest", async () => {
     const view = await show();
     const digest = holdDigest();
@@ -278,19 +293,25 @@ describe("losing a permission hides controls and forgets nothing (blocker 4)", (
     );
   });
 
-  it("does not reopen a dialog that was open when the role was lowered", async () => {
-    items = [returnJson({ status: "inspection_completed" })];
-    const view = await show();
-    await press(button(life.rejectItems));
-    expect(screen.getByRole("dialog", { name: life.rejectTitle })).toBeInTheDocument();
-    who = { ...who, roles: ["viewer"] };
-    await refresh(view);
-    expect(screen.queryByRole("dialog")).toBeNull();
-    who = { ...who, roles: ["operator"] };
-    await refresh(view);
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(button(life.rejectItems)).toBeEnabled();
-  });
+  it.each([
+    ["rejecting items", "inspection_completed", () => life.rejectItems, () => life.rejectTitle],
+    ["rejecting a return", "requested", () => life.reject, () => life.rejectReturnTitle],
+  ] as [string, string, () => string, () => string][])(
+    "does not reopen the dialog for %s that was open when the role was lowered",
+    async (_n, status, trigger, title) => {
+      items = [returnJson({ status })];
+      const view = await show();
+      await press(button(trigger()));
+      expect(screen.getByRole("dialog", { name: title() })).toBeInTheDocument();
+      who = { ...who, roles: ["viewer"] };
+      await refresh(view);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      who = { ...who, roles: ["operator"] };
+      await refresh(view);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(button(trigger())).toBeEnabled();
+    },
+  );
 });
 
 describe("a return that leaves the readable list (blocker 4)", () => {

@@ -189,6 +189,18 @@ describe("empty is only an empty, readable, open list (blocker 12)", () => {
     expect(nothing()).toBeNull();
   });
 
+  it("keeps every warning that applies, side by side", async () => {
+    world = emptyWorld({
+      unreadable: [{ returnId: RETURN_ID }],
+      blocked: { code: "RETURN_REVIEW_REQUIRED", reasons: [] },
+      createRefusal: "RETURN_ORDER_NOT_SHIPPED",
+    });
+    await show();
+    for (const said of [facts.unreadable, facts.blocked, facts.createRefused])
+      expect(screen.getByText(said)).toBeInTheDocument();
+    expect(nothing()).toBeNull();
+  });
+
   it("a failed refresh of an empty list says unavailable, not empty", async () => {
     const view = await show();
     expect(nothing()).toBeInTheDocument();

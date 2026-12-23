@@ -326,6 +326,17 @@ describe("the discard takes exactly what was shown (blocker 5)", () => {
     expect(storage.data.size).toBe(0);
   });
 
+  it("stays closed when Cancel overtakes the read after a changed slot", async () => {
+    const dialog = await openDiscard();
+    storage.setItem(slot(), JSON.stringify({ ...record(), starts: 2 }));
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole("button", { name: ops.startOver }));
+      fireEvent.click(within(dialog).getByRole("button", { name: ops.cancel }));
+    });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(storage.data.size).toBe(1);
+  });
+
   it("removes once for a doubled confirm, and does not reopen after Cancel", async () => {
     const dialog = await openDiscard();
     const removals = vi.spyOn(storage, "removeItem");
@@ -365,6 +376,9 @@ describe("a failure on the way is said, and never read as nothing (blocker 6)", 
     expect(await screen.findByText(ops.notSent)).toBeInTheDocument();
     expect(creates()).toHaveLength(0);
     expect(storage.data.size).toBe(0);
+    api.submitCreateReturn.mockResolvedValue({ outcome: "unknown" });
+    await press(createSubmit());
+    await waitFor(() => expect(creates()).toHaveLength(1));
   });
 
   it("a browser that cannot fingerprint the retry says so, not that the values differ", async () => {
@@ -376,6 +390,10 @@ describe("a failure on the way is said, and never read as nothing (blocker 6)", 
     expect(await screen.findByText(ops.storage)).toBeInTheDocument();
     expect(screen.queryByText(ops.mismatch)).toBeNull();
     expect(creates()).toHaveLength(1);
+    api.submitCreateReturn.mockResolvedValue({ outcome: "unknown" });
+    await press(createSubmit());
+    await waitFor(() => expect(creates()).toHaveLength(2));
+    expect(creates()[1]![1]).toBe(creates()[0]![1]);
   });
 
   it("an unreadable storage at settlement is not hidden behind a plain denial", async () => {

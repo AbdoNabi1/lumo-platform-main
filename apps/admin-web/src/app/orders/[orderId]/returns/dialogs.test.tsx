@@ -143,6 +143,7 @@ const REJECTIONS = [
     warning: copy.rejectReturnWarning,
     confirm: copy.rejectReturnConfirm,
     calls: () => api.submitDecision.mock.calls,
+    done: "rejected",
     moved: () => returnJson({ status: "approved", approved: true, version: 4 }),
   },
   {
@@ -156,6 +157,7 @@ const REJECTIONS = [
     warning: copy.rejectWarning,
     confirm: copy.rejectItems,
     calls: () => api.submitRejectItems.mock.calls,
+    done: "items_rejected",
     moved: () => received("items_accepted", { version: 4 }),
   },
 ] as const;
@@ -202,6 +204,8 @@ describe.each(REJECTIONS)("$name asks first (blocker 7)", (rejection) => {
     await confirmByKeyboard();
     items = [rejection.moved()];
     const refreshed = await page();
+    (document.activeElement as HTMLElement).blur();
+    expect(document.activeElement).toBe(document.body);
     await act(async () => {
       answer.resolve({ outcome: "conflict", message: "m", code: "BUSINESS_RULE" });
       view.rerender(refreshed);
@@ -243,6 +247,43 @@ describe.each(REJECTIONS)("$name asks first (blocker 7)", (rejection) => {
       leave();
     });
     await waitFor(() => expect(document.activeElement).toBe(button(ops.dismiss)));
+  });
+
+  it.each([
+    ["Cancel", () => fireEvent.click(inDialog(ops.cancel))],
+    ["Escape", () => fireEvent.keyDown(dialog(), { key: "Escape" })],
+  ])(
+    "closes on %s while pending, sends once, and success lands on the heading",
+    async (_n, leave) => {
+      const view = await open();
+      await confirmByKeyboard();
+      await act(async () => {
+        leave();
+      });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      items = [rejection.moved()];
+      const refreshed = await page();
+      await act(async () => {
+        answer.resolve({ outcome: "ok", data: { returnId: RETURN_ID, status: rejection.done } });
+        view.rerender(refreshed);
+      });
+      await screen.findByRole("button", { name: ops.dismiss });
+      expect(rejection.calls()).toHaveLength(1);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      await waitFor(() => expect(document.activeElement).toBe(heading()));
+    },
+  );
+
+  it("closes itself on success when left open, and focus goes to the heading", async () => {
+    await open();
+    await confirmByKeyboard();
+    // the answer alone: the refreshed page arrives later
+    await act(async () =>
+      answer.resolve({ outcome: "ok", data: { returnId: RETURN_ID, status: rejection.done } }),
+    );
+    await screen.findByRole("button", { name: ops.dismiss });
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(heading()));
   });
 
   it("asks again when it is an unsettled attempt being sent again", async () => {
@@ -320,6 +361,33 @@ describe("the shell leaves another dialog's focus alone (blocker 7)", () => {
       await press(within(dialog).getByRole("button", { name: ops.cancel }));
       expect(button(trigger())).toBeDisabled();
       await waitFor(() => expect(document.activeElement).toBe(button(ops.dismiss)));
+    },
+  );
+
+  it.each([
+    ["a refused approval", () => returnJson(), () => copy.approve, () => copy.reject],
+    [
+      "a refused rejection of the items",
+      () => received("inspection_completed"),
+      () => copy.rejectItems,
+      () => copy.rejectItems,
+    ],
+  ] as [string, () => Record<string, unknown>, () => string, () => string][])(
+    "starts on Cancel again after %s",
+    async (_n, current, first, trigger) => {
+      items = [current()];
+      await show();
+      await press(button(first()));
+      const opened = screen.queryByRole("dialog");
+      if (opened) {
+        await press(within(opened).getByRole("button", { name: copy.rejectItems }));
+      }
+      await act(async () => answer.resolve({ outcome: "forbidden" }));
+      if (opened) await press(within(opened).getByRole("button", { name: ops.cancel }));
+      await press(button(trigger()));
+      const dialog = screen.getByRole("dialog");
+      expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: ops.cancel }));
+      if (first() !== trigger()) expect(within(dialog).queryByRole("alert")).toBeNull();
     },
   );
 

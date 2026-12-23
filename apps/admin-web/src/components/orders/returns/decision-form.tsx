@@ -94,7 +94,10 @@ export function DecisionForm(props: ReturnFormProps) {
             cancelLabel={t.returnOps.cancel}
             confirmLabel={copy.rejectReturnConfirm}
             disabled={!canPress(eligible, handle)}
-            refusal={handle.notice?.tone === "error" ? handle.notice.text : null}
+            // only what answered a rejection: a refused approval stays outside
+            refusal={
+              chosen === false && handle.notice?.tone === "error" ? handle.notice.text : null
+            }
             onConfirm={() => send(false)}
           >
             {note.trim() !== "" && (
