@@ -114,6 +114,9 @@ export function OperationShell({
   }, [notice, visible, eligible, headingId]);
 
   const closeFocus = (opener: HTMLElement | null) => {
+    // the answer can land between the dialog's end and this call, and has then placed focus already
+    const active = document.activeElement;
+    if (active !== null && active !== document.body) return;
     const usable = opener?.isConnected && !(opener as HTMLButtonElement).disabled;
     if (notice?.tone !== "success" && usable) opener?.focus();
     else if (notice?.tone === "error" && dismiss.current !== null) dismiss.current.focus();

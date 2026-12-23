@@ -1242,6 +1242,29 @@ describe("the screen around it", () => {
     await waitFor(() => expect(document.activeElement).toBe(button(ops.dismiss)));
   });
 
+  it("leaves focus on Dismiss when the answer lands before the closed confirm gives focus back", async () => {
+    const answer = deferred<unknown>();
+    api.submitAcceptDecision.mockImplementation(() => answer.take());
+    await show();
+    await restockAndOpen();
+    fireEvent.click(confirm());
+    await act(() => answer.taken);
+    // the dialog gives focus back from a zero timer after it closed: held here until the answer is on screen
+    const real = globalThis.setTimeout;
+    const held: (() => void)[] = [];
+    const timers = vi
+      .spyOn(globalThis, "setTimeout")
+      .mockImplementation(((run: () => void, ms?: number) =>
+        ms ? real(run, ms) : held.push(run)) as typeof setTimeout);
+    await press(within(dialog()!).getByRole("button", { name: ops.cancel }));
+    timers.mockRestore();
+    await act(async () => answer.resolve({ outcome: "unknown" }));
+    await waitFor(() => expect(document.activeElement).toBe(button(ops.dismiss)));
+    expect(held.length).toBeGreaterThan(0);
+    await act(async () => held.forEach((run) => run()));
+    expect(document.activeElement).toBe(button(ops.dismiss));
+  });
+
   it("keeps one return's request and result out of the other", async () => {
     const other = "00000000-0000-4000-8000-000000000012";
     const both = inspected();
