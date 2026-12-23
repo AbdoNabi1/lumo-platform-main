@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { defineRoute, type RouteDefinition } from "@platform/http";
+import { logger } from "@platform/utils";
 import {
   canonicalRef,
   type AcceptDecisionOutput,
@@ -104,6 +105,7 @@ export interface ReturnDetailDto {
       readonly confirmedQuantity: number | null;
       readonly actorId: string | null;
       readonly at: string | null;
+      readonly actorLabel?: string;
     } | null;
     /** Additive (T3b): what the stored accept decision did with this line; `null` when no decision is stored. */
     readonly outcome: ReturnLineStockDto | null;
@@ -116,6 +118,7 @@ export interface ReturnDetailDto {
     readonly actorId: string;
     readonly receivedAt: string;
     readonly note: string | null;
+    readonly actorLabel?: string;
   } | null;
   /** `missing` = past rma_generated with no stored receipt (a legacy bypass): re-attestation is required. */
   readonly receiptEvidence: "recorded" | "missing" | "not_applicable";
@@ -123,6 +126,7 @@ export interface ReturnDetailDto {
     readonly actorId: string;
     readonly decidedAt: string;
     readonly note: string | null;
+    readonly actorLabel?: string;
   } | null;
   readonly rmaNumber: string | null;
   readonly approved: boolean | null;
@@ -139,7 +143,11 @@ export interface ReturnDetailDto {
    * Additive (T3b): who accepted and when, so the result survives a reload. The submitted intent is never projected.
    * `null` = no stored decision (not accepted, or accepted before decisions were recorded).
    */
-  readonly acceptDecision: { readonly actorId: string; readonly decidedAt: string } | null;
+  readonly acceptDecision: {
+    readonly actorId: string;
+    readonly decidedAt: string;
+    readonly actorLabel?: string;
+  } | null;
 }
 
 type AcceptLine = AcceptDecisionOutput["lines"][number];
@@ -188,9 +196,62 @@ function toAcceptDecisionDto(output: AcceptDecisionOutput): AcceptDecisionDto {
 
 const BEFORE_RECEIPT = new Set(["requested", "approved", "rejected", "rma_generated"]);
 
+/**
+ * Additive (T4b-2): `actorLabel` beside an actor id, on the plural read only. It is a name to show, never an email or a
+ * role; an id with no such name keeps no label.
+ */
+type StaffNames = ReadonlyMap<string, string>;
+
+function labelled(names: StaffNames, actorId: string | null) {
+  const actorLabel = actorId === null ? undefined : names.get(actorId);
+  return actorLabel === undefined ? {} : { actorLabel };
+}
+
+/** ONE batched, tenant-scoped lookup per list; a failure only costs the names. */
+async function resolveStaffNames(
+  admin: Pick<WiredAdmin, "actorLabels">,
+  tenantId: string,
+  returns: readonly ReturnRequest[],
+): Promise<StaffNames> {
+  const ids = [
+    ...new Set(
+      returns.flatMap((r) =>
+        [
+          r.receipt?.actorId,
+          r.rejection?.actorId,
+          r.acceptDecision?.actorId,
+          ...r.inspectionCoverage().lines.map((line) => line.actorId),
+        ].filter((id): id is string => id !== undefined && id !== ""),
+      ),
+    ),
+  ];
+  if (ids.length === 0) return new Map();
+  try {
+    const found = await admin.actorLabels.labels(tenantId, ids);
+    const names = new Map(
+      ids.flatMap((id) => {
+        const name = found.get(id)?.trim() ?? "";
+        // an invited account is called by its address until someone renames it
+        return name === "" || name.includes("@") ? [] : [[id, name] as const];
+      }),
+    );
+    if (names.size < ids.length) {
+      logger.warn("return staff names missing", { tenantId, missing: ids.length - names.size });
+    }
+    return names;
+  } catch (error) {
+    logger.warn("return staff names unavailable", {
+      tenantId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return new Map();
+  }
+}
+
 function toReturnDetailDto(
   returnRequest: ReturnRequest,
   acceptPreviews?: ReturnListResult["acceptPreviews"],
+  names: StaffNames = new Map(),
 ): ReturnDetailDto {
   const receipt = returnRequest.receipt;
   const rejection = returnRequest.rejection;
@@ -203,13 +264,18 @@ function toReturnDetailDto(
     acceptDecision:
       decision === undefined
         ? null
-        : { actorId: decision.actorId, decidedAt: decision.decidedAt.toISOString() },
+        : {
+            actorId: decision.actorId,
+            decidedAt: decision.decidedAt.toISOString(),
+            ...labelled(names, decision.actorId),
+          },
     receipt:
       receipt === undefined
         ? null
         : {
             kind: receipt.isManual ? "manual" : "legacy_staff_receipt",
             actorId: receipt.actorId,
+            ...labelled(names, receipt.actorId),
             receivedAt: receipt.at.toISOString(),
             note: receipt.note ?? null,
           },
@@ -224,6 +290,7 @@ function toReturnDetailDto(
         ? null
         : {
             actorId: rejection.actorId,
+            ...labelled(names, rejection.actorId),
             decidedAt: rejection.decidedAt.toISOString(),
             note: rejection.note ?? null,
           },
@@ -259,6 +326,7 @@ function toReturnDetailDto(
                 note: evidence.note ?? null,
                 confirmedQuantity: evidence.confirmedQuantity ?? null,
                 actorId: evidence.actorId ?? null,
+                ...labelled(names, evidence.actorId ?? null),
                 at: evidence.at?.toISOString() ?? null,
               },
         productRef: item.productRef.value,
@@ -308,11 +376,11 @@ export interface ReturnListDto {
   readonly createRefusal: ReturnListResult["createRefusal"];
 }
 
-function toReturnListDto(result: ReturnListResult): ReturnListDto {
+function toReturnListDto(result: ReturnListResult, names: StaffNames): ReturnListDto {
   return {
     returnsUiVersion: "w3b1b3",
     orderRef: result.orderRef,
-    items: result.returns.map((r) => toReturnDetailDto(r, result.acceptPreviews)),
+    items: result.returns.map((r) => toReturnDetailDto(r, result.acceptPreviews, names)),
     returnable: result.returnable.map((line) => ({
       orderItemRef: line.orderItemRef,
       productRef: line.productRef,
@@ -554,7 +622,9 @@ export function returnsRoutes(admin: WiredAdmin): readonly RouteDefinition[] {
         if (response.status !== 200) {
           return response;
         }
-        return { status: 200, body: toReturnListDto(response.body as ReturnListResult) };
+        const result = response.body as ReturnListResult;
+        const names = await resolveStaffNames(admin, context.tenantId, result.returns);
+        return { status: 200, body: toReturnListDto(result, names) };
       },
     }),
     defineRoute({

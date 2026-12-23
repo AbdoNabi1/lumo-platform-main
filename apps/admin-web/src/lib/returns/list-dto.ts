@@ -9,6 +9,7 @@ import {
   listOf,
   nullable,
   oneOf,
+  optional,
   positive,
   shape,
   text,
@@ -42,6 +43,7 @@ export interface ReturnInspectionDto {
   readonly note: string | null;
   readonly confirmedQuantity: number | null;
   readonly actorId: string | null;
+  readonly actorLabel?: string;
   readonly at: string | null;
 }
 
@@ -100,12 +102,15 @@ export interface ReturnV2Dto {
   readonly receipt: {
     readonly kind: "manual" | "legacy_staff_receipt";
     readonly actorId: string;
+    /** Additive: the name to show for the id, on a newer server. */
+    readonly actorLabel?: string;
     readonly receivedAt: string;
     readonly note: string | null;
   } | null;
   readonly receiptEvidence: "recorded" | "missing" | "not_applicable";
   readonly rejection: {
     readonly actorId: string;
+    readonly actorLabel?: string;
     readonly decidedAt: string;
     readonly note: string | null;
   } | null;
@@ -117,7 +122,11 @@ export interface ReturnV2Dto {
   readonly refundCurrency: string | null;
   /** Present while the return is `inspection_completed`. */
   readonly acceptPreview?: AcceptPreviewDto;
-  readonly acceptDecision: { readonly actorId: string; readonly decidedAt: string } | null;
+  readonly acceptDecision: {
+    readonly actorId: string;
+    readonly actorLabel?: string;
+    readonly decidedAt: string;
+  } | null;
 }
 
 export interface ReturnableLineDto {
@@ -158,6 +167,7 @@ const inspection = shape({
   note: nullable(text),
   confirmedQuantity: nullable(finite),
   actorId: nullable(text),
+  actorLabel: optional(text),
   at: nullable(text),
 });
 
@@ -248,19 +258,22 @@ const returnFields = shape({
     shape({
       kind: oneOf("manual", "legacy_staff_receipt"),
       actorId: text,
+      actorLabel: optional(text),
       receivedAt: text,
       note: nullable(text),
     }),
   ),
   receiptEvidence: oneOf("recorded", "missing", "not_applicable"),
-  rejection: nullable(shape({ actorId: text, decidedAt: text, note: nullable(text) })),
+  rejection: nullable(
+    shape({ actorId: text, actorLabel: optional(text), decidedAt: text, note: nullable(text) }),
+  ),
   rmaNumber: nullable(text),
   approved: nullable(flag),
   approvalNote: nullable(text),
   refundOutcome: nullable(oneOf(...RESOLUTION_OUTCOMES)),
   refundAmountMinor: nullable(finite),
   refundCurrency: nullable(text),
-  acceptDecision: nullable(shape({ actorId: text, decidedAt: text })),
+  acceptDecision: nullable(shape({ actorId: text, actorLabel: optional(text), decidedAt: text })),
 });
 
 const returnRequest: Check = (value) => {

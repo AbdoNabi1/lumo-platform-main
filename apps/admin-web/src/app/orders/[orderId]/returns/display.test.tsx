@@ -175,6 +175,60 @@ describe("who did it is you, or a staff member (blocker 11)", () => {
   });
 });
 
+describe("staff are named where the server says their name (T4b-2)", () => {
+  const at = "2026-12-02T10:00:00.000Z";
+  const world4 = (actorId: string, actorLabel: string | undefined) => {
+    const said = { actorId, ...(actorLabel === undefined ? {} : { actorLabel }) };
+    return emptyWorld({
+      items: [
+        returnJson({
+          status: "closed",
+          receipt: { kind: "manual", receivedAt: at, note: null, ...said },
+          receiptEvidence: "recorded",
+          rejection: { decidedAt: at, note: null, ...said },
+          acceptDecision: { decidedAt: at, ...said },
+          items: [returnItemJson({ disposition: "discard" })],
+        }),
+      ],
+    });
+  };
+  const sentences = [facts.receivedBy, facts.rejectedBy, en.returnAccept.acceptedBy];
+  const saysEach = (name: string) => {
+    for (const template of sentences)
+      expect(document.body.textContent).toContain(template.split("{name}")[0]! + name);
+  };
+
+  it("shows the label, isolated for its direction, and never the id", async () => {
+    world = world4("staff-9-raw-id", "عمر Omar");
+    await show();
+    saysEach("عمر Omar");
+    const names = screen.getAllByText("عمر Omar");
+    expect(names).toHaveLength(3);
+    for (const name of names) {
+      expect(name.tagName).toBe("BDI");
+      expect(name).toHaveAttribute("dir", "auto");
+    }
+    expect(document.body.innerHTML).not.toContain("staff-9-raw-id");
+  });
+
+  it("says you for the viewer even when a label is sent", async () => {
+    world = world4("staff-1", "Omar");
+    await show();
+    saysEach(facts.you);
+    expect(screen.queryByText("Omar")).toBeNull();
+  });
+
+  it.each([
+    ["no label (an older API)", undefined],
+    ["a blank label", "  "],
+  ])("says a staff member with %s", async (_n, label) => {
+    world = world4("staff-9-raw-id", label);
+    await show();
+    saysEach(facts.staffMember);
+    expect(document.body.innerHTML).not.toContain("staff-9-raw-id");
+  });
+});
+
 describe("empty is only an empty, readable, open list (blocker 12)", () => {
   const nothing = () => screen.queryByText(facts.empty);
 

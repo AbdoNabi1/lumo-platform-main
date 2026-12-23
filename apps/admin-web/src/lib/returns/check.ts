@@ -40,6 +40,11 @@ export function nullable(check: Check): Check {
   return (value) => value === null || check(value);
 }
 
+/** A field an older server does not send: absent, or passing the check. `null` is not absent. */
+export function optional(check: Check): Check {
+  return (value) => value === undefined || check(value);
+}
+
 export function listOf(check: Check): Check {
   return (value) => Array.isArray(value) && value.every(check);
 }

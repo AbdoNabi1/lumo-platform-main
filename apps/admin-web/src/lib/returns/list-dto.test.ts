@@ -177,4 +177,23 @@ describe("historical rows stay readable", () => {
     });
     expect(isReturnListDto(list)).toBe(true);
   });
+
+  it.each([
+    ["a label", { actorLabel: "Omar" }, true],
+    ["no label", {}, true],
+    ["a label that is not text", { actorLabel: 5 }, false],
+    ["a null label", { actorLabel: null }, false],
+  ])("with %s beside each actor", (_n, label, ok) => {
+    const at = "2025-01-01T00:00:00.000Z";
+    const who = { actorId: "staff-1", ...label };
+    const inspection = { state: "full", passed: true, note: null, confirmedQuantity: 2, at };
+    for (const fields of [
+      { receipt: { kind: "manual", receivedAt: at, note: null, ...who } },
+      { rejection: { decidedAt: at, note: null, ...who } },
+      { acceptDecision: { decidedAt: at, ...who } },
+      { items: [returnItemJson({ inspection: { ...inspection, ...who } })] },
+    ]) {
+      expect(isReturnListDto(returnListJson({ items: [returnJson(fields)] }))).toBe(ok);
+    }
+  });
 });

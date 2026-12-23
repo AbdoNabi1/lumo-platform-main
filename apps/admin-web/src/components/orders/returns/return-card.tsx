@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useState, type ReactNode } from "react";
 import { Badge, Card, CardContent, CardHeader, CardTitle } from "@platform/ui";
 import { ReturnStatusBadge } from "@/components/orders/order-status-badge";
 import { formatCurrency, formatDateTime } from "@/lib/format";
@@ -100,11 +100,21 @@ export function ReturnCard({
     t,
   };
 
-  // an id is not a name: until the server names staff, nobody else's is shown
-  const staff = (actorId: string) =>
-    actorId === identity.principalId ? copy.you : copy.staffMember;
-  const by = (template: string, actorId: string, at: string) =>
-    sentence(template, { name: staff(actorId), date: formatDateTime(locale, at) });
+  // an id is not a name: the server's label, or nobody in particular
+  const staff = (actorId: string, label: string | undefined): ReactNode => {
+    if (actorId === identity.principalId) return copy.you;
+    const name = label?.trim();
+    return name ? <bdi dir="auto">{name}</bdi> : copy.staffMember;
+  };
+  const by = (
+    template: string,
+    who: { readonly actorId: string; readonly actorLabel?: string },
+    at: string,
+  ) =>
+    sentence(template, {
+      name: staff(who.actorId, who.actorLabel),
+      date: formatDateTime(locale, at),
+    });
 
   const amount =
     returnRequest.refundAmountMinor !== null && returnRequest.refundCurrency !== null
@@ -150,15 +160,13 @@ export function ReturnCard({
                   <p>
                     {by(
                       receipt.kind === "manual" ? copy.receivedBy : copy.legacyReceipt,
-                      receipt.actorId,
+                      receipt,
                       receipt.receivedAt,
                     )}
                   </p>
                 )}
                 {returnRequest.receiptEvidence === "missing" && <p>{copy.receiptMissing}</p>}
-                {rejection !== null && (
-                  <p>{by(copy.rejectedBy, rejection.actorId, rejection.decidedAt)}</p>
-                )}
+                {rejection !== null && <p>{by(copy.rejectedBy, rejection, rejection.decidedAt)}</p>}
                 {returnRequest.refundOutcome === "refund" && (
                   <p>
                     {amount === null
@@ -227,7 +235,7 @@ export function ReturnCard({
                   ? null
                   : by(
                       t.returnAccept.acceptedBy,
-                      returnRequest.acceptDecision.actorId,
+                      returnRequest.acceptDecision,
                       returnRequest.acceptDecision.decidedAt,
                     )
               }
