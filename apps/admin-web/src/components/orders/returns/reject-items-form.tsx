@@ -50,6 +50,7 @@ export function RejectItemsForm(props: ReturnFormProps) {
         }
       : null,
     over: !visible,
+    busy: handle.busy,
     succeeded: handle.notice?.tone === "success",
   });
 

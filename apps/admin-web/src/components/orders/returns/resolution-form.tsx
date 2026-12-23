@@ -117,6 +117,7 @@ export function ResolutionForm(
   const confirmer = useConfirm({
     now: asked(),
     over: !permitted || handle.finished,
+    busy: handle.busy,
     succeeded: handle.notice?.tone === "success",
   });
   const ticket = confirmer.ticket;

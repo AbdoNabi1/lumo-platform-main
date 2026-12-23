@@ -128,6 +128,7 @@ export function AcceptForm(props: AcceptFormProps) {
   const confirmer = useConfirm<readonly PendingAcceptLine[]>({
     now: asked(),
     over: !permitted || handle.finished || gone,
+    busy: handle.busy,
     succeeded: handle.notice?.tone === "success",
   });
   const ticket = confirmer.ticket;

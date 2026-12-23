@@ -559,6 +559,28 @@ describe("a confirm belongs to what it was opened for", () => {
     expect(onlyRecord(storage).starts).toBe(1);
   });
 
+  it("never re-arms a refused confirm once what it was opened for has been lost", async () => {
+    api.submitResolution.mockResolvedValue({
+      outcome: "conflict",
+      code: "BUSINESS_RULE",
+      message: "server text",
+    });
+    const view = await show();
+    await send();
+    expect(await within(dialog()!).findByRole("alert")).toBeInTheDocument();
+    // nothing changed: exactly what was reviewed may be confirmed again
+    expect(inDialog(copy.confirm)).toBeEnabled();
+    api.fetchReturnsByOrder.mockResolvedValueOnce({ outcome: "error", message: "down" });
+    await reread(view);
+    expect(inDialog(copy.confirm)).toBeDisabled();
+    await reread(view);
+    expect(inDialog(copy.confirm)).toBeDisabled();
+    await act(async () => {
+      fireEvent.submit(dialog()!.querySelector("form")!);
+    });
+    expect(posts()).toHaveLength(1);
+  });
+
   it("opens one dialog when the form is pressed while Forget is still reading", async () => {
     await lose();
     await fillRefund();

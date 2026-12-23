@@ -45,6 +45,7 @@ export function DecisionForm(props: ReturnFormProps) {
       payload: { intent: rejecting, note: note.trim() },
     },
     over: !visible,
+    busy: handle.busy,
     succeeded: handle.notice?.tone === "success",
   });
   const reviewed = rejection.ticket?.payload.note ?? "";

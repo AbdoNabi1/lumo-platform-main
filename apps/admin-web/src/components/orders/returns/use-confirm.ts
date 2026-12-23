@@ -14,24 +14,33 @@ export interface Asked<P> {
 
 /**
  * Wave 3b-1b-3 — a confirm belongs to what it was opened for. The press takes a ticket. A ticket that no longer matches
- * what a press would ask now is closed for good while nothing was sent from it, and can send nothing afterwards (a
- * refusal stays to be read). A first send never becomes a resend, or the reverse.
+ * what a press would ask now is closed for good while nothing was sent from it. After a send it stays to show the
+ * refusal; once it no longer matches it is spent, and stays spent. A first send never becomes a resend, or the reverse.
  */
 export function useConfirm<P>({
   now,
   over,
+  busy,
   succeeded,
 }: {
   readonly now: Asked<P> | null;
   /** Nothing at all is left to confirm: finished, the permission or the card is gone. */
   readonly over: boolean;
+  /** A send of this owner is out: what stands is judged again when it is answered. */
+  readonly busy: boolean;
   readonly succeeded: boolean;
 }) {
   const { reserve, release } = useDialogSlot();
-  const [ticket, setTicket] = useState<(Asked<P> & { readonly sent: boolean }) | null>(null);
-  const stands = ticket !== null && now !== null && now.basis === ticket.basis;
+  const [ticket, setTicket] = useState<
+    (Asked<P> & { readonly sent: boolean; readonly spent?: true }) | null
+  >(null);
+  const matches = ticket !== null && now !== null && now.basis === ticket.basis;
+  const stands = matches && !ticket.spent;
   // adjusted while rendering: the dialog never shows a frame of something that is no longer so
   if (ticket !== null && (over || (!ticket.sent && !stands))) setTicket(null);
+  else if (ticket?.sent && !ticket.spent && !busy && !matches) {
+    setTicket({ ...ticket, spent: true });
+  }
   useEffect(() => {
     if (succeeded) setTicket(null);
   }, [succeeded]);
