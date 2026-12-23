@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   deferred,
   holdDigest,
+  holdNextRead,
   installStorage,
   onlyRecord,
   ORDER,
@@ -20,6 +21,7 @@ import {
   returnJson,
   returnListJson,
 } from "@/lib/returns/test-fixtures";
+import type * as Pending from "@/lib/returns/pending-operation";
 import { ar } from "@/messages/ar";
 import { en } from "@/messages/en";
 
@@ -46,6 +48,15 @@ const mocks = vi.hoisted(() => ({
   refresh: vi.fn(),
 }));
 
+vi.mock("@/lib/returns/pending-operation", async (original) => {
+  const real = await original<typeof Pending>();
+  const { gatedRead } = await import("@/components/orders/returns/test-harness");
+  return {
+    ...real,
+    readPending: (...args: Parameters<typeof real.readPending>) =>
+      gatedRead(args[1].operation, real.readPending(...args)),
+  };
+});
 vi.mock("@/lib/api/returns", () => api);
 vi.mock("@/lib/api/orders", () => ({ fetchOrder: mocks.fetchOrder }));
 vi.mock("@/lib/auth/session", () => ({
@@ -335,6 +346,86 @@ describe("every send is confirmed", () => {
     await act(async () => answer.resolve({ outcome: "ok", data: {} }));
     expect(await screen.findByText(copy.refundDone)).toBeInTheDocument();
     expect(posts()).toHaveLength(1);
+  });
+});
+
+describe("the reads of a kept refund", () => {
+  const inPanel = (name: string) => within(panel()!).getByRole("button", { name });
+  async function lose() {
+    const view = await show();
+    await send();
+    await answeredWith(guard.unknownResult);
+    expect(panel()).toBeInTheDocument();
+    return view;
+  }
+  async function fillAndConfirm() {
+    await fillRefund();
+    await press(submit());
+    await press(inDialog(ops.sendAgain));
+  }
+
+  it("enables nothing until the kept refund has been read", async () => {
+    (await lose()).unmount();
+    const release = holdNextRead("resolution");
+    await show();
+    await fillRefund();
+    expect(submit().disabled).toBe(true);
+    await press(submit());
+    expect(dialog()).toBeNull();
+    expect(panel()).toBeNull();
+    await release();
+    expect(panel()).toBeInTheDocument();
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("is not brought back by a Check that answers after it was sent again", async () => {
+    await lose();
+    const release = holdNextRead("resolution");
+    await press(inPanel(ops.checkAgain));
+    api.submitResolution.mockResolvedValue({ outcome: "ok", data: {} });
+    await fillAndConfirm();
+    expect(await screen.findByText(copy.refundDone)).toBeInTheDocument();
+    await release();
+    expect(panel()).toBeNull();
+    expect(screen.getByText(copy.refundDone)).toBeInTheDocument();
+  });
+
+  it("is not brought back by a Check that answers after it was given up", async () => {
+    await lose();
+    const release = holdNextRead("resolution");
+    await press(inPanel(ops.checkAgain));
+    await press(inPanel(ops.forget));
+    const asked = await screen.findByRole("dialog", { name: ops.forgetTitle });
+    await press(within(asked).getByRole("button", { name: ops.forget }));
+    expect(panel()).toBeNull();
+    await release();
+    expect(panel()).toBeNull();
+  });
+
+  it("still opens the discard question when Check is pressed while it is opening", async () => {
+    await lose();
+    const release = holdNextRead("resolution");
+    await press(inPanel(ops.forget));
+    await press(inPanel(ops.checkAgain));
+    await release();
+    expect(await screen.findByRole("dialog", { name: ops.forgetTitle })).toBeInTheDocument();
+  });
+
+  it("offers no Check while the send is out, and settles it", async () => {
+    await lose();
+    const answer = deferred<unknown>();
+    api.submitResolution.mockImplementation(() => answer.take());
+    await fillRefund();
+    await press(submit());
+    fireEvent.click(inDialog(ops.sendAgain));
+    await act(() => answer.taken);
+    await press(inDialog(ops.cancel));
+    // no panel while it is out, so no Check can race it
+    expect(screen.queryByRole("button", { name: ops.checkAgain })).toBeNull();
+    await act(async () => answer.resolve({ outcome: "ok", data: {} }));
+    expect(await screen.findByText(copy.refundDone)).toBeInTheDocument();
+    expect(panel()).toBeNull();
+    expect(posts()).toHaveLength(2);
   });
 });
 

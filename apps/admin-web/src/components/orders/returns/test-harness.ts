@@ -1,3 +1,4 @@
+import { act } from "@testing-library/react";
 /**
  * Wave 3b-1b-3 — what the returns screen tests share: a tab storage that survives unmount (and can be made to fail), a
  * deferred server answer, and an order with two lines. Test-only.
@@ -119,4 +120,26 @@ export function returnableLine(ref: string, available: number, ordered = 2, bloc
     available,
     blocked,
   };
+}
+
+let heldRead: { operation: string; wait: Promise<void> } | null = null;
+
+/** For a `readPending` mock: the slot is read now, and a held read hands over what it saw only on release. */
+export async function gatedRead<T>(operation: string, read: Promise<T>): Promise<T> {
+  const held = heldRead?.operation === operation ? heldRead.wait : null;
+  if (held !== null) heldRead = null;
+  const seen = await read;
+  await held;
+  return seen;
+}
+
+/** Holds the next read of that operation's slot; what is returned lets it go, stale by then. */
+export function holdNextRead(operation: string): () => Promise<void> {
+  let release!: () => void;
+  heldRead = { operation, wait: new Promise<void>((yes) => (release = yes)) };
+  return () =>
+    act(async () => {
+      release();
+      await new Promise((yes) => setTimeout(yes, 0));
+    });
 }
