@@ -587,7 +587,7 @@ describe("CheckoutView: the stale-render guard (renderedStamp)", () => {
       resolveQuote({ ok: true, checkoutSessionId: "checkout-1", quotes: [] });
     });
     await waitFor(() => expect(quote).toHaveBeenCalledTimes(2));
-    expect(screen.getByText("Standard shipping")).toBeInTheDocument();
+    expect(await screen.findByText("Standard shipping")).toBeInTheDocument();
   });
 
   it("does not recalculate when shipping selection resolves stale", async () => {

@@ -189,7 +189,10 @@ it("allows reduction above a zero stock cap and removal using the original varia
   expect(within(row).getByRole("button", { name: en.cart.increaseQuantity })).toBeDisabled();
   fireEvent.click(within(row).getByRole("button", { name: en.cart.decreaseQuantity }));
   await waitFor(() => expect(api.change).toHaveBeenCalledWith("cart", "p", 2, "small"));
-  fireEvent.click(within(row).getByRole("button", { name: en.cart.remove }));
+  // Remove stays disabled until the change has settled: a press before that is dropped.
+  const remove = within(row).getByRole("button", { name: en.cart.remove });
+  await waitFor(() => expect(remove).toBeEnabled());
+  fireEvent.click(remove);
   await waitFor(() => expect(api.remove).toHaveBeenCalledWith("cart", "p", "small"));
 });
 
