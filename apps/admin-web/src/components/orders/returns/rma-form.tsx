@@ -20,6 +20,7 @@ export function RmaForm(props: ReturnFormProps) {
     orderId,
     returnId: returnRequest.id,
     version: returnRequest.version,
+    allowed: permitted && fresh,
     action: generateRmaAction,
     t,
     successText: () => copy.rmaDone,

@@ -1,6 +1,14 @@
 "use client";
 
-import { useEffect, useRef, type ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  type ReactNode,
+} from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangleIcon, CheckCircle2Icon } from "lucide-react";
 import {
@@ -14,7 +22,14 @@ import {
 } from "@platform/ui";
 import type { Dictionary } from "@/messages/en";
 import type { ReturnOperation } from "@/lib/returns/pending-operation";
-import type { ReturnOperationHandle, Unsettled } from "./use-return-operation";
+import { RETURNS_TITLE_ID } from "./page-title";
+import type { Unsettled } from "./unsettled";
+import type { ReturnOperationHandle } from "./use-return-operation";
+
+/** A return's card listens here: it is kept while any of its owners has something outstanding. */
+export const OutstandingContext = createContext<((owner: string, value: boolean) => void) | null>(
+  null,
+);
 
 /**
  * Wave 3b-1b-3 — what surrounds every operation's form: the result (it stays until Dismiss), the panel of an attempt
@@ -57,7 +72,16 @@ export function OperationShell({
   const discarded = useRef(false);
   const ops = t.returnOps;
   const startsOver = operation === "create" || operation === "accept-decision";
-  const toHeading = () => document.getElementById(headingId)?.focus();
+  const toHeading = () =>
+    (document.getElementById(headingId) ?? document.getElementById(RETURNS_TITLE_ID))?.focus();
+  const report = useContext(OutstandingContext);
+  const owner = useId();
+  const { outstanding } = handle;
+  useLayoutEffect(() => {
+    if (report === null || !outstanding) return;
+    report(owner, true);
+    return () => report(owner, false);
+  }, [report, owner, outstanding]);
 
   // A success goes to the stable heading; a refusal to the first bad field, else to Dismiss when the control that
   // had focus is gone. Focus that moved to something else is left alone.
@@ -100,7 +124,7 @@ export function OperationShell({
           {ops.recoveryTitle}
         </p>
         <p>{about(unsettled).replace("{what}", ops.what[operation])}</p>
-        {handle.recovering && visible && reenterHint && <p>{reenterHint}</p>}
+        {handle.recovering && handle.ready && visible && reenterHint && <p>{reenterHint}</p>}
         <div className="flex flex-wrap gap-2">
           <Button type="button" size="sm" variant="outline" onClick={handle.check}>
             {ops.checkAgain}

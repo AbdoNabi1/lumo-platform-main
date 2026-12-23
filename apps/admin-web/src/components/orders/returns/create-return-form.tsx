@@ -37,6 +37,8 @@ export function CreateReturnForm({
   orderId,
   identity,
   lines,
+  permitted,
+  fresh,
   canStart,
   returnIds,
   t,
@@ -44,6 +46,10 @@ export function CreateReturnForm({
   readonly orderId: string;
   readonly identity: ReturnIdentity;
   readonly lines: readonly CreateLine[];
+  /** This viewer's role may open returns. */
+  readonly permitted: boolean;
+  /** The list on screen is the latest read. */
+  readonly fresh: boolean;
   /** The latest read allows a NEW return (it gates only starting one). */
   readonly canStart: boolean;
   /** The returns of this order: only one of them is ever linked. */
@@ -60,6 +66,7 @@ export function CreateReturnForm({
     orderId,
     returnId: null,
     version: null,
+    allowed: permitted && fresh,
     action: createReturnAction,
     t,
     successText: (result) =>
@@ -149,6 +156,9 @@ export function CreateReturnForm({
       ? undefined
       : returnIds.find((other) => canonicalRef(other) === canonicalRef(created));
 
+  // the owner stays mounted; without the role its card shows only what is outstanding
+  if (!permitted && !handle.outstanding) return null;
+
   return (
     <Card>
       <CardHeader>
@@ -163,7 +173,7 @@ export function CreateReturnForm({
           handle={handle}
           t={t}
           headingId={CREATE_HEADING_ID}
-          visible={lines.length > 0}
+          visible={permitted && lines.length > 0}
           reenterHint={t.returnOps.reenterCreate}
           notice={
             linked !== undefined && (

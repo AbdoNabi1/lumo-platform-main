@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useState, type ReactNode } from "react";
+import { Fragment, useCallback, useState, type ReactNode } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@platform/ui";
 import { ReturnStatusBadge } from "@/components/orders/order-status-badge";
 import { ReturnLifecycleActions } from "@/components/orders/return-lifecycle-actions";
@@ -12,6 +12,8 @@ import type { Dictionary } from "@/messages/en";
 import { CloseForm } from "./close-form";
 import { DecisionForm } from "./decision-form";
 import { InspectionForm } from "./inspection-form";
+import { OutstandingContext } from "./operation-shell";
+import { RETURNS_TITLE_ID } from "./page-title";
 import { ReceiveForm } from "./receive-form";
 import { RejectItemsForm } from "./reject-items-form";
 import { RmaForm } from "./rma-form";
@@ -46,7 +48,9 @@ export function ReturnCard({
   names,
   identity,
   permissions,
-  fresh,
+  fresh: latest,
+  gone,
+  onOutstanding,
   locale,
   t,
 }: {
@@ -60,11 +64,21 @@ export function ReturnCard({
   readonly permissions: ReturnActionPermissions;
   /** The list on screen is the latest read. */
   readonly fresh: boolean;
+  /** This return is no longer in the readable list: no facts, nothing to start. */
+  readonly gone: boolean;
+  readonly onOutstanding: (returnId: string, owner: string, value: boolean) => void;
   readonly locale: Locale;
   readonly t: Dictionary;
 }) {
   const copy = t.returnScreen;
   const { id, status, receipt, rejection, rmaNumber, approved, approvalNote } = returnRequest;
+  const fresh = latest && !gone;
+  /** A kept card offers only checking and discarding. */
+  const may = (permitted: boolean) => permitted && !gone;
+  const report = useCallback(
+    (owner: string, value: boolean) => onOutstanding(id, owner, value),
+    [id, onOutstanding],
+  );
   // the recovery panels of this return's operations are placed here, above its card
   const [panelHost, setPanelHost] = useState<HTMLDivElement | null>(null);
   const owner = {
@@ -72,7 +86,8 @@ export function ReturnCard({
     returnRequest,
     identity,
     fresh,
-    headingId: returnHeadingId(id),
+    // a kept card may go away with its last message: focus then needs something that stays
+    headingId: gone ? RETURNS_TITLE_ID : returnHeadingId(id),
     panelHost,
     t,
   };
@@ -88,102 +103,113 @@ export function ReturnCard({
       : null;
 
   return (
-    <div data-return={id} className="flex flex-col gap-3">
-      <div ref={setPanelHost} className="flex flex-col gap-3 empty:hidden" />
-      <Card>
-        <CardHeader>
-          <CardTitle as="h2" id={returnHeadingId(id)} tabIndex={-1}>
-            {copy.returnTitle.replace("{number}", String(number))}
-          </CardTitle>
-          <ReturnStatusBadge status={status} t={t} />
-        </CardHeader>
-        <CardContent className="flex flex-col gap-4 text-sm">
-          <div className="flex flex-col gap-1">
-            {rmaNumber !== null && (
-              <p>
-                {t.orderDetail.returnRma}:{" "}
-                <bdi dir="auto" className="font-mono text-xs">
-                  {rmaNumber}
-                </bdi>
-              </p>
-            )}
-            {approved !== null && (
-              <p>
-                {t.orderDetail.returnApproval}:{" "}
-                {approved ? t.orderDetail.returnApproved : t.orderDetail.returnRejected}
-              </p>
-            )}
-            {approvalNote !== null && (
-              <p className="text-muted-foreground">
-                {copy.decisionNote}: <bdi dir="auto">{approvalNote}</bdi>
-              </p>
-            )}
-            {receipt !== null && (
-              <p>
-                {by(
-                  receipt.kind === "manual" ? copy.receivedBy : copy.legacyReceipt,
-                  receipt.actorId,
-                  receipt.receivedAt,
-                )}
-              </p>
-            )}
-            {returnRequest.receiptEvidence === "missing" && <p>{copy.receiptMissing}</p>}
-            {rejection !== null && (
-              <p>{by(copy.rejectedBy, rejection.actorId, rejection.decidedAt)}</p>
-            )}
-            {returnRequest.refundOutcome === "refund" && (
-              <p>
-                {amount === null
-                  ? copy.refundDecisionNoAmount
-                  : copy.refundDecision.replace("{amount}", amount)}
-              </p>
-            )}
-            {returnRequest.refundOutcome === "replacement" && <p>{copy.replacementDecision}</p>}
-            {returnRequest.refundOutcome === "repair" && <p>{copy.repairDecision}</p>}
-          </div>
-          <ul className="flex flex-col gap-2">
-            {returnRequest.items.map((line) => (
-              <li
-                key={line.orderItemRef}
-                aria-labelledby={`${returnHeadingId(id)}-${line.orderItemRef}`}
-                className="border-border rounded-xl border p-3"
-              >
-                <p className="font-medium">
-                  <bdi dir="auto" id={`${returnHeadingId(id)}-${line.orderItemRef}`}>
-                    {names[line.orderItemRef.toLowerCase()] ?? line.productRef}
-                  </bdi>{" "}
-                  <span className="tabular-nums">× {line.quantity}</span>
-                </p>
-                <p className="text-muted-foreground">
-                  {sentence(copy.reason, { reason: <bdi dir="auto">{line.reasonCode}</bdi> })}
-                </p>
-                {line.reasonNote !== null && (
-                  <p className="text-muted-foreground">
-                    <bdi dir="auto">{line.reasonNote}</bdi>
+    <OutstandingContext.Provider value={report}>
+      <div data-return={id} className="flex flex-col gap-3">
+        <div ref={setPanelHost} className="flex flex-col gap-3 empty:hidden" />
+        <Card>
+          <CardHeader>
+            <CardTitle as="h2" id={returnHeadingId(id)} tabIndex={-1}>
+              {copy.returnTitle.replace("{number}", String(number))}
+            </CardTitle>
+            {!gone && <ReturnStatusBadge status={status} t={t} />}
+          </CardHeader>
+          <CardContent className="flex flex-col gap-4 text-sm">
+            {gone && <p role="note">{copy.goneNow}</p>}
+            {!gone && (
+              <div className="flex flex-col gap-1">
+                {rmaNumber !== null && (
+                  <p>
+                    {t.orderDetail.returnRma}:{" "}
+                    <bdi dir="auto" className="font-mono text-xs">
+                      {rmaNumber}
+                    </bdi>
                   </p>
                 )}
-                {status !== "requested" && status !== "approved" && status !== "rejected" && (
-                  <p className="text-muted-foreground">{inspectionText(line, t)}</p>
+                {approved !== null && (
+                  <p>
+                    {t.orderDetail.returnApproval}:{" "}
+                    {approved ? t.orderDetail.returnApproved : t.orderDetail.returnRejected}
+                  </p>
                 )}
-                <InspectionForm {...owner} line={line} permitted={permissions.canInspect} />
-              </li>
-            ))}
-          </ul>
-          {returnRequest.inspectionReview && <p>{copy.inspectionReviewReturn}</p>}
-          <ReceiveForm {...owner} permitted={permissions.canReceive} />
-          <RejectItemsForm {...owner} permitted={permissions.canAccept} />
-          <DecisionForm {...owner} permitted={permissions.canDecide} />
-          <RmaForm {...owner} permitted={permissions.canIssueRma} />
-          <CloseForm {...owner} permitted={permissions.canClose} />
-        </CardContent>
-      </Card>
-      <ReturnLifecycleActions
-        orderId={orderId}
-        returnId={id}
-        status={status}
-        items={returnRequest.items}
-        t={t}
-      />
-    </div>
+                {approvalNote !== null && (
+                  <p className="text-muted-foreground">
+                    {copy.decisionNote}: <bdi dir="auto">{approvalNote}</bdi>
+                  </p>
+                )}
+                {receipt !== null && (
+                  <p>
+                    {by(
+                      receipt.kind === "manual" ? copy.receivedBy : copy.legacyReceipt,
+                      receipt.actorId,
+                      receipt.receivedAt,
+                    )}
+                  </p>
+                )}
+                {returnRequest.receiptEvidence === "missing" && <p>{copy.receiptMissing}</p>}
+                {rejection !== null && (
+                  <p>{by(copy.rejectedBy, rejection.actorId, rejection.decidedAt)}</p>
+                )}
+                {returnRequest.refundOutcome === "refund" && (
+                  <p>
+                    {amount === null
+                      ? copy.refundDecisionNoAmount
+                      : copy.refundDecision.replace("{amount}", amount)}
+                  </p>
+                )}
+                {returnRequest.refundOutcome === "replacement" && <p>{copy.replacementDecision}</p>}
+                {returnRequest.refundOutcome === "repair" && <p>{copy.repairDecision}</p>}
+              </div>
+            )}
+            <ul className="flex flex-col gap-2">
+              {returnRequest.items.map((line) => (
+                <li
+                  key={line.orderItemRef}
+                  aria-labelledby={`${returnHeadingId(id)}-${line.orderItemRef}`}
+                  className="border-border rounded-xl border p-3"
+                >
+                  <p className="font-medium">
+                    <bdi dir="auto" id={`${returnHeadingId(id)}-${line.orderItemRef}`}>
+                      {names[line.orderItemRef.toLowerCase()] ?? line.productRef}
+                    </bdi>{" "}
+                    <span className="tabular-nums">× {line.quantity}</span>
+                  </p>
+                  {!gone && (
+                    <>
+                      <p className="text-muted-foreground">
+                        {sentence(copy.reason, { reason: <bdi dir="auto">{line.reasonCode}</bdi> })}
+                      </p>
+                      {line.reasonNote !== null && (
+                        <p className="text-muted-foreground">
+                          <bdi dir="auto">{line.reasonNote}</bdi>
+                        </p>
+                      )}
+                      {status !== "requested" && status !== "approved" && status !== "rejected" && (
+                        <p className="text-muted-foreground">{inspectionText(line, t)}</p>
+                      )}
+                    </>
+                  )}
+                  <InspectionForm {...owner} line={line} permitted={may(permissions.canInspect)} />
+                </li>
+              ))}
+            </ul>
+            {!gone && returnRequest.inspectionReview && <p>{copy.inspectionReviewReturn}</p>}
+            <ReceiveForm {...owner} permitted={may(permissions.canReceive)} />
+            <RejectItemsForm {...owner} permitted={may(permissions.canAccept)} />
+            <DecisionForm {...owner} permitted={may(permissions.canDecide)} />
+            <RmaForm {...owner} permitted={may(permissions.canIssueRma)} />
+            <CloseForm {...owner} permitted={may(permissions.canClose)} />
+          </CardContent>
+        </Card>
+        {!gone && (
+          <ReturnLifecycleActions
+            orderId={orderId}
+            returnId={id}
+            status={status}
+            items={returnRequest.items}
+            t={t}
+          />
+        )}
+      </div>
+    </OutstandingContext.Provider>
   );
 }

@@ -1037,6 +1037,7 @@ export const en = {
     inspectionReviewReturn:
       "The inspection records of this return need a manual review, so nothing can be recorded here.",
     notInspected: "Not inspected yet.",
+    goneNow: "This return can't be read right now, so nothing can be sent for it.",
   },
   returnCreateForm: {
     title: "Open a return",
@@ -1084,6 +1085,7 @@ export const en = {
       "The attempt to {what} was saved without what is needed to check it, so it can't be sent again. Check the return, then forget the attempt.",
     movedNotSent: "The saved attempt changed, so nothing was sent.",
     notSent: "Something went wrong before anything was sent.",
+    factsChanged: "The page changed before this could be sent, so nothing was sent.",
     storageAfter:
       "This browser couldn't update the saved attempt. Check the returns before you do it again.",
     what: {

@@ -36,6 +36,7 @@ export function RejectItemsForm(props: ReturnFormProps) {
     orderId,
     returnId: returnRequest.id,
     version: returnRequest.version,
+    allowed: permitted && fresh,
     action: rejectItemsAction,
     t,
     successText: () => copy.rejectDone,
@@ -45,6 +46,9 @@ export function RejectItemsForm(props: ReturnFormProps) {
   const intent = () => returnIntent("reject-items", returnRequest, noteField(note));
   const succeeded = handle.notice?.tone === "success";
   const refusal = handle.notice?.tone === "error" ? handle.notice.text : null;
+  const visible = formShown(permitted, eligible, handle);
+  // a dialog whose form is taken away is closed for good, not waiting to come back
+  if (open && !visible) setOpen(false);
 
   useEffect(() => {
     if (succeeded) setOpen(false);
@@ -63,7 +67,7 @@ export function RejectItemsForm(props: ReturnFormProps) {
       headingId={headingId}
       panelHost={panelHost}
       eligible={eligible}
-      visible={formShown(permitted, eligible, handle)}
+      visible={visible}
       reenterHint={t.returnOps.reenter}
     >
       <Dialog open={open} onOpenChange={setOpen}>

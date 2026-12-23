@@ -68,19 +68,35 @@ export function deferred<T>(): Deferred<T> {
 }
 
 /** The next digest waits until released: the gap in which another owner of the tab can act. */
-export function holdDigest(): { readonly held: Promise<void>; release(): void } {
+export function holdDigest(): {
+  readonly held: Promise<void>;
+  /** Lets the digest finish and whatever waits on it run on. */
+  release(): Promise<void>;
+} {
   const subtle = globalThis.crypto.subtle;
   const digest = subtle.digest.bind(subtle);
   let release!: () => void;
   let started!: () => void;
+  let finished!: () => void;
+  const done = new Promise<void>((yes) => (finished = yes));
   const gate = new Promise<void>((yes) => (release = yes));
   const held = new Promise<void>((yes) => (started = yes));
   vi.spyOn(subtle, "digest").mockImplementationOnce(async (algorithm, data) => {
     started();
     await gate;
-    return digest(algorithm, data);
+    const result = await digest(algorithm, data);
+    finished();
+    return result;
   });
-  return { held, release };
+  return {
+    held,
+    release: async () => {
+      release();
+      await done;
+      // one turn of the event loop, after every microtask the digest set off
+      await new Promise((yes) => setTimeout(yes, 0));
+    },
+  };
 }
 
 export const ORDER = {

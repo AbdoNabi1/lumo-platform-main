@@ -1,15 +1,31 @@
 "use client";
 
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import { Card, CardContent } from "@platform/ui";
 import type { Locale } from "@/lib/i18n";
 import type { ReturnActionPermissions } from "@/lib/orders/order-views";
 import { canonicalRef } from "@/lib/returns/check";
-import type { ReturnListDto } from "@/lib/returns/list-dto";
+import type { ReturnListDto, ReturnV2Dto } from "@/lib/returns/list-dto";
 import type { Dictionary } from "@/messages/en";
 import { CreateReturnForm, type CreateLine } from "./create-return-form";
 import { ReturnCard } from "./return-card";
 import type { ReturnIdentity } from "./use-return-operation";
+
+/**
+ * The rows now, with those that have left the readable list kept where they were: a return's number is stable while the
+ * screen is open, and an owner with something outstanding keeps its card.
+ */
+function merged(
+  before: readonly ReturnV2Dto[],
+  now: readonly ReturnV2Dto[],
+): readonly ReturnV2Dto[] {
+  const rows = [...now];
+  const present = new Set(now.map((row) => canonicalRef(row.id)));
+  before.forEach((row, index) => {
+    if (!present.has(canonicalRef(row.id))) rows.splice(Math.min(index, rows.length), 0, row);
+  });
+  return rows;
+}
 
 /** An order line as the order read names it. */
 export interface OrderLineName {
@@ -41,9 +57,23 @@ export function ReturnsBoard({
   readonly t: Dictionary;
 }) {
   const copy = t.returnScreen;
-  const [held, setHeld] = useState(list);
-  if (list !== null && list !== held) setHeld(list);
-  const shown = list ?? held;
+  const [held, setHeld] = useState(() => ({ list, rows: list?.items ?? [] }));
+  if (list !== null && list !== held.list) {
+    setHeld({ list, rows: merged(held.rows, list.items) });
+  }
+  const shown = list ?? held.list;
+  /** `return|owner` for every operation that still has something to show. */
+  const [outstanding, setOutstanding] = useState<ReadonlySet<string>>(new Set());
+  const onOutstanding = useCallback((returnId: string, owner: string, value: boolean) => {
+    setOutstanding((previous) => {
+      const next = new Set(previous);
+      if (value) next.add(`${returnId}|${owner}`);
+      else next.delete(`${returnId}|${owner}`);
+      return next;
+    });
+  }, []);
+  const kept = (returnId: string) =>
+    [...outstanding].some((entry) => entry.startsWith(`${returnId}|`));
 
   const notice = (text: string, role: "alert" | "note" = "note") => (
     <Card>
@@ -92,30 +122,37 @@ export function ReturnsBoard({
       {shown.blocked !== null && notice(copy.blocked)}
       {shown.createRefusal !== null && notice(copy.createRefused)}
       {shown.items.length === 0 && shown.unreadable.length === 0 && notice(copy.empty)}
-      {shown.items.map((returnRequest, index) => (
-        <ReturnCard
-          key={returnRequest.id}
-          orderId={orderId}
-          returnRequest={returnRequest}
-          number={index + 1}
-          names={names}
-          identity={identity}
-          permissions={permissions}
-          fresh={list !== null}
-          locale={locale}
-          t={t}
-        />
-      ))}
-      {permissions.canCreate && (
-        <CreateReturnForm
-          orderId={orderId}
-          identity={identity}
-          lines={lines}
-          canStart={list !== null && list.createRefusal === null}
-          returnIds={shown.items.map((item) => item.id)}
-          t={t}
-        />
-      )}
+      {held.rows.map((returnRequest, index) => {
+        const gone = !shown.items.some((item) => item.id === returnRequest.id);
+        if (gone && !kept(returnRequest.id)) return null;
+        return (
+          <ReturnCard
+            key={returnRequest.id}
+            orderId={orderId}
+            returnRequest={returnRequest}
+            number={index + 1}
+            names={names}
+            identity={identity}
+            permissions={permissions}
+            fresh={list !== null}
+            gone={gone}
+            onOutstanding={onOutstanding}
+            locale={locale}
+            t={t}
+          />
+        );
+      })}
+      <CreateReturnForm
+        orderId={orderId}
+        identity={identity}
+        lines={lines}
+        permitted={permissions.canCreate}
+        fresh={list !== null}
+        canStart={list !== null && list.createRefusal === null}
+        // a link needs a read that succeeded just now
+        returnIds={list === null ? [] : list.items.map((item) => item.id)}
+        t={t}
+      />
     </div>
   );
 }

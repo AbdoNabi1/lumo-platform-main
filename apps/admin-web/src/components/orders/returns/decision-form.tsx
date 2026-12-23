@@ -20,6 +20,7 @@ export function DecisionForm(props: ReturnFormProps) {
     orderId,
     returnId: returnRequest.id,
     version: returnRequest.version,
+    allowed: permitted && fresh,
     action: decideReturnAction,
     t,
     successText: (_result, sent) =>

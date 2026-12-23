@@ -28,6 +28,7 @@ export function InspectionForm(props: ReturnFormProps & { readonly line: ReturnL
     orderId,
     returnId: returnRequest.id,
     version: returnRequest.version,
+    allowed: permitted && fresh,
     lineRef: line.orderItemRef,
     action: recordInspectionAction,
     t,

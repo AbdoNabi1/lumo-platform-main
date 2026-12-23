@@ -22,6 +22,7 @@ export function ReceiveForm(props: ReturnFormProps) {
     orderId,
     returnId: returnRequest.id,
     version: returnRequest.version,
+    allowed: permitted && fresh,
     action: markReceivedAction,
     t,
     successText: () => copy.receivedDone,

@@ -6,12 +6,14 @@ import { Button, Card, CardContent } from "@platform/ui";
 import { AppShell } from "@/components/app-shell";
 import { LegacyReturn } from "@/components/orders/order-returns-card";
 import { ReturnsBoard } from "@/components/orders/returns/returns-board";
+import { RETURNS_TITLE_ID } from "@/components/orders/returns/page-title";
 import { fetchOrder } from "@/lib/api/orders";
 import { fetchReturnsByOrder } from "@/lib/api/returns";
 import { getCurrentUser } from "@/lib/auth/current-user";
 import { highestRole, readSession } from "@/lib/auth/session";
 import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE } from "@/lib/i18n";
 import { returnActionPermissionsFor } from "@/lib/orders/order-views";
+import { canonicalRef } from "@/lib/returns/check";
 
 interface OrderReturnsPageProps {
   readonly params: Promise<{ readonly orderId: string }>;
@@ -73,7 +75,12 @@ export default async function OrderReturnsPage({ params }: OrderReturnsPageProps
     const session = await readSession();
     body = (
       <ReturnsBoard
-        key={orderId}
+        // another tenant, person or order starts over: no draft, list or request crosses
+        key={JSON.stringify([
+          session?.tenantId ?? null,
+          session?.principalId ?? null,
+          canonicalRef(orderId),
+        ])}
         orderId={orderId}
         list={read.outcome === "ok" ? read.list : null}
         orderLines={orderLines}
@@ -98,7 +105,9 @@ export default async function OrderReturnsPage({ params }: OrderReturnsPageProps
               {t.returnScreen.back}
             </Link>
           </Button>
-          <h1 className="text-2xl font-semibold tracking-tight">{t.returnScreen.title}</h1>
+          <h1 id={RETURNS_TITLE_ID} tabIndex={-1} className="text-2xl font-semibold tracking-tight">
+            {t.returnScreen.title}
+          </h1>
           <p className="text-muted-foreground mt-1 text-sm">
             <bdi dir="ltr">#{order.orderNumber}</bdi>
           </p>

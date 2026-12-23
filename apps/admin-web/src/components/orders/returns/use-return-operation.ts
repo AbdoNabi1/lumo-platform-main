@@ -1,13 +1,12 @@
 "use client";
 
-import { startTransition, useEffect, useMemo, useRef, useState } from "react";
+import { startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { ReturnActionResult, ReturnActionState } from "@/lib/returns/action-state";
 import { answerMessage } from "@/lib/returns/open-attempt";
 import {
   beginPending,
   discardPending,
-  observedRecord,
   PENDING_REUSED_FIELD,
   readPending,
   settlePending,
@@ -15,12 +14,12 @@ import {
   type ObservedRecord,
   type ObservedSlot,
   type PendingAttempt,
-  type PendingRead,
   type PendingScope,
   type ReturnOperation,
 } from "@/lib/returns/pending-operation";
 import { RETURNS_UI_VERSION, RETURNS_UI_VERSION_FIELD } from "@/lib/returns/ui-version";
 import type { Dictionary } from "@/messages/en";
+import { driftOf, holdsKey, unsettledOf, type Unsettled } from "./unsettled";
 
 /**
  * Wave 3b-1b-3 — the ONE client owner of a return operation: restore, a synchronous lock, the pending record, the
@@ -54,18 +53,6 @@ export interface OperationNotice {
   readonly state: ReturnActionState;
 }
 
-/** The slot as a person is shown it. */
-export interface Unsettled {
-  readonly observed: ObservedSlot;
-  /** The last start was refused with a plain denial: nothing else is claimed about it. */
-  readonly denied: boolean;
-  /** The return version the attempt was made on, when the record says. */
-  readonly version: number | null;
-}
-
-/** Why an unsettled attempt on a return can no longer be sent from this screen. */
-export type Drift = "changed" | "unverified" | null;
-
 export interface ReturnOperationOptions {
   readonly operation: ReturnOperation;
   readonly identity: ReturnIdentity;
@@ -78,29 +65,17 @@ export interface ReturnOperationOptions {
   readonly onSuccess?: () => void;
   /** The return version on screen, for an operation on a return; `null` for a create. */
   readonly version: number | null;
+  /**
+   * The role may, and a successful current read still has what this acts on. It gates every start and resend; checking
+   * and discarding stay open without it.
+   */
+  readonly allowed: boolean;
 }
 
 type HeldAttempt = PendingAttempt & { readonly fingerprint: string };
 
-function unsettledOf(read: PendingRead): Unsettled | null {
-  if (read.status === "found") {
-    const { denied, expectedVersion } = read.record;
-    return {
-      observed: observedRecord(read.record),
-      denied: denied === true,
-      version: expectedVersion ?? null,
-    };
-  }
-  return read.status === "invalid"
-    ? { observed: { kind: "invalid", raw: read.observed }, denied: false, version: null }
-    : null;
-}
-
-const holdsKey = (slot: Unsettled, key: string) =>
-  slot.observed.kind === "record" && slot.observed.key === key;
-
 export function useReturnOperation(options: ReturnOperationOptions) {
-  const { operation, identity, orderId, returnId, version, t } = options;
+  const { operation, identity, orderId, returnId, version, allowed, t } = options;
   const lineRef = options.lineRef ?? null;
   const { tenantId, principalId } = identity;
   // never a shared bucket for a missing tenant or principal
@@ -127,6 +102,20 @@ export function useReturnOperation(options: ReturnOperationOptions) {
   /** A later open or a Cancel makes an earlier read's answer void. */
   const generation = useRef(0);
   const shown = useRef<ObservedSlot | null>(null);
+  /** What is true NOW, for a submit that is still on its way out: its own closure holds what was true at the press. */
+  const live = useRef({ allowed, version, mounted: false });
+
+  useLayoutEffect(() => {
+    live.current.allowed = allowed;
+    live.current.version = version;
+  });
+  useLayoutEffect(() => {
+    const facts = live.current;
+    facts.mounted = true;
+    return () => {
+      facts.mounted = false;
+    };
+  }, []);
 
   // Restore before anything is enabled. A restore that was overtaken (another slot, or a submit) is ignored.
   useEffect(() => {
@@ -144,9 +133,7 @@ export function useReturnOperation(options: ReturnOperationOptions) {
   }, [scope]);
 
   const invalid = unsettled?.observed.kind === "invalid";
-  let drift: Drift = null;
-  if (unsettled !== null && !invalid && version !== null && unsettled.version !== version)
-    drift = unsettled.version === null ? "unverified" : "changed";
+  const drift = driftOf(unsettled, version);
   /** The attempt on screen can be taken up again by pressing the form's own button. */
   const recovering = unsettled !== null && !invalid && drift === null;
 
@@ -194,8 +181,16 @@ export function useReturnOperation(options: ReturnOperationOptions) {
     let phase: "before" | "sent" | "proven" = "before";
     let held: HeldAttempt | null = null;
     const storage = tabStorage();
+    const stale = () =>
+      !live.current.mounted || !live.current.allowed || live.current.version !== version;
+    /** Nothing leaves; said only to a screen that is still there. */
+    const abandon = () => {
+      if (held !== null) settlePending(storage, at, held, { ...unknownAnswer(), sent: false });
+      if (live.current.mounted) failed(t.returnOps.factsChanged);
+    };
     try {
       const fingerprint = await intent.fingerprint();
+      if (stale()) return abandon();
       const begun = await beginPending(storage, at, fingerprint, undefined, undefined, {
         ...(only === null ? {} : { only }),
         ...(version === null ? {} : { expectedVersion: version }),
@@ -215,6 +210,7 @@ export function useReturnOperation(options: ReturnOperationOptions) {
         return failed(t.returnOps.unreadable);
       }
       held = { ...begun, fingerprint: fingerprint! };
+      if (stale()) return abandon();
 
       const data = new FormData();
       data.set(RETURNS_UI_VERSION_FIELD, RETURNS_UI_VERSION);
@@ -272,7 +268,7 @@ export function useReturnOperation(options: ReturnOperationOptions) {
 
   /** The form's submit: a new attempt, or the unsettled one again. */
   const submit = (intent: ReturnIntent) => {
-    if (scope === null || lock.current || dialogOpen.current) return;
+    if (scope === null || !allowed || lock.current || dialogOpen.current) return;
     const observed = unsettled?.observed ?? null;
     if (observed?.kind === "invalid" || drift !== null) return;
     lock.current = true;
@@ -330,7 +326,16 @@ export function useReturnOperation(options: ReturnOperationOptions) {
     discarding,
     /** Why nothing can be started here, when it is not about the return's own state. */
     blocked: unusable ? t.returnOps.storage : null,
-    ready: scope !== null && restored && !unusable && !busy && (unsettled === null || recovering),
+    ready:
+      allowed &&
+      scope !== null &&
+      restored &&
+      !unusable &&
+      !busy &&
+      (unsettled === null || recovering),
+    /** Something a person still has to see or settle: its owner stays on screen whatever else changes. */
+    outstanding:
+      busy || notice !== null || problem !== null || unsettled !== null || discarding !== null,
     submit,
     check: () => {
       router.refresh();

@@ -32,6 +32,7 @@ export function CloseForm(props: ReturnFormProps) {
     orderId,
     returnId: returnRequest.id,
     version: returnRequest.version,
+    allowed: permitted && fresh,
     action: advanceReturnAction,
     t,
     successText: () => copy.closeDone,
