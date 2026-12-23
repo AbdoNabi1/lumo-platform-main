@@ -3,7 +3,7 @@ import { act } from "@testing-library/react";
  * Wave 3b-1b-3 — what the returns screen tests share: a tab storage that survives unmount (and can be made to fail), a
  * deferred server answer, and an order with two lines. Test-only.
  */
-import { vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, vi } from "vitest";
 import { LINE_A, LINE_B, ORDER_ID } from "@/lib/returns/test-fixtures";
 
 export interface FakeStorage {
@@ -66,6 +66,66 @@ export function deferred<T>(): Deferred<T> {
     took = yes;
   });
   return { promise, taken, take: () => (took(), promise), resolve, reject };
+}
+
+/** The digests that are out, while a file watches them. */
+const inFlight = new Set<Promise<unknown>>();
+let watching = false;
+/** Node's own, taken before any test can fake the timers. */
+const nextTurn = globalThis.setImmediate;
+
+/** Counts every digest from its start to its answer; what is returned puts `digest` back as it was. */
+export function watchDigests(): () => void {
+  const subtle = globalThis.crypto.subtle;
+  const own = Object.getOwnPropertyDescriptor(subtle, "digest");
+  const digest = subtle.digest.bind(subtle);
+  inFlight.clear();
+  watching = true;
+  Object.defineProperty(subtle, "digest", {
+    configurable: true,
+    writable: true,
+    value: (...args: Parameters<SubtleCrypto["digest"]>) => {
+      const answer = digest(...args);
+      inFlight.add(answer);
+      const done = () => void inFlight.delete(answer);
+      void answer.then(done, done);
+      return answer;
+    },
+  });
+  return () => {
+    watching = false;
+    inFlight.clear();
+    if (own === undefined) delete (subtle as { digest?: unknown }).digest;
+    else Object.defineProperty(subtle, "digest", own);
+  };
+}
+
+/** Call once at the top of a test file that uses `digestsSettled`. */
+export function trackDigests(): void {
+  let restore: (() => void) | undefined;
+  beforeAll(() => {
+    restore = watchDigests();
+  });
+  // one that a test left unanswered is not waited for by the next
+  beforeEach(() => inFlight.clear());
+  afterAll(() => restore?.());
+}
+
+/**
+ * Resolves once no digest is out and what waited for one has run. A send waits for its digest, so before "nothing was
+ * sent, written or removed" this lets a send that should not happen arrive and fail the test. A digest a test holds
+ * back (`holdDigest`) is counted only from when it is let through.
+ */
+export async function digestsSettled(): Promise<void> {
+  if (!watching) throw new Error("trackDigests() was not called in this file");
+  do {
+    await act(async () => {
+      await Promise.allSettled([...inFlight]);
+      // a turn of the event loop: all that waited for them has run, up to its next wait
+      await new Promise<void>((resolve) => nextTurn(resolve));
+    });
+    // what followed may have started another
+  } while (inFlight.size > 0);
 }
 
 /** The next digest waits until released: the gap in which another owner of the tab can act. */

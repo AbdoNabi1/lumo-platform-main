@@ -2,6 +2,8 @@ import type { ReactNode } from "react";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  digestsSettled,
+  trackDigests,
   installStorage,
   ORDER,
   returnableLine,
@@ -236,6 +238,8 @@ const OPERATIONS: Operation[] = [
   },
 ];
 
+trackDigests();
+
 beforeEach(() => {
   expect.hasAssertions();
   vi.resetAllMocks();
@@ -262,6 +266,7 @@ describe.each(OPERATIONS)("an open $name under a session that changed", (operati
     const reads = api.fetchReturnsByOrder.mock.calls.length;
     await press(operation.confirmer());
     await answered(said);
+    await digestsSettled();
     expect(operation.api()).not.toHaveBeenCalled();
     expect(api.fetchReturnsByOrder.mock.calls).toHaveLength(reads);
     expect(storage.data.size).toBe(0);
@@ -291,6 +296,7 @@ describe.each(OPERATIONS)("an open $name under a session that changed", (operati
     await press(operation.resend());
     await answered(guard.accountChanged);
     await answered(operation.earlier);
+    await digestsSettled();
     expect(operation.api()).not.toHaveBeenCalled();
     expect([...storage.data.entries()]).toEqual(kept);
   });
@@ -303,6 +309,7 @@ describe.each(OPERATIONS)("an open $name under a session that changed", (operati
     signedIn("staff-1", ["viewer"]);
     await press(operation.confirmer());
     await answered(en.formErrors.forbidden);
+    await digestsSettled();
     expect(operation.api()).toHaveBeenCalledTimes(1);
   });
 });

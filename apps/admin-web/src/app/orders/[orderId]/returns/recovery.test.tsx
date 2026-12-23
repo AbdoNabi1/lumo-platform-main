@@ -2,6 +2,8 @@ import type { ReactNode } from "react";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  digestsSettled,
+  trackDigests,
   holdDigest,
   installStorage,
   onlyRecord,
@@ -146,6 +148,8 @@ async function rejectReturn(scope: typeof screen) {
   await press(within(dialog).getByRole("button", { name: ops.cancel }));
 }
 
+trackDigests();
+
 beforeEach(() => {
   expect.hasAssertions();
   vi.resetAllMocks();
@@ -179,6 +183,7 @@ describe("sending an unsettled attempt again only ever reuses its key (blocker 1
   it("sends nothing and saves nothing when the record is settled during the digest", async () => {
     await pressThrough(() => storage.clear());
     expect(await screen.findByText(ops.settledElsewhere)).toBeInTheDocument();
+    await digestsSettled();
     expect(creates()).toHaveLength(1);
     expect(storage.data.size).toBe(0);
     expect(noPanel()).toBeNull();
@@ -194,6 +199,7 @@ describe("sending an unsettled attempt again only ever reuses its key (blocker 1
       storage.setItem(slot(), changed);
     });
     expect(await screen.findByText(ops.movedNotSent)).toBeInTheDocument();
+    await digestsSettled();
     expect(creates()).toHaveLength(1);
     expect([...storage.data.values()]).toEqual([changed]);
     expect(panel()).toBeInTheDocument();
@@ -206,6 +212,7 @@ describe("sending an unsettled attempt again only ever reuses its key (blocker 1
     expect(createSubmit()).toHaveTextContent(copy.submit);
     await press(createSubmit());
     expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    await digestsSettled();
     expect(creates()).toHaveLength(2);
     expect(creates()[1]![1]).not.toBe(creates()[0]![1]);
   });
@@ -217,6 +224,7 @@ describe("sending an unsettled attempt again only ever reuses its key (blocker 1
     storage.clear();
     await press(createSubmit());
     expect(await screen.findByText(ops.settledElsewhere)).toBeInTheDocument();
+    await digestsSettled();
     expect(creates()).toHaveLength(1);
     expect(storage.data.size).toBe(0);
   });
@@ -229,6 +237,7 @@ describe("sending an unsettled attempt again only ever reuses its key (blocker 1
     expect(createSubmit()).toBeDisabled();
     fireEvent.submit(createSubmit().closest("form")!);
     expect(panelButtons()).toEqual([ops.checkAgain, ops.startOver]);
+    await digestsSettled();
     expect(creates()).toHaveLength(1);
     expect([...storage.data.values()]).toEqual(["junk"]);
   });
@@ -243,11 +252,13 @@ describe("only what was entered again is sent (blocker 2)", () => {
     fill("edited");
     await press(createSubmit());
     expect(await screen.findByText(ops.mismatch)).toBeInTheDocument();
+    await digestsSettled();
     expect(creates()).toHaveLength(1);
     fill("chipped");
     api.submitCreateReturn.mockResolvedValue({ outcome: "unknown" });
     await press(createSubmit());
     expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    await digestsSettled();
     expect(creates()).toHaveLength(2);
     expect(creates()[1]).toEqual([creates()[0]![0], key]);
   });
@@ -261,6 +272,7 @@ describe("only what was entered again is sent (blocker 2)", () => {
     fill("new");
     await press(createSubmit());
     expect(await screen.findByText(ops.mismatch)).toBeInTheDocument();
+    await digestsSettled();
     expect(creates()).toHaveLength(1);
   });
 
@@ -270,10 +282,12 @@ describe("only what was entered again is sent (blocker 2)", () => {
     expect(panelButtons()).toEqual([ops.checkAgain, ops.forget]);
     await rejectReturn(screen);
     expect(await screen.findByText(ops.mismatch)).toBeInTheDocument();
+    await digestsSettled();
     expect(decisions()).toHaveLength(1);
     api.submitDecision.mockResolvedValue({ outcome: "unknown" });
     await press(button(life.approve));
     expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    await digestsSettled();
     expect(decisions()).toHaveLength(2);
     expect(decisions()[1]![1]).toMatchObject({ approved: true });
     expect(decisions()[1]![2]).toBe(key);
@@ -305,6 +319,7 @@ describe("the discard takes exactly what was shown (blocker 5)", () => {
     };
     const removals = vi.spyOn(storage, "removeItem");
     await confirm(dialog);
+    await digestsSettled();
     expect(removals).not.toHaveBeenCalled();
     expect([...storage.data.values()]).toEqual([newer]);
     expect(within(dialog).getByText(ops.changed)).toBeInTheDocument();
@@ -328,8 +343,10 @@ describe("the discard takes exactly what was shown (blocker 5)", () => {
     storage.setItem(slot(), "other junk");
     await confirm(dialog);
     expect(within(dialog).getByText(ops.changed)).toBeInTheDocument();
+    await digestsSettled();
     expect([...storage.data.values()]).toEqual(["other junk"]);
     await confirm(dialog);
+    await digestsSettled();
     expect(storage.data.size).toBe(0);
   });
 
@@ -341,6 +358,7 @@ describe("the discard takes exactly what was shown (blocker 5)", () => {
       fireEvent.click(within(dialog).getByRole("button", { name: ops.cancel }));
     });
     expect(screen.queryByRole("dialog")).toBeNull();
+    await digestsSettled();
     expect(storage.data.size).toBe(1);
   });
 
@@ -352,6 +370,7 @@ describe("the discard takes exactly what was shown (blocker 5)", () => {
       fireEvent.click(yes);
       fireEvent.click(yes);
     });
+    await digestsSettled();
     expect(removals.mock.calls).toHaveLength(1);
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByText(ops.settledElsewhere)).toBeNull();
@@ -368,9 +387,11 @@ describe("a failure on the way is said, and never read as nothing (blocker 6)", 
     fill();
     await press(createSubmit());
     expect(await screen.findByText(ops.notSent)).toBeInTheDocument();
+    await digestsSettled();
     expect(creates()).toHaveLength(0);
     await press(createSubmit());
     expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    await digestsSettled();
     expect(creates()).toHaveLength(1);
   });
 
@@ -382,11 +403,13 @@ describe("a failure on the way is said, and never read as nothing (blocker 6)", 
     });
     await press(createSubmit());
     expect(await screen.findByText(ops.notSent)).toBeInTheDocument();
+    await digestsSettled();
     expect(creates()).toHaveLength(0);
     expect(storage.data.size).toBe(0);
     api.submitCreateReturn.mockResolvedValue({ outcome: "unknown" });
     await press(createSubmit());
     expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    await digestsSettled();
     expect(creates()).toHaveLength(1);
   });
 
@@ -398,10 +421,12 @@ describe("a failure on the way is said, and never read as nothing (blocker 6)", 
     await press(createSubmit());
     expect(await screen.findByText(ops.storage)).toBeInTheDocument();
     expect(screen.queryByText(ops.mismatch)).toBeNull();
+    await digestsSettled();
     expect(creates()).toHaveLength(1);
     api.submitCreateReturn.mockResolvedValue({ outcome: "unknown" });
     await press(createSubmit());
     expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    await digestsSettled();
     expect(creates()).toHaveLength(2);
     expect(creates()[1]![1]).toBe(creates()[0]![1]);
   });
@@ -427,6 +452,7 @@ describe("a failure on the way is said, and never read as nothing (blocker 6)", 
     api.submitCreateReturn.mockResolvedValue({ outcome: "unknown" });
     await press(createSubmit());
     expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    await digestsSettled();
     expect(creates()).toHaveLength(2);
     expect(creates()[1]![1]).toBe(key);
   });
@@ -449,6 +475,7 @@ describe("a failure on the way is said, and never read as nothing (blocker 6)", 
     fill();
     expect(createSubmit()).toBeDisabled();
     fireEvent.submit(createSubmit().closest("form")!);
+    await digestsSettled();
     expect(creates()).toHaveLength(1);
   });
 });
@@ -472,6 +499,7 @@ describe("a return that moved on since the attempt is not sent again (blocker 8)
       if (verdict !== null) expect(verdict).toBeDisabled();
     }
     expect(panelButtons()).toEqual([ops.checkAgain, ops.forget]);
+    await digestsSettled();
     expect(decisions()).toHaveLength(1);
   });
 
@@ -489,6 +517,7 @@ describe("a return that moved on since the attempt is not sent again (blocker 8)
     api.submitDecision.mockResolvedValue({ outcome: "unknown" });
     await press(button(life.approve));
     expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    await digestsSettled();
     expect(decisions()).toHaveLength(2);
     expect(decisions()[1]![2]).not.toBe(decisions()[0]![2]);
   });
@@ -500,6 +529,7 @@ describe("a return that moved on since the attempt is not sent again (blocker 8)
     await show();
     expect(panel()).toHaveTextContent(ops.recoveryUnverified.replace("{what}", ops.what.decision));
     expect(button(life.approve)).toBeDisabled();
+    await digestsSettled();
     expect(decisions()).toHaveLength(1);
   });
 });
@@ -527,6 +557,7 @@ describe("a retained key after a plain denial is visible (blocker 9)", () => {
     fill("edited");
     await press(createSubmit());
     expect(await screen.findByText(ops.mismatchDenied)).toBeInTheDocument();
+    await digestsSettled();
     expect(creates()).toHaveLength(1);
 
     view.unmount();
@@ -540,6 +571,7 @@ describe("a retained key after a plain denial is visible (blocker 9)", () => {
     expect((await screen.findByRole("alert")).textContent).toContain(guard.createUnconfirmed);
     expect(creates()[1]![1]).toBe(key);
     expect(panel()).toHaveTextContent(ops.recoveryBody.replace("{what}", ops.what.create));
+    await digestsSettled();
     expect(onlyRecord(storage).starts).toBe(2);
   });
 
@@ -552,11 +584,13 @@ describe("a retained key after a plain denial is visible (blocker 9)", () => {
     await press(button(ops.startOver));
     const dialog = await screen.findByRole("dialog", { name: ops.startOverTitle });
     await press(within(dialog).getByRole("button", { name: ops.startOver }));
+    await digestsSettled();
     expect(storage.data.size).toBe(0);
     api.submitCreateReturn.mockResolvedValue({ outcome: "unknown" });
     fill("edited");
     await press(createSubmit());
     expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    await digestsSettled();
     expect(creates()).toHaveLength(2);
     expect(creates()[1]![1]).not.toBe(creates()[0]![1]);
   });

@@ -2,6 +2,8 @@ import type { ReactNode } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  digestsSettled,
+  trackDigests,
   deferred,
   installStorage,
   onlyRecord,
@@ -97,6 +99,8 @@ async function rejectReturn(scope: ReturnType<typeof block>) {
   await press(within(dialog).getByRole("button", { name: ops.cancel }));
 }
 
+trackDigests();
+
 beforeEach(() => {
   expect.hasAssertions();
   vi.resetAllMocks();
@@ -128,6 +132,7 @@ describe("decision", () => {
       view.rerender(refreshed);
     });
     expect(await screen.findByText(copy.approvedDone)).toBeInTheDocument();
+    await digestsSettled();
     expect(api.submitDecision.mock.calls[0]).toEqual([
       RETURN_ID,
       { approved: true, note: "fine" },
@@ -142,6 +147,7 @@ describe("decision", () => {
     await act(async () => {
       fireEvent.submit(block(1).getByLabelText(copy.decisionNoteLabel).closest("form")!);
     });
+    await digestsSettled();
     expect(api.submitDecision).not.toHaveBeenCalled();
     expect(storage.data.size).toBe(0);
   });
@@ -202,6 +208,7 @@ describe("decision", () => {
     expect(within(panel).queryByRole("button", { name: ops.sendAgain })).toBeNull();
     await press(block(2).getByRole("button", { name: copy.approve }));
     expect(await block(2).findByText(ops.mismatch)).toBeInTheDocument();
+    await digestsSettled();
     expect(api.submitDecision).toHaveBeenCalledTimes(1);
 
     // a cached refusal replays for the same key; it stays until a person gives the key up
@@ -223,6 +230,7 @@ describe("decision", () => {
     const dialog = await screen.findByRole("dialog", { name: ops.forgetTitle });
     await press(within(dialog).getByRole("button", { name: ops.forget }));
     expect(screen.queryByRole("dialog")).toBeNull();
+    await digestsSettled();
     expect(storage.data.size).toBe(0);
     await waitFor(() => expect(document.activeElement).toBe(heading(2)));
   });
@@ -232,6 +240,7 @@ describe("decision", () => {
     returns = [returnJson({ version: 4 })];
     await press(block(1).getByRole("button", { name: copy.approve }));
     expect(await screen.findByText(en.returnGuard.staleVersion)).toBeInTheDocument();
+    await digestsSettled();
     expect(api.submitDecision).not.toHaveBeenCalled();
     expect(storage.data.size).toBe(0);
   });
@@ -260,6 +269,7 @@ describe("the return number", () => {
     expect(input).toHaveAttribute("aria-invalid", "true");
     expect(input).toHaveAccessibleDescription(copy.rmaRequired);
     expect(document.activeElement).toBe(input);
+    await digestsSettled();
     expect(api.submitRma).not.toHaveBeenCalled();
   });
 
@@ -274,6 +284,7 @@ describe("the return number", () => {
     await press(block(1).getByRole("button", { name: copy.generateRma }));
     expect(await screen.findByRole("alert")).toBeInTheDocument();
     expect(block(1).getByLabelText(copy.rmaNumberLabel)).toHaveValue(" R-1 ");
+    await digestsSettled();
     expect(storage.data.size).toBe(0);
 
     api.submitRma.mockResolvedValue({ outcome: "unknown" });
@@ -283,6 +294,7 @@ describe("the return number", () => {
     const [one, two] = api.submitRma.mock.calls as [string, string, string][];
     expect([one![1], two![1]]).toEqual(["R-1", "R-2"]);
     expect(two![2]).not.toBe(one![2]);
+    await digestsSettled();
     expect(onlyRecord(storage).key).toBe(two![2]);
   });
 
@@ -292,6 +304,7 @@ describe("the return number", () => {
     type(block(1), copy.rmaNumberLabel, "R-1");
     await press(block(1).getByRole("button", { name: copy.generateRma }));
     expect(await screen.findByText(copy.rmaDone)).toBeInTheDocument();
+    await digestsSettled();
     expect(storage.data.size).toBe(0);
   });
 });

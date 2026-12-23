@@ -2,6 +2,8 @@ import type { ReactNode } from "react";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  digestsSettled,
+  trackDigests,
   holdDigest,
   installStorage,
   ORDER,
@@ -273,6 +275,8 @@ const OPERATIONS: Operation[] = [
   },
 ];
 
+trackDigests();
+
 beforeEach(() => {
   expect.hasAssertions();
   vi.resetAllMocks();
@@ -342,6 +346,7 @@ describe.each(OPERATIONS)("a record that arrives under a first $name", (operatio
     const bytes = value === null ? "{garbled" : record.bytes;
     const { writes, mints } = await arrive(record.name, bytes, when);
     expect((await screen.findAllByText(ops.movedNotSent)).length).toBeGreaterThan(0);
+    await digestsSettled();
     expect([...storage.data.entries()]).toEqual([[record.name, bytes]]);
     expect(writes).not.toHaveBeenCalled();
     expect(mints).not.toHaveBeenCalled();
@@ -349,6 +354,7 @@ describe.each(OPERATIONS)("a record that arrives under a first $name", (operatio
     // that confirm is over: sending anything takes a new press
     expect(operation.confirmer()).toBeDisabled();
     await press(operation.confirmer());
+    await digestsSettled();
     expect(operation.api()).not.toHaveBeenCalled();
     await closeDialog();
     expect(panel()).toBeInTheDocument();
@@ -365,6 +371,7 @@ describe.each(OPERATIONS)("a record that arrives under a first $name", (operatio
     await closeDialog();
     await operation.again();
     await unanswered(en.returnGuard.attemptUnconfirmed);
+    await digestsSettled();
     expect(operation.api()).toHaveBeenCalledTimes(1);
     expect(operation.api().mock.calls[0]![operation.keyAt]).toBe(record.key);
   });
@@ -422,6 +429,7 @@ describe("a record that arrives under a create", () => {
     const bytes = what === "another attempt" ? record.bytes : "{garbled";
     const mints = await arrive(record.name, bytes, when);
     expect((await screen.findAllByText(said)).length).toBeGreaterThan(0);
+    await digestsSettled();
     expect([...storage.data.entries()]).toEqual([[record.name, bytes]]);
     expect(mints).not.toHaveBeenCalled();
     expect(creates()).toHaveLength(0);
@@ -431,6 +439,7 @@ describe("a record that arrives under a create", () => {
     const record = await saved("1");
     const mints = await arrive(record.name, record.bytes, "before");
     await unanswered(en.returnGuard.createUnconfirmed);
+    await digestsSettled();
     expect(creates()).toHaveLength(1);
     expect(creates()[0]![1]).toBe(record.key);
     expect(mints).not.toHaveBeenCalled();

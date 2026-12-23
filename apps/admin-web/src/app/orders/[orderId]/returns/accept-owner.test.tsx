@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { acceptIntent } from "@/components/orders/returns/accept-intent";
 import { OperationShell } from "@/components/orders/returns/operation-shell";
 import {
+  digestsSettled,
+  trackDigests,
   deferred,
   holdDigest,
   installStorage,
@@ -206,6 +208,8 @@ async function loseAndUnmount() {
   view.unmount();
 }
 
+trackDigests();
+
 beforeEach(() => {
   expect.hasAssertions();
   vi.resetAllMocks();
@@ -223,6 +227,7 @@ describe("the accept is stored whole and posted from it", () => {
     await show();
     await press(button("first"));
     expect(await screen.findByRole("alert")).toHaveTextContent(guard.unknownResult);
+    await digestsSettled();
     expect(records()).toMatchObject([{ accept: STORED, starts: 1 }]);
     expect(posts()).toEqual([
       {
@@ -249,6 +254,7 @@ describe("the accept is stored whole and posted from it", () => {
     expect(shown()).toEqual(STORED);
     await press(button("again"));
     expect(await screen.findByText("accepted here")).toBeInTheDocument();
+    await digestsSettled();
     expect(posts()[1]).toEqual(posts()[0]);
     expect(records()).toEqual([]);
     expect(panel()).toBeNull();
@@ -267,6 +273,7 @@ describe("the accept is stored whole and posted from it", () => {
     storage.failing.clear();
     await press(button("again"));
     expect(await screen.findByText("accepted here")).toBeInTheDocument();
+    await digestsSettled();
     expect(posts()[1]).toEqual(posts()[0]);
   });
 
@@ -275,6 +282,7 @@ describe("the accept is stored whole and posted from it", () => {
     await reopen();
     await press(button("edited"));
     expect(await screen.findByRole("alert")).toHaveTextContent(ops.mismatch);
+    await digestsSettled();
     expect(posts()).toHaveLength(1);
     expect(records()).toMatchObject([{ accept: STORED, starts: 1 }]);
   });
@@ -293,6 +301,7 @@ describe("an exact resend still needs the role, a current read and the screen", 
     view.rerender(<Owner {...change} />);
     await act(() => digest.release());
     expect(await screen.findByRole("alert")).toHaveTextContent(ops.factsChanged);
+    await digestsSettled();
     expect(posts()).toHaveLength(1);
     expect(records()).toHaveLength(1);
   });
@@ -308,6 +317,7 @@ describe("an exact resend still needs the role, a current read and the screen", 
     view.rerender(<Owner version={8} />);
     await act(() => digest.release());
     expect(await screen.findByText("accepted here")).toBeInTheDocument();
+    await digestsSettled();
     expect(posts()[1]).toEqual(posts()[0]);
   });
 
@@ -319,6 +329,7 @@ describe("an exact resend still needs the role, a current read and the screen", 
     await digest.held;
     view.unmount();
     await act(() => digest.release());
+    await digestsSettled();
     expect(posts()).toHaveLength(1);
     expect(records()).toHaveLength(1);
   });
@@ -340,6 +351,7 @@ describe("a first send keeps every check", () => {
     view.rerender(<Owner version={4} />);
     await act(() => digest.release());
     expect(await screen.findByRole("alert")).toHaveTextContent(ops.factsChanged);
+    await digestsSettled();
     expect(posts()).toEqual([]);
     expect(records()).toEqual([]);
   });
@@ -353,6 +365,7 @@ describe("a first send keeps every check", () => {
     await press(button("first"));
     expect(await screen.findByRole("alert")).toHaveTextContent(ops.factsChanged);
     expect(offered).toHaveBeenCalledTimes(asked);
+    await digestsSettled();
     expect(posts()).toEqual([]);
     expect(records()).toEqual([]);
   });
@@ -379,6 +392,7 @@ describe("a stored accept is believed only as it was fingerprinted", () => {
     expect(shown()).toBeNull();
     await press(button("again"));
     await press(button("first"));
+    await digestsSettled();
     expect(posts()).toHaveLength(1);
     expect(storage.data.get(slot)).toBe(JSON.stringify(record));
   });
@@ -388,6 +402,7 @@ describe("a stored accept is believed only as it was fingerprinted", () => {
     await show();
     await press(button("first"));
     expect(await screen.findByRole("alert")).toHaveTextContent(ops.storage);
+    await digestsSettled();
     expect(posts()).toEqual([]);
     expect(storage.data.size).toBe(0);
   });
@@ -399,6 +414,7 @@ describe("a stored accept is believed only as it was fingerprinted", () => {
     expect(panel()).toBeInTheDocument();
     expect(shown()).toBeNull();
     await press(button("again"));
+    await digestsSettled();
     expect(posts()).toHaveLength(1);
     expect(storage.data.size).toBe(1);
   });
@@ -432,6 +448,7 @@ describe("two starts of one accept, settled in either order", () => {
     await reopen();
     fireEvent.click(button("again"));
     await act(() => resent.taken);
+    await digestsSettled();
     expect(posts()[1]).toEqual(posts()[0]);
     /** Gives one of the two its answer; each test waits for what that answer leaves behind. */
     const settle = (which: Deferred<Reply>, reply: Reply) => act(async () => which.resolve(reply));
@@ -444,6 +461,7 @@ describe("two starts of one accept, settled in either order", () => {
     await waitFor(() => expect(records()).toEqual([]));
     await settle(resent, proven(answer({ replay: true })));
     expect(await screen.findByText("accepted here")).toBeInTheDocument();
+    await digestsSettled();
     expect(records()).toEqual([]);
     expect(panel()).toBeNull();
     expect(posts()).toHaveLength(2);
@@ -453,11 +471,13 @@ describe("two starts of one accept, settled in either order", () => {
     const { original, resent, settle } = await twice();
     await settle(resent, refused("CONCURRENCY"));
     expect(await screen.findByRole("alert")).toHaveTextContent(guard.attemptUnconfirmed);
+    await digestsSettled();
     expect(records()).toMatchObject([{ accept: STORED, starts: 2 }]);
     await settle(original, proven(answer()));
     await waitFor(() => expect(records()).toEqual([]));
     await press(button(ops.checkAgain));
     expect(panel()).toBeNull();
+    await digestsSettled();
     expect(posts()).toHaveLength(2);
   });
 });
@@ -474,9 +494,11 @@ describe("an answer that proves nothing keeps the key", () => {
     await show();
     await press(button("first"));
     expect(await screen.findByRole("alert")).toHaveTextContent(guard.unknownResult);
+    await digestsSettled();
     expect(records()).toMatchObject([{ accept: STORED }]);
     await press(button("again"));
     expect(await screen.findByText("accepted here")).toBeInTheDocument();
+    await digestsSettled();
     expect(posts()[1]).toEqual(posts()[0]);
   });
 });
@@ -502,6 +524,7 @@ describe("a final conflict whose record stays", () => {
     storage.failing.clear();
     await press(within(settled()).getByRole("button", { name: ops.checkAgain }));
     expect(screen.queryByRole("region", { name: ops.settledTitle })).toBeNull();
+    await digestsSettled();
     expect(storage.data.size).toBe(0);
     expect(button("first").disabled).toBe(true);
     expect(button("again").disabled).toBe(true);

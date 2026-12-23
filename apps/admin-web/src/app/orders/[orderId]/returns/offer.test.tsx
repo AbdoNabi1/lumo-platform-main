@@ -2,6 +2,8 @@ import type { ReactNode } from "react";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  digestsSettled,
+  trackDigests,
   holdDigest,
   installStorage,
   ORDER,
@@ -102,6 +104,8 @@ const CHANGES: [string, () => void][] = [
   ["the order takes no new return", () => void (createRefusal = "RETURN_ORDER_NOT_SHIPPED")],
 ];
 
+trackDigests();
+
 beforeEach(() => {
   expect.hasAssertions();
   vi.resetAllMocks();
@@ -163,6 +167,7 @@ describe("a fresh create asks for what is still offered (R3)", () => {
   it.each(CHANGES)("takes nothing when %s during the digest", async (_n, change) => {
     const writes = await pressAndChangeDuringDigest(change);
     expect(await screen.findByText(ops.factsChanged)).toBeInTheDocument();
+    await digestsSettled();
     expect(writes).not.toHaveBeenCalled();
     expect(creates()).toHaveLength(0);
     expect(storage.data.size).toBe(0);
@@ -173,6 +178,7 @@ describe("a fresh create asks for what is still offered (R3)", () => {
     async (_n, change) => {
       await pressAndChangeAtTake(change);
       expect(await screen.findByText(ops.factsChanged)).toBeInTheDocument();
+      await digestsSettled();
       expect(creates()).toHaveLength(0);
       expect(storage.data.size).toBe(0);
     },
@@ -183,6 +189,7 @@ describe("a fresh create asks for what is still offered (R3)", () => {
       () => void (returnable = [returnableLine(LINE_A, 2), returnableLine(LINE_B, 0, 1)]),
     );
     expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    await digestsSettled();
     expect(creates()).toHaveLength(1);
     expect(screen.queryByText(ops.factsChanged)).toBeNull();
   });
@@ -205,6 +212,7 @@ describe("an exact reuse replays whatever is left (R3)", () => {
     const key = await lose();
     await pressAndChangeDuringDigest(taken);
     expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    await digestsSettled();
     expect(creates()).toHaveLength(2);
     expect(creates()[1]).toEqual([creates()[0]![0], key]);
   });
@@ -213,6 +221,7 @@ describe("an exact reuse replays whatever is left (R3)", () => {
     const key = await lose();
     await pressAndChangeAtTake(taken);
     expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    await digestsSettled();
     expect(creates()).toHaveLength(2);
     expect(creates()[1]![1]).toBe(key);
     expect(screen.queryByText(ops.factsChanged)).toBeNull();

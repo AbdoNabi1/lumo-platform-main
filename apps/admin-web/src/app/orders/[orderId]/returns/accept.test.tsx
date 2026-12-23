@@ -2,6 +2,8 @@ import type { ReactNode } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  digestsSettled,
+  trackDigests,
   deferred,
   holdDigest,
   holdNextRead,
@@ -261,6 +263,8 @@ async function restockAndOpen() {
   await press(button(acceptLabel));
 }
 
+trackDigests();
+
 beforeEach(() => {
   expect.hasAssertions();
   vi.resetAllMocks();
@@ -340,6 +344,7 @@ describe("missing evidence", () => {
       await press(button(acceptLabel));
       await press(confirm());
       await answered();
+      await digestsSettled();
       expect(posts()[0]![1].lines).toMatchObject([{ disposition: "discard", itemId: null }]);
     },
   );
@@ -403,6 +408,7 @@ describe("the choices", () => {
     await press(button(acceptLabel));
     await press(confirm());
     await answered();
+    await digestsSettled();
     expect(posts()[0]![1].lines).toMatchObject([{ disposition: "refurbish", itemId: null }]);
   });
 
@@ -427,6 +433,7 @@ describe("the choices", () => {
     await press(button(acceptLabel));
     await press(confirm());
     await answered();
+    await digestsSettled();
     expect(posts()[0]![1].lines).toMatchObject([{ disposition: "restock", itemId: null }]);
   });
 
@@ -449,6 +456,7 @@ describe("the choices", () => {
     }
     expect(document.activeElement).toBe(select("Mug"));
     expect(dialog()).toBeNull();
+    await digestsSettled();
     expect(posts()).toEqual([]);
   });
 });
@@ -464,6 +472,7 @@ describe("the location", () => {
     await press(button(acceptLabel));
     await press(confirm());
     await answered();
+    await digestsSettled();
     expect(posts()[0]![1]).toEqual({
       expectedVersion: 3,
       lines: [{ orderItemRef: LINE_A, disposition: "restock", itemId: ITEM_1, quantity: 2 }],
@@ -484,6 +493,7 @@ describe("the location", () => {
     await press(button(acceptLabel));
     await press(confirm());
     await answered();
+    await digestsSettled();
     expect(posts()[0]![1].lines).toMatchObject([{ itemId: ITEM_2 }]);
   });
 
@@ -499,6 +509,7 @@ describe("the location", () => {
     expect(line().getByText(copy.locationGone)).toBeInTheDocument();
     await press(button(acceptLabel));
     expect(dialog()).toBeNull();
+    await digestsSettled();
     expect(posts()).toEqual([]);
     await choose(select(), "restock");
     expect(line().queryByText(copy.locationGone)).toBeNull();
@@ -543,6 +554,7 @@ describe("the location", () => {
     world = before;
     await reread(view);
     expect(dialog()).toBeNull();
+    await digestsSettled();
     expect(posts()).toEqual([]);
     expect(storage.data.size).toBe(0);
   });
@@ -557,6 +569,7 @@ describe("the location", () => {
     world = inspected({ preview: withRows(stockRow()) });
     await reread(view);
     expect(dialog()).toBeNull();
+    await digestsSettled();
     expect(posts()).toEqual([]);
   });
 
@@ -570,6 +583,7 @@ describe("the location", () => {
     expect(dialog()!.textContent).not.toBe(said);
     await press(confirm());
     await answered();
+    await digestsSettled();
     expect(posts()).toHaveLength(1);
   });
 
@@ -583,6 +597,7 @@ describe("the location", () => {
     await reread(view);
     await act(() => digest.release());
     expect(await screen.findAllByText(ops.factsChanged)).not.toHaveLength(0);
+    await digestsSettled();
     expect(posts()).toEqual([]);
     expect(storage.data.size).toBe(0);
   });
@@ -662,9 +677,11 @@ describe("the confirm", () => {
     expect(document.activeElement).toBe(
       within(dialog()!).getByRole("button", { name: ops.cancel }),
     );
+    await digestsSettled();
     expect(posts()).toEqual([]);
     await press(within(dialog()!).getByRole("button", { name: ops.cancel }));
     expect(dialog()).toBeNull();
+    await digestsSettled();
     expect(posts()).toEqual([]);
     // the dialog returns focus once it has left
     await waitFor(() => expect(document.activeElement).toBe(button(acceptLabel)));
@@ -692,6 +709,7 @@ describe("the confirm", () => {
     await press(button(acceptLabel));
     await press(confirm());
     await answered(en.returnGuard.codes.RESTOCK_LOCATION_REQUIRED);
+    await digestsSettled();
     expect(posts()[1]![1].lines).toMatchObject([{ itemId: ITEM_2 }]);
   });
 });
@@ -779,6 +797,7 @@ describe("a lost accept", () => {
     );
     expect(screen.queryByLabelText(copy.dispositionLabel)).toBeNull();
     await press(resend());
+    await digestsSettled();
     expect(posts()).toHaveLength(1);
     expect(dialog()).toHaveAccessibleDescription(copy.resendWarning);
     expect(document.activeElement).toBe(
@@ -787,6 +806,7 @@ describe("a lost accept", () => {
     api.submitAcceptDecision.mockResolvedValue(okAnswer);
     await press(confirm(ops.sendAgain));
     expect(await screen.findByText(copy.done)).toBeInTheDocument();
+    await digestsSettled();
     expect(posts()).toHaveLength(2);
     expect(posts()[1]).toEqual(posts()[0]);
     expect(dialog()).toBeNull();
@@ -807,6 +827,7 @@ describe("a lost accept", () => {
     await press(resend());
     await press(confirm(ops.sendAgain));
     expect(await screen.findByText(copy.done)).toBeInTheDocument();
+    await digestsSettled();
     expect(posts()[1]).toEqual(posts()[0]);
   });
 
@@ -849,6 +870,7 @@ describe("a lost accept", () => {
     await act(async () => answer.resolve(okAnswer));
     expect(await screen.findByText(copy.done)).toBeInTheDocument();
     expect(dialog()).toBeNull();
+    await digestsSettled();
     expect(posts()).toHaveLength(2);
   });
 });
@@ -890,6 +912,7 @@ describe("what the server will refuse is not offered", () => {
     await press(button(acceptLabel));
     await press(confirm());
     await answered();
+    await digestsSettled();
     expect(posts()).toHaveLength(1);
   });
 
@@ -907,6 +930,7 @@ describe("what the server will refuse is not offered", () => {
     await reread(view);
     expect(dialog()).toBeNull();
     expect(select().value).toBe("");
+    await digestsSettled();
     expect(posts()).toEqual([]);
   });
 
@@ -920,6 +944,7 @@ describe("what the server will refuse is not offered", () => {
     await reread(view);
     await digest.release();
     expect(await within(dialog()!).findByRole("alert")).toHaveTextContent(ops.factsChanged);
+    await digestsSettled();
     expect(posts()).toEqual([]);
     expect(storage.data.size).toBe(0);
   });
@@ -969,6 +994,7 @@ describe("what the server will refuse is not offered", () => {
     await reread(view);
     expect(dialog()).toBeNull();
     expect(screen.getByText(copy.withheld)).toBeInTheDocument();
+    await digestsSettled();
     expect(posts()).toEqual([]);
   });
 
@@ -984,6 +1010,7 @@ describe("what the server will refuse is not offered", () => {
     api.submitAcceptDecision.mockResolvedValue(okAnswer);
     await press(confirm(ops.sendAgain));
     expect(await screen.findByText(copy.done)).toBeInTheDocument();
+    await digestsSettled();
     expect(posts()[1]).toEqual(posts()[0]);
   });
 });
@@ -1002,6 +1029,7 @@ describe("a final answer finishes the accept", () => {
       fireEvent.submit(button(acceptLabel).closest("form")!);
     });
     expect(dialog()).toBeNull();
+    await digestsSettled();
     expect(posts()).toHaveLength(1);
   }
 
@@ -1018,6 +1046,7 @@ describe("a final answer finishes the accept", () => {
     await press(button(ops.dismiss));
     await reread(view);
     await pressEveryWay();
+    await digestsSettled();
     expect(storage.data.size).toBe(0);
   });
 
@@ -1034,6 +1063,7 @@ describe("a final answer finishes the accept", () => {
     storage.failing.clear();
     await press(within(held()!).getByRole("button", { name: ops.checkAgain }));
     expect(held()).toBeNull();
+    await digestsSettled();
     expect(storage.data.size).toBe(0);
     await press(button(ops.dismiss));
     await reread(view);
@@ -1069,6 +1099,7 @@ describe("the reads of a stored accept", () => {
     expect(panel()).toBeNull();
     await release();
     expect(panel()).toBeInTheDocument();
+    await digestsSettled();
     expect(posts()).toHaveLength(1);
   });
 
@@ -1118,6 +1149,7 @@ describe("the reads of a stored accept", () => {
     await act(async () => answer.resolve(okAnswer));
     expect(await screen.findByText(copy.done)).toBeInTheDocument();
     expect(panel()).toBeNull();
+    await digestsSettled();
     expect(posts()).toHaveLength(2);
   });
 });
@@ -1144,6 +1176,7 @@ describe("one dialog on the page", () => {
     api.submitAcceptDecision.mockResolvedValue(okAnswer);
     await press(confirm(ops.sendAgain));
     expect(await screen.findByText(copy.done)).toBeInTheDocument();
+    await digestsSettled();
     expect(posts()[1]).toEqual(posts()[0]);
   });
 
@@ -1190,6 +1223,7 @@ describe("one dialog on the page", () => {
     await digest.release();
     expect(await screen.findByRole("dialog", { name: ops.startOverTitle })).toBeInTheDocument();
     expect(portals()).toBe(1);
+    await digestsSettled();
     expect(posts()).toHaveLength(1);
   });
 });

@@ -2,6 +2,8 @@ import type { ReactNode } from "react";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  digestsSettled,
+  trackDigests,
   installStorage,
   ORDER,
   returnableLine,
@@ -175,6 +177,8 @@ async function loseCreate() {
   return creates()[0]![1];
 }
 
+trackDigests();
+
 beforeEach(() => {
   expect.hasAssertions();
   vi.resetAllMocks();
@@ -223,6 +227,7 @@ describe("a replacement is installed before anything can start (P1)", () => {
       fireEvent.click(createSubmit());
       createSubmit().form!.requestSubmit();
     });
+    await digestsSettled();
     expect(writes).not.toHaveBeenCalled();
     expect(mint).not.toHaveBeenCalled();
     expect(creates()).toHaveLength(1);
@@ -242,10 +247,12 @@ describe("a replacement is installed before anything can start (P1)", () => {
     expect(region(ops.recoveryTitle)).toBeInTheDocument();
     expect(region(ops.provenTitle)).toBeNull();
     expect(text()).toBe(bytes);
+    await digestsSettled();
     expect(creates()).toHaveLength(1);
     fill();
     await press(createSubmit());
     expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    await digestsSettled();
     expect(creates()).toHaveLength(2);
     expect(creates()[1]![1]).toBe("another-key");
   });
@@ -259,6 +266,7 @@ describe("a replacement is installed before anything can start (P1)", () => {
     );
     expect(text()).toBe("junk");
     expect(bytes).toBe("junk");
+    await digestsSettled();
     expect(creates()).toHaveLength(1);
   });
 
@@ -343,6 +351,7 @@ describe("a late check changes nothing", () => {
     await press(createSubmit());
     expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
     expect(screen.queryByText(ops.movedNotSent)).toBeNull();
+    await digestsSettled();
     expect(creates()).toHaveLength(3);
     expect(creates()[2]![1]).toBe(key);
   });
@@ -354,6 +363,7 @@ describe("a late check changes nothing", () => {
     await press(button(ops.startOver));
     const dialog = await screen.findByRole("dialog", { name: ops.startOverTitle });
     await press(within(dialog).getByRole("button", { name: ops.startOver }));
+    await digestsSettled();
     expect(storage.data.size).toBe(0);
     await release();
     expect(region(ops.recoveryTitle)).toBeNull();
@@ -372,6 +382,7 @@ describe("a check pressed on top of something else", () => {
     fill();
     await press(createSubmit());
     expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    await digestsSettled();
     expect(creates()).toHaveLength(2);
   });
 
@@ -395,6 +406,7 @@ describe("a check pressed on top of something else", () => {
     });
     await release();
     expect(await screen.findByText(copy.openedBefore)).toBeInTheDocument();
+    await digestsSettled();
     expect(storage.data.size).toBe(0);
     expect(region(ops.recoveryTitle)).toBeNull();
   });
@@ -445,6 +457,7 @@ describe("a settled answer whose record stays holds too, and claims nothing done
     it("removes the record and offers no cleanup when it can", async () => {
       await decide(given);
       expect(screen.getByRole("alert")).toHaveTextContent(said);
+      await digestsSettled();
       expect(storage.data.size).toBe(0);
       expect(region(ops.settledTitle)).toBeNull();
       expect(region(ops.recoveryTitle)).toBeNull();
@@ -469,6 +482,7 @@ describe("a settled answer whose record stays holds too, and claims nothing done
           await press(verdict);
         }
         expect(screen.queryByRole("dialog")).toBeNull();
+        await digestsSettled();
         expect(decisions()).toHaveLength(1);
       },
     );
@@ -480,9 +494,11 @@ describe("a settled answer whose record stays holds too, and claims nothing done
       storage.failing.clear();
       await checkIn(settled());
       expect(region(ops.settledTitle)).toBeNull();
+      await digestsSettled();
       expect(storage.data.size).toBe(0);
       await press(button(life.approve));
       expect(await screen.findByRole("alert")).toBeInTheDocument();
+      await digestsSettled();
       expect(decisions()).toHaveLength(2);
       expect(keyOf(1)).not.toBe(keyOf(0));
     });

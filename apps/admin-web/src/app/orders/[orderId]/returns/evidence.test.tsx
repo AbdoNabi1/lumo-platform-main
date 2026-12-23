@@ -2,6 +2,8 @@ import type { ReactNode } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  digestsSettled,
+  trackDigests,
   deferred,
   installStorage,
   ORDER,
@@ -109,6 +111,8 @@ function received(status: string, overrides: Json = {}): Json {
   });
 }
 
+trackDigests();
+
 beforeEach(() => {
   expect.hasAssertions();
   vi.resetAllMocks();
@@ -186,6 +190,7 @@ describe("inspection", () => {
     const pass = lineBlock("Mug").getByRole("button", { name: copy.inspectionPass });
     expect(pass).toBeDisabled();
     await press(pass);
+    await digestsSettled();
     expect(api.submitInspection).not.toHaveBeenCalled();
     expect(storage.data.size).toBe(0);
   });
@@ -217,6 +222,7 @@ describe("inspection", () => {
     expect(await screen.findByText(en.returnGuard.unknownResult)).toBeInTheDocument();
     expect(lineBlock("Plate").queryByRole("alert")).toBeNull();
     expect(screen.getAllByRole("region", { name: /^An earlier attempt/ })).toHaveLength(1);
+    await digestsSettled();
     expect(storage.data.size).toBe(1);
   });
 
@@ -298,6 +304,7 @@ describe("rejecting the inspected items", () => {
     await press(cancel);
     expect(screen.queryByRole("dialog")).toBeNull();
     await waitFor(() => expect(document.activeElement).toBe(trigger()));
+    await digestsSettled();
     expect(api.submitRejectItems).not.toHaveBeenCalled();
   });
 
@@ -332,6 +339,7 @@ describe("rejecting the inspected items", () => {
       expect(await screen.findByText(copy.rejectDone)).toBeInTheDocument();
       expect(screen.queryByRole("dialog")).toBeNull();
       await waitFor(() => expect(document.activeElement).toBe(heading()));
+      await digestsSettled();
       expect(api.submitRejectItems.mock.calls).toEqual([
         [RETURN_ID, { note: "broken", expectedVersion: 3 }, expect.any(String)],
       ]);

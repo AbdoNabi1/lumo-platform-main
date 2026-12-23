@@ -2,6 +2,8 @@ import type { ReactNode } from "react";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  digestsSettled,
+  trackDigests,
   installStorage,
   ORDER,
   returnableLine,
@@ -136,6 +138,8 @@ function failReadsAfter(good: number) {
   return () => void (storage.getItem = getItem);
 }
 
+trackDigests();
+
 beforeEach(() => {
   expect.hasAssertions();
   vi.resetAllMocks();
@@ -173,6 +177,7 @@ describe("only a read that succeeded ends recovery (R1)", () => {
     expect(screen.getByText(ops.storage)).toBeInTheDocument();
     expect(screen.queryByText(ops.settledElsewhere)).toBeNull();
     expect(createSubmit()).toHaveTextContent(ops.sendAgain);
+    await digestsSettled();
     expect(creates()).toHaveLength(1);
   });
 
@@ -182,6 +187,7 @@ describe("only a read that succeeded ends recovery (R1)", () => {
     fill();
     await press(createSubmit());
     expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    await digestsSettled();
     expect(creates()).toHaveLength(2);
     expect(creates()[1]![1]).toBe(key);
   });
@@ -191,6 +197,7 @@ describe("only a read that succeeded ends recovery (R1)", () => {
     storage.setItem(slot(), JSON.stringify({ ...record(), key: "other-key" }));
     await press(createSubmit());
     expect(await screen.findByText(ops.movedNotSent)).toBeInTheDocument();
+    await digestsSettled();
     expect(creates()).toHaveLength(1);
   });
 
@@ -199,6 +206,7 @@ describe("only a read that succeeded ends recovery (R1)", () => {
     storage.clear();
     await press(createSubmit());
     expect(await screen.findByText(ops.settledElsewhere)).toBeInTheDocument();
+    await digestsSettled();
     expect(creates()).toHaveLength(1);
     expect(storage.data.size).toBe(0);
   });
@@ -229,6 +237,7 @@ describe("only a read that succeeded ends recovery (R1)", () => {
     await press(button(life.reject));
     await press(inDialog(life.rejectReturnConfirm));
     expect(await within(dialog()).findByText(ops.mismatch)).toBeInTheDocument();
+    await digestsSettled();
     expect(decisions()).toHaveLength(1);
   });
 
@@ -262,6 +271,7 @@ describe("an abandoned reuse is read again, so the first retry goes out under it
     expect(record()["starts"]).toBe(2);
     await press(createSubmit());
     expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    await digestsSettled();
     expect(creates()).toHaveLength(2);
     expect(creates()[1]![1]).toBe(key);
     expect(screen.queryByText(ops.movedNotSent)).toBeNull();
@@ -290,10 +300,12 @@ describe("an abandoned reuse is read again, so the first retry goes out under it
     // not inside an act: the take happens after the digest, and the wait below must see it as it lands
     fireEvent.click(button(life.approve));
     expect(await screen.findByText(ops.factsChanged)).toBeInTheDocument();
+    await digestsSettled();
     expect(decisions()).toHaveLength(1);
     await act(async () => view.rerender(restored));
     await press(button(life.approve));
     expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    await digestsSettled();
     expect(decisions()).toHaveLength(2);
     expect(decisions()[1]![2]).toBe(decisions()[0]![2]);
   });
@@ -309,6 +321,7 @@ describe("an abandoned reuse is read again, so the first retry goes out under it
     await press(within(panel()).getByRole("button", { name: ops.checkAgain }));
     await press(createSubmit());
     expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    await digestsSettled();
     expect(creates()).toHaveLength(2);
     expect(creates()[1]![1]).toBe(key);
   });
@@ -335,9 +348,11 @@ describe("a discard takes only the exact text it showed (R2)", () => {
     const removals = vi.spyOn(storage, "removeItem");
     await confirm(dialog);
     expect(within(dialog).getByText(ops.changed)).toBeInTheDocument();
+    await digestsSettled();
     expect(removals).not.toHaveBeenCalled();
     expect(text()).toBe(changed);
     await confirm(dialog);
+    await digestsSettled();
     expect(storage.data.size).toBe(0);
   });
 
@@ -379,10 +394,12 @@ describe("a proven key still in the slot starts nothing (proven cleanup)", () =>
       fireEvent.submit(createSubmit().closest("form")!);
       await checkAgain();
       expect(held()).toBeInTheDocument();
+      await digestsSettled();
       expect(creates()).toHaveLength(1);
       storage.failing.clear();
       await checkAgain();
       expect(screen.queryByRole("region", { name: ops.provenTitle })).toBeNull();
+      await digestsSettled();
       expect(storage.data.size).toBe(0);
       expect(creates()).toHaveLength(1);
       expect(screen.getByText(copy.opened)).toBeInTheDocument();
@@ -396,6 +413,7 @@ describe("a proven key still in the slot starts nothing (proven cleanup)", () =>
     fill();
     await press(createSubmit());
     expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    await digestsSettled();
     expect(creates()).toHaveLength(2);
     expect(creates()[1]![1]).not.toBe(key);
   });

@@ -2,6 +2,8 @@ import type { ReactNode } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  digestsSettled,
+  trackDigests,
   deferred,
   installStorage,
   onlyRecord,
@@ -137,6 +139,8 @@ const press = async (element: HTMLElement) => {
 /** [body, key] of every create that reached the API. */
 const creates = () => api.submitCreateReturn.mock.calls as [{ items: unknown[] }, string][];
 
+trackDigests();
+
 beforeEach(() => {
   expect.hasAssertions();
   vi.resetAllMocks();
@@ -165,6 +169,7 @@ describe("the create form", () => {
     fill({ reason: "  damaged  ", note: "  chipped " });
     await press(createButton());
     expect(await screen.findByText(copy.opened)).toBeInTheDocument();
+    await digestsSettled();
     expect(creates()[0]![0]).toStrictEqual({
       orderRef: ORDER_ID,
       items: [
@@ -205,6 +210,7 @@ describe("the create form", () => {
     const reason = line("Mug").getByLabelText(copy.reasonCodeLabel);
     expect(reason).toHaveAccessibleDescription(copy.errorReason);
     expect(document.activeElement).toBe(reason);
+    await digestsSettled();
     expect(creates()).toHaveLength(0);
   });
 
@@ -252,6 +258,7 @@ describe("a create whose reply was lost", () => {
     expect(await screen.findByText(copy.openedBefore)).toBeInTheDocument();
     expect(creates()[1]![1]).toBe(key);
     expect(screen.queryByRole("region", { name: ops.recoveryTitle })).toBeNull();
+    await digestsSettled();
     expect(storage.data.size).toBe(0);
   });
 
@@ -267,6 +274,7 @@ describe("a create whose reply was lost", () => {
     fill({ quantity: "2", note: "chipped" });
     await press(createButton());
     expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    await digestsSettled();
     expect(creates()).toHaveLength(2);
     expect(creates()[0]![0].items).toMatchObject([{ quantity: 2 }]);
     expect(creates()[1]).toEqual(creates()[0]);
@@ -282,6 +290,7 @@ describe("a create whose reply was lost", () => {
     await press(createButton());
     expect(await screen.findByText(en.returnGuard.unknownResult)).toBeInTheDocument();
     expect(screen.getByRole("region", { name: ops.recoveryTitle })).toBeInTheDocument();
+    await digestsSettled();
     expect(onlyRecord(storage).key).toBe(creates()[0]![1]);
     expect(createButton()).toBeEnabled();
   });
@@ -294,6 +303,7 @@ describe("a create whose reply was lost", () => {
     expect(await screen.findByText(ops.mismatch)).toBeInTheDocument();
     await press(createButton());
     expect(await screen.findByText(ops.mismatch)).toBeInTheDocument();
+    await digestsSettled();
     expect(creates()).toHaveLength(1);
   });
 
@@ -308,6 +318,7 @@ describe("a create whose reply was lost", () => {
     expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: ops.cancel }));
     await press(within(dialog).getByRole("button", { name: ops.cancel }));
     expect(screen.queryByRole("dialog")).toBeNull();
+    await digestsSettled();
     expect(onlyRecord(storage).key).toBe(key);
     await waitFor(() => expect(document.activeElement).toBe(startOver()));
 
@@ -316,6 +327,7 @@ describe("a create whose reply was lost", () => {
     await press(within(dialog).getByRole("button", { name: ops.startOver }));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(screen.queryByRole("region", { name: ops.recoveryTitle })).toBeNull();
+    await digestsSettled();
     expect(storage.data.size).toBe(0);
     await waitFor(() =>
       expect(document.activeElement).toBe(screen.getByRole("heading", { name: copy.title })),
@@ -336,6 +348,7 @@ describe("a create whose reply was lost", () => {
     await press(createButton());
     expect(await screen.findByText(ops.settledElsewhere)).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: ops.recoveryTitle })).toBeNull();
+    await digestsSettled();
     expect(creates()).toHaveLength(1);
     expect(storage.data.size).toBe(0);
   });
@@ -356,6 +369,7 @@ describe("a create whose reply was lost", () => {
       expect(await screen.findByText(ops.storage)).toBeInTheDocument();
       expect(screen.queryByRole("dialog")).toBeNull();
       expect(screen.getByRole("region", { name: ops.recoveryTitle })).toBeInTheDocument();
+      await digestsSettled();
       expect(storage.data.size).toBe(1);
     },
   );
@@ -371,9 +385,11 @@ describe("a create whose reply was lost", () => {
     storage.setItem(slot, JSON.stringify({ ...record, starts: record.starts + 1 }));
     await press(within(dialog).getByRole("button", { name: ops.startOver }));
     expect(within(dialog).getByText(ops.changed)).toBeInTheDocument();
+    await digestsSettled();
     expect(storage.data.size).toBe(1);
     await press(within(dialog).getByRole("button", { name: ops.startOver }));
     expect(screen.queryByRole("dialog")).toBeNull();
+    await digestsSettled();
     expect(storage.data.size).toBe(0);
   });
 
@@ -390,6 +406,7 @@ describe("a create whose reply was lost", () => {
     expect(within(panel).getByRole("button", { name: ops.startOver })).toBeEnabled();
     await press(within(panel).getByRole("button", { name: ops.checkAgain }));
     await waitFor(() => expect(mocks.refresh).toHaveBeenCalled());
+    await digestsSettled();
     expect(storage.data.size).toBe(1);
   });
 });
@@ -415,6 +432,7 @@ describe("an unreadable saved attempt", () => {
     fill();
     expect(createButton()).toBeDisabled();
     fireEvent.submit(createButton().closest("form")!);
+    await digestsSettled();
     expect(creates()).toHaveLength(0);
     expect(storage.data.get(slot)).toBe("{garbled private words");
 
@@ -422,6 +440,7 @@ describe("an unreadable saved attempt", () => {
     const dialog = await screen.findByRole("dialog");
     expect(document.body.innerHTML).not.toContain("garbled");
     await press(within(dialog).getByRole("button", { name: ops.startOver }));
+    await digestsSettled();
     expect(storage.data.size).toBe(0);
     expect(screen.queryByRole("region", { name: ops.recoveryTitle })).toBeNull();
   });
@@ -447,6 +466,7 @@ describe("two owners overlapping on one create", () => {
     }
     const { key, starts } = onlyRecord(storage);
     expect(starts).toBe(2);
+    await digestsSettled();
     expect(creates().map((call) => call[1])).toEqual([key, key]);
 
     for (const index of [early, 1 - early]) {
@@ -456,6 +476,7 @@ describe("two owners overlapping on one create", () => {
       expect(alert.textContent).toContain(en.returnGuard.createUnconfirmed);
       expect(alert.textContent).not.toMatch(/nothing was changed/i);
       expect(owner.getByRole("region", { name: ops.recoveryTitle })).toBeInTheDocument();
+      await digestsSettled();
       expect(onlyRecord(storage).key).toBe(key);
     }
   });
@@ -472,6 +493,7 @@ describe("one create at a time", () => {
       fireEvent.click(button);
     });
     expect(await screen.findByText(en.returnGuard.unknownResult)).toBeInTheDocument();
+    await digestsSettled();
     expect(creates()).toHaveLength(1);
 
     const form = button.closest("form")!;
@@ -482,6 +504,7 @@ describe("one create at a time", () => {
     expect(
       await screen.findByText(en.returnGuard.createUnconfirmed, { exact: false }),
     ).toBeInTheDocument();
+    await digestsSettled();
     expect(creates()).toHaveLength(2);
   });
 
@@ -501,6 +524,7 @@ describe("one create at a time", () => {
     });
     await act(async () => answer.taken);
     await act(async () => answer.resolve({ outcome: "unknown" }));
+    await digestsSettled();
     expect(creates()).toHaveLength(1);
   });
 
@@ -524,6 +548,7 @@ describe("one create at a time", () => {
     expect(first![0].items).toMatchObject([{ quantity: 2 }]);
     expect(second![0].items).toMatchObject([{ quantity: 1 }]);
     expect(second![1]).not.toBe(first![1]);
+    await digestsSettled();
     expect(onlyRecord(storage).key).toBe(second![1]);
   });
 
@@ -638,6 +663,7 @@ describe("when the attempt cannot be remembered, nothing is sent", () => {
     await act(async () => {
       fireEvent.submit(createButton().closest("form")!);
     });
+    await digestsSettled();
     expect(creates()).toHaveLength(0);
     expect(storage.data.size).toBe(0);
   });
@@ -650,6 +676,7 @@ describe("when the attempt cannot be remembered, nothing is sent", () => {
     await act(async () => {
       fireEvent.submit(createButton().closest("form")!);
     });
+    await digestsSettled();
     expect(creates()).toHaveLength(0);
   });
 
@@ -659,6 +686,7 @@ describe("when the attempt cannot be remembered, nothing is sent", () => {
     fill();
     await press(createButton());
     expect(await screen.findByRole("alert")).toHaveTextContent(ops.storage);
+    await digestsSettled();
     expect(creates()).toHaveLength(0);
     expect(storage.data.size).toBe(0);
   });

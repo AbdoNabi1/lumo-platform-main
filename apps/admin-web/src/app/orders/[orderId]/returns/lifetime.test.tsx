@@ -2,6 +2,8 @@ import type { ReactNode } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  digestsSettled,
+  trackDigests,
   deferred,
   holdDigest,
   installStorage,
@@ -117,6 +119,8 @@ function fill(noteText = "") {
 }
 const createCard = () => screen.queryByRole("heading", { name: copy.title });
 
+trackDigests();
+
 beforeEach(() => {
   expect.hasAssertions();
   vi.resetAllMocks();
@@ -172,6 +176,7 @@ describe("a change of identity starts the screen over (blocker 3)", () => {
     who = { ...who, ...next };
     await refresh(view);
     await act(async () => digest.release());
+    await digestsSettled();
     expect(writes).not.toHaveBeenCalled();
     expect(api.submitDecision).not.toHaveBeenCalled();
     expect(screen.queryByRole("alert")).toBeNull();
@@ -188,6 +193,7 @@ describe("a change of identity starts the screen over (blocker 3)", () => {
     await act(async () => answer.resolve({ outcome: "ok", data: { returnId: RETURN_ID } }));
     expect(screen.queryByRole("status")).toBeNull();
     expect(screen.queryByRole("region", { name: ops.recoveryTitle })).toBeNull();
+    await digestsSettled();
     expect(storage.data.size).toBe(0);
     expect(button(life.approve)).toBeEnabled();
   });
@@ -200,6 +206,7 @@ describe("a change of identity starts the screen over (blocker 3)", () => {
     view.unmount();
     const writes = vi.spyOn(storage, "setItem");
     await act(async () => digest.release());
+    await digestsSettled();
     expect(writes).not.toHaveBeenCalled();
     expect(api.submitDecision).not.toHaveBeenCalled();
   });
@@ -221,6 +228,7 @@ describe("the facts are checked again before anything is taken or posted (blocke
     const writes = vi.spyOn(storage, "setItem");
     await act(async () => digest.release());
     expect(await screen.findByText(ops.factsChanged)).toBeInTheDocument();
+    await digestsSettled();
     expect(writes).not.toHaveBeenCalled();
     expect(api.submitDecision).not.toHaveBeenCalled();
     expect(storage.data.size).toBe(0);
@@ -242,6 +250,7 @@ describe("the facts are checked again before anything is taken or posted (blocke
     fireEvent.click(button(life.approve));
     expect(await screen.findByText(ops.factsChanged)).toBeInTheDocument();
     expect(once).toBe(true);
+    await digestsSettled();
     expect(api.submitDecision).not.toHaveBeenCalled();
     expect(storage.data.size).toBe(0);
   });

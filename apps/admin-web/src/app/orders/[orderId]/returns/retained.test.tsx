@@ -2,6 +2,8 @@ import type { ReactNode } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  digestsSettled,
+  trackDigests,
   deferred,
   installStorage,
   ORDER,
@@ -136,6 +138,8 @@ const received = (overrides: Json = {}): Json =>
     items: [returnItemJson(), returnItemJson({ orderItemRef: LINE_B, quantity: 1 })],
     ...overrides,
   });
+
+trackDigests();
 
 beforeEach(() => {
   expect.hasAssertions();
@@ -294,6 +298,7 @@ describe("focus never falls to the body (R4)", () => {
     fill();
     await press(button(copy.submit));
     expect(await screen.findByRole("alert")).toBeInTheDocument();
+    await digestsSettled();
     expect(storage.data.size).toBe(0);
     role = "viewer";
     await refresh(view);
@@ -489,10 +494,12 @@ describe("a lost inspection is resent only as the verdict it was (test note)", (
     await show();
     await verdict(life.inspectionPass);
     expect(await screen.findByText(ops.mismatch)).toBeInTheDocument();
+    await digestsSettled();
     expect(api.submitInspection.mock.calls).toHaveLength(1);
     fireEvent.click(lineBlock(/^Mug/).getByRole("checkbox"));
     await verdict(life.inspectionFail);
     expect(await screen.findByRole("button", { name: ops.dismiss })).toBeInTheDocument();
+    await digestsSettled();
     expect(api.submitInspection.mock.calls).toHaveLength(2);
     const [sent, again] = api.submitInspection.mock.calls;
     expect(sent![1]).toMatchObject({ passed: false, note: "cracked" });

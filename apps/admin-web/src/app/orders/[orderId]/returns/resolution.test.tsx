@@ -2,6 +2,8 @@ import type { ReactNode } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  digestsSettled,
+  trackDigests,
   deferred,
   holdDigest,
   holdNextRead,
@@ -195,6 +197,8 @@ async function send(kind: "refund" | "replacement" | "repair" = "refund") {
   await press(inDialog(copy.confirm));
 }
 
+trackDigests();
+
 beforeEach(() => {
   expect.hasAssertions();
   vi.resetAllMocks();
@@ -236,6 +240,7 @@ describe("who may decide what", () => {
     expect(amount()).toBeNull();
     await press(submit());
     expect(dialog()).toBeNull();
+    await digestsSettled();
     expect(posts()).toEqual([]);
   });
 
@@ -250,6 +255,7 @@ describe("who may decide what", () => {
     await reread(view);
     await act(() => digest.release());
     expect(await screen.findAllByText(ops.factsChanged)).not.toHaveLength(0);
+    await digestsSettled();
     expect(posts()).toEqual([]);
     expect(storage.data.size).toBe(0);
   });
@@ -274,6 +280,7 @@ describe("the amount", () => {
       await press(submit());
       expect(screen.getByText(copy.errorAmount.replace("{currency}", "EGP"))).toBeInTheDocument();
       expect(dialog()).toBeNull();
+      await digestsSettled();
       expect(posts()).toEqual([]);
     },
   );
@@ -301,6 +308,7 @@ describe("the amount", () => {
     await press(submit());
     await press(inDialog(copy.confirm));
     await saidInDialog();
+    await digestsSettled();
     expect(posts()[0]![1]).toEqual({ outcome: "refund", amountMinor: minor, currency });
   });
 
@@ -316,6 +324,7 @@ describe("the amount", () => {
       );
       expect(document.activeElement).toBe(amount());
       expect(dialog()).toBeNull();
+      await digestsSettled();
       expect(posts()).toEqual([]);
     },
   );
@@ -361,12 +370,14 @@ describe("the amount that is confirmed is the amount that is sent", () => {
       await press(inDialog(t.returnResolution.confirm));
       await saidInDialog(t.returnGuard.unknownResult);
       const sent = { outcome: "refund", amountMinor: minor, currency };
+      await digestsSettled();
       expect(posts().map((call) => call[1])).toEqual([sent]);
       await press(inDialog(t.returnOps.cancel));
       await open();
       expect(within(dialog()!).getByText(summary)).toBeInTheDocument();
       await press(inDialog(t.returnOps.sendAgain));
       await saidInDialog(t.returnGuard.unknownResult);
+      await digestsSettled();
       expect(posts().map((call) => call[1])).toEqual([sent, sent]);
       expect(posts()[1]![2]).toBe(posts()[0]![2]);
     },
@@ -381,6 +392,7 @@ describe("the amount that is confirmed is the amount that is sent", () => {
       expect(screen.getByText(copy.errorAmount.replace("{currency}", "EGP"))).toBeInTheDocument();
       expect(amount()).toHaveAttribute("aria-invalid", "true");
       expect(dialog()).toBeNull();
+      await digestsSettled();
       expect(posts()).toEqual([]);
     },
   );
@@ -392,6 +404,7 @@ describe("the amount that is confirmed is the amount that is sent", () => {
     expect(within(dialog()!).getByText("Refund: EGP 9,999,999,999,999.99")).toBeInTheDocument();
     await press(inDialog(copy.confirm));
     await saidInDialog();
+    await digestsSettled();
     expect(posts()[0]![1]).toMatchObject({ amountMinor: 999999999999999 });
   });
 });
@@ -446,8 +459,10 @@ describe("every send is confirmed", () => {
       within(dialog()!).getByText(copy.summaryRefund.replace("{amount}", money)),
     ).toBeVisible();
     expect(document.activeElement).toBe(inDialog(ops.cancel));
+    await digestsSettled();
     expect(posts()).toEqual([]);
     await press(inDialog(ops.cancel));
+    await digestsSettled();
     expect(posts()).toEqual([]);
     expect(amount()!.value).toBe("12.50");
   });
@@ -463,6 +478,7 @@ describe("every send is confirmed", () => {
     expect(dialog()).toHaveAccessibleDescription(copy.confirmOther);
     await press(inDialog(copy.confirm));
     expect(await screen.findByText(said)).toBeInTheDocument();
+    await digestsSettled();
     expect(posts()[0]![1]).toEqual({ outcome: kind });
     expect(dialog()).toBeNull();
     expect(storage.data.size).toBe(0);
@@ -494,6 +510,7 @@ describe("every send is confirmed", () => {
     expect(dialog()).toBeNull();
     await act(async () => answer.resolve({ outcome: "ok", data: {} }));
     expect(await screen.findByText(copy.refundDone)).toBeInTheDocument();
+    await digestsSettled();
     expect(posts()).toHaveLength(1);
   });
 });
@@ -530,6 +547,7 @@ describe("a confirm belongs to what it was opened for", () => {
       await release();
       expect(dialog()).toBeNull();
       await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+      await digestsSettled();
       expect(posts()).toHaveLength(1);
     },
   );
@@ -551,6 +569,7 @@ describe("a confirm belongs to what it was opened for", () => {
     signIn("admin");
     await reread(view);
     expect(dialog()).toBeNull();
+    await digestsSettled();
     expect(posts()).toEqual([]);
     expect(storage.data.size).toBe(0);
   });
@@ -563,6 +582,7 @@ describe("a confirm belongs to what it was opened for", () => {
     await act(async () => {
       fireEvent.submit(dialog()!.querySelector("form")!);
     });
+    await digestsSettled();
     expect(posts()).toHaveLength(1);
     expect(onlyRecord(storage).starts).toBe(1);
   });
@@ -586,6 +606,7 @@ describe("a confirm belongs to what it was opened for", () => {
     await act(async () => {
       fireEvent.submit(dialog()!.querySelector("form")!);
     });
+    await digestsSettled();
     expect(posts()).toHaveLength(1);
   });
 
@@ -600,6 +621,7 @@ describe("a confirm belongs to what it was opened for", () => {
     const asked = await screen.findByRole("dialog", { name: ops.forgetTitle });
     expect(portals()).toBe(1);
     expect(asked).toContainElement(document.activeElement as HTMLElement);
+    await digestsSettled();
     expect(posts()).toHaveLength(1);
   });
 
@@ -656,6 +678,7 @@ describe("a final answer finishes the resolution", () => {
       fireEvent.submit(submit().closest("form")!);
     });
     expect(dialog()).toBeNull();
+    await digestsSettled();
     expect(posts()).toHaveLength(1);
     expect(storage.data.size).toBe(0);
   });
@@ -689,6 +712,7 @@ describe("the answer of the action itself is lost", () => {
       expect(mocks.refresh).not.toHaveBeenCalled();
       expect(screen.getByRole("alert")).toHaveTextContent(guard.refundCheckPayments);
       expect(panel()).toBeInTheDocument();
+      await digestsSettled();
       expect(posts()).toHaveLength(1);
     },
   );
@@ -701,6 +725,7 @@ describe("the answer of the action itself is lost", () => {
     expect(screen.getByRole("alert")).not.toHaveTextContent(guard.checkFirst);
     await waitFor(() => expect(mocks.refresh).toHaveBeenCalledTimes(1));
     expect(panel()).toBeInTheDocument();
+    await digestsSettled();
     expect(onlyRecord(storage).starts).toBe(1);
     expect(posts()).toHaveLength(1);
   });
@@ -714,6 +739,7 @@ describe("the answer of the action itself is lost", () => {
       screen.getByText(en.returnScreen.refundDecision.replace("{amount}", money)),
     ).toBeInTheDocument();
     expect(panel()).toBeInTheDocument();
+    await digestsSettled();
     expect(onlyRecord(storage).starts).toBe(1);
   });
 
@@ -733,11 +759,13 @@ describe("the answer of the action itself is lost", () => {
     await screen.findByRole("region", { name: ops.recoveryTitle });
     expect(panel()).toHaveTextContent(copy.ifRefund);
     await press(within(panel()!).getByRole("button", { name: ops.checkAgain }));
+    await digestsSettled();
     expect(posts()).toHaveLength(1);
     await fillRefund();
     await press(submit());
     await press(inDialog(ops.sendAgain));
     expect(await screen.findByText(copy.refundDone)).toBeInTheDocument();
+    await digestsSettled();
     expect(posts()).toHaveLength(2);
     expect(posts()[1]).toEqual([posts()[0]![0], posts()[0]![1], key]);
   });
@@ -781,6 +809,7 @@ describe("the reads of a kept refund", () => {
     expect(panel()).toBeNull();
     await release();
     expect(panel()).toBeInTheDocument();
+    await digestsSettled();
     expect(posts()).toHaveLength(1);
   });
 
@@ -831,6 +860,7 @@ describe("the reads of a kept refund", () => {
     await act(async () => answer.resolve({ outcome: "ok", data: {} }));
     expect(await screen.findByText(copy.refundDone)).toBeInTheDocument();
     expect(panel()).toBeNull();
+    await digestsSettled();
     expect(posts()).toHaveLength(2);
   });
 });
@@ -877,6 +907,7 @@ describe("an order that cannot be read after a lost refund", () => {
     // nothing of the order, no amount, and no claim that anything was sent
     expect(document.body).not.toHaveTextContent(ORDER.orderNumber);
     expect(document.body).not.toHaveTextContent("12.50");
+    await digestsSettled();
     expect([...storage.data.entries()]).toEqual(kept);
     expect(posts()).toHaveLength(1);
 
@@ -885,6 +916,7 @@ describe("an order that cannot be read after a lost refund", () => {
     expect(said()).toBeNull();
     await screen.findByRole("region", { name: ops.recoveryTitle });
     expect(panel()).toHaveTextContent(copy.ifRefund);
+    await digestsSettled();
     expect([...storage.data.entries()]).toEqual(kept);
     expect(posts()).toHaveLength(1);
   });
@@ -979,6 +1011,7 @@ describe("a refund amount the API refuses", () => {
     await press(submit());
     await press(inDialog(copy.confirm));
     expect(await screen.findByText(copy.refundDone)).toBeInTheDocument();
+    await digestsSettled();
     expect(posts()).toHaveLength(2);
     expect(posts()[1]![1]).toMatchObject({ amountMinor: 1000 });
     expect(posts()[1]![2]).not.toBe(posts()[0]![2]);
@@ -1010,6 +1043,7 @@ describe("a lost or refused refund is never sent again by itself", () => {
     await reread(view);
     expect(panel()).toBeNull();
     expect(settled()).toBeNull();
+    await digestsSettled();
     expect(storage.data.size).toBe(0);
     expect(
       screen.getByText(en.returnScreen.refundDecision.replace("{amount}", money)),
@@ -1036,15 +1070,18 @@ describe("a lost or refused refund is never sent again by itself", () => {
     down = false;
     await show();
     await screen.findByRole("region", { name: ops.recoveryTitle });
+    await digestsSettled();
     expect(posts()).toHaveLength(1);
     api.submitResolution.mockResolvedValue({ outcome: "ok", data: {} });
     await fillRefund();
     expect(submit()).toHaveTextContent(ops.sendAgain);
     await press(submit());
     expect(dialog()).toHaveAccessibleName(copy.resendTitle);
+    await digestsSettled();
     expect(posts()).toHaveLength(1);
     await press(inDialog(ops.sendAgain));
     expect(await screen.findByText(copy.refundDone)).toBeInTheDocument();
+    await digestsSettled();
     expect(posts()[1]).toEqual([posts()[0]![0], posts()[0]![1], key]);
   });
 
@@ -1061,6 +1098,7 @@ describe("a lost or refused refund is never sent again by itself", () => {
     await press(submit());
     await press(inDialog(ops.sendAgain));
     await answeredWith(ops.mismatch);
+    await digestsSettled();
     expect(posts()).toHaveLength(1);
   });
 
@@ -1077,6 +1115,7 @@ describe("a lost or refused refund is never sent again by itself", () => {
     await answeredWith(ops.mismatch);
     expect(screen.getByRole("alert")).toHaveTextContent(ops.mismatch);
     expect(panel()).toHaveTextContent(copy.ifRefund);
+    await digestsSettled();
     expect(posts()).toHaveLength(1);
   });
 
@@ -1097,6 +1136,7 @@ describe("a lost or refused refund is never sent again by itself", () => {
     storage.failing.clear();
     await press(within(settled()!).getByRole("button", { name: ops.checkAgain }));
     expect(settled()).toBeNull();
+    await digestsSettled();
     expect(storage.data.size).toBe(0);
     expect(posts()).toHaveLength(1);
   });
@@ -1110,6 +1150,7 @@ describe("a lost or refused refund is never sent again by itself", () => {
     expect(asked).toHaveAccessibleDescription(ops.discardWarning);
     await press(within(asked).getByRole("button", { name: ops.forget }));
     expect(panel()).toBeNull();
+    await digestsSettled();
     expect(posts()).toHaveLength(1);
   });
 
@@ -1120,6 +1161,7 @@ describe("a lost or refused refund is never sent again by itself", () => {
     world = refunded("items_accepted");
     await press(inDialog(copy.confirm));
     await finishedWith(guard.refundCheckPayments);
+    await digestsSettled();
     expect(posts()).toEqual([]);
   });
 

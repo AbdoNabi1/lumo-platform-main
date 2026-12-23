@@ -2,6 +2,8 @@ import type { ReactNode } from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  digestsSettled,
+  trackDigests,
   deferred,
   installStorage,
   ORDER,
@@ -116,6 +118,8 @@ const received = (status: string, overrides: Json = {}): Json =>
     ...overrides,
   });
 
+trackDigests();
+
 beforeEach(() => {
   expect.hasAssertions();
   vi.resetAllMocks();
@@ -193,6 +197,7 @@ describe.each(REJECTIONS)("$name asks first (blocker 7)", (rejection) => {
     await open();
     expect(dialog()).toHaveAccessibleDescription(rejection.warning);
     expect(document.activeElement).toBe(inDialog(ops.cancel));
+    await digestsSettled();
     expect(rejection.calls()).toHaveLength(0);
     expect(storage.data.size).toBe(0);
     await press(inDialog(ops.cancel));
@@ -203,6 +208,7 @@ describe.each(REJECTIONS)("$name asks first (blocker 7)", (rejection) => {
   it("keeps focus inside, on Cancel, when the keyboard sends it", async () => {
     await open();
     await confirmByKeyboard();
+    await digestsSettled();
     expect(rejection.calls()).toHaveLength(1);
     expect(document.activeElement).toBe(inDialog(ops.cancel));
   });
@@ -276,6 +282,7 @@ describe.each(REJECTIONS)("$name asks first (blocker 7)", (rejection) => {
         view.rerender(refreshed);
       });
       await screen.findByRole("button", { name: ops.dismiss });
+      await digestsSettled();
       expect(rejection.calls()).toHaveLength(1);
       expect(screen.queryByRole("dialog")).toBeNull();
       await waitFor(() => expect(document.activeElement).toBe(heading()));
@@ -305,6 +312,7 @@ describe.each(REJECTIONS)("$name asks first (blocker 7)", (rejection) => {
     const back = await page();
     await act(async () => view.rerender(back));
     expect(screen.queryByRole("dialog")).toBeNull();
+    await digestsSettled();
     expect(rejection.calls()).toHaveLength(0);
     expect(storage.data.size).toBe(0);
   });
@@ -334,10 +342,12 @@ describe.each(REJECTIONS)("$name asks first (blocker 7)", (rejection) => {
     answer = deferred<unknown>();
     await openWithNote();
     expect(dialog()).toBeInTheDocument();
+    await digestsSettled();
     expect(rejection.calls()).toHaveLength(1);
     await confirmByKeyboard();
     await act(async () => answer.resolve({ outcome: "unknown" }));
     expect(await within(dialog()).findByRole("alert")).toBeInTheDocument();
+    await digestsSettled();
     expect(rejection.calls()).toHaveLength(2);
     const [first, again] = rejection.calls() as unknown as unknown[][];
     expect(JSON.stringify(first)).toContain("wet box");
@@ -364,6 +374,7 @@ describe("one dialog on the page, across returns", () => {
       await cancel();
       expect(portals()).toBe(0);
     }
+    await digestsSettled();
     expect(api.submitDecision).not.toHaveBeenCalled();
     expect(storage.data.size).toBe(0);
   });
@@ -474,6 +485,7 @@ describe("the shell leaves another dialog's focus alone (blocker 7)", () => {
     await act(async () => answer.taken);
     await press(within(dialog).getByRole("button", { name: ops.cancel }));
     expect(card(1).getByLabelText(copy.decisionNoteLabel)).toBeDisabled();
+    await digestsSettled();
     expect(api.submitDecision.mock.calls[0]![1]).toMatchObject({
       approved: false,
       note: "worn out",
@@ -507,6 +519,7 @@ describe("inspection (blocker 13)", () => {
     fireEvent.click(tick());
     expect(verdict(copy.inspectionPass)).toBeDisabled();
     fireEvent.submit(tick().closest("form")!);
+    await digestsSettled();
     expect(api.submitInspection).not.toHaveBeenCalled();
     expect(storage.data.size).toBe(0);
   });
@@ -528,6 +541,7 @@ describe("inspection (blocker 13)", () => {
       fireEvent.click(tick());
       await press(verdict(offered)!);
       expect(await screen.findByText(en.returnGuard.unknownResult)).toBeInTheDocument();
+      await digestsSettled();
       expect(api.submitInspection.mock.calls[0]![1]).toMatchObject({
         passed,
         confirmedQuantity: 2,

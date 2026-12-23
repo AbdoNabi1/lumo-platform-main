@@ -1,7 +1,13 @@
 import type { ReactNode } from "react";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { installStorage, ORDER, returnableLine } from "@/components/orders/returns/test-harness";
+import {
+  digestsSettled,
+  trackDigests,
+  installStorage,
+  ORDER,
+  returnableLine,
+} from "@/components/orders/returns/test-harness";
 import {
   LINE_A,
   LINE_B,
@@ -81,6 +87,8 @@ const heading = (number: number) =>
   screen.getByRole("heading", { name: facts.returnTitle.replace("{number}", String(number)) });
 const card = (number: number) => within(heading(number).closest<HTMLElement>("[data-return]")!);
 
+trackDigests();
+
 beforeEach(() => {
   expect.hasAssertions();
   vi.resetAllMocks();
@@ -111,6 +119,7 @@ describe("two sizes of one product are told apart (blocker 10)", () => {
       fireEvent.click(screen.getByRole("button", { name: copy.submit }));
     });
     expect(await screen.findByText(en.returnGuard.unknownResult)).toBeInTheDocument();
+    await digestsSettled();
     expect(api.submitCreateReturn.mock.calls[0]![0]).toMatchObject({
       items: [{ orderItemRef: LINE_B }],
     });
