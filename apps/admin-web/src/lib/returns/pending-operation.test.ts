@@ -943,3 +943,42 @@ describe("a start that was shown an empty slot (T4b-2 fix round 2)", () => {
     expect(keys).toBe(0);
   });
 });
+
+describe("undoing a take that sent nothing (T5 D5)", () => {
+  /** A second start of a denied record, and the way back. */
+  async function takenAgain() {
+    await start(createScope, "f");
+    put(createScope, { ...stored(createScope), denied: true });
+    const before = seenNow(createScope);
+    let undo: (() => void) | undefined;
+    await beginPending(storage, createScope, "f", undefined, mint, {
+      onReuse: (back) => (undo = back),
+    });
+    return { before, undo: undo! };
+  }
+
+  it("puts the record back to the exact text it had", async () => {
+    const { before, undo } = await takenAgain();
+    expect(seenNow(createScope)).not.toBe(before);
+    undo();
+    expect(seenNow(createScope)).toBe(before);
+  });
+
+  it.each([
+    ["taken up once more", () => put(createScope, { ...stored(createScope), starts: 9 })],
+    ["replaced", () => put(createScope, { ...stored(createScope), key: "key-9" })],
+    ["gone", () => storage.data.clear()],
+  ])("leaves a record that was since %s", async (_n, change) => {
+    const { undo } = await takenAgain();
+    change();
+    const now = [...storage.data.entries()];
+    undo();
+    expect([...storage.data.entries()]).toEqual(now);
+  });
+
+  it("offers nothing for a first start", async () => {
+    const onReuse = vi.fn();
+    await beginPending(storage, createScope, "f", undefined, mint, { onReuse });
+    expect(onReuse).not.toHaveBeenCalled();
+  });
+});

@@ -55,6 +55,8 @@ export type ReturnActionState =
       readonly pending: PendingSettlement;
       /** A 401, 403, 404 or concurrency refusal: says nothing about any attempt. Only chooses the wording. */
       readonly plain?: true;
+      /** Nothing left because another account, or none, is signed in: what this press took up is put back. */
+      readonly notThisAccount?: true;
       readonly code?: string;
       readonly details?: RefusalDetails;
       /** With `check_payments`: the stored decision, when it could be read. */

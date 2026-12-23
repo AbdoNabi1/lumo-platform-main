@@ -3,6 +3,7 @@
 import { startTransition } from "react";
 import type { ReturnActionState } from "@/lib/returns/action-state";
 import { answerMessage } from "@/lib/returns/open-attempt";
+import { PAGE_PRINCIPAL_FIELD, PAGE_TENANT_FIELD } from "@/lib/returns/page-account";
 import {
   beginPending,
   isSoleDenial,
@@ -115,6 +116,8 @@ export async function performOperation(
   let phase: "before" | "sent" | "proven" = "before";
   let held: HeldAttempt | null = null;
   let final: CleanupHold["why"] | null = null;
+  /** Puts a taken-up record back as it was. */
+  let untake: (() => void) | null = null;
   const storage = tabStorage();
   const stale = () =>
     !live.current.mounted ||
@@ -142,6 +145,7 @@ export async function performOperation(
       // attempt under the same key, and no other or unreadable one (see the two owners of one create)
       ...(only === null ? { empty: at.operation !== "create" } : { only }),
       ...(version === null ? {} : { expectedVersion: version }),
+      onReuse: (undo) => (untake = undo),
     });
     if (begun.status === "unavailable") return failed(t.returnOps.storage);
     if (begun.status === "moved") {
@@ -166,6 +170,8 @@ export async function performOperation(
     const data = new FormData();
     data.set(RETURNS_UI_VERSION_FIELD, RETURNS_UI_VERSION);
     data.set("orderId", orderId);
+    data.set(PAGE_TENANT_FIELD, at.tenantId);
+    data.set(PAGE_PRINCIPAL_FIELD, at.principalId);
     if (returnId !== null) data.set("returnId", returnId);
     for (const [name, value] of intent.fields) data.append(name, value);
     data.set("idempotencyKey", held.key);
@@ -184,6 +190,8 @@ export async function performOperation(
       });
     }
     const settled = settlePending(storage, at, held, answer);
+    // refused for the account: nothing was sent, so the saved attempt is left as it was before this press
+    if (answer.status === "error" && answer.notThisAccount) (untake as (() => void) | null)?.();
     const read = await readPending(storage, at);
     if (settled.status === "unavailable" || read.status === "unavailable")
       setProblem(t.returnOps.storageAfter);

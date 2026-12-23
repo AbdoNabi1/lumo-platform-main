@@ -34,6 +34,10 @@ import { acceptDecisionAction } from "./actions";
 const http = vi.hoisted(() => ({ get: vi.fn(), mutate: vi.fn() }));
 vi.mock("@/lib/api/client", () => ({ getAdminApi: http.get, mutateAdminApi: http.mutate }));
 vi.mock("@/lib/api/orders", () => ({ fetchOrder: vi.fn() }));
+// the account the owner's scope names is the one signed in
+vi.mock("@/lib/auth/session", () => ({
+  readSession: async () => ({ tenantId: "tenant-1", principalId: "staff-1", roles: ["admin"] }),
+}));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("next/headers", () => ({ cookies: async () => ({ get: () => ({ value: "en" }) }) }));
 const nav = vi.hoisted(() => ({ refresh: vi.fn() }));

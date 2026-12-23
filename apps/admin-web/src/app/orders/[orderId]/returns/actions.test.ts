@@ -39,6 +39,8 @@ const api = vi.hoisted(() => ({
 vi.mock("@/lib/api/returns", () => api);
 const orders = vi.hoisted(() => ({ fetchOrder: vi.fn() }));
 vi.mock("@/lib/api/orders", () => orders);
+const auth = vi.hoisted(() => ({ readSession: vi.fn() }));
+vi.mock("@/lib/auth/session", () => auth);
 const next = vi.hoisted(() => ({ revalidatePath: vi.fn(), locale: "en" }));
 vi.mock("next/cache", () => ({ revalidatePath: next.revalidatePath }));
 vi.mock("next/headers", () => ({
@@ -57,7 +59,15 @@ function form(fields: Record<string, string>, extra: Fields = []): FormData {
 }
 
 const IDLE = { status: "idle" } as const;
-const POSTED = { returnsUiVersion: "w3b1b3", idempotencyKey: "key-1", orderId: ORDER_ID };
+/** The account the page was opened with, and who is signed in while it posts. */
+const SESSION = { tenantId: "tenant-1", principalId: "staff-1", roles: ["operator"] };
+const ACCOUNT = { pageTenantId: "tenant-1", pagePrincipalId: "staff-1" };
+const POSTED = {
+  returnsUiVersion: "w3b1b3",
+  idempotencyKey: "key-1",
+  orderId: ORDER_ID,
+  ...ACCOUNT,
+};
 const TARGET = { ...POSTED, returnId: RETURN_ID, expectedVersion: "3" };
 const SCREENS = [
   "/inventory",
@@ -102,6 +112,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   next.locale = "en";
   serve();
+  auth.readSession.mockResolvedValue(SESSION);
   orders.fetchOrder.mockResolvedValue({ outcome: "ok", order: {} });
 });
 
@@ -1582,4 +1593,109 @@ describe("a 422 whose field the form cannot highlight (T5 D4)", () => {
       fieldErrors: { rmaNumber: en.formErrors.invalid },
     });
   });
+});
+
+/* -- T5 D5: a press is sent only under the account the page was opened with -------------------------------------- */
+
+type AnyAction = (
+  previous: typeof IDLE,
+  data: FormData,
+) => ReturnType<typeof actions.decideReturnAction>;
+/** Whatever the module exports, so that a new action cannot be left out. */
+const EXPORTED = Object.entries(actions) as unknown as [string, AnyAction][];
+const PAGE_FORM = { ...TARGET, ...CREATE_FIELDS, ...ACCEPT_FIELDS, approved: "true" };
+
+/** Every read and write of the return an action could make. */
+function apiCalls(): number {
+  return (
+    api.fetchReturnsByOrder.mock.calls.length + orders.fetchOrder.mock.calls.length + writeCalls()
+  );
+}
+
+const unsent = (message: string) => ({
+  status: "error",
+  message,
+  fieldErrors: {},
+  kind: "blocked",
+  sent: false,
+  pending: "keep",
+});
+
+it("finds every returns action to hold to the account check", () => {
+  expect(EXPORTED.map(([name]) => name).length).toBeGreaterThanOrEqual(9);
+  expect(EXPORTED.every(([, action]) => typeof action === "function")).toBe(true);
+});
+
+describe.each(EXPORTED)("%s is sent only under the page's account (T5 D5)", (_name, action) => {
+  const post = (fields: Record<string, string> = PAGE_FORM) => action(IDLE, form(fields));
+
+  it.each([
+    ["another principal", { ...SESSION, principalId: "staff-2" }],
+    ["the same principal in another tenant", { ...SESSION, tenantId: "tenant-2" }],
+    ["a session that names no tenant", { ...SESSION, tenantId: undefined }],
+  ])("refuses %s before anything is read or written", async (_n, session) => {
+    auth.readSession.mockResolvedValue(session);
+    const state = await post();
+    expect(state).toMatchObject(unsent(en.returnGuard.accountChanged));
+    expect(JSON.stringify(state)).not.toMatch(/staff-|tenant-/);
+    expect(apiCalls()).toBe(0);
+    expect(next.revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it("asks to sign in when there is no session", async () => {
+    auth.readSession.mockResolvedValue(null);
+    expect(await post()).toMatchObject(unsent(en.formErrors.unauthorized));
+    expect(apiCalls()).toBe(0);
+  });
+
+  it.each(["pageTenantId", "pagePrincipalId"])(
+    "takes a form without %s for an old page",
+    async (name) => {
+      const { [name]: _dropped, ...fields }: Record<string, string> = PAGE_FORM;
+      expect(await post(fields)).toMatchObject({
+        message: en.returnGuard.reloadRequired,
+        kind: "reload",
+        sent: false,
+        pending: "keep",
+      });
+      expect(apiCalls()).toBe(0);
+    },
+  );
+
+  it("warns of the earlier attempt on a reused key, in Arabic too", async () => {
+    auth.readSession.mockResolvedValue({ ...SESSION, principalId: "staff-2" });
+    for (const [locale, copy] of [
+      ["en", en],
+      ["ar", ar],
+    ] as const) {
+      next.locale = locale;
+      const state = await post({ ...PAGE_FORM, pendingReused: "true" });
+      expect(state).toMatchObject({
+        message: expect.stringContaining(copy.returnGuard.accountChanged),
+      });
+      expect(state).not.toMatchObject({ message: copy.returnGuard.accountChanged });
+    }
+  });
+});
+
+describe("the account check (T5 D5)", () => {
+  it("reads as written, in Egyptian Arabic for Arabic", () => {
+    expect(en.returnGuard.accountChanged).toBe(
+      "The signed-in account changed since you opened this page, so nothing was sent. Reload the page.",
+    );
+    expect(ar.returnGuard.accountChanged).toBe(
+      "الحساب المسجّل دخوله اتغيّر من ساعة ما فتحت الصفحة، فمفيش حاجة اتبعتت. حدّث الصفحة.",
+    );
+  });
+
+  it.each(WRITES)(
+    "still sends a $name after the same account's role changed: the API decides",
+    async ({ action, fields, write }) => {
+      serveReturn();
+      auth.readSession.mockResolvedValue({ ...SESSION, roles: ["viewer"] });
+      api[write].mockResolvedValue({ outcome: "forbidden" });
+      expect(await action(IDLE, form(fields))).toMatchObject({ sent: true });
+      expect(api[write]).toHaveBeenCalledTimes(1);
+    },
+  );
 });

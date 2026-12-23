@@ -14,6 +14,7 @@ import {
   submitRma,
   type ReturnWriteResult,
 } from "@/lib/api/returns";
+import { readSession } from "@/lib/auth/session";
 import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE } from "@/lib/i18n";
 import type { ReturnActionResult, ReturnActionState } from "@/lib/returns/action-state";
 import { canonicalRef } from "@/lib/returns/check";
@@ -31,6 +32,7 @@ import {
   type ReturnOperation,
 } from "@/lib/returns/pending-operation";
 import { isFinalAcceptConflict, unconfirmedMessage } from "@/lib/returns/open-attempt";
+import { PAGE_PRINCIPAL_FIELD, PAGE_TENANT_FIELD } from "@/lib/returns/page-account";
 import { parseRefusalDetails, refusalMessage, settlementOf } from "@/lib/returns/refusals";
 import {
   guardReturnWrite,
@@ -240,12 +242,44 @@ async function asTold(
   return { ...state, message: unconfirmedMessage(operation, state.message, t.returnGuard) };
 }
 
+/**
+ * Not the security control: the API authorises the real session whatever is posted. It is there so that a decision is
+ * recorded under the person who read it: a page opened under one account sends nothing once another, or none, is signed
+ * in. The posted ids are only compared; they are never echoed, logged or put in a URL.
+ */
+async function accountRefusal(formData: FormData): Promise<ErrorState | null> {
+  const t = await dictionary();
+  const tenantId = stringField(formData, PAGE_TENANT_FIELD);
+  const principalId = stringField(formData, PAGE_PRINCIPAL_FIELD);
+  if (tenantId === "" || principalId === "") return reloadState(t);
+  const session = await readSession();
+  if (session?.tenantId === tenantId && session.principalId === principalId) return null;
+  return {
+    status: "error",
+    message: session === null ? t.formErrors.unauthorized : t.returnGuard.accountChanged,
+    fieldErrors: {},
+    kind: "blocked",
+    sent: false,
+    pending: "keep",
+    notThisAccount: true,
+  };
+}
+
+/** Every action answers through here: the account first, before its own reads and writes, then the reused-key wording. */
+async function answer(
+  operation: ReturnOperation,
+  formData: FormData,
+  run: () => Promise<ReturnActionState>,
+): Promise<ReturnActionState> {
+  return asTold(operation, formData, (await accountRefusal(formData)) ?? (await run()));
+}
+
 /** Opens a return: see {@link openReturn}. */
 export async function createReturnAction(
   _previous: ReturnActionState,
   formData: FormData,
 ): Promise<ReturnActionState> {
-  return asTold("create", formData, await openReturn(formData, await dictionary()));
+  return answer("create", formData, async () => openReturn(formData, await dictionary()));
 }
 
 /**
@@ -296,7 +330,7 @@ export async function decideReturnAction(
   _previous: ReturnActionState,
   formData: FormData,
 ): Promise<ReturnActionState> {
-  return asTold("decision", formData, await decide(formData));
+  return answer("decision", formData, () => decide(formData));
 }
 
 async function decide(formData: FormData): Promise<ReturnActionState> {
@@ -317,7 +351,7 @@ export async function generateRmaAction(
   _previous: ReturnActionState,
   formData: FormData,
 ): Promise<ReturnActionState> {
-  return asTold("rma", formData, await issueRma(formData));
+  return answer("rma", formData, () => issueRma(formData));
 }
 
 async function issueRma(formData: FormData): Promise<ReturnActionState> {
@@ -338,7 +372,7 @@ export async function markReceivedAction(
   _previous: ReturnActionState,
   formData: FormData,
 ): Promise<ReturnActionState> {
-  return asTold("mark-received", formData, await receive(formData));
+  return answer("mark-received", formData, () => receive(formData));
 }
 
 async function receive(formData: FormData): Promise<ReturnActionState> {
@@ -358,7 +392,7 @@ export async function recordInspectionAction(
   _previous: ReturnActionState,
   formData: FormData,
 ): Promise<ReturnActionState> {
-  return asTold("inspection", formData, await inspect(formData));
+  return answer("inspection", formData, () => inspect(formData));
 }
 
 async function inspect(formData: FormData): Promise<ReturnActionState> {
@@ -392,7 +426,7 @@ export async function rejectItemsAction(
   _previous: ReturnActionState,
   formData: FormData,
 ): Promise<ReturnActionState> {
-  return asTold("reject-items", formData, await rejectInspected(formData));
+  return answer("reject-items", formData, () => rejectInspected(formData));
 }
 
 async function rejectInspected(formData: FormData): Promise<ReturnActionState> {
@@ -439,7 +473,7 @@ export async function acceptDecisionAction(
   _previous: ReturnActionState,
   formData: FormData,
 ): Promise<ReturnActionState> {
-  return asTold("accept-decision", formData, await accept(formData));
+  return answer("accept-decision", formData, () => accept(formData));
 }
 
 async function accept(formData: FormData): Promise<ReturnActionState> {
@@ -500,7 +534,7 @@ export async function advanceReturnAction(
   _previous: ReturnActionState,
   formData: FormData,
 ): Promise<ReturnActionState> {
-  return asTold("close", formData, await close(formData));
+  return answer("close", formData, () => close(formData));
 }
 
 async function close(formData: FormData): Promise<ReturnActionState> {
@@ -563,7 +597,7 @@ export async function resolveReturnAction(
   _previous: ReturnActionState,
   formData: FormData,
 ): Promise<ReturnActionState> {
-  return asTold("resolution", formData, await resolve(formData));
+  return answer("resolution", formData, () => resolve(formData));
 }
 
 async function resolve(formData: FormData): Promise<ReturnActionState> {

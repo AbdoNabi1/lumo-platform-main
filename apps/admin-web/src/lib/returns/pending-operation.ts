@@ -278,6 +278,8 @@ type ShownSlot =
 export type PendingBeginOptions = ShownSlot & {
   /** Stored on a new record of an operation on a return. */
   readonly expectedVersion?: number;
+  /** A record was taken up again: hands over the way back, for an answer that proves this start sent nothing. */
+  readonly onReuse?: (undo: () => void) => void;
 };
 
 /** A slot that keeps changing under this many reads is left alone. */
@@ -316,7 +318,7 @@ function takeSlot(
   fingerprint: string,
   accept: PendingAccept | undefined,
   mint: () => string,
-  { only, empty, expectedVersion }: PendingBeginOptions,
+  { only, empty, expectedVersion, onReuse }: PendingBeginOptions,
 ): PendingBegin {
   if (current.status === "unavailable") return current;
   if (empty && current.status !== "none") return { status: "moved" };
@@ -357,12 +359,31 @@ function takeSlot(
           }),
     };
   }
+  const written = JSON.stringify(record);
   try {
-    storage.setItem(storageKey(scope), JSON.stringify(record));
+    storage.setItem(storageKey(scope), written);
   } catch {
     return { status: "unavailable" };
   }
+  if (same && current.status === "found") {
+    onReuse?.(() => putBack(storage, scope, written, current.observed));
+  }
   return { status: "ready", key: record.key, reused: same, start: record.starts };
+}
+
+/** The record's earlier text, only while the slot still holds exactly what that start wrote. */
+function putBack(
+  storage: PendingStorage,
+  scope: PendingScope,
+  written: string,
+  before: string,
+): void {
+  if (readSlot(storage, scope) !== written) return;
+  try {
+    storage.setItem(storageKey(scope), before);
+  } catch {
+    // the record stays, counted once more: it still holds the same key
+  }
 }
 
 /** What an answer says about the calls that carry its key: a final fact, only "not this one", or nothing. */
