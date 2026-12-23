@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   deferred,
@@ -380,6 +380,115 @@ describe("every send is confirmed", () => {
     await act(async () => answer.resolve({ outcome: "ok", data: {} }));
     expect(await screen.findByText(copy.refundDone)).toBeInTheDocument();
     expect(posts()).toHaveLength(1);
+  });
+});
+
+describe("a confirm belongs to what it was opened for", () => {
+  const portals = () => document.querySelectorAll('[role="dialog"]').length;
+  const inPanel = (name: string) => within(panel()!).getByRole("button", { name });
+  async function lose() {
+    const view = await show();
+    await send();
+    await answeredWith(guard.unknownResult);
+    return view;
+  }
+
+  it.each<[string, () => void]>([
+    ["gone", () => storage.data.clear()],
+    [
+      "started again elsewhere",
+      () => {
+        const [name, text] = [...storage.data][0]!;
+        storage.data.set(name, JSON.stringify({ ...JSON.parse(text), starts: 2 }));
+      },
+    ],
+  ])(
+    "closes an open resend when the saved attempt is %s, never making it a first send",
+    async (_n, change) => {
+      await lose();
+      change();
+      const release = holdNextRead("resolution");
+      await press(inPanel(ops.checkAgain));
+      await fillRefund();
+      await press(submit());
+      expect(dialog()).toHaveAccessibleName(copy.resendTitle);
+      await release();
+      expect(dialog()).toBeNull();
+      await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+      expect(posts()).toHaveLength(1);
+    },
+  );
+
+  it.each<[string, () => void]>([
+    ["a decision is stored", () => (world = refunded("items_accepted"))],
+    ["the return moves on", () => (world = returnAt("closed"))],
+    ["the version moves", () => (world = returnAt("items_accepted", { version: 9 }))],
+    ["the role drops", () => signIn("operator")],
+  ])("closes an unsent confirm for good when %s", async (_n, change) => {
+    const view = await show();
+    await fillRefund();
+    await press(submit());
+    expect(dialog()).not.toBeNull();
+    change();
+    await reread(view);
+    expect(dialog()).toBeNull();
+    world = accepted();
+    signIn("admin");
+    await reread(view);
+    expect(dialog()).toBeNull();
+    expect(posts()).toEqual([]);
+    expect(storage.data.size).toBe(0);
+  });
+
+  it("sends nothing more from a confirm whose attempt is now saved, however the form is submitted", async () => {
+    await show();
+    await send();
+    expect(await within(dialog()!).findByRole("alert")).toHaveTextContent(guard.unknownResult);
+    expect(inDialog(copy.confirm)).toBeDisabled();
+    await act(async () => {
+      fireEvent.submit(dialog()!.querySelector("form")!);
+    });
+    expect(posts()).toHaveLength(1);
+    expect(onlyRecord(storage).starts).toBe(1);
+  });
+
+  it("opens one dialog when the form is pressed while Forget is still reading", async () => {
+    await lose();
+    await fillRefund();
+    const release = holdNextRead("resolution");
+    await press(inPanel(ops.forget));
+    await press(submit());
+    expect(portals()).toBe(0);
+    await release();
+    const asked = await screen.findByRole("dialog", { name: ops.forgetTitle });
+    expect(portals()).toBe(1);
+    expect(asked).toContainElement(document.activeElement as HTMLElement);
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("leaves Forget alone while a confirm is open, and lets it open once that is closed", async () => {
+    await lose();
+    await fillRefund();
+    const forget = inPanel(ops.forget);
+    await press(submit());
+    await press(forget);
+    expect(portals()).toBe(1);
+    expect(dialog()).toHaveAccessibleName(copy.resendTitle);
+    await press(inDialog(ops.cancel));
+    await press(inPanel(ops.forget));
+    expect(await screen.findByRole("dialog", { name: ops.forgetTitle })).toBeInTheDocument();
+    expect(portals()).toBe(1);
+  });
+
+  it("lets a confirm open after Forget could not read the slot", async () => {
+    await lose();
+    storage.failing.add("getItem");
+    await press(inPanel(ops.forget));
+    expect(portals()).toBe(0);
+    storage.failing.clear();
+    await fillRefund();
+    await press(submit());
+    expect(dialog()).toHaveAccessibleName(copy.resendTitle);
   });
 });
 

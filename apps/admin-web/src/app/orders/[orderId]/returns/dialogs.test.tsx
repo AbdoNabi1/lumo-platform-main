@@ -143,6 +143,7 @@ const REJECTIONS = [
     warning: copy.rejectReturnWarning,
     confirm: copy.rejectReturnConfirm,
     calls: () => api.submitDecision.mock.calls,
+    noteInDialog: false,
     // in the form behind the dialog
     noteInput: () =>
       within(
@@ -162,6 +163,7 @@ const REJECTIONS = [
     warning: copy.rejectWarning,
     confirm: copy.rejectItems,
     calls: () => api.submitRejectItems.mock.calls,
+    noteInDialog: true,
     noteInput: () => within(screen.getByRole("dialog")).getByLabelText(copy.rejectNoteLabel),
     done: "items_rejected",
     moved: () => received("items_accepted", { version: 4 }),
@@ -292,10 +294,37 @@ describe.each(REJECTIONS)("$name asks first (blocker 7)", (rejection) => {
     await waitFor(() => expect(document.activeElement).toBe(heading()));
   });
 
+  it("closes an unsent confirm for good when the return moves", async () => {
+    const view = await open();
+    const before = items;
+    items = [rejection.moved()];
+    const moved = await page();
+    await act(async () => view.rerender(moved));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    items = before;
+    const back = await page();
+    await act(async () => view.rerender(back));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(rejection.calls()).toHaveLength(0);
+    expect(storage.data.size).toBe(0);
+  });
+
   it("asks again when it is an unsettled attempt being sent again", async () => {
     const write = () => fireEvent.change(rejection.noteInput(), { target: { value: "wet box" } });
-    const view = await open();
-    write();
+    /** The note is typed in the dialog where it has one, else in the form before the press. */
+    async function openWithNote() {
+      if (rejection.noteInDialog) {
+        const view = await open();
+        write();
+        return view;
+      }
+      const view = await show();
+      write();
+      trigger().focus();
+      await press(trigger());
+      return view;
+    }
+    const view = await openWithNote();
     await confirmByKeyboard();
     await act(async () => answer.resolve({ outcome: "unknown" }));
     expect(await within(dialog()).findByRole("alert")).toHaveTextContent(
@@ -303,10 +332,9 @@ describe.each(REJECTIONS)("$name asks first (blocker 7)", (rejection) => {
     );
     view.unmount();
     answer = deferred<unknown>();
-    await open();
+    await openWithNote();
     expect(dialog()).toBeInTheDocument();
     expect(rejection.calls()).toHaveLength(1);
-    write();
     await confirmByKeyboard();
     await act(async () => answer.resolve({ outcome: "unknown" }));
     expect(await within(dialog()).findByRole("alert")).toBeInTheDocument();
@@ -314,6 +342,30 @@ describe.each(REJECTIONS)("$name asks first (blocker 7)", (rejection) => {
     const [first, again] = rejection.calls() as unknown as unknown[][];
     expect(JSON.stringify(first)).toContain("wet box");
     expect(again).toEqual(first);
+  });
+});
+
+describe("one dialog on the page, across returns", () => {
+  it("opens no second rejection, either way round", async () => {
+    items = [returnJson(), returnJson({ id: OTHER_RETURN_ID })];
+    await show();
+    const first = card(1).getByRole("button", { name: copy.reject });
+    const second = card(2).getByRole("button", { name: copy.reject });
+    const portals = () => document.querySelectorAll('[role="dialog"]').length;
+    const cancel = () =>
+      press(within(screen.getByRole("dialog")).getByRole("button", { name: ops.cancel }));
+    for (const [one, other] of [
+      [first, second],
+      [second, first],
+    ] as const) {
+      await press(one);
+      await press(other);
+      expect(portals()).toBe(1);
+      await cancel();
+      expect(portals()).toBe(0);
+    }
+    expect(api.submitDecision).not.toHaveBeenCalled();
+    expect(storage.data.size).toBe(0);
   });
 });
 

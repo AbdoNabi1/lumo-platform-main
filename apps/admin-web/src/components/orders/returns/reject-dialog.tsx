@@ -11,7 +11,8 @@ import { CloseFocusContext } from "./operation-shell";
  */
 export function RejectDialog({
   open,
-  setOpen,
+  onAsk,
+  onClose,
   offered,
   busy,
   ready,
@@ -26,7 +27,9 @@ export function RejectDialog({
   children,
 }: {
   readonly open: boolean;
-  readonly setOpen: (open: boolean) => void;
+  /** A press on the button; it may open nothing. */
+  readonly onAsk: () => void;
+  readonly onClose: () => void;
   /** The button is on screen. */
   readonly offered: boolean;
   readonly busy: boolean;
@@ -57,7 +60,7 @@ export function RejectDialog({
           disabled={!ready && !busy}
           aria-disabled={busy || undefined}
           onClick={() => {
-            if (!busy) setOpen(true);
+            if (!busy) onAsk();
           }}
         >
           {label}
@@ -65,7 +68,7 @@ export function RejectDialog({
       )}
       <ConfirmDialog
         open={open}
-        onClose={() => setOpen(false)}
+        onClose={onClose}
         onClosed={() => closeFocus(trigger.current)}
         title={title}
         description={description}

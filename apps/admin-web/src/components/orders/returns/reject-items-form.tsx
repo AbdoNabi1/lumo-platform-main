@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useId, useState } from "react";
+import { useId, useState } from "react";
 import { Input, Label } from "@platform/ui";
 import { rejectItemsAction } from "@/app/orders/[orderId]/returns/actions";
 import { OperationShell } from "./operation-shell";
 import { RejectDialog } from "./reject-dialog";
 import { canPress, formShown, noteField, returnIntent, type ReturnFormProps } from "./return-form";
+import { useConfirm } from "./use-confirm";
 import { useReturnOperation } from "./use-return-operation";
 
 /**
@@ -16,7 +17,6 @@ export function RejectItemsForm(props: ReturnFormProps) {
   const { orderId, returnRequest, identity, permitted, fresh, headingId, panelHost, t } = props;
   const copy = t.returnLifecycle;
   const [note, setNote] = useState("");
-  const [open, setOpen] = useState(false);
   const id = useId();
   const handle = useReturnOperation({
     operation: "reject-items",
@@ -32,15 +32,26 @@ export function RejectItemsForm(props: ReturnFormProps) {
   });
   const eligible = fresh && returnRequest.status === "inspection_completed";
   const intent = () => returnIntent("reject-items", returnRequest, noteField(note));
-  const succeeded = handle.notice?.tone === "success";
   const refusal = handle.notice?.tone === "error" ? handle.notice.text : null;
   const visible = formShown(permitted, eligible, handle);
-  // a dialog whose form is taken away is closed for good, not waiting to come back
-  if (open && !visible) setOpen(false);
-
-  useEffect(() => {
-    if (succeeded) setOpen(false);
-  }, [succeeded]);
+  const mode = handle.unsettled === null ? "first" : "resend";
+  const rejection = useConfirm({
+    // the note is typed in the dialog itself, so it is read at the confirm and is no part of the basis
+    now: canPress(eligible, handle)
+      ? {
+          mode,
+          basis: JSON.stringify([
+            mode,
+            handle.unsettled?.observed,
+            returnRequest.id,
+            returnRequest.version,
+          ]),
+          payload: intent(),
+        }
+      : null,
+    over: !visible,
+    succeeded: handle.notice?.tone === "success",
+  });
 
   return (
     <OperationShell
@@ -54,8 +65,9 @@ export function RejectItemsForm(props: ReturnFormProps) {
       reenterHint={t.returnOps.reenter}
     >
       <RejectDialog
-        open={open}
-        setOpen={setOpen}
+        open={rejection.ticket !== null}
+        onAsk={rejection.ask}
+        onClose={rejection.close}
         offered={eligible || handle.busy || handle.recovering}
         busy={handle.busy}
         ready={handle.ready}
@@ -64,11 +76,9 @@ export function RejectItemsForm(props: ReturnFormProps) {
         description={copy.rejectWarning}
         cancelLabel={copy.rejectCancel}
         confirmLabel={handle.busy ? copy.rejectingItems : copy.rejectItems}
-        disabled={!canPress(eligible, handle)}
+        disabled={!rejection.stands}
         refusal={refusal}
-        onConfirm={() => {
-          if (canPress(eligible, handle)) handle.submit(intent());
-        }}
+        onConfirm={() => rejection.confirm((asked) => handle.submit(asked))}
       >
         <div className="flex flex-col gap-1.5">
           <Label htmlFor={`${id}-note`}>{copy.rejectNoteLabel}</Label>

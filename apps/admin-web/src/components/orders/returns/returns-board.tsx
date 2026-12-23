@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { Card, CardContent } from "@platform/ui";
 import type { Locale } from "@/lib/i18n";
 import type { ReturnActionPermissions } from "@/lib/orders/order-views";
@@ -8,6 +8,7 @@ import { canonicalRef } from "@/lib/returns/check";
 import type { ReturnListDto, ReturnV2Dto } from "@/lib/returns/list-dto";
 import type { Dictionary } from "@/messages/en";
 import { CreateReturnForm, type CreateLine } from "./create-return-form";
+import { DialogSlotContext } from "./dialog-slot";
 import { ReturnCard } from "./return-card";
 import type { ReturnIdentity } from "./use-return-operation";
 
@@ -74,6 +75,7 @@ export function ReturnsBoard({
       return next;
     });
   }, []);
+  const dialogSlot = useRef<string | null>(null);
   const kept = (returnId: string) =>
     [...outstanding].some((entry) => entry.startsWith(`${returnId}|`));
 
@@ -117,55 +119,57 @@ export function ReturnsBoard({
     list.createRefusal === null;
 
   return (
-    <div className="flex flex-col gap-6">
-      {!identified && notice(copy.identityMissing, "alert")}
-      {list === null && notice(copy.unavailable)}
-      {shown.unreadable.length > 0 && (
-        <Card>
-          <CardContent className="flex flex-col gap-1 py-4 text-sm">
-            <p role="note">{copy.unreadable}</p>
-            <ul className="text-muted-foreground font-mono text-xs">
-              {shown.unreadable.map((row) => (
-                <li key={row.returnId}>
-                  <bdi dir="ltr">{row.returnId}</bdi>
-                </li>
-              ))}
-            </ul>
-          </CardContent>
-        </Card>
-      )}
-      {shown.blocked !== null && notice(copy.blocked)}
-      {shown.createRefusal !== null && notice(copy.createRefused)}
-      {empty && notice(copy.empty)}
-      {cards.map(({ returnRequest, number }) => (
-        <ReturnCard
-          key={returnRequest.id}
+    <DialogSlotContext.Provider value={dialogSlot}>
+      <div className="flex flex-col gap-6">
+        {!identified && notice(copy.identityMissing, "alert")}
+        {list === null && notice(copy.unavailable)}
+        {shown.unreadable.length > 0 && (
+          <Card>
+            <CardContent className="flex flex-col gap-1 py-4 text-sm">
+              <p role="note">{copy.unreadable}</p>
+              <ul className="text-muted-foreground font-mono text-xs">
+                {shown.unreadable.map((row) => (
+                  <li key={row.returnId}>
+                    <bdi dir="ltr">{row.returnId}</bdi>
+                  </li>
+                ))}
+              </ul>
+            </CardContent>
+          </Card>
+        )}
+        {shown.blocked !== null && notice(copy.blocked)}
+        {shown.createRefusal !== null && notice(copy.createRefused)}
+        {empty && notice(copy.empty)}
+        {cards.map(({ returnRequest, number }) => (
+          <ReturnCard
+            key={returnRequest.id}
+            orderId={orderId}
+            returnRequest={returnRequest}
+            number={number}
+            names={names}
+            identity={identity}
+            permissions={permissions}
+            fresh={list !== null}
+            gone={!present.has(returnRequest.id)}
+            newest={returnRequest.id === newest}
+            onOutstanding={onOutstanding}
+            locale={locale}
+            currency={currency}
+            t={t}
+          />
+        ))}
+        <CreateReturnForm
           orderId={orderId}
-          returnRequest={returnRequest}
-          number={number}
-          names={names}
           identity={identity}
-          permissions={permissions}
+          lines={lines}
+          permitted={permissions.canCreate}
           fresh={list !== null}
-          gone={!present.has(returnRequest.id)}
-          newest={returnRequest.id === newest}
-          onOutstanding={onOutstanding}
-          locale={locale}
-          currency={currency}
+          canStart={list !== null && list.createRefusal === null}
+          // a link needs a read that succeeded just now
+          returnIds={list === null ? [] : list.items.map((item) => item.id)}
           t={t}
         />
-      ))}
-      <CreateReturnForm
-        orderId={orderId}
-        identity={identity}
-        lines={lines}
-        permitted={permissions.canCreate}
-        fresh={list !== null}
-        canStart={list !== null && list.createRefusal === null}
-        // a link needs a read that succeeded just now
-        returnIds={list === null ? [] : list.items.map((item) => item.id)}
-        t={t}
-      />
-    </div>
+      </div>
+    </DialogSlotContext.Provider>
   );
 }

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Button } from "@platform/ui";
 import { acceptDecisionAction } from "@/app/orders/[orderId]/returns/actions";
 import { acceptSummary } from "@/lib/returns/accept-summary";
@@ -22,6 +22,7 @@ import { lineText, type LineName } from "./line-label";
 import { OperationShell } from "./operation-shell";
 import { canPress, type ReturnFormProps } from "./return-form";
 import { inspectionControlId, receiveControlId } from "./control-ids";
+import { useConfirm } from "./use-confirm";
 import { useReturnOperation } from "./use-return-operation";
 
 type Errors = Readonly<Record<string, "choice" | "location" | undefined>>;
@@ -61,7 +62,6 @@ export function AcceptForm(props: AcceptFormProps) {
   const copy = t.returnAccept;
   const [draft, setDraft] = useState<AcceptDraft>({});
   const [errors, setErrors] = useState<Errors>({});
-  const [asking, setAsking] = useState<"first" | "resend" | null>(null);
   const [places, setPlaces] = useState<Places>({});
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -105,16 +105,27 @@ export function AcceptForm(props: AcceptFormProps) {
   const stored = handle.unsettled?.accept ?? null;
   const canSend = canPress(eligible, handle) && handle.unsettled === null;
   const canResend = handle.ready && stored !== null;
-  const succeeded = handle.notice?.tone === "success";
   const refusal = handle.notice?.tone === "error" ? handle.notice.text : null;
-  // a dialog with nothing left to ask about is closed for good, not waiting to come back
-  const over = !permitted || handle.finished;
-  if (asking !== null && (over || (asking === "resend" && stored === null && !handle.busy))) {
-    setAsking(null);
-  }
-  useEffect(() => {
-    if (succeeded) setAsking(null);
-  }, [succeeded]);
+  /** What a press would have confirmed: the chosen lines as they would be posted, or the stored ones again. */
+  const asked = () => {
+    if (canSend && acceptable(returnRequest, lines)) {
+      const basis = JSON.stringify(["first", returnRequest.id, returnRequest.version, lines]);
+      return { mode: "first", basis, payload: lines } as const;
+    }
+    if (canResend) {
+      // version drift is no part of it: a stored accept is replayed as it was
+      const basis = JSON.stringify(["resend", returnRequest.id, handle.unsettled?.observed]);
+      return { mode: "resend", basis, payload: stored.lines } as const;
+    }
+    return null;
+  };
+  const confirmer = useConfirm<readonly PendingAcceptLine[]>({
+    now: asked(),
+    over: !permitted || handle.finished || gone,
+    succeeded: handle.notice?.tone === "success",
+  });
+  const ticket = confirmer.ticket;
+  const resending = ticket?.mode === "resend";
 
   const quantityOf = (ref: string) =>
     items.find((item) => canonicalRef(item.orderItemRef) === canonicalRef(ref))?.quantity;
@@ -134,18 +145,15 @@ export function AcceptForm(props: AcceptFormProps) {
     }
     setErrors(found);
     if (first !== undefined) document.getElementById(first)?.focus();
-    else if (acceptable(returnRequest, lines)) setAsking("first");
+    else confirmer.ask();
   };
 
-  const confirm = () => {
-    if (asking === "resend") {
-      if (canResend) handle.resendAccept();
-    } else if (canSend && acceptable(returnRequest, lines)) {
-      handle.submit(
-        acceptIntent(returnRequest.id, { expectedVersion: returnRequest.version, lines }),
-      );
-    }
-  };
+  const confirm = () =>
+    confirmer.confirm((reviewed) => {
+      if (resending) return handle.resendAccept();
+      const accept = { expectedVersion: returnRequest.version, lines: reviewed };
+      handle.submit(acceptIntent(returnRequest.id, accept));
+    });
 
   const chosen = (of: readonly PendingAcceptLine[], estimates: boolean) => (
     <AcceptChosen
@@ -252,7 +260,7 @@ export function AcceptForm(props: AcceptFormProps) {
                   size="sm"
                   className="self-start"
                   disabled={!canResend}
-                  onClick={() => setAsking("resend")}
+                  onClick={confirmer.ask}
                 >
                   {t.returnOps.sendAgain}
                 </Button>
@@ -263,28 +271,24 @@ export function AcceptForm(props: AcceptFormProps) {
         overlay={
           <AcceptDialog
             opener={trigger}
-            open={asking !== null}
-            onClose={() => setAsking(null)}
-            title={asking === "resend" ? copy.resendTitle : copy.confirmTitle}
-            description={asking === "resend" ? copy.resendWarning : copy.confirmWarning}
+            open={ticket !== null}
+            onClose={confirmer.close}
+            title={resending ? copy.resendTitle : copy.confirmTitle}
+            description={resending ? copy.resendWarning : copy.confirmWarning}
             cancelLabel={t.returnOps.cancel}
             confirmLabel={
               handle.busy
                 ? t.returnLifecycle.accepting
-                : asking === "resend"
+                : resending
                   ? t.returnOps.sendAgain
                   : t.returnLifecycle.acceptItems
             }
             pending={handle.busy}
-            disabled={
-              asking === "resend" ? !canResend : !(canSend && acceptable(returnRequest, lines))
-            }
+            disabled={!confirmer.stands}
             refusal={refusal}
             onConfirm={confirm}
           >
-            {asking === "resend"
-              ? stored !== null && chosen(stored.lines, false)
-              : chosen(lines, true)}
+            {ticket !== null && chosen(ticket.payload, !resending)}
           </AcceptDialog>
         }
       >

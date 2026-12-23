@@ -8,6 +8,7 @@ import {
   type PendingScope,
 } from "@/lib/returns/pending-operation";
 import type { Dictionary } from "@/messages/en";
+import { useDialogSlot } from "./dialog-slot";
 import { keepDenial, unsettledOf, type Unsettled } from "./unsettled";
 
 /**
@@ -47,11 +48,13 @@ export function useDiscard({
   const dialogOpen = useRef(false);
   /** The slot's text behind the discard dialog. It stays here: never rendered, logged or put in state. */
   const shown = useRef<string | null>(null);
+  const { reserve, release } = useDialogSlot();
 
   const closeDiscard = () => {
     epoch.current += 1;
     shown.current = null;
     dialogOpen.current = false;
+    release();
     setDiscarding(null);
   };
 
@@ -77,7 +80,7 @@ export function useDiscard({
     discardOfDenial,
     dialogOpen,
     openDiscard: async () => {
-      if (lock.current || dialogOpen.current) return;
+      if (lock.current || dialogOpen.current || !reserve()) return;
       dialogOpen.current = true;
       await showSlot(false);
     },

@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useId, useState } from "react";
+import { useId, useState } from "react";
 import { Button, Input, Label } from "@platform/ui";
 import { decideReturnAction } from "@/app/orders/[orderId]/returns/actions";
 import { OperationShell } from "./operation-shell";
 import { RejectDialog } from "./reject-dialog";
 import { canPress, formShown, noteField, returnIntent, type ReturnFormProps } from "./return-form";
+import { useConfirm } from "./use-confirm";
 import { useReturnOperation } from "./use-return-operation";
 
 /** requested -> approved or rejected, with an optional note. Rejecting asks first. Enter in the note chooses neither. */
@@ -32,21 +33,26 @@ export function DecisionForm(props: ReturnFormProps) {
   });
   const eligible = fresh && returnRequest.status === "requested";
   const visible = formShown(permitted, eligible, handle);
-  const [asking, setAsking] = useState(false);
-  // a dialog whose form is taken away is closed for good, not waiting to come back
-  if (asking && !visible) setAsking(false);
-  const succeeded = handle.notice?.tone === "success";
-  useEffect(() => {
-    if (succeeded) setAsking(false);
-  }, [succeeded]);
-
   const intent = (approved: boolean) =>
     returnIntent("decision", returnRequest, [["approved", String(approved)], ...noteField(note)]);
 
-  const send = (approved: boolean) => {
+  const rejecting = canPress(eligible, handle) ? intent(false) : null;
+  const mode = handle.unsettled === null ? "first" : "resend";
+  const rejection = useConfirm({
+    now: rejecting && {
+      mode,
+      basis: JSON.stringify([mode, handle.unsettled?.observed, returnRequest.id, rejecting.fields]),
+      payload: { intent: rejecting, note: note.trim() },
+    },
+    over: !visible,
+    succeeded: handle.notice?.tone === "success",
+  });
+  const reviewed = rejection.ticket?.payload.note ?? "";
+
+  const approve = () => {
     if (!canPress(eligible, handle)) return;
-    setChosen(approved);
-    handle.submit(intent(approved));
+    setChosen(true);
+    handle.submit(intent(true));
   };
 
   return (
@@ -78,13 +84,14 @@ export function DecisionForm(props: ReturnFormProps) {
             size="sm"
             loading={handle.busy && chosen === true}
             disabled={!canPress(eligible, handle)}
-            onClick={() => send(true)}
+            onClick={approve}
           >
             {handle.busy && chosen === true ? copy.approving : copy.approve}
           </Button>
           <RejectDialog
-            open={asking}
-            setOpen={setAsking}
+            open={rejection.ticket !== null}
+            onAsk={rejection.ask}
+            onClose={rejection.close}
             offered={eligible || handle.busy || handle.recovering}
             busy={handle.busy && chosen === false}
             ready={canPress(eligible, handle)}
@@ -93,16 +100,21 @@ export function DecisionForm(props: ReturnFormProps) {
             description={copy.rejectReturnWarning}
             cancelLabel={t.returnOps.cancel}
             confirmLabel={copy.rejectReturnConfirm}
-            disabled={!canPress(eligible, handle)}
+            disabled={!rejection.stands}
             // only what answered a rejection: a refused approval stays outside
             refusal={
               chosen === false && handle.notice?.tone === "error" ? handle.notice.text : null
             }
-            onConfirm={() => send(false)}
+            onConfirm={() =>
+              rejection.confirm((asked) => {
+                setChosen(false);
+                handle.submit(asked.intent);
+              })
+            }
           >
-            {note.trim() !== "" && (
+            {reviewed !== "" && (
               <p className="text-muted-foreground text-sm">
-                {copy.decisionNoteLabel}: <bdi dir="auto">{note.trim()}</bdi>
+                {copy.decisionNoteLabel}: <bdi dir="auto">{reviewed}</bdi>
               </p>
             )}
           </RejectDialog>

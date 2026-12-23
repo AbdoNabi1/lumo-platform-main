@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useId, useRef, useState, type FormEvent } from "react";
 import { Button, Input, Label } from "@platform/ui";
 import { resolveReturnAction } from "@/app/orders/[orderId]/returns/actions";
 import { formatCurrency } from "@/lib/format";
@@ -10,6 +10,7 @@ import { RESOLUTION_OUTCOMES, type ResolutionOutcomeValue } from "@/lib/returns/
 import { AcceptDialog } from "./accept-dialog";
 import { OperationShell } from "./operation-shell";
 import { canPress, formShown, returnIntent, type ReturnFormProps } from "./return-form";
+import { useConfirm } from "./use-confirm";
 import { useReturnOperation, type ReturnIntent } from "./use-return-operation";
 
 /**
@@ -45,7 +46,6 @@ export function ResolutionForm(
   const [outcome, setOutcome] = useState<ResolutionOutcomeValue | "">("");
   const [typed, setTyped] = useState("");
   const [wrong, setWrong] = useState<"outcome" | "amount" | null>(null);
-  const [asking, setAsking] = useState(false);
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   // a role that dropped takes the choice with it
@@ -80,43 +80,53 @@ export function ResolutionForm(
   const minor = parsed !== null && parsed > 0 ? parsed : null;
   const complete = outcome !== "" && (outcome !== "refund" || minor !== null);
   const sendable = canPress(eligible, handle) && complete;
-  const succeeded = handle.notice?.tone === "success";
   const state = handle.notice?.state;
   const stored = state?.status === "error" ? state.decision : undefined;
-  if (asking && (!permitted || handle.finished || outcome === "")) setAsking(false);
-  useEffect(() => {
-    if (succeeded) setAsking(false);
-  }, [succeeded]);
+  const names = {
+    refund: life.resolutionOutcomeRefund,
+    replacement: life.resolutionOutcomeReplacement,
+    repair: life.resolutionOutcomeRepair,
+  };
+  /** What a press would have confirmed: exactly what would be posted, and in which words. */
+  const asked = () => {
+    if (!sendable) return null;
+    const mode = handle.unsettled === null ? "first" : "resend";
+    const intent = returnIntent("resolution", returnRequest, [
+      ["outcome", outcome],
+      ...(minor === null
+        ? []
+        : ([
+            ["amountMinor", String(minor)],
+            ["currency", currency],
+          ] as const)),
+    ]);
+    const said =
+      minor === null
+        ? names[outcome]
+        : copy.summaryRefund.replace("{amount}", formatCurrency(locale, minor, currency));
+    return {
+      mode,
+      basis: JSON.stringify([mode, handle.unsettled?.observed, returnRequest.id, intent.fields]),
+      payload: { intent, said, refund: outcome === "refund" },
+    } as const;
+  };
+  const confirmer = useConfirm({
+    now: asked(),
+    over: !permitted || handle.finished,
+    succeeded: handle.notice?.tone === "success",
+  });
+  const ticket = confirmer.ticket;
+  const resending = ticket?.mode === "resend";
 
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!canPress(eligible, handle)) return;
     const bad = outcome === "" ? "outcome" : complete ? null : "amount";
     setWrong(bad);
-    if (bad === null) setAsking(true);
+    if (bad === null) confirmer.ask();
     else document.getElementById(`${id}-${bad}`)?.focus();
   };
 
-  const confirm = () => {
-    if (!sendable) return;
-    handle.submit(
-      returnIntent("resolution", returnRequest, [
-        ["outcome", outcome],
-        ...(minor === null
-          ? []
-          : ([
-              ["amountMinor", String(minor)],
-              ["currency", currency],
-            ] as const)),
-      ]),
-    );
-  };
-
-  const names = {
-    refund: life.resolutionOutcomeRefund,
-    replacement: life.resolutionOutcomeReplacement,
-    repair: life.resolutionOutcomeRepair,
-  };
   const outcomes = RESOLUTION_OUTCOMES.filter((value) => value !== "refund" || canRefund);
   const label = handle.busy
     ? life.resolving
@@ -154,26 +164,20 @@ export function ResolutionForm(
       overlay={
         <AcceptDialog
           opener={trigger}
-          open={asking}
-          onClose={() => setAsking(false)}
-          title={handle.recovering ? copy.resendTitle : copy.confirmTitle}
-          description={outcome === "refund" ? copy.confirmRefund : copy.confirmOther}
+          open={ticket !== null}
+          onClose={confirmer.close}
+          title={resending ? copy.resendTitle : copy.confirmTitle}
+          description={ticket?.payload.refund ? copy.confirmRefund : copy.confirmOther}
           cancelLabel={t.returnOps.cancel}
           confirmLabel={
-            handle.busy ? life.resolving : handle.recovering ? t.returnOps.sendAgain : copy.confirm
+            handle.busy ? life.resolving : resending ? t.returnOps.sendAgain : copy.confirm
           }
           pending={handle.busy}
-          disabled={!sendable}
+          disabled={!confirmer.stands}
           refusal={handle.notice?.tone === "error" ? handle.notice.text : null}
-          onConfirm={confirm}
+          onConfirm={() => confirmer.confirm(({ intent }) => handle.submit(intent))}
         >
-          {outcome !== "" && (
-            <p className="text-sm font-medium">
-              {outcome === "refund" && minor !== null
-                ? copy.summaryRefund.replace("{amount}", formatCurrency(locale, minor, currency))
-                : names[outcome]}
-            </p>
-          )}
+          <p className="text-sm font-medium">{ticket?.payload.said}</p>
         </AcceptDialog>
       }
     >

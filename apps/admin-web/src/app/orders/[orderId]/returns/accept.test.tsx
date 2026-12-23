@@ -495,14 +495,48 @@ describe("the location", () => {
     expect(select().value).toBe("");
   });
 
-  it("sends nothing when the row is replaced while the confirm is open", async () => {
+  it.each<[string, Json]>([
+    ["the row is replaced", inspected({ preview: withRows(stockRow(ITEM_2, "Alex")) })],
+    ["the return moves on", inspected({ more: { status: "closed" } })],
+    ["the version moves", inspected({ more: { version: 9 } })],
+    ["an inspection is withdrawn", inspected({ items: [returnItemJson()] })],
+  ])("closes the unsent confirm for good when %s", async (_n, changed) => {
     const view = await show();
     await restockAndOpen();
-    world = inspected({ preview: withRows(stockRow(ITEM_2, "Alex")) });
+    const before = world;
+    world = changed;
     await reread(view);
-    expect(confirm()).toBeDisabled();
-    await press(confirm());
+    expect(dialog()).toBeNull();
+    world = before;
+    await reread(view);
+    expect(dialog()).toBeNull();
     expect(posts()).toEqual([]);
+    expect(storage.data.size).toBe(0);
+  });
+
+  it("closes the confirm when a row appears where there was none, and never posts it unseen", async () => {
+    world = inspected({
+      preview: { lines: [previewLine({ candidates: [], poolState: "exhausted" })] },
+    });
+    const view = await show();
+    await restockAndOpen();
+    expect(dialog()).not.toBeNull();
+    world = inspected({ preview: withRows(stockRow()) });
+    await reread(view);
+    expect(dialog()).toBeNull();
+    expect(posts()).toEqual([]);
+  });
+
+  it("keeps the confirm open, with its estimate, when only the estimate changes", async () => {
+    const view = await show();
+    await restockAndOpen();
+    const said = dialog()!.textContent;
+    world = inspected({ preview: withRows(stockRow(ITEM_1, "Main", 1)) });
+    await reread(view);
+    expect(dialog()).not.toBeNull();
+    expect(dialog()!.textContent).not.toBe(said);
+    await press(confirm());
+    expect(posts()).toHaveLength(1);
   });
 
   it("asks the latest preview again before the post", async () => {
@@ -912,6 +946,76 @@ describe("the reads of a stored accept", () => {
     expect(await screen.findByText(copy.done)).toBeInTheDocument();
     expect(panel()).toBeNull();
     expect(posts()).toHaveLength(2);
+  });
+});
+
+describe("one dialog on the page", () => {
+  const portals = () => document.querySelectorAll('[role="dialog"]').length;
+  const panel = () => screen.getByRole("region", { name: ops.recoveryTitle });
+  const inPanel = (name: string) => within(panel()).getByRole("button", { name });
+  async function lose() {
+    const view = await show();
+    await restockAndOpen();
+    await press(confirm());
+    await press(confirm(ops.cancel));
+    return view;
+  }
+
+  it("keeps a stored accept's resend open across a version that moves", async () => {
+    const view = await lose();
+    await press(inPanel(ops.sendAgain));
+    world = accepted("staff-2", "closed");
+    await reread(view);
+    expect(dialog()).not.toBeNull();
+    api.submitAcceptDecision.mockResolvedValue(okAnswer);
+    await press(confirm(ops.sendAgain));
+    expect(await screen.findByText(copy.done)).toBeInTheDocument();
+    expect(posts()[1]).toEqual(posts()[0]);
+  });
+
+  it("opens no resend while Start over is still checking the stored accept", async () => {
+    await lose();
+    const resend = inPanel(ops.sendAgain);
+    const digest = holdDigest();
+    await press(inPanel(ops.startOver));
+    await act(() => digest.held);
+    await press(resend);
+    expect(portals()).toBe(0);
+    await digest.release();
+    expect(await screen.findByRole("dialog", { name: ops.startOverTitle })).toBeInTheDocument();
+    expect(portals()).toBe(1);
+  });
+
+  it("opens no Start over while the resend confirm is open", async () => {
+    await lose();
+    const startOver = inPanel(ops.startOver);
+    await press(inPanel(ops.sendAgain));
+    await press(startOver);
+    expect(portals()).toBe(1);
+    expect(dialog()).toHaveAccessibleName(copy.resendTitle);
+  });
+
+  it("opens no confirm on another return while one is still opening", async () => {
+    const other = "00000000-0000-4000-8000-000000000012";
+    const both = inspected();
+    const [first] = both["items"] as Json[];
+    world = { ...both, items: [first, { ...first, id: other }] };
+    await show();
+    const card = (of: string) =>
+      within(document.querySelector<HTMLElement>(`[data-return="${of}"]`)!);
+    await choose(card(RETURN_ID).getByLabelText(copy.dispositionLabel), "restock");
+    await press(card(RETURN_ID).getByRole("button", { name: acceptLabel }));
+    await press(confirm());
+    await press(confirm(ops.cancel));
+    await choose(card(other).getByLabelText(copy.dispositionLabel), "restock");
+    const digest = holdDigest();
+    await press(card(RETURN_ID).getByRole("button", { name: ops.startOver }));
+    await act(() => digest.held);
+    await press(card(other).getByRole("button", { name: acceptLabel }));
+    await digest.release();
+    expect(await screen.findByRole("dialog", { name: ops.startOverTitle })).toBeInTheDocument();
+    expect(portals()).toBe(1);
+    expect(posts()).toHaveLength(1);
   });
 });
 

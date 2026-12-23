@@ -218,14 +218,17 @@ describe("only a read that succeeded ends recovery (R1)", () => {
     restore();
     expect(panel()).toBeInTheDocument();
     await press(button(life.reject));
-    const dialog = screen.getByRole("dialog", { name: life.rejectReturnTitle });
-    const confirm = () =>
-      press(within(dialog).getByRole("button", { name: life.rejectReturnConfirm }));
+    const dialog = () => screen.getByRole("dialog", { name: life.rejectReturnTitle });
+    const inDialog = (name: string) => within(dialog()).getByRole("button", { name });
     // the count this screen holds is old: warned first, and only then compared
-    await confirm();
-    expect(await within(dialog).findByText(ops.movedNotSent)).toBeInTheDocument();
-    await confirm();
-    expect(await within(dialog).findByText(ops.mismatch)).toBeInTheDocument();
+    await press(inDialog(life.rejectReturnConfirm));
+    expect(await within(dialog()).findByText(ops.movedNotSent)).toBeInTheDocument();
+    // what was confirmed is not what is saved now: that confirm sends nothing more, and a new press asks again
+    expect(inDialog(life.rejectReturnConfirm)).toBeDisabled();
+    await press(inDialog(ops.cancel));
+    await press(button(life.reject));
+    await press(inDialog(life.rejectReturnConfirm));
+    expect(await within(dialog()).findByText(ops.mismatch)).toBeInTheDocument();
     expect(decisions()).toHaveLength(1);
   });
 
