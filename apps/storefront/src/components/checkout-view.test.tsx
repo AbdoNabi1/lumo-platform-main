@@ -291,7 +291,9 @@ describe("CheckoutView — shipping methods follow a complete address", () => {
     fireEvent.blur(field(en.checkout.address.phone));
 
     const standard = await screen.findByRole("radio", { name: STANDARD }, { timeout: 3000 });
-    expect(standard).toBeChecked();
+    // The methods are listed before the first one is selected and priced.
+    await waitFor(() => expect(standard).toBeChecked());
+    await waitFor(() => expect(recalculate).toHaveBeenCalled());
     expect(screen.getByRole("radio", { name: EXPRESS })).not.toBeChecked();
     expect(setShippingAddress).toHaveBeenCalledWith("checkout-1", {
       name: "Mona Ali",
@@ -305,7 +307,6 @@ describe("CheckoutView — shipping methods follow a complete address", () => {
     });
     expect(selectShipping).toHaveBeenCalledTimes(1);
     expect(selectShipping).toHaveBeenCalledWith("checkout-1", "rate-standard");
-    expect(recalculate).toHaveBeenCalled();
     expect(screen.queryByText(en.checkout.shippingMethodHint)).not.toBeInTheDocument();
   });
 
