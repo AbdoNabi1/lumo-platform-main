@@ -44,4 +44,9 @@ export interface ReturnOperationOptions {
    * and discarding stay open without it.
    */
   readonly allowed: boolean;
+  /**
+   * For a submit that is not an exact reuse: does the latest read still offer everything it asks for? Asked before the
+   * slot is taken and again before the post.
+   */
+  readonly stillOffered?: (intent: ReturnIntent) => boolean;
 }

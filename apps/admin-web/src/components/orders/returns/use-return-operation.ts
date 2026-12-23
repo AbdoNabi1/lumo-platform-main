@@ -71,11 +71,12 @@ export function useReturnOperation(options: ReturnOperationOptions) {
   /** The slot's text behind the discard dialog. It stays here: never rendered, logged or put in state. */
   const shown = useRef<string | null>(null);
   /** What is true NOW, for a submit that is still on its way out: its own closure holds what was true at the press. */
-  const live = useRef({ allowed, version, mounted: false });
+  const live = useRef({ allowed, version, stillOffered: options.stillOffered, mounted: false });
 
   useLayoutEffect(() => {
     live.current.allowed = allowed;
     live.current.version = version;
+    live.current.stillOffered = options.stillOffered;
   });
   useLayoutEffect(() => {
     const facts = live.current;
@@ -166,6 +167,8 @@ export function useReturnOperation(options: ReturnOperationOptions) {
     const storage = tabStorage();
     const stale = () =>
       !live.current.mounted || !live.current.allowed || live.current.version !== version;
+    /** A replay is answered whatever is left; anything else must still be on offer. */
+    const withdrawn = (reuse: boolean) => !reuse && live.current.stillOffered?.(intent) === false;
     /** A hold that sends nothing: a fresh one is given back, and the slot is read again as it now is. */
     const giveBack = async () => {
       if (held === null) return;
@@ -179,7 +182,7 @@ export function useReturnOperation(options: ReturnOperationOptions) {
     };
     try {
       const fingerprint = await intent.fingerprint();
-      if (stale()) return abandon();
+      if (stale() || withdrawn(only !== null)) return abandon();
       const begun = await beginPending(storage, at, fingerprint, undefined, undefined, {
         ...(only === null ? {} : { only }),
         ...(version === null ? {} : { expectedVersion: version }),
@@ -200,7 +203,7 @@ export function useReturnOperation(options: ReturnOperationOptions) {
         return failed(t.returnOps.unreadable);
       }
       held = { ...begun, fingerprint: fingerprint! };
-      if (stale()) return abandon();
+      if (stale() || withdrawn(held.reused)) return abandon();
 
       const data = new FormData();
       data.set(RETURNS_UI_VERSION_FIELD, RETURNS_UI_VERSION);

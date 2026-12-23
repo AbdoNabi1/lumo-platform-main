@@ -73,6 +73,22 @@ export function CreateReturnForm({
     successText: (result) =>
       result?.operation === "create" && result.replay ? copy.openedBefore : copy.opened,
     onSuccess: () => setDraft({}),
+    // every chosen line still listed, open and large enough, on an order that takes a new return
+    stillOffered: (intent) => {
+      const posted = new Map(intent.fields);
+      return (
+        canStart &&
+        intent.fields.every(([name, ref]) => {
+          if (name !== "includeItem") return true;
+          const line = lines.find((other) => other.ref === ref);
+          return (
+            line !== undefined &&
+            !line.blocked &&
+            Number(posted.get(`quantity_${ref}`)) <= line.available
+          );
+        })
+      );
+    },
   });
 
   const replay = handle.recovering;
