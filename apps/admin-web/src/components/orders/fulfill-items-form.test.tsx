@@ -167,6 +167,29 @@ describe("FulfillItemsForm — quantities per line", () => {
     expect(sent(1).get("quantity_b")).toBe("2");
   });
 
+  it("a retry pressed the moment the refusal appears is sent, never silently ignored", async () => {
+    action.mockResolvedValueOnce({ status: "error", message: "refused", fieldErrors: {} });
+    action.mockResolvedValue({ status: "success", fulfillmentOrderId: "ful-2" });
+    mount();
+    let pressed = false;
+    const observer = new MutationObserver(() => {
+      const button = screen.queryByRole("button", { name: copy.submit });
+      if (pressed || button === null || screen.queryByText("refused") === null) return;
+      pressed = true;
+      button.click();
+    });
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+
+    submit();
+    try {
+      await waitFor(() => expect(push).toHaveBeenCalledTimes(1));
+    } finally {
+      observer.disconnect();
+    }
+    expect(pressed).toBe(true);
+    expect(action).toHaveBeenCalledTimes(2);
+  });
+
   it("one request at a time: a second submit while the first is pending is ignored", async () => {
     action.mockImplementation(
       () =>

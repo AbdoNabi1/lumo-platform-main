@@ -5,6 +5,7 @@ import {
   useActionState,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type FormEvent,
@@ -145,8 +146,9 @@ export function FulfillItemsForm({
     }
   }, [state, router, orderId]);
 
-  // The one-request guard is released only when the request has settled.
-  useEffect(() => {
+  // The one-request guard is released only when the request has settled, in the same commit that shows the answer:
+  // a passive effect runs later, and a retry pressed in between would be ignored without a word.
+  useLayoutEffect(() => {
     if (!isPending) dispatched.current = false;
   }, [isPending]);
 
