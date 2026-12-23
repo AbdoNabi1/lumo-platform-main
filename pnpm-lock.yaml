@@ -25,6 +25,9 @@ overrides:
   parse5@7: '>=8.1.1 <9'
   effect: '>=3.22.1 <4'
 
+patchedDependencies:
+  next@15.5.28: a2bf48db4d629ea2e8453b5a24ba74a9195985c035a3e1c2999684d19f1df5c8
+
 importers:
 
   .:
@@ -317,7 +320,7 @@ importers:
         version: 0.460.0(react@19.2.7)
       next:
         specifier: ^15.5.24
-        version: 15.5.28(@opentelemetry/api@1.9.1)(@playwright/test@1.62.1)(@types/node@22.20.0)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
+        version: 15.5.28(patch_hash=a2bf48db4d629ea2e8453b5a24ba74a9195985c035a3e1c2999684d19f1df5c8)(@opentelemetry/api@1.9.1)(@playwright/test@1.62.1)(@types/node@22.20.0)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
       next-themes:
         specifier: ^0.4.4
         version: 0.4.6(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
@@ -475,7 +478,7 @@ importers:
         version: 0.460.0(react@19.2.7)
       next:
         specifier: ^15.5.24
-        version: 15.5.28(@opentelemetry/api@1.9.1)(@playwright/test@1.62.1)(@types/node@22.20.0)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
+        version: 15.5.28(patch_hash=a2bf48db4d629ea2e8453b5a24ba74a9195985c035a3e1c2999684d19f1df5c8)(@opentelemetry/api@1.9.1)(@playwright/test@1.62.1)(@types/node@22.20.0)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
       react:
         specifier: ^19.0.0
         version: 19.2.7
@@ -807,13 +810,13 @@ importers:
         version: link:../../packages/utils
       geist:
         specifier: ^1.3.1
-        version: 1.7.2(next@15.5.28(@opentelemetry/api@1.9.1)(@playwright/test@1.62.1)(@types/node@22.20.0)(react-dom@19.2.7(react@19.2.7))(react@19.2.7))
+        version: 1.7.2(next@15.5.28(patch_hash=a2bf48db4d629ea2e8453b5a24ba74a9195985c035a3e1c2999684d19f1df5c8)(@opentelemetry/api@1.9.1)(@playwright/test@1.62.1)(@types/node@22.20.0)(react-dom@19.2.7(react@19.2.7))(react@19.2.7))
       lucide-react:
         specifier: ^0.460.0
         version: 0.460.0(react@19.2.7)
       next:
         specifier: ^15.5.24
-        version: 15.5.28(@opentelemetry/api@1.9.1)(@playwright/test@1.62.1)(@types/node@22.20.0)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
+        version: 15.5.28(patch_hash=a2bf48db4d629ea2e8453b5a24ba74a9195985c035a3e1c2999684d19f1df5c8)(@opentelemetry/api@1.9.1)(@playwright/test@1.62.1)(@types/node@22.20.0)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
       react:
         specifier: ^19.0.0
         version: 19.2.7
@@ -13580,9 +13583,9 @@ snapshots:
 
   functions-have-names@1.2.3: {}
 
-  geist@1.7.2(next@15.5.28(@opentelemetry/api@1.9.1)(@playwright/test@1.62.1)(@types/node@22.20.0)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)):
+  geist@1.7.2(next@15.5.28(patch_hash=a2bf48db4d629ea2e8453b5a24ba74a9195985c035a3e1c2999684d19f1df5c8)(@opentelemetry/api@1.9.1)(@playwright/test@1.62.1)(@types/node@22.20.0)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)):
     dependencies:
-      next: 15.5.28(@opentelemetry/api@1.9.1)(@playwright/test@1.62.1)(@types/node@22.20.0)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
+      next: 15.5.28(patch_hash=a2bf48db4d629ea2e8453b5a24ba74a9195985c035a3e1c2999684d19f1df5c8)(@opentelemetry/api@1.9.1)(@playwright/test@1.62.1)(@types/node@22.20.0)(react-dom@19.2.7(react@19.2.7))(react@19.2.7)
 
   generator-function@2.0.1: {}
 
@@ -14345,7 +14348,7 @@ snapshots:
       react: 19.2.7
       react-dom: 19.2.7(react@19.2.7)
 
-  next@15.5.28(@opentelemetry/api@1.9.1)(@playwright/test@1.62.1)(@types/node@22.20.0)(react-dom@19.2.7(react@19.2.7))(react@19.2.7):
+  next@15.5.28(patch_hash=a2bf48db4d629ea2e8453b5a24ba74a9195985c035a3e1c2999684d19f1df5c8)(@opentelemetry/api@1.9.1)(@playwright/test@1.62.1)(@types/node@22.20.0)(react-dom@19.2.7(react@19.2.7))(react@19.2.7):
     dependencies:
       '@next/env': 15.5.28
       '@swc/helpers': 0.5.15

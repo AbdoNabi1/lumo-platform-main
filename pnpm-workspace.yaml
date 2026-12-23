@@ -127,3 +127,6 @@ auditConfig:
     # moving is a major upgrade across every service. JSON request bodies stay under Fastify's
     # default 1 MiB body limit, which bounds the array size. Revisit with the zod 4 upgrade.
     - GHSA-mrhx-c7xc-m3w5
+
+patchedDependencies:
+  next@15.5.28: patches/next@15.5.28.patch
