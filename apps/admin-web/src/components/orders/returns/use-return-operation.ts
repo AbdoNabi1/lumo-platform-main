@@ -8,6 +8,7 @@ import {
   tabStorage,
   type PendingScope,
 } from "@/lib/returns/pending-operation";
+import { whenReachable } from "@/lib/when-reachable";
 import { acceptIntent } from "./accept-intent";
 import type { OperationNotice, ReturnIntent, ReturnOperationOptions } from "./operation-types";
 import { performOperation, type LiveFacts } from "./perform-operation";
@@ -171,6 +172,7 @@ export function useReturnOperation(options: ReturnOperationOptions) {
       live,
       reconcile,
       refresh: () => router.refresh(),
+      refreshAfterLoss: () => void whenReachable(() => router.refresh()),
       failed,
       setNotice,
       setProblem,
@@ -229,7 +231,7 @@ export function useReturnOperation(options: ReturnOperationOptions) {
     },
     /** Reads the page and the slot again; under a hold, first removes that key. Sends nothing. */
     check: () => {
-      router.refresh();
+      void whenReachable(() => router.refresh());
       // a submit on its way or a dialog that is opening reads the slot itself: overtaking it would leave it unfinished
       if (scope === null || lock.current || dialogOpen.current) return;
       const mine = ++epoch.current;

@@ -205,6 +205,7 @@ beforeEach(() => {
   api.submitResolution.mockResolvedValue({ outcome: "unknown" });
 });
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -663,12 +664,35 @@ describe("the answer of the action itself is lost", () => {
     return view;
   }
 
+  // Next answers a refresh it cannot fetch with a full page load, so offline the browser's error page would replace the
+  // warning: https://github.com/vercel/next.js/issues/43605
+  it.each<[string, () => Promise<Response>]>([
+    ["cannot be reached", () => Promise.reject(new TypeError("Failed to fetch"))],
+    ["answers with an error", async () => new Response(null, { status: 502 })],
+  ])(
+    "does not reload over the warning while the server %s, nor on Check again",
+    async (_n, answer) => {
+      const probe = vi.fn(answer);
+      vi.stubGlobal("fetch", probe);
+      await lose();
+      await answeredWith(guard.refundCheckPayments);
+      await press(within(panel()!).getByRole("button", { name: ops.checkAgain }));
+      await act(async () => void (await new Promise((yes) => setTimeout(yes, 0))));
+      expect(probe).toHaveBeenCalledTimes(2);
+      expect(mocks.refresh).not.toHaveBeenCalled();
+      expect(screen.getByRole("alert")).toHaveTextContent(guard.refundCheckPayments);
+      expect(panel()).toBeInTheDocument();
+      expect(posts()).toHaveLength(1);
+    },
+  );
+
   it("says to check Payments, reads the page again, keeps the key and sends nothing more", async () => {
+    vi.stubGlobal("fetch", async () => new Response("{}"));
     await lose();
     await answeredWith(guard.refundCheckPayments);
     expect(screen.getByRole("alert")).toHaveTextContent(guard.refundCheckPayments);
     expect(screen.getByRole("alert")).not.toHaveTextContent(guard.checkFirst);
-    expect(mocks.refresh).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(mocks.refresh).toHaveBeenCalledTimes(1));
     expect(panel()).toBeInTheDocument();
     expect(onlyRecord(storage).starts).toBe(1);
     expect(posts()).toHaveLength(1);

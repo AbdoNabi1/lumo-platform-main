@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { useDialogSlot } from "./dialog-slot";
 
 /** What a press on the trigger would ask to have confirmed right now. */
@@ -34,6 +34,8 @@ export function useConfirm<P>({
   const [ticket, setTicket] = useState<
     (Asked<P> & { readonly sent: boolean; readonly spent?: true }) | null
   >(null);
+  /** Counts the presses: one whose ticket never reached the screen still has a slot to give back. */
+  const [asks, setAsks] = useState(0);
   const matches = ticket !== null && now !== null && now.basis === ticket.basis;
   const stands = matches && !ticket.spent;
   // adjusted while rendering: the dialog never shows a frame of something that is no longer so
@@ -44,15 +46,16 @@ export function useConfirm<P>({
   useEffect(() => {
     if (succeeded) setTicket(null);
   }, [succeeded]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (ticket === null) release();
-  }, [ticket, release]);
+  }, [ticket, asks, release]);
 
   return {
     ticket,
     stands,
     ask: () => {
       if (now === null || !reserve()) return;
+      setAsks((count) => count + 1);
       setTicket({ ...now, sent: false });
     },
     close: () => {

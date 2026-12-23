@@ -38,6 +38,8 @@ export interface OperationScreen {
   /** Takes the slot into the screen; only a read that succeeded changes anything. */
   readonly reconcile: (at: PendingScope) => Promise<PendingRead | null>;
   readonly refresh: () => void;
+  /** The same after an answer that never came, when the connection itself may be down. */
+  readonly refreshAfterLoss: () => void;
   readonly failed: (text: string) => void;
   readonly setNotice: (notice: OperationNotice) => void;
   readonly setProblem: (text: string) => void;
@@ -77,7 +79,7 @@ export async function performOperation(
   let vanished = false;
   /** Reads the page again after such a loss, where there was something particular to say. It sends nothing. */
   const readAgain = () => {
-    if (lost !== null) screen.refresh();
+    if (lost !== null) screen.refreshAfterLoss();
   };
 
   const call = (data: FormData) =>

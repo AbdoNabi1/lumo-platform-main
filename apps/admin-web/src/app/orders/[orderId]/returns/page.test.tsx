@@ -151,6 +151,7 @@ beforeEach(() => {
   });
 });
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -377,6 +378,7 @@ describe("a create whose reply was lost", () => {
   });
 
   it("offers the check-then-discard even when the order can no longer take a return", async () => {
+    vi.stubGlobal("fetch", async () => new Response("{}"));
     await loseOne();
     world = emptyWorld({
       createRefusal: "RETURN_ORDER_NOT_SHIPPED",
@@ -387,7 +389,7 @@ describe("a create whose reply was lost", () => {
     expect(within(panel).getByRole("button", { name: ops.checkAgain })).toBeEnabled();
     expect(within(panel).getByRole("button", { name: ops.startOver })).toBeEnabled();
     await press(within(panel).getByRole("button", { name: ops.checkAgain }));
-    expect(mocks.refresh).toHaveBeenCalled();
+    await waitFor(() => expect(mocks.refresh).toHaveBeenCalled());
     expect(storage.data.size).toBe(1);
   });
 });
