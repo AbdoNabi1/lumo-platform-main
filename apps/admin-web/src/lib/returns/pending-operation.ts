@@ -268,12 +268,17 @@ export type PendingBegin =
   /** Another intent than the unsettled one: it is discarded explicitly before a new one. */
   | { readonly status: "mismatch"; readonly record: PendingRecord };
 
-export interface PendingBeginOptions {
+/** What the caller was shown in the slot, held to inside the take itself; without either, the take decides alone. */
+type ShownSlot =
   /** Reuse-only: take up exactly this record again, or refuse. Nothing is rotated or minted. */
-  readonly only?: ObservedRecord;
+  | { readonly only: ObservedRecord; readonly empty?: never }
+  /** Nothing was there: whatever is there now, readable or not, is left as it is. */
+  | { readonly only?: never; readonly empty?: boolean };
+
+export type PendingBeginOptions = ShownSlot & {
   /** Stored on a new record of an operation on a return. */
   readonly expectedVersion?: number;
-}
+};
 
 /** A slot that keeps changing under this many reads is left alone. */
 const SLOT_ATTEMPTS = 8;
@@ -281,7 +286,8 @@ const SLOT_ATTEMPTS = 8;
 /**
  * The key to post for this intent, stored BEFORE the submit. The same intent keeps its key, however many starts overlap.
  * Another intent rotates it, except for a create or an accept, which only an explicit {@link discardPending} replaces.
- * With `only`, the record that was shown is reused or the start is refused: the check is part of the take itself.
+ * With `only`, the record that was shown is reused or the start is refused; with `empty`, anything in the slot refuses
+ * it. Either check is part of the take itself.
  */
 export async function beginPending(
   storage: PendingStorage | null,
@@ -310,9 +316,10 @@ function takeSlot(
   fingerprint: string,
   accept: PendingAccept | undefined,
   mint: () => string,
-  { only, expectedVersion }: PendingBeginOptions,
+  { only, empty, expectedVersion }: PendingBeginOptions,
 ): PendingBegin {
   if (current.status === "unavailable") return current;
+  if (empty && current.status !== "none") return { status: "moved" };
   if (only !== undefined) {
     if (current.status !== "found" || !isObserved({ ...current.record }, only))
       return { status: "moved" };

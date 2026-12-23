@@ -896,3 +896,50 @@ describe("settlePending says when it positively marked a denial", () => {
     expect(settlePending(storage, createScope, first, DENIED)).not.toHaveProperty("marked");
   });
 });
+
+describe("a start that was shown an empty slot (T4b-2 fix round 2)", () => {
+  const first = (at: PendingScope, fingerprint: string) =>
+    beginPending(storage, at, fingerprint, undefined, mint, { empty: true });
+
+  it("takes an empty slot", async () => {
+    expect(await first(decisionScope, "f")).toEqual({
+      status: "ready",
+      key: "key-1",
+      reused: false,
+      start: 1,
+    });
+  });
+
+  it.each([
+    ["the same intent", decisionScope, "f"],
+    ["another intent of an operation on a return", decisionScope, "g"],
+    ["another intent of a create", createScope, "g"],
+  ])("leaves a record of %s as it is", async (_n, at, fingerprint) => {
+    await start(at, "f");
+    const before = [...storage.data.entries()];
+    expect(await first(at, fingerprint)).toEqual({ status: "moved" });
+    expect([...storage.data.entries()]).toEqual(before);
+    expect(keys).toBe(1);
+  });
+
+  it("leaves a record it cannot read as it is", async () => {
+    storage.data.set(storageKey(decisionScope), "junk");
+    expect(await first(decisionScope, "f")).toEqual({ status: "moved" });
+    expect([...storage.data.values()]).toEqual(["junk"]);
+    expect(keys).toBe(0);
+  });
+
+  it("checks in the take itself: a record written during the read is not taken up", async () => {
+    const getItem = storage.getItem;
+    let reads = 0;
+    // the first turn reads nothing; a record is there by that turn's compare
+    storage.getItem = (key) => {
+      const value = getItem(key);
+      if ((reads += 1) === 1) storage.data.set(key, "junk");
+      return value;
+    };
+    expect(await first(decisionScope, "f")).toEqual({ status: "moved" });
+    expect([...storage.data.values()]).toEqual(["junk"]);
+    expect(keys).toBe(0);
+  });
+});

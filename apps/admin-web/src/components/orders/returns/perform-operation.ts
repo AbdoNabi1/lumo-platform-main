@@ -138,7 +138,9 @@ export async function performOperation(
     const fingerprint = await intent.fingerprint();
     if (stale() || withdrawn(only !== null)) return abandon();
     const begun = await beginPending(storage, at, fingerprint, accept, undefined, {
-      ...(only === null ? {} : { only }),
+      // a press that saw nothing takes nothing over: what has since arrived is shown first. A create takes up its own
+      // attempt under the same key, and no other or unreadable one (see the two owners of one create)
+      ...(only === null ? { empty: at.operation !== "create" } : { only }),
       ...(version === null ? {} : { expectedVersion: version }),
     });
     if (begun.status === "unavailable") return failed(t.returnOps.storage);
