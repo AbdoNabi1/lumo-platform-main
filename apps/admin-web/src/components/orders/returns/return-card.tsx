@@ -3,7 +3,6 @@
 import { useCallback, useState } from "react";
 import { Badge, Card, CardContent, CardHeader, CardTitle } from "@platform/ui";
 import { ReturnStatusBadge } from "@/components/orders/order-status-badge";
-import { ReturnLifecycleActions } from "@/components/orders/return-lifecycle-actions";
 import { formatCurrency, formatDateTime } from "@/lib/format";
 import type { Locale } from "@/lib/i18n";
 import type { ReturnActionPermissions } from "@/lib/orders/order-views";
@@ -19,6 +18,7 @@ import { OutstandingContext } from "./operation-shell";
 import { RETURNS_TITLE_ID } from "./page-title";
 import { ReceiveForm } from "./receive-form";
 import { RejectItemsForm } from "./reject-items-form";
+import { ResolutionForm } from "./resolution-form";
 import { RmaForm } from "./rma-form";
 import { sentence } from "./sentence";
 import type { ReturnIdentity } from "./use-return-operation";
@@ -49,9 +49,12 @@ export function ReturnCard({
   newest,
   onOutstanding,
   locale,
+  currency,
   t,
 }: {
   readonly orderId: string;
+  /** The order's own currency. */
+  readonly currency: string;
   readonly returnRequest: ReturnV2Dto;
   /** Its place among the order's returns, oldest first. */
   readonly number: number;
@@ -231,11 +234,17 @@ export function ReturnCard({
             />
             <RejectItemsForm {...owner} permitted={may(permissions.canAccept)} />
             <DecisionForm {...owner} permitted={may(permissions.canDecide)} />
+            <ResolutionForm
+              {...owner}
+              permitted={may(permissions.canResolve)}
+              canRefund={may(permissions.canRefund)}
+              currency={currency}
+              locale={locale}
+            />
             <RmaForm {...owner} permitted={may(permissions.canIssueRma)} />
             <CloseForm {...owner} permitted={may(permissions.canClose)} />
           </CardContent>
         </Card>
-        {!gone && <ReturnLifecycleActions orderId={orderId} returnId={id} status={status} t={t} />}
       </div>
     </OutstandingContext.Provider>
   );

@@ -51,4 +51,9 @@ export interface ReturnOperationOptions {
    * slot is taken and again before the post.
    */
   readonly stillOffered?: (intent: ReturnIntent) => boolean;
+  /**
+   * May this viewer send THIS intent now? Unlike `stillOffered` it also gates an exact reuse (a refund needs the
+   * refund permission every time).
+   */
+  readonly permits?: (intent: ReturnIntent) => boolean;
 }

@@ -26,6 +26,7 @@ export interface LiveFacts {
   allowed: boolean;
   version: number | null;
   stillOffered: ReturnOperationOptions["stillOffered"];
+  permits: ReturnOperationOptions["permits"];
   mounted: boolean;
 }
 
@@ -103,7 +104,10 @@ export async function performOperation(
   let final: CleanupHold["why"] | null = null;
   const storage = tabStorage();
   const stale = () =>
-    !live.current.mounted || !live.current.allowed || (!exact && live.current.version !== version);
+    !live.current.mounted ||
+    !live.current.allowed ||
+    live.current.permits?.(intent) === false ||
+    (!exact && live.current.version !== version);
   /** A replay is answered whatever is left; anything else must still be on offer. */
   const withdrawn = (reuse: boolean) => !reuse && live.current.stillOffered?.(intent) === false;
   /** A hold that sends nothing: a fresh one is given back, and the slot is read again as it now is. */

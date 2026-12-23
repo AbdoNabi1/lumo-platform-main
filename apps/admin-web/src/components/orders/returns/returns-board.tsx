@@ -45,9 +45,11 @@ export function ReturnsBoard({
   permissions,
   identity,
   locale,
+  currency,
   t,
 }: {
   readonly orderId: string;
+  readonly currency: string;
   /** `null` when this read failed. */
   readonly list: ReturnListDto | null;
   readonly orderLines: readonly OrderLineName[];
@@ -149,6 +151,7 @@ export function ReturnsBoard({
           newest={returnRequest.id === newest}
           onOutstanding={onOutstanding}
           locale={locale}
+          currency={currency}
           t={t}
         />
       ))}

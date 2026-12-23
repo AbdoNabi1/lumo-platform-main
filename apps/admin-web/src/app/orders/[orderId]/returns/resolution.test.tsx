@@ -1,0 +1,472 @@
+import type { ReactNode } from "react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  deferred,
+  holdDigest,
+  installStorage,
+  onlyRecord,
+  ORDER,
+  returnableLine,
+  type FakeStorage,
+} from "@/components/orders/returns/test-harness";
+import { formatCurrency } from "@/lib/format";
+import {
+  LINE_A,
+  LINE_B,
+  ORDER_ID,
+  RETURN_ID,
+  returnItemJson,
+  returnJson,
+  returnListJson,
+} from "@/lib/returns/test-fixtures";
+import { ar } from "@/messages/ar";
+import { en } from "@/messages/en";
+
+/*
+ * T4b-2 checkpoint 3 — the resolution on the real returns page with its real owner and server action; only the API,
+ * the session and the framework are faked.
+ */
+const api = vi.hoisted(() => ({
+  fetchReturnByOrder: vi.fn(),
+  fetchReturnsByOrder: vi.fn(),
+  submitAcceptDecision: vi.fn(),
+  submitClose: vi.fn(),
+  submitCreateReturn: vi.fn(),
+  submitDecision: vi.fn(),
+  submitInspection: vi.fn(),
+  submitMarkReceived: vi.fn(),
+  submitRejectItems: vi.fn(),
+  submitResolution: vi.fn(),
+  submitRma: vi.fn(),
+}));
+const mocks = vi.hoisted(() => ({
+  fetchOrder: vi.fn(),
+  readSession: vi.fn(),
+  refresh: vi.fn(),
+}));
+
+vi.mock("@/lib/api/returns", () => api);
+vi.mock("@/lib/api/orders", () => ({ fetchOrder: mocks.fetchOrder }));
+vi.mock("@/lib/auth/session", () => ({
+  readSession: mocks.readSession,
+  highestRole: (roles: readonly string[]) =>
+    ["admin", "operator", "viewer"].find((role) => roles.includes(role)),
+}));
+vi.mock("@/lib/auth/current-user", () => ({ getCurrentUser: async () => null }));
+vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+vi.mock("next/headers", () => ({ cookies: async () => ({ get: () => ({ value: "en" }) }) }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: mocks.refresh }) }));
+vi.mock("@/components/app-shell", () => ({
+  AppShell: ({ children }: { children: ReactNode }) => <main>{children}</main>,
+}));
+
+const { default: Page } = await import("./page");
+
+const copy = en.returnResolution;
+const life = en.returnLifecycle;
+const ops = en.returnOps;
+const guard = en.returnGuard;
+
+type Json = Record<string, unknown>;
+let storage: FakeStorage;
+let world: Json;
+
+const returnAt = (status: string, more: Json = {}) =>
+  returnListJson({
+    items: [
+      returnJson({
+        status,
+        approved: true,
+        items: [returnItemJson({ disposition: "discard" })],
+        ...more,
+      }),
+    ],
+    returnable: [returnableLine(LINE_A, 0), returnableLine(LINE_B, 0, 1)],
+  });
+const accepted = () => returnAt("items_accepted");
+const refunded = (status = "refund_requested") =>
+  returnAt(status, {
+    version: 4,
+    refundOutcome: "refund",
+    refundAmountMinor: 1250,
+    refundCurrency: "EGP",
+  });
+
+const page = () => Page({ params: Promise.resolve({ orderId: ORDER_ID }) });
+
+async function show() {
+  const ui = await page();
+  let view!: ReturnType<typeof render>;
+  await act(async () => {
+    view = render(ui);
+  });
+  return view;
+}
+async function reread(view: ReturnType<typeof render>) {
+  const ui = await page();
+  await act(async () => {
+    view.rerender(ui);
+  });
+}
+const signIn = (role: string) =>
+  mocks.readSession.mockResolvedValue({
+    roles: [role],
+    tenantId: "tenant-1",
+    principalId: "staff-1",
+  });
+
+const press = async (element: HTMLElement) => {
+  await act(async () => {
+    fireEvent.click(element);
+  });
+};
+const button = (name: string) => screen.getByRole("button", { name }) as HTMLButtonElement;
+const outcome = () => screen.getByLabelText(life.resolutionOutcomeLabel) as HTMLSelectElement;
+const amount = () => screen.queryByLabelText(copy.amountLabel) as HTMLInputElement | null;
+const options = () => [...outcome().options].map((option) => option.value);
+const set = (element: HTMLElement, value: string) =>
+  act(async () => {
+    fireEvent.change(element, { target: { value } });
+  });
+const dialog = () => screen.queryByRole("dialog");
+const inDialog = (name: string) => within(dialog()!).getByRole("button", { name });
+const submit = () =>
+  screen
+    .getByLabelText(life.resolutionOutcomeLabel)
+    .closest("form")!
+    .querySelector<HTMLButtonElement>('button[type="submit"]')!;
+const posts = () => api.submitResolution.mock.calls as [string, Json, string][];
+const panel = () => screen.queryByRole("region", { name: ops.recoveryTitle });
+const settled = () => screen.queryByRole("region", { name: ops.settledTitle });
+// Intl puts a no-break space after the code; the queries read it as a space
+const money = formatCurrency("en", 1250, "EGP").replace(/\s/g, " ");
+
+async function fillRefund(text = "12.50") {
+  await set(outcome(), "refund");
+  await set(amount()!, text);
+}
+/** The confirm says what answered; then it is closed to read the page behind it. */
+async function answeredWith(text: string) {
+  expect(await within(dialog()!).findByRole("alert")).toHaveTextContent(text);
+  await press(inDialog(ops.cancel));
+}
+/** Fills, opens the confirm and confirms. */
+async function send(kind: "refund" | "replacement" | "repair" = "refund") {
+  if (kind === "refund") await fillRefund();
+  else await set(outcome(), kind);
+  await press(submit());
+  await press(inDialog(copy.confirm));
+}
+
+beforeEach(() => {
+  expect.hasAssertions();
+  vi.resetAllMocks();
+  storage = installStorage();
+  world = accepted();
+  api.fetchReturnsByOrder.mockImplementation(async () => ({ outcome: "ok", list: world }));
+  mocks.fetchOrder.mockResolvedValue({ outcome: "ok", order: ORDER });
+  signIn("admin");
+  api.submitResolution.mockResolvedValue({ outcome: "unknown" });
+});
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("who may decide what", () => {
+  it("starts empty, with a refund only for who may refund", async () => {
+    await show();
+    expect(outcome().value).toBe("");
+    expect(options()).toEqual(["", "refund", "replacement", "repair"]);
+    expect(amount()).toBeNull();
+  });
+
+  it("offers an operator no refund", async () => {
+    signIn("operator");
+    await show();
+    expect(options()).toEqual(["", "replacement", "repair"]);
+  });
+
+  it("takes the refund away when the role drops", async () => {
+    const view = await show();
+    await fillRefund();
+    signIn("operator");
+    await reread(view);
+    expect(options()).toEqual(["", "replacement", "repair"]);
+    expect(outcome().value).toBe("");
+    expect(amount()).toBeNull();
+    await press(submit());
+    expect(dialog()).toBeNull();
+    expect(posts()).toEqual([]);
+  });
+
+  it("sends no refund when the role drops while it is on its way", async () => {
+    const view = await show();
+    await fillRefund();
+    await press(submit());
+    const digest = holdDigest();
+    fireEvent.click(inDialog(copy.confirm));
+    await digest.held;
+    signIn("operator");
+    await reread(view);
+    await act(() => digest.release());
+    expect(await screen.findAllByText(ops.factsChanged)).not.toHaveLength(0);
+    expect(posts()).toEqual([]);
+    expect(storage.data.size).toBe(0);
+  });
+
+  it("offers nothing to a viewer, and nothing once a decision is stored", async () => {
+    signIn("viewer");
+    await show();
+    expect(screen.queryByLabelText(life.resolutionOutcomeLabel)).toBeNull();
+    signIn("admin");
+    world = returnAt("items_accepted", { refundOutcome: "replacement" });
+    await show();
+    expect(screen.queryByLabelText(life.resolutionOutcomeLabel)).toBeNull();
+  });
+});
+
+describe("the amount", () => {
+  it("is typed as money in the order's currency, which is shown and never typed", async () => {
+    await show();
+    await set(outcome(), "refund");
+    expect(amount()!.value).toBe("");
+    expect(amount()).toHaveAccessibleDescription("EGP");
+    expect(screen.getByText("EGP").tagName).not.toBe("INPUT");
+  });
+
+  it.each([
+    ["EGP", "12.50", 1250],
+    ["EGP", "7", 700],
+    ["EGP", "١٥٠٫٥", 15050],
+    ["JPY", "500", 500],
+    ["KWD", "1.234", 1234],
+  ])("posts %s %s as %d", async (currency, typed, minor) => {
+    mocks.fetchOrder.mockResolvedValue({ outcome: "ok", order: { ...ORDER, currency } });
+    await show();
+    await fillRefund(typed);
+    await press(submit());
+    await press(inDialog(copy.confirm));
+    expect(posts()[0]![1]).toEqual({ outcome: "refund", amountMinor: minor, currency });
+  });
+
+  it.each(["", "abc", "0", "0.00", "-5", "1.234", "12.5.0"])(
+    "refuses %j beside the field and asks nothing",
+    async (typed) => {
+      await show();
+      await fillRefund(typed);
+      await press(submit());
+      expect(amount()).toHaveAttribute("aria-invalid", "true");
+      expect(amount()).toHaveAccessibleDescription(
+        `EGP ${copy.errorAmount.replace("{currency}", "EGP")}`,
+      );
+      expect(document.activeElement).toBe(amount());
+      expect(dialog()).toBeNull();
+      expect(posts()).toEqual([]);
+    },
+  );
+
+  it("asks for the outcome first", async () => {
+    await show();
+    await press(submit());
+    expect(outcome()).toHaveAttribute("aria-invalid", "true");
+    expect(outcome()).toHaveAccessibleDescription(copy.errorOutcome);
+    expect(document.activeElement).toBe(outcome());
+    expect(dialog()).toBeNull();
+  });
+});
+
+describe("every send is confirmed", () => {
+  it("says a refund is a decision to check in Payments, and sends nothing before the confirm", async () => {
+    await show();
+    await fillRefund();
+    await press(submit());
+    expect(dialog()).toHaveAccessibleDescription(copy.confirmRefund);
+    expect(
+      within(dialog()!).getByText(copy.summaryRefund.replace("{amount}", money)),
+    ).toBeVisible();
+    expect(document.activeElement).toBe(inDialog(ops.cancel));
+    expect(posts()).toEqual([]);
+    await press(inDialog(ops.cancel));
+    expect(posts()).toEqual([]);
+    expect(amount()!.value).toBe("12.50");
+  });
+
+  it.each([
+    ["replacement", copy.replacementDone],
+    ["repair", copy.repairDone],
+  ] as const)("posts a %s with no amount and says it was decided", async (kind, said) => {
+    api.submitResolution.mockResolvedValue({ outcome: "ok", data: {} });
+    await show();
+    await set(outcome(), kind);
+    await press(submit());
+    expect(dialog()).toHaveAccessibleDescription(copy.confirmOther);
+    await press(inDialog(copy.confirm));
+    expect(await screen.findByText(said)).toBeInTheDocument();
+    expect(posts()[0]![1]).toEqual({ outcome: kind });
+    expect(dialog()).toBeNull();
+    expect(storage.data.size).toBe(0);
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: /^Return 1/ }));
+  });
+
+  it("says a recorded refund is to be checked, never that money moved", async () => {
+    api.submitResolution.mockResolvedValue({ outcome: "ok", data: {} });
+    await show();
+    await send();
+    expect(await screen.findByText(copy.refundDone)).toBeInTheDocument();
+    for (const dictionary of [en, ar]) {
+      const said = Object.values(dictionary.returnResolution).join(" ");
+      expect(said).not.toMatch(/refunded|paid|اتدفع|اترد/i);
+    }
+  });
+
+  it("closes its confirm while the request is out and sends it once", async () => {
+    const answer = deferred<unknown>();
+    api.submitResolution.mockImplementation(() => answer.take());
+    await show();
+    await fillRefund();
+    await press(submit());
+    fireEvent.click(inDialog(copy.confirm));
+    await act(() => answer.taken);
+    await press(inDialog(ops.cancel));
+    expect(dialog()).toBeNull();
+    await press(submit());
+    expect(dialog()).toBeNull();
+    await act(async () => answer.resolve({ outcome: "ok", data: {} }));
+    expect(await screen.findByText(copy.refundDone)).toBeInTheDocument();
+    expect(posts()).toHaveLength(1);
+  });
+});
+
+describe("a lost or refused refund is never sent again by itself", () => {
+  const FAILURES: [string, () => Promise<unknown>][] = [
+    ["a thrown call", () => Promise.reject(new Error("network"))],
+    ["a 409", async () => ({ outcome: "conflict", code: "BUSINESS_RULE", message: "server text" })],
+    [
+      "a 422",
+      async () => ({ outcome: "invalid", code: "VALIDATION", message: "text", fields: [] }),
+    ],
+  ];
+
+  it.each(FAILURES)("after %s with the decision stored: check Payments", async (_n, fail) => {
+    api.submitResolution.mockImplementation(async () => {
+      world = refunded();
+      return fail();
+    });
+    const view = await show();
+    await send();
+    await answeredWith(guard.refundCheckPayments);
+    expect(screen.getByRole("alert")).toHaveTextContent(guard.refundCheckPayments);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      copy.storedAmount.replace("{amount}", money),
+    );
+    await reread(view);
+    expect(panel()).toBeNull();
+    expect(settled()).toBeNull();
+    expect(storage.data.size).toBe(0);
+    expect(
+      screen.getByText(en.returnScreen.refundDecision.replace("{amount}", money)),
+    ).toBeInTheDocument();
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("with the re-read failing: check Payments, keep the key, and resend only on request", async () => {
+    let down = false;
+    api.fetchReturnsByOrder.mockImplementation(async () =>
+      down ? { outcome: "error", message: "down" } : { outcome: "ok", list: world },
+    );
+    api.submitResolution.mockImplementation(async () => {
+      down = true;
+      return { outcome: "unknown" };
+    });
+    const view = await show();
+    await send();
+    await answeredWith(guard.refundCheckPayments);
+    expect(panel()).toBeInTheDocument();
+    expect(settled()).toBeNull();
+    const { key } = onlyRecord(storage);
+    view.unmount();
+    down = false;
+    await show();
+    await screen.findByRole("region", { name: ops.recoveryTitle });
+    expect(posts()).toHaveLength(1);
+    api.submitResolution.mockResolvedValue({ outcome: "ok", data: {} });
+    await fillRefund();
+    expect(submit()).toHaveTextContent(ops.sendAgain);
+    await press(submit());
+    expect(dialog()).toHaveAccessibleName(copy.resendTitle);
+    expect(posts()).toHaveLength(1);
+    await press(inDialog(ops.sendAgain));
+    expect(await screen.findByText(copy.refundDone)).toBeInTheDocument();
+    expect(posts()[1]).toEqual([posts()[0]![0], posts()[0]![1], key]);
+  });
+
+  it("does not send a kept refund again for someone who may not refund", async () => {
+    const view = await show();
+    await send();
+    await answeredWith(guard.unknownResult);
+    view.unmount();
+    signIn("operator");
+    await show();
+    await screen.findByRole("region", { name: ops.recoveryTitle });
+    expect(options()).toEqual(["", "replacement", "repair"]);
+    await set(outcome(), "replacement");
+    await press(submit());
+    await press(inDialog(ops.sendAgain));
+    await answeredWith(ops.mismatch);
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("holds a stored decision whose record stays, and clears it without a second post", async () => {
+    api.submitResolution.mockImplementation(async () => {
+      world = refunded();
+      storage.failing.add("removeItem");
+      return { outcome: "unknown" };
+    });
+    await show();
+    await send();
+    await answeredWith(guard.refundCheckPayments);
+    expect(settled()).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(guard.refundCheckPayments);
+    expect(panel()).toBeNull();
+    await press(button(ops.dismiss));
+    expect(settled()).toBeInTheDocument();
+    storage.failing.clear();
+    await press(within(settled()!).getByRole("button", { name: ops.checkAgain }));
+    expect(settled()).toBeNull();
+    expect(storage.data.size).toBe(0);
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("forgets a kept refund only after warning that it may still finish, sending nothing", async () => {
+    await show();
+    await send();
+    await answeredWith(guard.unknownResult);
+    await press(within(panel()!).getByRole("button", { name: ops.forget }));
+    const asked = await screen.findByRole("dialog", { name: ops.forgetTitle });
+    expect(asked).toHaveAccessibleDescription(ops.discardWarning);
+    await press(within(asked).getByRole("button", { name: ops.forget }));
+    expect(panel()).toBeNull();
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("sends nothing when the decision is already stored at the press", async () => {
+    await show();
+    await fillRefund();
+    await press(submit());
+    world = refunded("items_accepted");
+    await press(inDialog(copy.confirm));
+    await answeredWith(guard.refundCheckPayments);
+    expect(posts()).toEqual([]);
+  });
+
+  it("shows the decision after the return has closed", async () => {
+    world = refunded("closed");
+    await show();
+    expect(
+      screen.getByText(en.returnScreen.refundDecision.replace("{amount}", money)),
+    ).toBeInTheDocument();
+    expect(screen.queryByLabelText(life.resolutionOutcomeLabel)).toBeNull();
+    expect(screen.queryByText(RETURN_ID)).toBeNull();
+  });
+});

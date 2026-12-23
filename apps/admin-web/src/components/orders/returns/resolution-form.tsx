@@ -1,0 +1,235 @@
+"use client";
+
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { Button, Input, Label } from "@platform/ui";
+import { resolveReturnAction } from "@/app/orders/[orderId]/returns/actions";
+import { formatCurrency } from "@/lib/format";
+import type { Locale } from "@/lib/i18n";
+import { toMinorUnits } from "@/lib/products/money";
+import { RESOLUTION_OUTCOMES, type ResolutionOutcomeValue } from "@/lib/returns/list-dto";
+import { AcceptDialog } from "./accept-dialog";
+import { OperationShell } from "./operation-shell";
+import { canPress, formShown, returnIntent, type ReturnFormProps } from "./return-form";
+import { useReturnOperation, type ReturnIntent } from "./use-return-operation";
+
+const outcomeOf = (intent: ReturnIntent) => intent.fields.find(([name]) => name === "outcome")?.[1];
+
+/**
+ * items_accepted -> a recorded decision: replacement, repair, or a refund for whoever may refund, on the first send and
+ * on any resend. The amount is typed as money in the order's currency. Every send is confirmed. A refund is a decision
+ * only: the money is Payments', and a lost or refused answer is never sent again without a press.
+ */
+export function ResolutionForm(
+  props: ReturnFormProps & {
+    /** The ORDER's currency: shown, never typed. */
+    readonly currency: string;
+    readonly canRefund: boolean;
+    readonly locale: Locale;
+  },
+) {
+  const { orderId, returnRequest, identity, permitted, fresh, headingId, panelHost, t } = props;
+  const { currency, canRefund, locale } = props;
+  const copy = t.returnResolution;
+  const life = t.returnLifecycle;
+  const [outcome, setOutcome] = useState<ResolutionOutcomeValue | "">("");
+  const [typed, setTyped] = useState("");
+  const [wrong, setWrong] = useState<"outcome" | "amount" | null>(null);
+  const [asking, setAsking] = useState(false);
+  const id = useId();
+  const trigger = useRef<HTMLButtonElement>(null);
+  // a role that dropped takes the choice with it
+  if (outcome === "refund" && !canRefund) setOutcome("");
+  const handle = useReturnOperation({
+    operation: "resolution",
+    identity,
+    orderId,
+    returnId: returnRequest.id,
+    version: returnRequest.version,
+    allowed: permitted && fresh,
+    action: resolveReturnAction,
+    t,
+    successText: (_result, sent) => {
+      const kind = outcomeOf(sent);
+      if (kind === "refund") return copy.refundDone;
+      return kind === "replacement" ? copy.replacementDone : copy.repairDone;
+    },
+    onSuccess: () => {
+      setOutcome("");
+      setTyped("");
+    },
+    permits: (intent) => canRefund || outcomeOf(intent) !== "refund",
+  });
+  const eligible =
+    fresh && returnRequest.status === "items_accepted" && returnRequest.refundOutcome === null;
+  const visible = formShown(permitted, eligible, handle);
+  const parsed = outcome === "refund" ? toMinorUnits(typed, currency) : null;
+  const minor = parsed !== null && parsed > 0 ? parsed : null;
+  const complete = outcome !== "" && (outcome !== "refund" || minor !== null);
+  const sendable = canPress(eligible, handle) && complete;
+  const succeeded = handle.notice?.tone === "success";
+  const state = handle.notice?.state;
+  const stored = state?.status === "error" ? state.decision : undefined;
+  if (asking && (!permitted || outcome === "")) setAsking(false);
+  useEffect(() => {
+    if (succeeded) setAsking(false);
+  }, [succeeded]);
+
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!canPress(eligible, handle)) return;
+    const bad = outcome === "" ? "outcome" : complete ? null : "amount";
+    setWrong(bad);
+    if (bad === null) setAsking(true);
+    else document.getElementById(`${id}-${bad}`)?.focus();
+  };
+
+  const confirm = () => {
+    if (!sendable) return;
+    handle.submit(
+      returnIntent("resolution", returnRequest, [
+        ["outcome", outcome],
+        ...(minor === null
+          ? []
+          : ([
+              ["amountMinor", String(minor)],
+              ["currency", currency],
+            ] as const)),
+      ]),
+    );
+  };
+
+  const names = {
+    refund: life.resolutionOutcomeRefund,
+    replacement: life.resolutionOutcomeReplacement,
+    repair: life.resolutionOutcomeRepair,
+  };
+  const outcomes = RESOLUTION_OUTCOMES.filter((value) => value !== "refund" || canRefund);
+  const label = handle.busy
+    ? life.resolving
+    : handle.recovering
+      ? t.returnOps.sendAgain
+      : life.resolve;
+  const errorId = `${id}-error`;
+
+  return (
+    <OperationShell
+      operation="resolution"
+      handle={handle}
+      t={t}
+      headingId={headingId}
+      panelHost={panelHost}
+      eligible={eligible}
+      visible={visible}
+      reenterHint={t.returnOps.reenter}
+      notice={
+        stored !== undefined &&
+        stored.amountMinor !== null &&
+        stored.currency !== null && (
+          <span>
+            {copy.storedAmount.replace(
+              "{amount}",
+              formatCurrency(locale, stored.amountMinor, stored.currency),
+            )}
+          </span>
+        )
+      }
+      overlay={
+        <AcceptDialog
+          opener={trigger}
+          open={asking}
+          onClose={() => setAsking(false)}
+          title={handle.recovering ? copy.resendTitle : copy.confirmTitle}
+          description={outcome === "refund" ? copy.confirmRefund : copy.confirmOther}
+          cancelLabel={t.returnOps.cancel}
+          confirmLabel={
+            handle.busy ? life.resolving : handle.recovering ? t.returnOps.sendAgain : copy.confirm
+          }
+          pending={handle.busy}
+          disabled={!sendable}
+          refusal={handle.notice?.tone === "error" ? handle.notice.text : null}
+          onConfirm={confirm}
+        >
+          {outcome !== "" && (
+            <p className="text-sm font-medium">
+              {outcome === "refund" && minor !== null
+                ? copy.summaryRefund.replace("{amount}", formatCurrency(locale, minor, currency))
+                : names[outcome]}
+            </p>
+          )}
+        </AcceptDialog>
+      }
+    >
+      <form noValidate onSubmit={submit} className="flex flex-col gap-2">
+        <p className="text-sm font-medium">{copy.title}</p>
+        <div className="flex flex-col gap-1">
+          <Label htmlFor={`${id}-outcome`} className="text-muted-foreground text-xs">
+            {life.resolutionOutcomeLabel}
+          </Label>
+          <select
+            id={`${id}-outcome`}
+            value={outcome}
+            disabled={handle.busy}
+            aria-invalid={wrong === "outcome" || undefined}
+            aria-describedby={wrong === "outcome" ? errorId : undefined}
+            className="border-input bg-card text-foreground hover:border-foreground/40 duration-(--duration-fast) h-9 self-start rounded-xl border px-3.5 text-sm transition-colors ease-out"
+            onChange={(event) => {
+              setOutcome(event.target.value as ResolutionOutcomeValue | "");
+              setWrong(null);
+            }}
+          >
+            <option value="">{t.returnAccept.choose}</option>
+            {outcomes.map((value) => (
+              <option key={value} value={value}>
+                {names[value]}
+              </option>
+            ))}
+          </select>
+        </div>
+        {outcome === "refund" && (
+          <div className="flex flex-col gap-1">
+            <Label htmlFor={`${id}-amount`} className="text-muted-foreground text-xs">
+              {copy.amountLabel}
+            </Label>
+            <div className="flex items-center gap-2">
+              <Input
+                id={`${id}-amount`}
+                inputMode="decimal"
+                className="w-32"
+                value={typed}
+                disabled={handle.busy}
+                aria-invalid={wrong === "amount" || undefined}
+                aria-describedby={
+                  wrong === "amount" ? `${id}-currency ${errorId}` : `${id}-currency`
+                }
+                onChange={(event) => {
+                  setTyped(event.target.value);
+                  setWrong(null);
+                }}
+              />
+              <span id={`${id}-currency`} className="text-muted-foreground text-sm">
+                <bdi dir="ltr">{currency}</bdi>
+              </span>
+            </div>
+          </div>
+        )}
+        {wrong !== null && (
+          <p id={errorId} className="text-destructive text-xs">
+            {wrong === "outcome"
+              ? copy.errorOutcome
+              : copy.errorAmount.replace("{currency}", currency)}
+          </p>
+        )}
+        <Button
+          ref={trigger}
+          type="submit"
+          size="sm"
+          className="self-start aria-disabled:opacity-50"
+          disabled={!canPress(eligible, handle) && !handle.busy}
+          aria-disabled={handle.busy || undefined}
+        >
+          {label}
+        </Button>
+      </form>
+    </OperationShell>
+  );
+}

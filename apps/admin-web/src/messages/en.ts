@@ -1183,6 +1183,24 @@ export const en = {
     effectUnknown: "The stock effect wasn't recorded.",
     at: "At {name}.",
   },
+  /** Wave 3b-1b-3 — the resolution: a recorded decision. A refund decision never says the money moved. */
+  returnResolution: {
+    title: "Decide the outcome",
+    amountLabel: "Refund amount",
+    errorOutcome: "Choose an outcome.",
+    errorAmount: "Enter an amount above zero, in {currency}.",
+    confirmTitle: "Record this decision?",
+    resendTitle: "Send the same decision again?",
+    confirmRefund:
+      "This records the refund decision. Check in Payments that the money moved. It can't be undone.",
+    confirmOther: "This records the decision. It can't be undone.",
+    confirm: "Record decision",
+    summaryRefund: "Refund: {amount}",
+    refundDone: "Refund decision recorded. Check the money in Payments.",
+    replacementDone: "Replacement decided.",
+    repairDone: "Repair decided.",
+    storedAmount: "Stored decision: {amount}.",
+  },
   /**
    * Gated by `lib/return-lifecycle.ts`'s transition table: one dedicated action per status with a
    * matching write route (decision/rma/receive/inspection/accept/resolution), falling back to the
@@ -1190,7 +1208,6 @@ export const en = {
    * return, per the table).
    */
   returnLifecycle: {
-    title: "Actions",
     approve: "Approve",
     approving: "Approving…",
     reject: "Reject",
@@ -1235,8 +1252,6 @@ export const en = {
     resolutionOutcomeRefund: "Refund",
     resolutionOutcomeReplacement: "Replacement",
     resolutionOutcomeRepair: "Repair",
-    resolutionAmountLabel: "Amount (minor units, optional)",
-    resolutionCurrencyLabel: "Currency (optional)",
     resolve: "Resolve",
     resolving: "Resolving…",
   },

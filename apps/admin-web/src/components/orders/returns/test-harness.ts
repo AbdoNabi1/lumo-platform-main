@@ -102,6 +102,7 @@ export function holdDigest(): {
 export const ORDER = {
   id: ORDER_ID,
   orderNumber: "1001",
+  currency: "EGP",
   items: [
     { id: LINE_A, productId: "product-a", name: "Mug", variantTitle: null, quantity: 2 },
     { id: LINE_B, productId: "product-b", name: "Plate", variantTitle: null, quantity: 1 },

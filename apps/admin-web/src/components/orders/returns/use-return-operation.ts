@@ -69,6 +69,7 @@ export function useReturnOperation(options: ReturnOperationOptions) {
     allowed,
     version,
     stillOffered: options.stillOffered,
+    permits: options.permits,
     mounted: false,
   });
 
@@ -76,6 +77,7 @@ export function useReturnOperation(options: ReturnOperationOptions) {
     live.current.allowed = allowed;
     live.current.version = version;
     live.current.stillOffered = options.stillOffered;
+    live.current.permits = options.permits;
   });
   useLayoutEffect(() => {
     const facts = live.current;
