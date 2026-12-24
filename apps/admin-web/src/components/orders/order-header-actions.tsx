@@ -24,6 +24,7 @@ export function OrderRefundButton({
   confirmMessage,
   identity,
   balanceMinor,
+  blocked = false,
   t,
 }: {
   readonly orderId: string;
@@ -32,6 +33,7 @@ export function OrderRefundButton({
   readonly confirmMessage: string;
   readonly identity?: ReturnIdentity;
   readonly balanceMinor?: number | undefined;
+  readonly blocked?: boolean;
   readonly t: Dictionary;
 }) {
   return (
@@ -43,6 +45,7 @@ export function OrderRefundButton({
       disabledReason={t.orderPage.refundUnavailable}
       {...(identity === undefined ? {} : { identity })}
       balanceMinor={balanceMinor}
+      blocked={blocked}
       t={t}
     />
   );

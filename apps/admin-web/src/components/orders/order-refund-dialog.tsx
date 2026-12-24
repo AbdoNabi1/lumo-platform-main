@@ -15,6 +15,7 @@ import { refundOrderAction } from "@/app/orders/actions";
 import { refundUnknown, type RefundActionState } from "@/lib/orders/refund-state";
 import { PAGE_PRINCIPAL_FIELD, PAGE_TENANT_FIELD } from "@/lib/returns/page-account";
 import type { Dictionary } from "@/messages/en";
+import { UNCONFIRMED_REFUND_TITLE_ID } from "./order-focus";
 import type { ReturnIdentity } from "./returns/operation-types";
 import { useRefundAttempt } from "./use-refund-attempt";
 
@@ -46,6 +47,7 @@ export function OrderRefundDialog({
   disabledReason,
   identity = NOBODY,
   balanceMinor,
+  blocked = false,
   t,
 }: {
   readonly orderId: string;
@@ -62,6 +64,8 @@ export function OrderRefundDialog({
   readonly identity?: ReturnIdentity;
   /** What is left to refund, as shown: another balance is another refund. */
   readonly balanceMinor?: number | undefined;
+  /** A refund of this payment is not confirmed: nothing is offered here, and its own card says why. */
+  readonly blocked?: boolean;
   readonly t: Dictionary;
 }) {
   const k = t.orderRefundDialog;
@@ -98,6 +102,12 @@ export function OrderRefundDialog({
     }
   }, [isPending]);
 
+  // Blocked: a question that was open is no longer the right one, and what the last press said is on the card now. It
+  // does not come back with the button.
+  const [told, setTold] = useState<RefundActionState | null>(null);
+  if (blocked && told !== state) setTold(state);
+  if (blocked && open && !isPending) setOpen(false);
+
   const confirm = () => {
     if (dispatched.current || isPending) return;
     dispatched.current = true;
@@ -113,27 +123,35 @@ export function OrderRefundDialog({
   return (
     <div className="flex flex-col items-start gap-1">
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogTrigger asChild>
-          <Button
-            type="button"
-            variant={triggerVariant}
-            size={triggerSize}
-            disabled={!enabled}
-            aria-disabled={isPending || undefined}
-            className="aria-disabled:opacity-50"
-            title={enabled ? undefined : disabledReason}
-            onClick={(event) => {
-              // Pending: the one in-flight refund is not reopened for a second one.
-              if (isPending) event.preventDefault();
-            }}
-          >
-            {isPending ? t.orderLifecycle.refunding : triggerLabel}
-          </Button>
-        </DialogTrigger>
+        {!blocked && (
+          <DialogTrigger asChild>
+            <Button
+              type="button"
+              variant={triggerVariant}
+              size={triggerSize}
+              disabled={!enabled}
+              aria-disabled={isPending || undefined}
+              className="aria-disabled:opacity-50"
+              title={enabled ? undefined : disabledReason}
+              onClick={(event) => {
+                // Pending: the one in-flight refund is not reopened for a second one.
+                if (isPending) event.preventDefault();
+              }}
+            >
+              {isPending ? t.orderLifecycle.refunding : triggerLabel}
+            </Button>
+          </DialogTrigger>
+        )}
         <DialogContent
           onOpenAutoFocus={(event) => {
             event.preventDefault();
             cancel.current?.focus();
+          }}
+          onCloseAutoFocus={(event) => {
+            const card = blocked ? document.getElementById(UNCONFIRMED_REFUND_TITLE_ID) : null;
+            if (card === null) return;
+            event.preventDefault();
+            card.focus();
           }}
         >
           <DialogHeader>
@@ -156,7 +174,7 @@ export function OrderRefundDialog({
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      {state.status === "error" && (
+      {state.status === "error" && !blocked && told !== state && (
         <p role="alert" className="text-destructive text-xs">
           {state.message}
         </p>

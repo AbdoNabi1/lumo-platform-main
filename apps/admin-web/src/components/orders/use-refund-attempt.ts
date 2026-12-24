@@ -4,7 +4,9 @@ import { useRef } from "react";
 import type { RefundActionState } from "@/lib/orders/refund-state";
 import {
   beginPending,
+  discardPending,
   intentFingerprint,
+  readPending,
   settlePending,
   tabStorage,
   type PendingScope,
@@ -15,6 +17,38 @@ import type { ReturnIdentity } from "./returns/operation-types";
 interface RefundAttempt {
   readonly id: string;
   settle(answer: RefundActionState): void;
+}
+
+function attemptScope(
+  orderId: string,
+  { tenantId, principalId }: ReturnIdentity,
+): PendingScope | null {
+  if (!tenantId || !principalId) return null;
+  return {
+    tenantId,
+    principalId,
+    orderId,
+    returnId: null,
+    operation: "order-refund",
+    lineRef: null,
+  };
+}
+
+/**
+ * Drops this tab's saved attempt once the payment's unconfirmed refund is settled. That refund was the saved attempt, or
+ * it kept the saved one from ever starting; either way the next refund is a new one.
+ */
+export async function forgetRefundAttempt(
+  orderId: string,
+  identity: ReturnIdentity,
+): Promise<void> {
+  const scope = attemptScope(orderId, identity);
+  if (scope === null) return;
+  const storage = tabStorage();
+  const read = await readPending(storage, scope);
+  if (read.status === "found" || read.status === "invalid") {
+    discardPending(storage, scope, read.observed);
+  }
 }
 
 /**
@@ -41,17 +75,7 @@ export function useRefundAttempt({
     async begin() {
       const storage = tabStorage();
       const intent = ["order-refund", orderId, balanceMinor ?? null];
-      const scope: PendingScope | null =
-        tenantId && principalId
-          ? {
-              tenantId,
-              principalId,
-              orderId,
-              returnId: null,
-              operation: "order-refund",
-              lineRef: null,
-            }
-          : null;
+      const scope = attemptScope(orderId, { tenantId, principalId });
       if (scope !== null) {
         const begun = await beginPending(storage, scope, await intentFingerprint(intent));
         if (begun.status === "ready") {

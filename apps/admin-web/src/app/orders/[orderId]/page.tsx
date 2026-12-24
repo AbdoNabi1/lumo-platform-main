@@ -23,6 +23,7 @@ import { OrderNotesCard } from "@/components/orders/order-notes-card";
 import { OrderPaymentCard, OrderPaymentCardSkeleton } from "@/components/orders/order-payment-card";
 import { OrderTagsCard } from "@/components/orders/order-tags-card";
 import { OrderTimeline } from "@/components/orders/order-timeline";
+import { UnconfirmedRefundSlot } from "@/components/orders/unconfirmed-refund-slot";
 import { fetchOrderCarrierShipment } from "@/lib/api/carrier-shipments";
 import { fetchOrder, type OrderDetailDto } from "@/lib/api/orders";
 import { storeSettingsOrDefaults } from "@/lib/api/store-settings";
@@ -118,6 +119,16 @@ export default async function OrderDetailPage({ params }: OrderDetailPageProps) 
 
         <div className="grid gap-6 xl:grid-cols-3 [&>*]:min-w-0">
           <div className="flex flex-col gap-6 xl:col-span-2">
+            <UnconfirmedRefundSlot
+              orderId={order.id}
+              paymentIntentId={order.paymentRef}
+              refund={order.unconfirmedRefund}
+              canSettle={permissions.canSettleRefund}
+              identity={identity}
+              locale={locale}
+              timeZone={settings.timezone}
+              t={t}
+            />
             <OrderItemsCard
               order={order}
               t={t}

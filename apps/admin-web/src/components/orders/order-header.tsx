@@ -6,6 +6,7 @@ import { formatClockTime, formatCurrency, formatLongDate } from "@/lib/format";
 import type { Locale } from "@/lib/i18n";
 import { canCancelFrom } from "@/lib/order-lifecycle";
 import type { Dictionary } from "@/messages/en";
+import { ORDER_TITLE_ID } from "./order-focus";
 import { OrderMoreActions, OrderRefundButton } from "./order-header-actions";
 import { OrderFulfillmentStatusBadge, OrderPaymentStatusBadge } from "./order-status-badge";
 import type { ReturnIdentity } from "./returns/operation-types";
@@ -67,7 +68,9 @@ export function OrderHeader({
           </Link>
         </Button>
         <div className="flex flex-wrap items-center gap-3">
-          <h1 className="text-2xl font-semibold tracking-tight">#{order.orderNumber}</h1>
+          <h1 id={ORDER_TITLE_ID} tabIndex={-1} className="text-2xl font-semibold tracking-tight">
+            #{order.orderNumber}
+          </h1>
           <OrderPaymentStatusBadge status={order.paymentStatus} t={t} />
           <OrderFulfillmentStatusBadge status={order.fulfillmentStatus} t={t} />
           {order.archivedAt ? <Badge variant="neutral">{t.ordersPage.archivedBadge}</Badge> : null}
@@ -81,6 +84,7 @@ export function OrderHeader({
           confirmMessage={confirmRefund}
           {...(identity === undefined ? {} : { identity })}
           balanceMinor={order.refundableBalanceMinor}
+          blocked={order.unconfirmedRefund !== undefined}
           t={t}
         />
         <OrderMoreActions
