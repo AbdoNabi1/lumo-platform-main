@@ -12,6 +12,7 @@ import type { FormState } from "@/lib/api/mutation";
 import { advanceableStatusesFrom, canRefundFrom } from "@/lib/order-lifecycle";
 import type { Dictionary } from "@/messages/en";
 import { OrderRefundDialog } from "./order-refund-dialog";
+import type { ReturnIdentity } from "./returns/operation-types";
 
 const INITIAL_STATE: FormState = { status: "idle" };
 
@@ -165,6 +166,8 @@ export function OrderLifecycleActions({
   orderId,
   status,
   canRefund,
+  identity,
+  balanceMinor,
   t,
 }: {
   readonly orderId: string;
@@ -175,6 +178,8 @@ export function OrderLifecycleActions({
    * refuses. Absent: the status allowlist, as before.
    */
   readonly canRefund?: boolean | undefined;
+  readonly identity?: ReturnIdentity;
+  readonly balanceMinor?: number | undefined;
   readonly t: Dictionary;
 }) {
   const advanceTargets = advanceableStatusesFrom(status);
@@ -195,6 +200,8 @@ export function OrderLifecycleActions({
             triggerLabel={t.orderLifecycle.refund}
             triggerVariant="destructive"
             triggerSize="sm"
+            {...(identity === undefined ? {} : { identity })}
+            balanceMinor={balanceMinor}
             t={t}
           />
         )}

@@ -98,12 +98,23 @@ export default async function OrderDetailPage({ params }: OrderDetailPageProps) 
 
   const order = result.order;
   // Archive, note and tag controls are operator/admin: a viewer sees none the API would refuse.
-  const permissions = orderActionPermissionsFor(highestRole((await readSession())?.roles ?? []));
+  const session = await readSession();
+  const permissions = orderActionPermissionsFor(highestRole(session?.roles ?? []));
+  const identity = {
+    tenantId: session?.tenantId ?? null,
+    principalId: session?.principalId ?? null,
+  };
 
   return (
     <AppShell t={t} locale={locale} activeNavId="orders" user={user}>
       <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
-        <OrderHeader order={order} t={t} locale={locale} canArchive={permissions.canArchive} />
+        <OrderHeader
+          order={order}
+          t={t}
+          locale={locale}
+          canArchive={permissions.canArchive}
+          identity={identity}
+        />
 
         <div className="grid gap-6 xl:grid-cols-3 [&>*]:min-w-0">
           <div className="flex flex-col gap-6 xl:col-span-2">
@@ -169,7 +180,7 @@ export default async function OrderDetailPage({ params }: OrderDetailPageProps) 
               canComment={permissions.canComment}
             />
 
-            <OrderAdvancedSection order={order} t={t} locale={locale} />
+            <OrderAdvancedSection order={order} t={t} locale={locale} identity={identity} />
           </div>
 
           <div className="flex flex-col gap-6">

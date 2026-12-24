@@ -7,6 +7,7 @@ import type { Dictionary } from "@/messages/en";
 import { OrderLifecycleActions } from "./order-lifecycle-actions";
 import { OrderReturnsCard, OrderReturnsCardSkeleton } from "./order-returns-card";
 import { OrderShippingCard, OrderShippingCardSkeleton } from "./order-shipping-card";
+import type { ReturnIdentity } from "./returns/operation-types";
 
 /**
  * The developer-ish controls the order page used to lead with, collapsed under "Advanced": the
@@ -19,10 +20,12 @@ export function OrderAdvancedSection({
   order,
   t,
   locale,
+  identity,
 }: {
   readonly order: OrderDetailDto;
   readonly t: Dictionary;
   readonly locale: Locale;
+  readonly identity?: ReturnIdentity;
 }) {
   return (
     <details className="border-border bg-card group rounded-2xl border">
@@ -43,6 +46,8 @@ export function OrderAdvancedSection({
               orderId={order.id}
               status={order.status}
               canRefund={order.canRefund ?? order.refundable}
+              {...(identity === undefined ? {} : { identity })}
+              balanceMinor={order.refundableBalanceMinor}
               t={t}
             />
           </CardContent>

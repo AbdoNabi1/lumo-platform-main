@@ -982,6 +982,16 @@ export const en = {
     cancel: "Cancel",
     confirm: "Refund",
   },
+  /** Wave 3b-2a: what is known about a refund that was sent. Never "paid" unless the API said so. */
+  refundState: {
+    justSent: "The refund was sent, but we don't know yet if it was paid. Don't refund it again.",
+    anotherUnconfirmed:
+      "Another refund on this payment isn't confirmed yet. Reload the page and settle it first.",
+    refused: "The payment provider refused the refund. No money was returned.",
+    notRefundable: "There's nothing to refund on this order.",
+    notRecorded: "The money was returned, but the order isn't updated yet. Reload shortly.",
+    lost: "We couldn't confirm what happened. Reload the page and check before you try again.",
+  },
   orderLifecycle: {
     title: "Actions",
     advanceToLabel: "Advance to…",

@@ -14,8 +14,8 @@ import {
   submitRma,
   type ReturnWriteResult,
 } from "@/lib/api/returns";
-import { readSession } from "@/lib/auth/session";
 import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE } from "@/lib/i18n";
+import { accountRefusal } from "@/lib/returns/account-guard";
 import type { ReturnActionResult, ReturnActionState } from "@/lib/returns/action-state";
 import { canonicalRef } from "@/lib/returns/check";
 import {
@@ -32,7 +32,6 @@ import {
   type ReturnOperation,
 } from "@/lib/returns/pending-operation";
 import { isFinalAcceptConflict, unconfirmedMessage } from "@/lib/returns/open-attempt";
-import { PAGE_PRINCIPAL_FIELD, PAGE_TENANT_FIELD } from "@/lib/returns/page-account";
 import { parseRefusalDetails, refusalMessage, settlementOf } from "@/lib/returns/refusals";
 import {
   guardReturnWrite,
@@ -245,36 +244,19 @@ async function asTold(
   return { ...state, message: unconfirmedMessage(operation, state.message, t.returnGuard) };
 }
 
-/**
- * Not the security control: the API authorises the real session whatever is posted. It is there so that a decision is
- * recorded under the person who read it: a page opened under one account sends nothing once another, or none, is signed
- * in. The posted ids are only compared; they are never echoed, logged or put in a URL.
- */
-async function accountRefusal(formData: FormData): Promise<ErrorState | null> {
-  const t = await dictionary();
-  const tenantId = stringField(formData, PAGE_TENANT_FIELD);
-  const principalId = stringField(formData, PAGE_PRINCIPAL_FIELD);
-  if (tenantId === "" || principalId === "") return reloadState(t);
-  const session = await readSession();
-  if (session?.tenantId === tenantId && session.principalId === principalId) return null;
-  return {
-    status: "error",
-    message: session === null ? t.formErrors.unauthorized : t.returnGuard.accountChanged,
-    fieldErrors: {},
-    kind: "blocked",
-    sent: false,
-    pending: "keep",
-    notThisAccount: true,
-  };
-}
-
 /** Every action answers through here: the account first, before its own reads and writes, then the reused-key wording. */
 async function answer(
   operation: ReturnOperation,
   formData: FormData,
   run: () => Promise<ReturnActionState>,
 ): Promise<ReturnActionState> {
-  return asTold(operation, formData, (await accountRefusal(formData)) ?? (await run()));
+  const t = await dictionary();
+  const refusal = await accountRefusal(formData, t);
+  return asTold(
+    operation,
+    formData,
+    refusal === "unnamed" ? reloadState(t) : (refusal ?? (await run())),
+  );
 }
 
 /** Opens a return: see {@link openReturn}. */

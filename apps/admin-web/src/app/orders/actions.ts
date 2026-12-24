@@ -23,6 +23,10 @@ import {
 } from "@/lib/api/orders";
 import { confirmCodCollection, fetchPaymentIntent } from "@/lib/api/payments";
 import { fetchOrdersPage } from "@/lib/api/orders";
+import { isRefundUnconfirmed } from "@/lib/orders/refund-answer";
+import { refundConflict, refundUnknown, type RefundActionState } from "@/lib/orders/refund-state";
+import { accountRefusal } from "@/lib/returns/account-guard";
+import { uuid } from "@/lib/returns/check";
 import { FULFILLMENT_UI_VERSION } from "@/lib/fulfillment/ui-version";
 import { revalidateFulfilmentScreens } from "@/lib/orders/revalidate-fulfilment";
 import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE } from "@/lib/i18n";
@@ -148,27 +152,57 @@ export async function createOrderFromCheckoutAction(
 // trust a hidden field, re-derive the id from the submitted form), mint one idempotency key, call
 // the typed `lib/api/orders.ts` function, `revalidatePath` the detail page on `ok`. ---------------
 
+/**
+ * Refunds what is left of an order. `attemptId` names this refund: the same one posted again can never pay twice. Only a
+ * proven "paid" is a success; the answer also says whether the attempt is over (`pending`).
+ */
 export async function refundOrderAction(
-  _previous: FormState,
+  _previous: RefundActionState,
   formData: FormData,
-): Promise<FormState> {
-  const t = await formErrorDictionary();
+): Promise<RefundActionState> {
+  const t = await fullDictionaryFor();
   const orderId = stringField(formData, "orderId");
-  if (orderId.length === 0) return { status: "error", message: t.invalid, fieldErrors: {} };
+  const attemptId = stringField(formData, "attemptId");
+  if (orderId.length === 0 || (attemptId.length > 0 && !uuid(attemptId))) {
+    return { ...refundUnknown(t.formErrors.invalid), kind: "input", sent: false };
+  }
+  // a page that could not name its account has no saved attempt to protect either
+  const refusal = await accountRefusal(formData, t);
+  if (refusal !== null && refusal !== "unnamed") return refusal;
 
   // Wave 3b-1a (R11): once the write was dispatched, the cached order and list are stale whatever the
   // answer was — the API may answer an error AFTER the money moved (recording failed or timed out), so
   // an error never proves nothing happened. Revalidate on every resolved outcome and on a rejection;
-  // the empty-id return above made no call and so invalidates nothing.
+  // the returns above made no call and so invalidate nothing.
   let result: Awaited<ReturnType<typeof refundOrder>>;
   try {
-    result = await refundOrder(orderId, newIdempotencyKey());
+    result = await refundOrder(
+      orderId,
+      newIdempotencyKey(),
+      ...(attemptId.length > 0 ? [attemptId] : []),
+    );
   } catch {
     revalidateOrder(orderId);
-    return { status: "error", message: t.unexpected, fieldErrors: {} };
+    return refundUnknown(t.refundState.lost);
   }
   revalidateOrder(orderId);
-  return result.outcome === "ok" ? { status: "success" } : toFormState(result, t);
+  switch (result.outcome) {
+    case "ok":
+      return isRefundUnconfirmed(result.data)
+        ? refundUnknown(t.refundState.justSent)
+        : { status: "success" };
+    case "conflict":
+      return refundConflict(result.code, t);
+    case "error":
+      return refundUnknown(
+        result.code === "REFUND_NOT_RECORDED" ? t.refundState.notRecorded : t.refundState.lost,
+      );
+    default: {
+      const said = toFormState(result, t.formErrors);
+      const message = said.status === "error" ? said.message : t.refundState.lost;
+      return { ...refundUnknown(message), kind: "refused" };
+    }
+  }
 }
 
 function revalidateOrder(orderId: string): void {

@@ -8,6 +8,7 @@ import { canCancelFrom } from "@/lib/order-lifecycle";
 import type { Dictionary } from "@/messages/en";
 import { OrderMoreActions, OrderRefundButton } from "./order-header-actions";
 import { OrderFulfillmentStatusBadge, OrderPaymentStatusBadge } from "./order-status-badge";
+import type { ReturnIdentity } from "./returns/operation-types";
 
 /**
  * The order page header, like Shopify's: a back arrow, the short number, the payment and fulfillment
@@ -22,12 +23,15 @@ export function OrderHeader({
   t,
   locale,
   canArchive = false,
+  identity,
 }: {
   readonly order: OrderDetailDto;
   readonly t: Dictionary;
   readonly locale: Locale;
   /** `orders:archive`, from the session's role on the server; no Archive / Unarchive when false. */
   readonly canArchive?: boolean;
+  /** The account the page was opened with: a refund is sent only under it. */
+  readonly identity?: ReturnIdentity;
 }) {
   const placedAt = new Date(order.createdAt);
   const placed = t.orderPage.placedFromStore
@@ -75,6 +79,8 @@ export function OrderHeader({
           orderId={order.id}
           enabled={order.canRefund ?? order.refundable}
           confirmMessage={confirmRefund}
+          {...(identity === undefined ? {} : { identity })}
+          balanceMinor={order.refundableBalanceMinor}
           t={t}
         />
         <OrderMoreActions
