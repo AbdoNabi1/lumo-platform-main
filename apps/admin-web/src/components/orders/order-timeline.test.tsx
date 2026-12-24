@@ -221,3 +221,39 @@ describe("OrderTimeline — staff comments and activity (order operations Part 2
     expect(screen.getByPlaceholderText("Leave a comment...")).toBeInTheDocument();
   });
 });
+
+describe("OrderTimeline — refunds (wave 3b-2b)", () => {
+  const refund = {
+    id: "r-1",
+    amountMinor: 1050,
+    currency: "USD",
+    source: "order_route" as const,
+    refundedAt: "2026-10-19T08:00:00.000Z",
+    detail: {
+      staffName: "Ahmed",
+      reason: "torn <b>box</b>",
+      shippingMinor: 0,
+      notifyCustomer: true,
+      lines: [{ orderItemId: "a", from: "unfulfilled" as const, quantity: 2 }],
+    },
+  };
+
+  it("says who refunded how much, what for and why, before the older events", () => {
+    render(
+      <OrderTimeline
+        history={[entry("created")]}
+        totalMinor={1999}
+        currency="USD"
+        paymentProvider="cod"
+        t={en}
+        locale="en"
+        refunds={[refund]}
+        items={[{ id: "a", name: "Toy", variantTitle: "Red" }]}
+      />,
+    );
+    const [newest] = screen.getAllByRole("listitem");
+    expect(newest).toHaveTextContent(`${isolateName("Ahmed")} refunded $10.50`);
+    expect(newest).toHaveTextContent("Toy · Red × 2");
+    expect(newest).toHaveTextContent("torn <b>box</b>");
+  });
+});

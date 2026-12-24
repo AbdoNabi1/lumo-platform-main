@@ -422,6 +422,29 @@ describe("OrderPaymentCard — the order's recorded refunds and Net payment (wav
     expect(screen.getByText("Partially refunded")).toBeInTheDocument();
   });
 
+  it("says who made a refund, what it was for and why (wave 3b-2b)", async () => {
+    expect.hasAssertions();
+    const detail = {
+      staffName: "Ahmed",
+      reason: "torn box",
+      shippingMinor: 500,
+      notifyCustomer: false,
+      lines: [{ orderItemId: "line-1", from: "unfulfilled", quantity: 2 }],
+    };
+    const base = order();
+    await renderCard(
+      withRefunds([refund(1, 2500, "order_route", { detail }), refund(2, 100)], 10000, {
+        items: [{ ...base.items[0]!, id: "line-1", name: "Toy", variantTitle: "Red" }],
+      }),
+    );
+    expect(screen.getByText(/By .*Ahmed/)).toBeInTheDocument();
+    expect(screen.getByText("Toy · Red × 2")).toBeInTheDocument();
+    expect(screen.getByText(new RegExp(`Shipping: .*5\\.00`))).toBeInTheDocument();
+    expect(screen.getByText("torn box")).toBeInTheDocument();
+    expect(screen.getByText(en.orderPage.refundNotNotified)).toBeInTheDocument();
+    expect(amountOf(en.orderPage.netPayment)).toBe(egp(7400));
+  });
+
   it("maps every source to one of the four labels and never shows a raw key", async () => {
     expect.hasAssertions();
     await renderCard(

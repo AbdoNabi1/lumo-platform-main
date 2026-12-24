@@ -192,6 +192,8 @@ export default async function OrderDetailPage({ params }: OrderDetailPageProps) 
               timeZone={settings.timezone}
               orderId={order.id}
               canComment={permissions.canComment}
+              refunds={order.refunds ?? []}
+              items={order.items}
             />
 
             <OrderAdvancedSection order={order} t={t} locale={locale} identity={identity} />

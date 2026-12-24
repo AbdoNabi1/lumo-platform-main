@@ -339,6 +339,10 @@ export interface OrderDetailItemDto {
   readonly variantTitle: string | null;
   readonly unitPriceMinor: number;
   readonly quantity: number;
+  /** Wave 3b-2b: units refunded from the refund page; absent from an older API. */
+  readonly refundedQuantity?: number;
+  /** Units held by a refund nobody has confirmed. */
+  readonly refundPendingQuantity?: number;
   readonly lineTotalMinor: number;
   /** Plan 2C-3: the line's picture; null/absent shows the placeholder. */
   readonly imageUrl?: string | null;
@@ -439,6 +443,19 @@ export interface OrderRefundDto {
   readonly currency: string;
   readonly source: OrderRefundSource;
   readonly refundedAt: string;
+  /** Wave 3b-2b: what staff chose on the refund page. Absent for any other refund, and from an older API. */
+  readonly detail?: {
+    readonly staffName: string | null;
+    /** For staff only. */
+    readonly reason: string | null;
+    readonly shippingMinor: number;
+    readonly notifyCustomer: boolean;
+    readonly lines: readonly {
+      readonly orderItemId: string;
+      readonly from: "unfulfilled" | "fulfilled";
+      readonly quantity: number;
+    }[];
+  };
 }
 
 export interface OrderDetailDto {

@@ -97,3 +97,22 @@ describe("PackingSlip (order operations Part 1)", () => {
     expect(screen.getByText("Note")).toBeInTheDocument();
   });
 });
+
+describe("PackingSlip with nothing left to pack (wave 3b-2b)", () => {
+  it.each([
+    ["en", en],
+    ["ar", ar],
+  ] as const)("says so instead of an empty table: %s", (locale, t) => {
+    render(
+      <PackingSlip
+        timeZone="UTC"
+        slip={slip({ lines: [] })}
+        shopName="Shop"
+        t={t}
+        locale={locale}
+      />,
+    );
+    expect(screen.getByText(t.packingSlips.nothingToPack)).toBeInTheDocument();
+    expect(screen.queryByRole("table")).toBeNull();
+  });
+});

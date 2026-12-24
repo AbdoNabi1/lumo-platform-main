@@ -1,9 +1,11 @@
 import type { ReactNode } from "react";
 import { Card, CardContent, CardHeader, CardTitle, Skeleton } from "@platform/ui";
-import type { OrderDetailDto } from "@/lib/api/orders";
+import type { OrderDetailDto, OrderRefundDto } from "@/lib/api/orders";
 import { fetchPaymentIntent } from "@/lib/api/payments";
 import { formatCurrency, formatLongDate, formatNumber } from "@/lib/format";
 import type { Locale } from "@/lib/i18n";
+import { isolateName } from "@/lib/orders/order-timeline";
+import { refundLines } from "@/lib/orders/refund-line";
 import { refundSourceLabel } from "@/lib/orders/refund-source-label";
 import { paymentMethodLabel } from "@/lib/payment-method-label";
 import type { Dictionary } from "@/messages/en";
@@ -177,6 +179,7 @@ export async function OrderPaymentCard({
               {refunds.map((refund) => (
                 <Line
                   key={refund.id}
+                  below={<RefundDetail refund={refund} items={order.items} money={money} t={t} />}
                   label={<bdi dir="auto">{refundSourceLabel(refund.source, t)}</bdi>}
                   note={
                     <time dateTime={refund.refundedAt} dir="ltr">
@@ -234,16 +237,56 @@ export async function OrderPaymentCard({
   );
 }
 
+/** What a refund made on the refund page was for; nothing for any other. */
+function RefundDetail({
+  refund,
+  items,
+  money,
+  t,
+}: {
+  readonly refund: OrderRefundDto;
+  readonly items: OrderDetailDto["items"];
+  readonly money: (amountMinor: number) => string;
+  readonly t: Dictionary;
+}) {
+  const { detail } = refund;
+  if (detail === undefined) return null;
+  const k = t.orderPage;
+  const author = isolateName(detail.staffName ?? t.orderTimeline.staff);
+  return (
+    <span className="text-muted-foreground flex flex-col break-words text-xs">
+      <span>{k.refundBy.replace("{author}", () => author)}</span>
+      {refundLines(refund, items).map((line) => (
+        <bdi key={line} dir="auto">
+          {line}
+        </bdi>
+      ))}
+      {detail.shippingMinor > 0 && (
+        <span>{k.refundShipping.replace("{amount}", () => money(detail.shippingMinor))}</span>
+      )}
+      {detail.reason !== null && (
+        <span dir="auto" className="whitespace-pre-wrap">
+          {detail.reason}
+        </span>
+      )}
+      {!detail.notifyCustomer && <span>{k.refundNotNotified}</span>}
+    </span>
+  );
+}
+
 function Line({
   label,
   note,
   value,
   strong = false,
+  below,
 }: {
   readonly label: ReactNode;
   readonly note?: ReactNode;
   readonly value: ReactNode;
   readonly strong?: boolean;
+  /** Smaller text under the label. */
+  readonly below?: ReactNode;
 }) {
   return (
     <div
@@ -253,11 +296,12 @@ function Line({
           : "flex items-baseline justify-between gap-3"
       }
     >
-      <dt className={strong ? "" : "text-muted-foreground"}>
+      <dt className={strong ? "" : "text-muted-foreground min-w-0"}>
         {label}
         {note != null && note !== "" && (
           <span className="text-muted-foreground ms-2 text-xs font-normal">{note}</span>
         )}
+        {below}
       </dt>
       <dd className="tabular-nums">{value}</dd>
     </div>

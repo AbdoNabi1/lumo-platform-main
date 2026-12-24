@@ -1,11 +1,12 @@
-import type { OrderHistoryEntryDto, TimelineEntryDto } from "@/lib/api/orders";
+import type { OrderHistoryEntryDto, OrderRefundDto, TimelineEntryDto } from "@/lib/api/orders";
 import type { Dictionary } from "@/messages/en";
 import { zonedDay } from "./zoned-time";
 
-/** One line of the merged timeline: a lifecycle event from `history`, or a staff entry. */
+/** One line of the merged timeline: a lifecycle event from `history`, a staff entry, or a recorded refund. */
 export type TimelineItem =
   | { readonly kind: "event"; readonly at: string; readonly event: OrderHistoryEntryDto }
-  | { readonly kind: "entry"; readonly at: string; readonly entry: TimelineEntryDto };
+  | { readonly kind: "entry"; readonly at: string; readonly entry: TimelineEntryDto }
+  | { readonly kind: "refund"; readonly at: string; readonly refund: OrderRefundDto };
 
 /** The lines of one shop calendar day (`yyyy-mm-dd`), newest first. */
 export interface TimelineDay {
@@ -22,9 +23,13 @@ export function mergeTimeline(
   history: readonly OrderHistoryEntryDto[],
   entries: readonly TimelineEntryDto[],
   timeZone: string,
+  refunds: readonly OrderRefundDto[] = [],
 ): readonly TimelineDay[] {
   const items: TimelineItem[] = [
     ...entries.map((entry): TimelineItem => ({ kind: "entry", at: entry.createdAt, entry })),
+    ...[...refunds]
+      .reverse()
+      .map((refund): TimelineItem => ({ kind: "refund", at: refund.refundedAt, refund })),
     ...[...history]
       .reverse()
       .map((event): TimelineItem => ({ kind: "event", at: event.occurredAt, event })),
