@@ -15,6 +15,7 @@ import type * as InventoryModule from "@platform/inventory";
 import type { WiredInventory } from "@platform/inventory";
 import type * as ReturnsModule from "@platform/returns";
 import type { ReturnStockPort, WiredReturns } from "@platform/returns";
+import { readNoRefunds } from "@platform/returns/testing";
 import type * as CompositionModule from "../composition";
 import type { AdminWiringDeps, WiredAdmin } from "../composition";
 import { InMemoryAuditTrail } from "../infrastructure/in-memory-audit-trail";
@@ -666,9 +667,10 @@ async function accepted() {
   const refunds: unknown[][] = [];
   const h = await boot({
     paymentsPort: {
+      readRefunds: readNoRefunds,
       requestRefund: (...args) => {
         refunds.push(args);
-        return Promise.resolve();
+        return Promise.resolve({ state: "completed" });
       },
     },
   });

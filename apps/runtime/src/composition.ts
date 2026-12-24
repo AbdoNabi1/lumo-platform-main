@@ -75,8 +75,11 @@ import {
 } from "@platform/security";
 import type {
   PaymentsPort as ReturnsPaymentsPort,
+  RefundRequestResult,
   RefundVerificationPort,
+  ReturnRefundAttempts,
 } from "@platform/returns";
+import { returnRefundAttempts } from "./return-refund-attempts";
 import {
   createRedis,
   RedisClaimLedger,
@@ -896,13 +899,46 @@ export class PrismaPaymentsPortAdapter implements ReturnsPaymentsPort {
     this.clock = clock;
   }
 
+  /** Every payment of the order in one read, whatever its currency. Never writes, never asks the provider. */
+  async readRefunds(
+    orderRef: string,
+    returnIds: readonly string[],
+    tenantId: string,
+  ): Promise<ReadonlyMap<string, ReturnRefundAttempts>> {
+    const intents = await runReadScoped(this.prisma, tenantId, (client) =>
+      client.paymentIntent.findMany({
+        where: { orderRef, tenantId },
+        include: { refunds: true },
+      }),
+    );
+    return returnRefundAttempts(
+      intents.flatMap((intent) =>
+        intent.refunds.map((refund) => ({
+          id: refund.id,
+          intentId: intent.id,
+          idempotencyKey: refund.idempotencyKey,
+          status: refund.status,
+          occurredAt: refund.occurredAt,
+          sentAt: refund.sentAt,
+          failureReason: refund.failureReason,
+        })),
+      ),
+      returnIds,
+      this.clock.now(),
+    );
+  }
+
+  /**
+   * A refund already recorded under the key is continued on the payment that holds it, BEFORE any balance is looked at:
+   * its own amount is part of what is no longer left (M9). Only a new refund picks a payment by what is left on it.
+   */
   async requestRefund(
     orderRef: string,
     amountMinor: number,
     currency: string,
     idempotencyKey: string,
     tenantId: string,
-  ): Promise<void> {
+  ): Promise<RefundRequestResult> {
     const intents = await runReadScoped(this.prisma, tenantId, (client) =>
       client.paymentIntent.findMany({
         where: { orderRef, tenantId, currency },
@@ -910,7 +946,18 @@ export class PrismaPaymentsPortAdapter implements ReturnsPaymentsPort {
       }),
     );
     const now = this.clock.now();
-    const target = intents.find((intent) => {
+    const recorded = intents.find((intent) =>
+      intent.refunds.some((refund) => refund.idempotencyKey === idempotencyKey),
+    );
+    // N15: the amount is the return's decision. A refund of another amount under its key is not this refund.
+    if (
+      recorded?.refunds.some(
+        (refund) => refund.idempotencyKey === idempotencyKey && refund.amountMinor !== amountMinor,
+      ) === true
+    ) {
+      return { state: "not_possible" };
+    }
+    const funded = intents.find((intent) => {
       const captured = intent.charges.reduce((sum, charge) => sum + charge.amountMinor, 0);
       // Payments' own rule (N5), not a copy of it: the domain check downstream agrees, and releases a
       // stale never-sent row before it reserves against its amount.
@@ -919,11 +966,12 @@ export class PrismaPaymentsPortAdapter implements ReturnsPaymentsPort {
         .reduce((sum, refund) => sum + refund.amountMinor, 0);
       return captured - refunded >= amountMinor;
     });
+    const target = recorded ?? funded;
     if (target === undefined) {
-      throw new Error(
-        `PrismaPaymentsPortAdapter: no payment intent for order "${orderRef}" (${currency}) has ` +
-          `sufficient remaining amount to refund ${amountMinor}`,
+      const unconfirmed = intents.some((intent) =>
+        intent.refunds.some((refund) => refund.status === "pending" && refund.sentAt !== null),
       );
+      return { state: unconfirmed ? "blocked" : "not_possible" };
     }
 
     const response = await this.payments.refundLifecycle({
@@ -933,13 +981,18 @@ export class PrismaPaymentsPortAdapter implements ReturnsPaymentsPort {
       currency,
       idempotencyKey,
     });
-    // Anything but 200 is not a paid refund: a 202 (not confirmed) must never read as success (N9).
-    if (response.status !== 200) {
-      throw new Error(
-        `PrismaPaymentsPortAdapter: refund execution failed (status ${response.status}): ` +
-          JSON.stringify(response.body),
-      );
+    // Each answer by its own name (N9): only a 200 is a paid refund, and an unknown answer is an error.
+    const { refundId, code } = (response.body ?? {}) as { refundId?: unknown; code?: unknown };
+    if (response.status === 200) return { state: "completed" };
+    if (response.status === 202 && typeof refundId === "string") {
+      return { state: "unconfirmed", refundId };
     }
+    if (response.status === 409 && code === "REFUND_REFUSED") return { state: "refused" };
+    if (response.status === 409 && code === "REFUND_UNCONFIRMED") return { state: "blocked" };
+    throw new Error(
+      `PrismaPaymentsPortAdapter: refund execution failed (status ${response.status}): ` +
+        JSON.stringify(response.body),
+    );
   }
 }
 

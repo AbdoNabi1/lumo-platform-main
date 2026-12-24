@@ -1427,6 +1427,7 @@ export const en = {
       SHIPMENT_STOCK_PENDING: "The shipment's stock deduction is still being processed.",
       USE_NAMED_ACTION: "This step has its own button.",
       UPDATE_REQUIRED: "This page is out of date. Reload it to continue.",
+      RETURN_REFUND_BLOCKED: "Another refund on this order isn't confirmed yet.",
     },
     refundCheckPayments:
       "The refund decision may be recorded, but no money movement is confirmed. Check Payments before anyone tries again.",
@@ -1458,6 +1459,12 @@ export const en = {
       USE_NAMED_ACTION:
         "This step has its own button. Reload the page and use it — nothing was changed.",
       UPDATE_REQUIRED: "This page is out of date. Reload it to continue — nothing was changed.",
+      RETURN_REFUND_BLOCKED:
+        "Another refund on this order isn't confirmed yet. Settle it on the order first. Nothing was changed.",
+      REFUND_UNCONFIRMED: "A refund on this payment isn't confirmed yet. Settle it on the order.",
+      REFUND_REFUSED: "The payment provider refused the refund. No money was returned.",
+      RETURN_REFUND_NOT_POSSIBLE:
+        "No payment on this order has enough left for this refund. No money was returned.",
     },
   },
   /**

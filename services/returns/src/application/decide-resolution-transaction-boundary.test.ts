@@ -4,7 +4,8 @@ import type { TenantScopedUnitOfWork } from "./ports";
 import type { ReturnRequest } from "../domain/return-request";
 import type { ReturnListing, ReturnRequestRepository } from "../domain/return-request-repository";
 import { DecideResolution } from "./return-lifecycle.use-cases";
-import type { PaymentsPort } from "./ports";
+import type { PaymentsPort, RefundRequestResult } from "./ports";
+import { readNoRefunds } from "../testing/scripted-payments-port";
 import { seedDecisionAcceptedReturn } from "../testing/accepted-return-fixture";
 
 /**
@@ -35,6 +36,7 @@ class TrackingUnitOfWork implements TenantScopedUnitOfWork {
 
 /** Records every call plus the Returns-side transaction openCount observed at call time. */
 class RecordingPaymentsPort implements PaymentsPort {
+  readonly readRefunds = readNoRefunds;
   readonly calls: Array<{
     orderRef: string;
     amountMinor: number;
@@ -52,7 +54,7 @@ class RecordingPaymentsPort implements PaymentsPort {
     amountMinor: number,
     currency: string,
     idempotencyKey: string,
-  ): Promise<void> {
+  ): Promise<RefundRequestResult> {
     this.calls.push({
       orderRef,
       amountMinor,
@@ -61,10 +63,12 @@ class RecordingPaymentsPort implements PaymentsPort {
       openCountAtCall: this.uow.openCount,
     });
     await this.onCall?.();
+    return { state: "completed" };
   }
 }
 
 class FailingPaymentsPort implements PaymentsPort {
+  readonly readRefunds = readNoRefunds;
   readonly calls: Array<{ idempotencyKey: string; openCountAtCall: number }> = [];
   constructor(private readonly uow: TrackingUnitOfWork) {}
 
@@ -73,7 +77,7 @@ class FailingPaymentsPort implements PaymentsPort {
     _amountMinor: number,
     _currency: string,
     idempotencyKey: string,
-  ): Promise<void> {
+  ): Promise<RefundRequestResult> {
     this.calls.push({ idempotencyKey, openCountAtCall: this.uow.openCount });
     throw new Error("simulated PSP refund failure");
   }
@@ -218,8 +222,10 @@ describe("Task 2/12 — exploit + fix proof: PaymentsPort.requestRefund must run
       },
     };
     const paymentsPort: PaymentsPort = {
+      readRefunds: readNoRefunds,
       requestRefund: async () => {
         trace.push("PSP CALL");
+        return { state: "completed" };
       },
     };
     const decideResolution = new DecideResolution({
@@ -238,7 +244,8 @@ describe("Task 2/12 — exploit + fix proof: PaymentsPort.requestRefund must run
       currency: "USD",
     });
 
-    expect(trace).toEqual(["BEGIN", "COMMIT", "PSP CALL"]);
+    // the first pair reads the return, to ask Payments about an unconfirmed refund before deciding
+    expect(trace).toEqual(["BEGIN", "COMMIT", "BEGIN", "COMMIT", "PSP CALL"]);
   });
 
   it("non-refund outcomes (replacement/repair) are unaffected — single transaction, unchanged shape", async () => {
@@ -246,6 +253,7 @@ describe("Task 2/12 — exploit + fix proof: PaymentsPort.requestRefund must run
     const uow = new TrackingUnitOfWork();
     const returnId = await buildAcceptedReturn(returns, uow);
     const paymentsPort: PaymentsPort = {
+      readRefunds: readNoRefunds,
       requestRefund: async () => {
         throw new Error("must never be called for a replacement outcome");
       },

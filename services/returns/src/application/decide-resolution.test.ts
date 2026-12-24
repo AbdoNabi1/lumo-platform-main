@@ -3,7 +3,8 @@ import type { Clock, IdGenerator } from "@platform/contracts";
 import type { ReturnRequest } from "../domain/return-request";
 import type { ReturnListing, ReturnRequestRepository } from "../domain/return-request-repository";
 import { DecideResolution } from "./return-lifecycle.use-cases";
-import type { PaymentsPort, RefundVerificationPort } from "./ports";
+import type { PaymentsPort, RefundRequestResult, RefundVerificationPort } from "./ports";
+import { readNoRefunds } from "../testing/scripted-payments-port";
 import { InMemoryTenantScopedUnitOfWork } from "../infrastructure/in-memory-unit-of-work";
 import { seedDecisionAcceptedReturn } from "../testing/accepted-return-fixture";
 
@@ -58,6 +59,7 @@ class FakeReturnRequestRepository implements ReturnRequestRepository {
 }
 
 class SpyPaymentsPort implements PaymentsPort {
+  readonly readRefunds = readNoRefunds;
   readonly calls: Array<{
     orderRef: string;
     amountMinor: number;
@@ -70,8 +72,9 @@ class SpyPaymentsPort implements PaymentsPort {
     amountMinor: number,
     currency: string,
     idempotencyKey: string,
-  ): Promise<void> {
+  ): Promise<RefundRequestResult> {
     this.calls.push({ orderRef, amountMinor, currency, idempotencyKey });
+    return { state: "completed" };
   }
 }
 

@@ -159,7 +159,8 @@ const IF_NEW: Record<ReturnOperation, Listed> = {
   ]),
   "reject-items": listed(["BUSINESS_RULE", "RETURN_STALE"]),
   close: listed(["BUSINESS_RULE"]),
-  resolution: listed(["BUSINESS_RULE"]),
+  // the codes that follow a stored decision (REFUND_UNCONFIRMED, REFUND_REFUSED, RETURN_REFUND_NOT_POSSIBLE) keep it
+  resolution: listed(["BUSINESS_RULE", "RETURN_REFUND_BLOCKED"]),
 };
 
 /** The only refusal that proves this intent can never commit: a return is accepted once. */

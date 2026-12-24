@@ -85,15 +85,64 @@ export interface NotificationPort {
   notify(orderRef: string, status: string, tenantId: string): Promise<void>;
 }
 
-/** Requests a refund from Payments — reference-only, retry-safe (idempotency key). The amount is caller-provided; Returns never calculates it. ADR-0014 (WP-10, T10.3): `tenantId` is an explicit per-call parameter. */
+/** What became of the money of one return, as Payments holds it. */
+export type RefundSettlement = "completed" | "unconfirmed" | "refused" | "not_started";
+
+/** Every refund Payments holds under the keys of one return (`<returnId>:refund` and `<returnId>:refund:<n>`). */
+export interface ReturnRefundAttempts {
+  readonly settlement: RefundSettlement;
+  /** The payment and the refund that decided `settlement`; null when there is none. */
+  readonly paymentIntentId: string | null;
+  readonly refundId: string | null;
+  /** The key of a refund that is still open, sent or not: only that key may continue it. */
+  readonly openKey: string | null;
+  /** The open refund was never sent and is still young enough that someone may be about to send it. */
+  readonly openMayStillBeSent: boolean;
+  /** How many refunds were ever recorded under this return's keys. */
+  readonly attempts: number;
+  /** A failed refund with no recorded reason: written before reasons were kept, so it does not prove nothing was paid. */
+  readonly unproven: boolean;
+  /** Any sent refund on the order's payments, this return's or not, whose outcome nobody knows yet. */
+  readonly orderHasUnconfirmed: boolean;
+}
+
+export const NO_RETURN_REFUNDS: ReturnRefundAttempts = {
+  settlement: "not_started",
+  paymentIntentId: null,
+  refundId: null,
+  openKey: null,
+  openMayStillBeSent: false,
+  attempts: 0,
+  unproven: false,
+  orderHasUnconfirmed: false,
+};
+
+/** Only `completed` means money was returned. */
+export type RefundRequestResult =
+  | { readonly state: "completed" }
+  /** Sent, and nobody knows yet whether it was paid. */
+  | { readonly state: "unconfirmed"; readonly refundId: string }
+  | { readonly state: "refused" }
+  /** Not sent: another refund on the payment is unconfirmed. */
+  | { readonly state: "blocked" }
+  /** Not sent: no payment of the order has this much left, or the key belongs to another amount. */
+  | { readonly state: "not_possible" };
+
+/** Refunds through Payments — reference-only, retry-safe (idempotency key). The amount is caller-provided; Returns never calculates it. ADR-0014 (WP-10, T10.3): `tenantId` is an explicit per-call parameter. */
 export interface PaymentsPort {
+  /** Read-only. Answers for every id asked about; a failed read rejects, it never reads as "not started". */
+  readRefunds(
+    orderRef: string,
+    returnIds: readonly string[],
+    tenantId: string,
+  ): Promise<ReadonlyMap<string, ReturnRefundAttempts>>;
   requestRefund(
     orderRef: string,
     amountMinor: number,
     currency: string,
     idempotencyKey: string,
     tenantId: string,
-  ): Promise<void>;
+  ): Promise<RefundRequestResult>;
 }
 
 /**

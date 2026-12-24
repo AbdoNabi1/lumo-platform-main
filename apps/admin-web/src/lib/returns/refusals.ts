@@ -194,7 +194,9 @@ const REFUSED: Readonly<Record<ReturnOperation, ListedRefusals>> = {
   ]),
   "reject-items": listed(["BUSINESS_RULE", "RETURN_STALE"]),
   close: listed(["BUSINESS_RULE"]),
-  resolution: listed(["BUSINESS_RULE"]),
+  // only the refusal given BEFORE anything was decided; REFUND_UNCONFIRMED, REFUND_REFUSED and
+  // RETURN_REFUND_NOT_POSSIBLE follow a stored decision
+  resolution: listed(["BUSINESS_RULE", "RETURN_REFUND_BLOCKED"]),
 };
 
 export function settlementOf(
