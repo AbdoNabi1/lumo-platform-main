@@ -157,10 +157,16 @@ describe.runIf(Boolean(databaseUrl))("PrismaSalesSummaryQuery net sales (integra
 
   it("only units of this shop's paid refund requests leave the top products (wave 3b-2b)", async () => {
     expect.hasAssertions();
+    const { order: sold } = fixtureA.find((one) => one.key === "fullRefundViaRecord") ?? {};
+    await prisma.orderItem.updateMany({
+      where: { tenantId: tenantA, orderId: sold?.id.toString() ?? "" },
+      data: { quantity: 3 },
+    });
     const request = async (
       key: ListFixtureKey,
       state: "open" | "done" | "void",
       tenantId = tenantA,
+      quantity = 3,
     ) => {
       const { order } = fixtureA.find((entry) => entry.key === key) ?? {};
       if (order === undefined) throw new Error(`no fixture order ${key}`);
@@ -184,14 +190,14 @@ describe.runIf(Boolean(databaseUrl))("PrismaSalesSummaryQuery net sales (integra
             create: order.items.map((item) => ({
               orderItemId: item.id.toString(),
               source: "unfulfilled",
-              quantity: item.quantity,
+              quantity,
               amountMinor: 1000,
             })),
           },
         },
       });
     };
-    // 2026-10-10 holds only `fullRefundViaRecord`, one unit at 10.00
+    // 2026-10-10 holds only `fullRefundViaRecord`, now three units at 10.00
     const top = async () =>
       (
         await sales.summarize({
@@ -206,8 +212,10 @@ describe.runIf(Boolean(databaseUrl))("PrismaSalesSummaryQuery net sales (integra
     await request("fullRefundViaRecord", "open");
     await request("fullRefundViaRecord", "void");
     await request("fullRefundViaRecord", "done", tenantB);
-    expect(await top()).toEqual([[1, 1000]]);
-    await request("fullRefundViaRecord", "done");
+    expect(await top()).toEqual([[3, 3000]]);
+    await request("fullRefundViaRecord", "done", tenantA, 1);
+    expect(await top()).toEqual([[2, 2000]]);
+    await request("fullRefundViaRecord", "done", tenantA, 2);
     expect(await top()).toEqual([]);
   });
 });
