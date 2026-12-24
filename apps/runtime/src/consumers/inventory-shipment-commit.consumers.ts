@@ -39,25 +39,12 @@ export const INVENTORY_CANCEL_CLEANUP_GROUP = "inventory.cancel-cleanup";
  * Both consumers hold the order's row lock across several stock commits plus a release (and, for a cancellation,
  * wait on it), which Prisma's 5 s interactive-transaction default cannot cover.
  */
-const CONSUMER_TRANSACTION_OPTIONS = { timeoutMs: 30_000, maxWaitMs: 10_000 } as const;
+export const CONSUMER_TRANSACTION_OPTIONS = { timeoutMs: 30_000, maxWaitMs: 10_000 } as const;
 
-/**
- * The ONE stock coordinator both handlers share — the same class the synchronous cancellation adapter and the
- * reconciler use, over the production Prisma stores (the worker has no `wireAdmin`).
- */
-export function buildOrderStockCleanup(
-  core: RuntimeCore,
-  /** The coordinator's logger; defaults to the core's. The reconciler's instance gets an anomaly-throttled one. */
-  logger: RuntimeCore["logger"] = core.logger,
-): OrderStockCleanup {
-  const stock = {
-    prisma: core.prisma,
-    serializer: core.serializer,
-    idGenerator: core.idGenerator,
-    clock: core.clock,
-  };
+/** The production Prisma stores a worker-side stock transaction reads and writes (the worker has no `wireAdmin`). */
+export function buildOrderStockStores(core: RuntimeCore) {
   const context = rootEventContext(core.idGenerator);
-  return new OrderStockCleanup({
+  return {
     fulfilments: new PrismaFulfillmentOrderRepository({
       prisma: core.prisma,
       outbox: new OutboxWriter({
@@ -81,10 +68,30 @@ export function buildOrderStockCleanup(
       context,
     }),
     ledger: new PrismaInventoryAdjustmentLog({ prisma: core.prisma }),
+    lockOrder: (tx: unknown, tenantId: string, orderId: string) =>
+      lockOrderForStock(tx as TransactionClient, tenantId, orderId),
+  };
+}
+
+/**
+ * The ONE stock coordinator both handlers share — the same class the synchronous cancellation adapter and the
+ * reconciler use, over the production Prisma stores (the worker has no `wireAdmin`).
+ */
+export function buildOrderStockCleanup(
+  core: RuntimeCore,
+  /** The coordinator's logger; defaults to the core's. The reconciler's instance gets an anomaly-throttled one. */
+  logger: RuntimeCore["logger"] = core.logger,
+): OrderStockCleanup {
+  const stock = {
+    prisma: core.prisma,
+    serializer: core.serializer,
+    idGenerator: core.idGenerator,
+    clock: core.clock,
+  };
+  return new OrderStockCleanup({
+    ...buildOrderStockStores(core),
     commit: wireCommitFulfillmentStock(stock),
     release: wireReleaseOrderReservations(stock),
-    lockOrder: (tx, tenantId, orderId) =>
-      lockOrderForStock(tx as TransactionClient, tenantId, orderId),
     logger,
   });
 }
