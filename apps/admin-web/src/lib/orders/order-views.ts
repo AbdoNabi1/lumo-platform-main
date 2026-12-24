@@ -94,6 +94,8 @@ export interface OrderActionPermissions {
   readonly canCapture: boolean;
   /** `payments:confirm_cod_collection` (admin only — money): bulk "Mark cash as received". */
   readonly canMarkCashReceived: boolean;
+  /** `orders:refund` (operator, admin): the refund page. */
+  readonly canRefund: boolean;
   /** `payments:refund` (admin only — money): checks and settles a refund that is not confirmed. */
   readonly canSettleRefund: boolean;
   /** `orders:edit_note` (operator, admin): the Notes card's pencil. */
@@ -111,6 +113,7 @@ export const NO_ORDER_ACTIONS: OrderActionPermissions = {
   canShip: false,
   canCapture: false,
   canMarkCashReceived: false,
+  canRefund: false,
   canSettleRefund: false,
   canEditNote: false,
   canTag: false,
@@ -126,6 +129,7 @@ export function orderActionPermissionsFor(role: string | undefined): OrderAction
     canShip: true,
     canCapture: true,
     canMarkCashReceived: role === "admin",
+    canRefund: true,
     canSettleRefund: role === "admin",
     canEditNote: true,
     canTag: true,

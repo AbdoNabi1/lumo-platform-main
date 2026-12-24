@@ -5,7 +5,7 @@ import { Button, Input, Label } from "@platform/ui";
 import { resolveReturnAction } from "@/app/orders/[orderId]/returns/actions";
 import { formatCurrency } from "@/lib/format";
 import type { Locale } from "@/lib/i18n";
-import { toMinorUnits } from "@/lib/products/money";
+import { typedMinorUnits } from "@/lib/products/money";
 import { RESOLUTION_OUTCOMES, type ResolutionOutcomeValue } from "@/lib/returns/list-dto";
 import { wholeNumber } from "@/lib/returns/whole-number";
 import { AcceptDialog } from "./accept-dialog";
@@ -13,17 +13,6 @@ import { OperationShell } from "./operation-shell";
 import { canPress, formShown, returnIntent, type ReturnFormProps } from "./return-form";
 import { useConfirm } from "./use-confirm";
 import { useReturnOperation, type ReturnIntent } from "./use-return-operation";
-
-/**
- * "1,250.75" is money; "10,50" is not: read as grouping it would be a hundred times what was meant, so a separator that
- * does not group thousands is refused and typed again.
- */
-const DIGIT = "[0-9٠-٩]";
-const GROUPED = new RegExp(`^${DIGIT}{1,3}(?:[,٬ ]${DIGIT}{3})+(?:[.٫]${DIGIT}+)?$`);
-function typedMinor(typed: string, currency: string): number | null {
-  const text = typed.trim();
-  return /[,٬ ]/.test(text) && !GROUPED.test(text) ? null : toMinorUnits(text, currency);
-}
 
 const outcomeOf = (intent: ReturnIntent) => intent.fields.find(([name]) => name === "outcome")?.[1];
 
@@ -79,7 +68,7 @@ export function ResolutionForm(
   const eligible =
     fresh && returnRequest.status === "items_accepted" && returnRequest.refundOutcome === null;
   const visible = formShown(permitted, eligible, handle);
-  const parsed = outcome === "refund" ? typedMinor(typed, currency) : null;
+  const parsed = outcome === "refund" ? typedMinorUnits(typed, currency) : null;
   // the action's own limit, so nothing is confirmed that it would then refuse
   const minor = parsed === null ? null : wholeNumber(String(parsed));
   const complete = outcome !== "" && (outcome !== "refund" || minor !== null);

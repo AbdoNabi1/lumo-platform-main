@@ -57,6 +57,15 @@ export function refundAnswer(orderId: string) {
   };
 }
 
+/** The refund page's route: money that moved, or a refund nobody has confirmed. Nothing else is an answer. */
+export function refundUnitsAnswer(
+  value: unknown,
+): value is RefundPaidAnswer | RefundUnconfirmedAnswer {
+  if (!isRecord(value)) return false;
+  if (value["state"] !== undefined) return value["state"] === "unconfirmed" && sent(value);
+  return paid(value);
+}
+
 export function isRefundUnconfirmed(answer: RefundAnswer): answer is RefundUnconfirmedAnswer {
   return "state" in answer;
 }

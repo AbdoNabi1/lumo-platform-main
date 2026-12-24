@@ -23,8 +23,8 @@ import {
 } from "@/lib/api/orders";
 import { confirmCodCollection, fetchPaymentIntent } from "@/lib/api/payments";
 import { fetchOrdersPage } from "@/lib/api/orders";
-import { isRefundUnconfirmed } from "@/lib/orders/refund-answer";
-import { refundConflict, refundUnknown, type RefundActionState } from "@/lib/orders/refund-state";
+import { refundResultState } from "@/lib/orders/refund-result";
+import { refundUnknown, type RefundActionState } from "@/lib/orders/refund-state";
 import { accountRefusal } from "@/lib/returns/account-guard";
 import { uuid } from "@/lib/returns/check";
 import { FULFILLMENT_UI_VERSION } from "@/lib/fulfillment/ui-version";
@@ -174,35 +174,13 @@ export async function refundOrderAction(
   // answer was — the API may answer an error AFTER the money moved (recording failed or timed out), so
   // an error never proves nothing happened. Revalidate on every resolved outcome and on a rejection;
   // the returns above made no call and so invalidate nothing.
-  let result: Awaited<ReturnType<typeof refundOrder>>;
-  try {
-    result = await refundOrder(
-      orderId,
-      newIdempotencyKey(),
-      ...(attemptId.length > 0 ? [attemptId] : []),
-    );
-  } catch {
-    revalidateOrder(orderId);
-    return refundUnknown(t.refundState.lost);
-  }
+  const result = await refundOrder(
+    orderId,
+    newIdempotencyKey(),
+    ...(attemptId.length > 0 ? [attemptId] : []),
+  ).catch(() => null);
   revalidateOrder(orderId);
-  switch (result.outcome) {
-    case "ok":
-      return isRefundUnconfirmed(result.data)
-        ? refundUnknown(t.refundState.justSent)
-        : { status: "success" };
-    case "conflict":
-      return refundConflict(result.code, t);
-    case "error":
-      return refundUnknown(
-        result.code === "REFUND_NOT_RECORDED" ? t.refundState.notRecorded : t.refundState.lost,
-      );
-    default: {
-      const said = toFormState(result, t.formErrors);
-      const message = said.status === "error" ? said.message : t.refundState.lost;
-      return { ...refundUnknown(message), kind: "refused" };
-    }
-  }
+  return refundResultState(result, t);
 }
 
 function revalidateOrder(orderId: string): void {

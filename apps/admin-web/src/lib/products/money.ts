@@ -42,6 +42,18 @@ export function toMinorUnits(text: string, currency: string): number | null {
   return Number.isSafeInteger(minor) ? minor : null;
 }
 
+const DIGIT = "[0-9٠-٩]";
+const GROUPED = new RegExp(`^${DIGIT}{1,3}(?:[,٬ ]${DIGIT}{3})+(?:[.٫]${DIGIT}+)?$`);
+
+/**
+ * {@link toMinorUnits} for money that is about to be paid out. "1,250.75" is an amount; "10,50" is not: read as grouping
+ * it would be a hundred times what was meant, so a separator that does not group thousands is refused and typed again.
+ */
+export function typedMinorUnits(typed: string, currency: string): number | null {
+  const text = typed.trim();
+  return /[,٬ ]/.test(text) && !GROUPED.test(text) ? null : toMinorUnits(text, currency);
+}
+
 /** Minor units to the plain text an input shows ("150.50"); no grouping, always `exponent` decimals. */
 export function fromMinorUnits(minor: number, currency: string): string {
   const exponent = currencyExponent(currency);
