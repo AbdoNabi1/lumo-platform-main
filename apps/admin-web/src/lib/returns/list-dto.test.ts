@@ -197,3 +197,26 @@ describe("historical rows stay readable", () => {
     }
   });
 });
+
+describe("what became of a decided refund", () => {
+  const listed = (refund: Json): Json =>
+    returnListJson({ items: [returnJson({ status: "refund_requested", ...refund })] });
+
+  it("is optional (an older API), and every state is read with or without a payment", () => {
+    expect(isReturnListDto(listed({}))).toBe(true);
+    for (const refundSettlement of ["completed", "unconfirmed", "refused", "not_started"]) {
+      for (const refundPaymentIntentId of [null, "intent-1"]) {
+        expect(isReturnListDto(listed({ refundSettlement, refundPaymentIntentId }))).toBe(true);
+      }
+    }
+  });
+
+  it.each([
+    { refundSettlement: "paid" },
+    { refundSettlement: null },
+    { refundSettlement: "completed", refundPaymentIntentId: "" },
+    { refundSettlement: "completed", refundPaymentIntentId: 1 },
+  ])("refuses %j rather than guess", (refund) => {
+    expect(isReturnListDto(listed(refund))).toBe(false);
+  });
+});

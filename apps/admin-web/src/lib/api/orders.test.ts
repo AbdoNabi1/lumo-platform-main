@@ -11,6 +11,7 @@ vi.mock("jose", () => ({
 }));
 
 const {
+  fetchOrder,
   fetchOrdersPage,
   fetchRecentOrders,
   createOrderFromCheckout,
@@ -256,15 +257,110 @@ describe("T5.2 write functions", () => {
     });
   });
 
-  it("refundOrder posts to /orders/:orderId/refund with no body", async () => {
-    const fetchMock = stubOk();
-    const result = await refundOrder("order-1", "key-3");
-    expect(result.outcome).toBe("ok");
-    const [url, init] = requestOf(fetchMock);
-    expect(url).toBe("http://runtime.test/api/v1/orders/order-1/refund");
-    expect(init.method).toBe("POST");
-    expect(init.body).toBeUndefined();
-    expect((init.headers as Record<string, string>)["idempotency-key"]).toBe("key-3");
+  describe("refundOrder", () => {
+    const PAID = { refundId: "refund-1", refundedMinor: 1000 };
+    const UNCONFIRMED = {
+      state: "unconfirmed",
+      refundId: "refund-1",
+      amountMinor: 1000,
+      currency: "EGP",
+    };
+
+    it("names the attempt in the body, and waits longer than the usual 8 seconds", async () => {
+      expect.hasAssertions();
+      const timer = vi.spyOn(globalThis, "setTimeout");
+      const fetchMock = stubOk(PAID);
+      expect(await refundOrder("order-1", "key-3", "attempt-1")).toEqual({
+        outcome: "ok",
+        data: PAID,
+      });
+      const [url, init] = requestOf(fetchMock);
+      expect(url).toBe("http://runtime.test/api/v1/orders/order-1/refund");
+      expect(init.method).toBe("POST");
+      expect(JSON.parse(init.body as string)).toEqual({ attemptId: "attempt-1" });
+      expect((init.headers as Record<string, string>)["idempotency-key"]).toBe("key-3");
+      expect(timer).toHaveBeenCalledWith(expect.any(Function), 30_000);
+      timer.mockRestore();
+    });
+
+    it("sends no body at all without an attempt", async () => {
+      expect.hasAssertions();
+      const fetchMock = stubOk(PAID);
+      await refundOrder("order-1", "key-3");
+      expect(requestOf(fetchMock)[1].body).toBeUndefined();
+    });
+
+    it("hands over a 202 as it is: the caller must see that it is not confirmed", async () => {
+      expect.hasAssertions();
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse(202, UNCONFIRMED)));
+      expect(await refundOrder("order-1", "key-3", "attempt-1")).toEqual({
+        outcome: "ok",
+        data: UNCONFIRMED,
+      });
+    });
+
+    it("reads the answer of an order without a linked payment as paid", async () => {
+      expect.hasAssertions();
+      stubOk({ orderId: "order-1", status: "refunded" });
+      expect((await refundOrder("order-1", "key-3")).outcome).toBe("ok");
+    });
+
+    it.each([
+      {},
+      { refundId: "refund-1" },
+      { state: "unconfirmed" },
+      { ...UNCONFIRMED, amountMinor: "1000" },
+      { state: "something_new", refundId: "refund-1", refundedMinor: 1000 },
+      { orderId: "order-2", status: "refunded" },
+      null,
+    ])("does not know what %j means, so it is no success", async (body) => {
+      expect.hasAssertions();
+      stubOk(body);
+      expect((await refundOrder("order-1", "key-3")).outcome).toBe("error");
+    });
+  });
+
+  describe("fetchOrder: the unconfirmed refund", () => {
+    const REFUND = {
+      refundId: "refund-1",
+      amountMinor: 1000,
+      currency: "EGP",
+      sentAt: "2026-12-24T08:00:00.000Z",
+      provider: "paymob",
+      canSettle: false,
+    };
+    const read = (unconfirmedRefund?: unknown) => {
+      stubOk({
+        id: "order-1",
+        items: [],
+        ...(unconfirmedRefund === undefined ? {} : { unconfirmedRefund }),
+      });
+      return fetchOrder("order-1");
+    };
+
+    it("is optional, and read as sent", async () => {
+      expect.hasAssertions();
+      expect((await read()).outcome).toBe("ok");
+      expect(await read(REFUND)).toMatchObject({
+        outcome: "ok",
+        order: { unconfirmedRefund: REFUND },
+      });
+    });
+
+    it.each([
+      null,
+      {},
+      { ...REFUND, refundId: "" },
+      { ...REFUND, amountMinor: 0 },
+      { ...REFUND, amountMinor: 1.5 },
+      { ...REFUND, currency: null },
+      { ...REFUND, sentAt: undefined },
+      { ...REFUND, provider: 1 },
+      { ...REFUND, canSettle: "yes" },
+    ])('a malformed one is an unexpected answer, never "no refund": %j', async (refund) => {
+      expect.hasAssertions();
+      expect((await read(refund)).outcome).toBe("error");
+    });
   });
 
   it("advanceOrder posts toStatus to /orders/:orderId/advance", async () => {

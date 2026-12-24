@@ -1,4 +1,6 @@
+import { refundSettlementAnswer, type RefundSettlementAnswer } from "@/lib/orders/refund-answer";
 import { getAdminApi, mutateAdminApi, type MutationResult } from "./client";
+import { PROVIDER_TIMEOUT_MS } from "./provider-timeout";
 
 export interface PaymentIntentDto {
   readonly id: string;
@@ -118,5 +120,40 @@ export function confirmCodCollection(
     `/api/v1/payment-intents/${encodeURIComponent(paymentIntentId)}/cod-collection`,
     { method: "POST", body: { collectedAmountMinor, currency }, idempotencyKey },
     isUnknown,
+  );
+}
+
+function refundPath(paymentIntentId: string, refundId: string, action: string): string {
+  const [intent, refund] = [encodeURIComponent(paymentIntentId), encodeURIComponent(refundId)];
+  return `/api/v1/payment-intents/${intent}/refunds/${refund}/${action}`;
+}
+
+/** Asks the provider again about an unconfirmed refund (`payments:refund`). Never sends money. */
+export function checkRefund(
+  paymentIntentId: string,
+  refundId: string,
+  idempotencyKey: string,
+): Promise<MutationResult<RefundSettlementAnswer>> {
+  return mutateAdminApi(
+    refundPath(paymentIntentId, refundId, "check"),
+    { method: "POST", idempotencyKey, timeoutMs: PROVIDER_TIMEOUT_MS },
+    refundSettlementAnswer(refundId),
+  );
+}
+
+/**
+ * Staff say whether an unconfirmed refund was paid (`payments:refund`). The provider is asked first and its answer wins,
+ * so `state` in the reply, not `outcome` in the request, is what happened.
+ */
+export function settleRefund(
+  paymentIntentId: string,
+  refundId: string,
+  input: { readonly outcome: "paid" | "not_paid"; readonly note: string },
+  idempotencyKey: string,
+): Promise<MutationResult<RefundSettlementAnswer>> {
+  return mutateAdminApi(
+    refundPath(paymentIntentId, refundId, "settlement"),
+    { method: "POST", body: input, idempotencyKey, timeoutMs: PROVIDER_TIMEOUT_MS },
+    refundSettlementAnswer(refundId),
   );
 }

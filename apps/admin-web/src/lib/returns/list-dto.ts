@@ -37,6 +37,9 @@ export type RestockOutcomeKind = (typeof RESTOCK_OUTCOMES)[number];
 export const RESOLUTION_OUTCOMES = ["refund", "replacement", "repair"] as const;
 export type ResolutionOutcomeValue = (typeof RESOLUTION_OUTCOMES)[number];
 
+export const REFUND_SETTLEMENTS = ["completed", "unconfirmed", "refused", "not_started"] as const;
+export type RefundSettlementValue = (typeof REFUND_SETTLEMENTS)[number];
+
 export interface ReturnInspectionDto {
   readonly state: "full" | "legacy" | "review";
   readonly passed: boolean | null;
@@ -120,6 +123,12 @@ export interface ReturnV2Dto {
   readonly refundOutcome: ResolutionOutcomeValue | null;
   readonly refundAmountMinor: number | null;
   readonly refundCurrency: string | null;
+  /**
+   * Wave 3b-2a: what became of the decided refund, and the payment that holds it. Absent = none was decided, Payments
+   * could not be read, or an older API; it never means "not started".
+   */
+  readonly refundSettlement?: RefundSettlementValue;
+  readonly refundPaymentIntentId?: string | null;
   /** Present while the return is `inspection_completed`. */
   readonly acceptPreview?: AcceptPreviewDto;
   readonly acceptDecision: {
@@ -273,6 +282,8 @@ const returnFields = shape({
   refundOutcome: nullable(oneOf(...RESOLUTION_OUTCOMES)),
   refundAmountMinor: nullable(finite),
   refundCurrency: nullable(text),
+  refundSettlement: optional(oneOf(...REFUND_SETTLEMENTS)),
+  refundPaymentIntentId: optional(nullable(filled)),
   acceptDecision: nullable(shape({ actorId: text, actorLabel: optional(text), decidedAt: text })),
 });
 
