@@ -1053,6 +1053,8 @@ export const en = {
     confirm: "Refund",
     done: "{amount} was refunded.",
     doneAgain: "This refund of {amount} went through. It was paid once.",
+    earlierUnpaid:
+      "That refund was never paid, so no money was returned. Press Refund to send a new one.",
     attemptMismatch:
       "This refund was already sent with other details. Check the order, then start again.",
     quantitiesChanged: "Some of these items can no longer be refunded. Check the quantities.",

@@ -128,6 +128,9 @@ export function RefundForm({
   // the field the API refused stays marked until something is typed
   const [typedSince, setTypedSince] = useState<RefundActionState | null>(null);
   const refusal = !busy && answer.status === "error" ? answer : null;
+  // a repeat of a refund that was found unpaid meanwhile: nobody refused anything now
+  const refusalText =
+    reused && refusal?.message === t.refundState.refused ? k.earlierUnpaid : refusal?.message;
   const refusedField = (name: string) =>
     refusal !== null && typedSince !== answer && refusal.fieldErrors[name] !== undefined;
   const type = (change: Partial<RefundDraft>) => {
@@ -207,7 +210,7 @@ export function RefundForm({
       </p>
       {refusal !== null && unconfirmedRefund === undefined && (
         <p role="alert" id={fieldId("refusal")} className="text-destructive text-sm">
-          {refusal.message}
+          {refusalText}
         </p>
       )}
       {!open && !done && (
@@ -449,7 +452,7 @@ export function RefundForm({
         confirmLabel={busy ? k.submitting : k.confirm}
         pending={busy}
         disabled={busy || !confirm.stands}
-        refusal={confirm.ticket?.sent && refusal !== null ? refusal.message : null}
+        refusal={confirm.ticket?.sent ? (refusalText ?? null) : null}
         onConfirm={() => confirm.confirm(send)}
       >
         <div className="flex flex-col gap-1 text-sm">

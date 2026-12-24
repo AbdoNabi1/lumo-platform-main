@@ -25,6 +25,7 @@ export function OrderHeader({
   t,
   locale,
   canArchive = false,
+  mayRefund = true,
   identity,
 }: {
   readonly order: OrderDetailDto;
@@ -32,6 +33,8 @@ export function OrderHeader({
   readonly locale: Locale;
   /** `orders:archive`, from the session's role on the server; no Archive / Unarchive when false. */
   readonly canArchive?: boolean;
+  /** `orders:refund`, from the session's role on the server; no Refund at all when false. */
+  readonly mayRefund?: boolean;
   /** The account the page was opened with: a refund is sent only under it. */
   readonly identity?: ReturnIdentity;
 }) {
@@ -79,16 +82,18 @@ export function OrderHeader({
         <p className="text-muted-foreground mt-1 text-sm">{placed}</p>
       </div>
       <div className="flex flex-wrap items-start gap-2">
-        <OrderRefundButton
-          orderId={order.id}
-          enabled={order.canRefund ?? order.refundable}
-          confirmMessage={confirmRefund}
-          href={refundHref(order)}
-          {...(identity === undefined ? {} : { identity })}
-          balanceMinor={order.refundableBalanceMinor}
-          blocked={order.unconfirmedRefund !== undefined}
-          t={t}
-        />
+        {mayRefund && (
+          <OrderRefundButton
+            orderId={order.id}
+            enabled={order.canRefund ?? order.refundable}
+            confirmMessage={confirmRefund}
+            href={refundHref(order)}
+            {...(identity === undefined ? {} : { identity })}
+            balanceMinor={order.refundableBalanceMinor}
+            blocked={order.unconfirmedRefund !== undefined}
+            t={t}
+          />
+        )}
         <OrderMoreActions
           orderId={order.id}
           canArchive={canArchive}

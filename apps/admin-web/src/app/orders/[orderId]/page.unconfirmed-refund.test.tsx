@@ -191,6 +191,13 @@ describe("the card", () => {
     },
   );
 
+  it("a viewer is offered no Refund that could only lead to a locked page", async () => {
+    mocks.role = "viewer";
+    await show(order());
+    expect(screen.queryByRole("link", { name: en.orderPage.refund })).toBeNull();
+    expect(screen.queryByRole("button", { name: en.orderPage.refund })).toBeNull();
+  });
+
   it("is not there without one, and both Refunds go to the refund page", async () => {
     await show(order());
     expect(card()).toBeNull();

@@ -24,6 +24,9 @@ const CLOSED_PAYMENT_STATUSES: ReadonlySet<string> = new Set([
   "failed",
 ]);
 
+/** The money had come in, whatever went back since. */
+const PAID_STATUSES: ReadonlySet<string> = new Set(["paid", "partially_refunded", "refunded"]);
+
 /** "3 items" / "منتجين" — the plural form comes from the locale's own rules. */
 function itemsNote(count: number, locale: Locale, t: Dictionary): string {
   const category = new Intl.PluralRules(locale).select(count);
@@ -87,9 +90,7 @@ export async function OrderPaymentCard({
 
   // What the customer has paid: the captured amount when Payments says so; a legacy paid order with no
   // intent to ask was paid in full; otherwise nothing.
-  const paid =
-    payment?.capturedAmountMinor ??
-    (order.paymentStatus === "paid" || order.paymentStatus === "partially_refunded" ? total : 0);
+  const paid = payment?.capturedAmountMinor ?? (PAID_STATUSES.has(order.paymentStatus) ? total : 0);
   const pending = order.paymentStatus === "pending";
   const balance = Math.max(total - paid, 0);
 

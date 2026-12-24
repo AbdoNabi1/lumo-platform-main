@@ -116,6 +116,7 @@ export default async function OrderDetailPage({ params }: OrderDetailPageProps) 
           t={t}
           locale={locale}
           canArchive={permissions.canArchive}
+          mayRefund={permissions.canRefund}
           identity={identity}
         />
 
@@ -196,7 +197,13 @@ export default async function OrderDetailPage({ params }: OrderDetailPageProps) 
               items={order.items}
             />
 
-            <OrderAdvancedSection order={order} t={t} locale={locale} identity={identity} />
+            <OrderAdvancedSection
+              order={order}
+              t={t}
+              locale={locale}
+              identity={identity}
+              mayRefund={permissions.canRefund}
+            />
           </div>
 
           <div className="flex flex-col gap-6">

@@ -362,6 +362,24 @@ describe("an answer that is not a paid refund", () => {
     expect(await screen.findByRole("status")).toHaveTextContent("It was paid once");
   });
 
+  it("found unpaid meanwhile: says that, not that the provider refused, and the next press is a new one", async () => {
+    await show();
+    type(amount(), "1");
+    const dialog = await confirm(new Error("connection lost"));
+    await dialog.findByRole("alert");
+    // an admin settled it as not paid; the API then refuses this attempt for good
+    mocks.refundUnitsAction.mockResolvedValueOnce(refundConflict("REFUND_REFUSED", en));
+    fireEvent.click(dialog.getByRole("button", { name: en.refundPage.confirm }));
+    expect(await dialog.findByText(en.refundPage.earlierUnpaid)).toBeInTheDocument();
+    expect(dialog.queryByText(en.refundState.refused)).toBeNull();
+    mocks.refundUnitsAction.mockResolvedValueOnce(SUCCESS);
+    fireEvent.click(dialog.getByRole("button", { name: en.refundPage.confirm }));
+    await settled();
+    expect(posted(1)["attemptId"]).toBe(posted(0)["attemptId"]);
+    expect(posted(2)["attemptId"]).not.toBe(posted(0)["attemptId"]);
+    expect(await screen.findByRole("status")).toHaveTextContent(/was refunded/);
+  });
+
   it("other choices are another refund", async () => {
     await show();
     type(amount(), "1");

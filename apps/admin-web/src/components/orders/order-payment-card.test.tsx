@@ -482,6 +482,12 @@ describe("OrderPaymentCard — the order's recorded refunds and Net payment (wav
     expect(screen.getByText(en.orderDetail.paymentUnavailable)).toBeInTheDocument();
   });
 
+  it("fully refunded and the payment unreadable (an operator): the customer had still paid it all", async () => {
+    expect.hasAssertions();
+    await renderCard(withRefunds([refund(1, 10000)], 10000, { paymentStatus: "refunded" }), null);
+    expect(amountOf(en.orderPage.paidByCustomer)).toBe(egp(10000));
+  });
+
   it("R5: total 10000 / records 10000 / status refunded / Payments unavailable -> net 0.00, never negative", async () => {
     expect.hasAssertions();
     await renderCard(withRefunds([refund(1, 10000)], 10000, { paymentStatus: "refunded" }), null);

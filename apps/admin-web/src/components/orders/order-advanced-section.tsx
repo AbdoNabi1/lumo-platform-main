@@ -22,11 +22,14 @@ export function OrderAdvancedSection({
   t,
   locale,
   identity,
+  mayRefund = true,
 }: {
   readonly order: OrderDetailDto;
   readonly t: Dictionary;
   readonly locale: Locale;
   readonly identity?: ReturnIdentity;
+  /** `orders:refund`, from the session's role on the server. */
+  readonly mayRefund?: boolean;
 }) {
   return (
     <details className="border-border bg-card group rounded-2xl border">
@@ -46,7 +49,7 @@ export function OrderAdvancedSection({
             <OrderLifecycleActions
               orderId={order.id}
               status={order.status}
-              canRefund={order.canRefund ?? order.refundable}
+              canRefund={mayRefund && (order.canRefund ?? order.refundable)}
               {...(identity === undefined ? {} : { identity })}
               balanceMinor={order.refundableBalanceMinor}
               refundHref={refundHref(order)}
