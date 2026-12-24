@@ -1258,7 +1258,7 @@ export const en = {
     confirmOther: "This records the decision. It can't be undone.",
     confirm: "Record decision",
     summaryRefund: "Refund: {amount}",
-    refundDone: "Refund decision recorded. Check the money in Payments.",
+    refundDone: "Refund decision recorded. The return shows what is known of the money.",
     replacementDone: "Replacement decided.",
     repairDone: "Repair decided.",
     storedAmount: "Stored decision: {amount}.",

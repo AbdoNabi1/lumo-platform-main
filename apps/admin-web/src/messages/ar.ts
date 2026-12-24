@@ -1187,7 +1187,7 @@ export const ar: Dictionary = {
     confirmOther: "ده بيسجّل القرار. ومينفعش ترجع فيه.",
     confirm: "سجّل القرار",
     summaryRefund: "استرداد: {amount}",
-    refundDone: "قرار الاسترداد اتسجّل. راجع الفلوس في المدفوعات.",
+    refundDone: "قرار الاسترداد اتسجّل. المرتجع مكتوب فيه اللي نعرفه عن الفلوس.",
     replacementDone: "القرار: استبدال.",
     repairDone: "القرار: تصليح.",
     storedAmount: "القرار المتسجّل: {amount}.",

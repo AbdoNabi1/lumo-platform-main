@@ -2,7 +2,7 @@
 
 import { startTransition, useActionState, useEffect, useId, useRef, useState } from "react";
 import { AlertTriangleIcon } from "lucide-react";
-import { Button, Card, CardContent, Label } from "@platform/ui";
+import { Button, Card, CardContent, CardHeader, CardTitle, Label } from "@platform/ui";
 import { checkRefundAction, settleRefundAction } from "@/app/orders/refund-actions";
 import { formatCurrency, formatLongDate } from "@/lib/format";
 import type { Locale } from "@/lib/i18n";
@@ -26,6 +26,12 @@ interface Settlement {
   readonly note: string;
 }
 
+/** The provider itself, whose dashboard staff look at; not how the customer paid ("Card (Paymob)"). */
+function providerName(provider: string, t: Dictionary): string {
+  const names: Readonly<Record<string, string>> = { paymob: "Paymob", stripe: "Stripe" };
+  return names[provider] ?? paymentMethodLabel(provider, t);
+}
+
 const fill = (template: string, values: Readonly<Record<string, string>>) =>
   template.replace(/\{(\w+)\}/g, (slot, name: string) => values[name] ?? slot);
 
@@ -38,6 +44,7 @@ export function UnconfirmedRefundSlot({
   orderId,
   paymentIntentId,
   refund,
+  refundedMinor,
   canSettle,
   identity,
   locale,
@@ -47,6 +54,8 @@ export function UnconfirmedRefundSlot({
   readonly orderId: string;
   readonly paymentIntentId: string | null;
   readonly refund?: UnconfirmedRefundDto | undefined;
+  /** What the order's paid refunds come to; an older API does not say. */
+  readonly refundedMinor?: number | undefined;
   /** `payments:refund` (admin). */
   readonly canSettle: boolean;
   readonly identity: ReturnIdentity;
@@ -76,11 +85,13 @@ export function UnconfirmedRefundSlot({
   );
   /** Whether the last press was a settlement: only then is a provider's answer news. */
   const [settling, setSettling] = useState(false);
+  const [refundedThen, setRefundedThen] = useState(refundedMinor);
 
   const send = (refundId: string, settlement?: Settlement) => {
     if (locked.current || paymentIntentId === null) return;
     locked.current = true;
     setSettling(settlement !== undefined);
+    setRefundedThen(refundedMinor);
     const data = new FormData();
     data.set("orderId", orderId);
     data.set("paymentIntentId", paymentIntentId);
@@ -103,7 +114,7 @@ export function UnconfirmedRefundSlot({
     focusIfLost(shown === undefined ? ORDER_TITLE_ID : UNCONFIRMED_REFUND_TITLE_ID);
   }, [shown]);
 
-  const provider = refund === undefined ? "" : paymentMethodLabel(refund.provider, t);
+  const provider = refund === undefined ? "" : providerName(refund.provider, t);
   // kept from the card that was answered: the provider's name is still needed once the refund is gone
   const [named, setNamed] = useState(provider);
   if (provider !== "" && provider !== named) setNamed(provider);
@@ -112,6 +123,8 @@ export function UnconfirmedRefundSlot({
     // an answer about an earlier refund says nothing about the one on screen
     if (busy || state.status !== "settled") return "";
     if (refund !== undefined && refund.refundId !== state.refundId) return "";
+    // a later refund was paid: "not paid" beside it would be read as being about that one
+    if (state.state === "refused" && refundedMinor !== refundedThen) return "";
     const said = {
       completed: k.confirmedPaid,
       refused: k.confirmedNotPaid,
@@ -137,15 +150,18 @@ export function UnconfirmedRefundSlot({
         </p>
         {refund !== undefined && (
           <Card role="region" aria-labelledby={UNCONFIRMED_REFUND_TITLE_ID}>
-            <CardContent className="flex flex-col gap-3">
-              <h2
+            <CardHeader>
+              <CardTitle
+                as="h2"
                 id={UNCONFIRMED_REFUND_TITLE_ID}
                 tabIndex={-1}
-                className="flex items-center gap-2 text-lg font-semibold"
+                className="flex items-center gap-2"
               >
                 <AlertTriangleIcon aria-hidden="true" className="text-warning size-5 shrink-0" />
                 {k.title}
-              </h2>
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-3">
               <p className="text-sm">
                 {sentence(k.body, {
                   amount: <bdi className="tabular-nums">{amount}</bdi>,

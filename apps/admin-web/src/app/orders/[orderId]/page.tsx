@@ -91,6 +91,8 @@ export default async function OrderDetailPage({ params }: OrderDetailPageProps) 
         <StatePanel
           icon={<AlertTriangleIcon aria-hidden="true" className="size-5" />}
           message={t.orderDetail.error}
+          // the re-read after a lost refund can land here, without the button that said it was lost
+          note={t.returnScreen.refundUnread}
           backLabel={t.orderDetail.back}
         />
       </AppShell>
@@ -123,6 +125,7 @@ export default async function OrderDetailPage({ params }: OrderDetailPageProps) 
               orderId={order.id}
               paymentIntentId={order.paymentRef}
               refund={order.unconfirmedRefund}
+              refundedMinor={order.refundedMinor}
               canSettle={permissions.canSettleRefund}
               identity={identity}
               locale={locale}
@@ -255,10 +258,12 @@ async function OrderCarrierSection({
 function StatePanel({
   icon,
   message,
+  note,
   backLabel,
 }: {
   readonly icon: ReactNode;
   readonly message: string;
+  readonly note?: string;
   readonly backLabel: string;
 }) {
   return (
@@ -267,6 +272,7 @@ function StatePanel({
         <CardContent className="text-muted-foreground flex flex-col items-center gap-4 px-4 py-12 text-center sm:px-5">
           {icon}
           <p role="note">{message}</p>
+          {note !== undefined && <p>{note}</p>}
           <Button variant="outline" asChild>
             <Link href="/orders">
               <ArrowLeftIcon aria-hidden="true" className="rtl:-scale-x-100" />

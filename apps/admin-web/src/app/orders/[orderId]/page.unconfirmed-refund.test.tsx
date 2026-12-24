@@ -116,6 +116,7 @@ const unconfirmed = (over: Record<string, unknown> = {}) =>
   order({
     canRefund: false,
     refundableBalanceMinor: 0,
+    refundedMinor: 0,
     unconfirmedRefund: { ...REFUND, ...over },
   });
 
@@ -176,7 +177,9 @@ describe("the card", () => {
       await show(unconfirmed());
       const text = card(t)?.textContent ?? "";
       expect(text).toContain(money);
-      expect(text).toContain(t.orderPage.paymentMethodName.paymob);
+      // the provider by its own name: this is about its dashboard, not about how the customer paid
+      expect(text).toContain("Paymob");
+      expect(text).not.toContain(t.orderPage.paymentMethodName.paymob);
       expect(text).toContain(locale === "en" ? "December 24, 2026" : "ديسمبر");
       expect(text).not.toContain("{");
       expect(document.body.textContent).not.toMatch(/0[abc]000000-/);
@@ -372,6 +375,26 @@ describe("an admin says what happened", () => {
       state === "refused" ? en.refundState.confirmedNotPaid : en.refundState.still,
     );
     expect(storage.data.size).toBe(left);
+  });
+});
+
+describe("what is said does not outlive what it is about", () => {
+  it('"not paid" goes once a later refund is paid; "paid" stays', async () => {
+    mocks.checkRefundAction.mockResolvedValueOnce(settled("refused", "provider"));
+    const { again } = await show(unconfirmed({}));
+    fireEvent.click(button(en.refundState.checkAgain)!);
+    await screen.findByText(en.refundState.confirmedNotPaid);
+    await again(order({ refundedMinor: 0 }));
+    expect(screen.getByText(en.refundState.confirmedNotPaid)).toBeInTheDocument();
+    await again(order({ refundedMinor: 1050, canRefund: false, refundableBalanceMinor: 0 }));
+    expect(screen.queryByText(en.refundState.confirmedNotPaid)).toBeNull();
+  });
+
+  it("an order that cannot be read after a refund still says to check it", async () => {
+    mocks.fetchOrder.mockResolvedValue({ outcome: "error", message: "down" });
+    render(await OrderDetailPage({ params: Promise.resolve({ orderId: ORDER_ID }) }));
+    expect(screen.getByText(en.orderDetail.error)).toBeInTheDocument();
+    expect(screen.getByText(en.returnScreen.refundUnread)).toBeInTheDocument();
   });
 });
 
