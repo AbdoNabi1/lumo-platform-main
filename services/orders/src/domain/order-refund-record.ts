@@ -43,6 +43,13 @@ export function isOrderRefundUuid(value: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
 }
 
+/**
+ * `<returnId>:refund`, and `<returnId>:refund:<n>` for the attempts after a refused one. The applied backfill
+ * migration knows only the first form: no numbered key existed when it ran.
+ */
+const RETURN_REFUND_KEY =
+  /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):refund(?::[1-9]\d*)?$/i;
+
 /** SQL's NULL-key history exception is backfill; live missing keys are payments_route. */
 export function classifyRefundSource(
   key: string | null | undefined,
@@ -52,13 +59,7 @@ export function classifyRefundSource(
   // PostgreSQL renders UUIDs as lowercase text. Prefix comparison itself is case-sensitive.
   const normalizedOrderId = orderId.toLowerCase();
   if (key.startsWith(`${normalizedOrderId}:order-refund`)) return "order_route";
-  const prefix = key.slice(0, 36);
-  if (
-    key.length === 43 &&
-    key.slice(36).toLowerCase() === ":refund" &&
-    isOrderRefundUuid(prefix) &&
-    prefix.toLowerCase() !== normalizedOrderId
-  )
-    return "returns";
+  const owner = RETURN_REFUND_KEY.exec(key)?.[1];
+  if (owner !== undefined && owner.toLowerCase() !== normalizedOrderId) return "returns";
   return "payments_route";
 }
