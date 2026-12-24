@@ -75,6 +75,18 @@ const resolutionBody = z.object({
   amountMinor: z.number().int().positive().optional(),
   currency: z.string().length(3).optional(),
 });
+/** No body, or staff's word that an earlier unproven failure paid nothing. Never an amount: it is the decided one. */
+const finishRefundBody = z
+  .object({
+    previousNotPaid: z.literal(true).optional(),
+    note: z.string().trim().min(1).max(500).optional(),
+  })
+  .strict()
+  .refine((body) => (body.previousNotPaid === undefined) === (body.note === undefined), {
+    message: "previousNotPaid and note go together",
+    path: ["note"],
+  })
+  .optional();
 const returnByOrderParams = z.object({ orderId: z.string().min(1) });
 
 /** `ReturnRequest` (`@platform/returns`) is an `Entity` — same DTO discipline as {@link toOrderListItemDto}. */
@@ -640,6 +652,22 @@ export function returnsRoutes(admin: WiredAdmin): readonly RouteDefinition[] {
           returnId: params.returnId,
           ...body,
           tenantId: context.tenantId,
+        }),
+    }),
+    defineRoute({
+      method: "POST",
+      path: "/returns/:returnId/refund/finish",
+      version: 1,
+      permission: "payments:refund",
+      // Not transport-idempotent: a stored answer would hide what became of an unconfirmed refund. The key of the
+      // attempt, kept by Payments, is what makes a repeat safe.
+      summary: "Send a decided refund that was never paid (safe to repeat; 202 = not confirmed)",
+      schema: { params: returnIdParams, body: finishRefundBody },
+      handle: ({ params, body, context }) =>
+        admin.returns.finishRefund(context.principal, {
+          returnId: params.returnId,
+          tenantId: context.tenantId,
+          ...(body?.note === undefined ? {} : { previousNotPaid: { note: body.note } }),
         }),
     }),
   ] as readonly RouteDefinition[];

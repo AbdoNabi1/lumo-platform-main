@@ -164,4 +164,14 @@ export class ReturnsAdminController {
     }
     return this.returns.resolution(input);
   }
+
+  /** Sends a decided refund that was never paid. It moves money, so it needs `payments:refund`. */
+  async finishRefund(
+    principal: Principal,
+    input: WithoutActor<Parameters<ReturnsController["finishRefund"]>[0]>,
+  ): Promise<AdminResponse> {
+    const denied = await this.guard.ensure(principal, "payments:refund");
+    if (denied) return denied;
+    return this.returns.finishRefund({ ...input, actorId: principal.id });
+  }
 }

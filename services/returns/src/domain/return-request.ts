@@ -824,6 +824,34 @@ export class ReturnRequest extends AggregateRoot<ReturnRequestProps> {
     this.recordAttempt("resolution", "succeeded", occurredAt, decision.outcome);
   }
 
+  /**
+   * Someone asked for the decided refund to be sent (again): stored BEFORE the money, so a close at the same moment can
+   * see it. `notPaidNote` is their word that an earlier, unproven failure really paid nothing; those are only ever added.
+   */
+  recordRefundFinish(actorId: string, occurredAt: Date, notPaidNote?: string): void {
+    const by = requireActor(actorId);
+    const note = requireNote(notPaidNote);
+    if (this.props.status.value !== "refund_requested") {
+      throw new BusinessRuleError(
+        `Cannot send the refund of a return that is "${this.props.status.value}"`,
+      );
+    }
+    const at = occurredAt.toISOString();
+    const said = this.props.storedDecision["refundNotPaid"];
+    this.props.storedDecision = {
+      ...this.props.storedDecision,
+      refundFinish: { actorId: by, at },
+      ...(note === undefined
+        ? {}
+        : {
+            refundNotPaid: [
+              ...(Array.isArray(said) ? (said as unknown[]) : []),
+              { actorId: by, at, note },
+            ],
+          }),
+    };
+  }
+
   close(eventId: string, occurredAt: Date): void {
     this.transition("closed", eventId, occurredAt);
   }

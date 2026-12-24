@@ -1428,6 +1428,8 @@ export const en = {
       USE_NAMED_ACTION: "This step has its own button.",
       UPDATE_REQUIRED: "This page is out of date. Reload it to continue.",
       RETURN_REFUND_BLOCKED: "Another refund on this order isn't confirmed yet.",
+      RETURN_REFUND_NOT_DECIDED: "This return has no refund decision.",
+      RETURN_REFUND_UNPROVEN: "An earlier refund failed without proof that nothing was paid.",
     },
     refundCheckPayments:
       "The refund decision may be recorded, but no money movement is confirmed. Check Payments before anyone tries again.",
@@ -1461,6 +1463,9 @@ export const en = {
       UPDATE_REQUIRED: "This page is out of date. Reload it to continue — nothing was changed.",
       RETURN_REFUND_BLOCKED:
         "Another refund on this order isn't confirmed yet. Settle it on the order first. Nothing was changed.",
+      RETURN_REFUND_NOT_DECIDED: "This return has no refund decision. Nothing was changed.",
+      RETURN_REFUND_UNPROVEN:
+        "An earlier refund failed without proof that nothing was paid. Check the payment provider's dashboard first. Nothing was changed.",
       REFUND_UNCONFIRMED: "A refund on this payment isn't confirmed yet. Settle it on the order.",
       REFUND_REFUSED: "The payment provider refused the refund. No money was returned.",
       RETURN_REFUND_NOT_POSSIBLE:

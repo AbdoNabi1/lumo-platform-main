@@ -392,7 +392,7 @@ export interface DecideResolutionDeps extends ReturnLifecycleDeps {
 }
 
 /** The refusal that names what happened to a refund's money; nothing for a paid one. */
-function refundRefusal(result: RefundRequestResult): ReturnRefusalError | undefined {
+export function refundRefusal(result: RefundRequestResult): ReturnRefusalError | undefined {
   switch (result.state) {
     case "completed":
       return undefined;

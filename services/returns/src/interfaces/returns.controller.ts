@@ -9,6 +9,10 @@ import type {
   GetReturnByOrder,
   GetReturnByOrderInput,
 } from "../application/get-return-by-order.use-case";
+import type {
+  FinishReturnRefund,
+  FinishReturnRefundInput,
+} from "../application/finish-return-refund.use-case";
 import type { InspectItems, InspectItemsInput } from "../application/inspect-items.use-case";
 import type {
   ListReturnsByOrder,
@@ -45,6 +49,7 @@ export interface ReturnsControllerDeps {
   readonly acceptItems: AcceptItems;
   readonly advanceReturn: AdvanceReturn;
   readonly decideResolution: DecideResolution;
+  readonly finishReturnRefund: FinishReturnRefund;
   readonly getReturnByOrder: GetReturnByOrder;
   readonly listReturnsByOrder: ListReturnsByOrder;
 }
@@ -124,6 +129,12 @@ export class ReturnsController {
 
   async resolution(input: DecideResolutionInput): Promise<ControllerResponse> {
     return present(await this.deps.decideResolution.execute(input), 200);
+  }
+
+  /** 200 = paid. 202 = sent, not confirmed: NOT success. */
+  async finishRefund(input: FinishReturnRefundInput): Promise<ControllerResponse> {
+    const result = await this.deps.finishReturnRefund.execute(input);
+    return present(result, result.ok && result.value.state === "unconfirmed" ? 202 : 200);
   }
 
   async getByOrder(input: GetReturnByOrderInput): Promise<ControllerResponse> {
