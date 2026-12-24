@@ -3,6 +3,7 @@ import type { RuntimeCore } from "../composition";
 import {
   SHIPMENT_COMMIT_SCHEMA_ITEMS,
   KIND_CHECK_FIVE_KINDS,
+  KIND_CHECK_SEVEN_KINDS,
   KIND_CHECK_SIX_KINDS,
   SUPPORTED_KIND_CHECK_DEFINITIONS,
   SUPPORTED_ORDER_SHIPMENT_CHECK_DEFINITIONS,
@@ -66,10 +67,37 @@ describe("six-kind bridge (3b-1b-3 T1a)", () => {
     const { core } = coreAnswering(async () => withDefinition("check:kind", definition));
     return probeShipmentCommitSchema(core);
   };
-  it("SUPPORTED_KIND_CHECK_DEFINITIONS is exactly [five-kind, six-kind], in that order", () => {
+  // What Postgres will print for `kind IN (...six..., 'order_refund')`, the CHECK of wave 3b-2b-2.
+  const seven = six.replace("'order_return'::text]", "'order_return'::text, 'order_refund'::text]");
+  it("SUPPORTED_KIND_CHECK_DEFINITIONS is exactly [five, six, seven kinds], in that order", () => {
     expect(KIND_CHECK_FIVE_KINDS).toBe(MIGRATION_KIND_CHECK);
     expect(KIND_CHECK_SIX_KINDS).toBe(six);
-    expect(SUPPORTED_KIND_CHECK_DEFINITIONS).toEqual([MIGRATION_KIND_CHECK, six]);
+    expect(KIND_CHECK_SEVEN_KINDS).toBe(seven);
+    expect(SUPPORTED_KIND_CHECK_DEFINITIONS).toEqual([MIGRATION_KIND_CHECK, six, seven]);
+  });
+  it("the seven-kind CHECK that adds order_refund is ready before its migration exists", async () => {
+    await expect(verdict(seven)).resolves.toEqual({ ready: true, missing: [] });
+  });
+  it.each([
+    [
+      "an eighth kind",
+      seven.replace("'order_refund'::text]", "'order_refund'::text, 'other'::text]"),
+    ],
+    [
+      "order_refund before order_return",
+      seven.replace(
+        "'order_return'::text, 'order_refund'::text",
+        "'order_refund'::text, 'order_return'::text",
+      ),
+    ],
+    [
+      "seven kinds AND an exclusion",
+      seven
+        .replace("CHECK ((kind", "CHECK (((kind")
+        .replace("])))", "]))) AND (kind <> 'order_shipment'::text))"),
+    ],
+  ])("seven-kind family: %s is NOT ready", async (_name, definition) => {
+    await expect(verdict(definition)).resolves.toEqual({ ready: false, missing: ["check:kind"] });
   });
   it("the six-kind CHECK of migration 20261214000000 is ready", async () => {
     await expect(verdict(six)).resolves.toEqual({ ready: true, missing: [] });
