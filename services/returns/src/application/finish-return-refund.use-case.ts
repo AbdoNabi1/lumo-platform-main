@@ -36,11 +36,19 @@ export interface FinishReturnRefundDeps {
   readonly paymentsPort: PaymentsPort;
 }
 
-/** The open attempt is continued; otherwise a new one is numbered by how many there were. */
-function refundKey(returnId: string, refunds: ReturnRefundAttempts): string {
-  if (refunds.openKey !== null) return refunds.openKey;
-  const first = `${returnId}:refund`;
-  return refunds.attempts === 0 ? first : `${first}:${refunds.attempts}`;
+/** The open attempt is continued; otherwise a new one is numbered by how many there were. The first has no number. */
+function nextAttempt(
+  returnId: string,
+  refunds: ReturnRefundAttempts,
+): { readonly key: string; readonly attempt: number } {
+  if (refunds.openKey !== null) {
+    return {
+      key: refunds.openKey,
+      attempt: Number(/:refund:(\d+)$/i.exec(refunds.openKey)?.[1] ?? 0),
+    };
+  }
+  const attempt = refunds.attempts;
+  return { key: `${returnId}:refund${attempt === 0 ? "" : `:${attempt}`}`, attempt };
 }
 
 /**
@@ -102,9 +110,11 @@ export class FinishReturnRefund implements UseCase<
       );
     }
 
+    const { key, attempt } = nextAttempt(returnId, refunds);
     const recorded = await this.record(
       input,
       actor.value,
+      attempt,
       needsConfirmation ? confirmation.value : undefined,
     );
     if (!recorded.ok) return recorded;
@@ -113,7 +123,7 @@ export class FinishReturnRefund implements UseCase<
       orderRef,
       amountMinor,
       currency,
-      refundKey(returnId, refunds),
+      key,
       input.tenantId,
     );
     if (refund.state === "unconfirmed") return ok({ ...answer, ...refund });
@@ -125,6 +135,7 @@ export class FinishReturnRefund implements UseCase<
   private record(
     input: ReturnIdInput,
     actorId: string,
+    attempt: number,
     notPaidNote: string | undefined,
   ): Promise<Result<ReturnRequest, DomainError>> {
     return withTransactionRetry(5, () =>
@@ -132,7 +143,7 @@ export class FinishReturnRefund implements UseCase<
         const current = await this.deps.returns.findById(input.returnId, input.tenantId, tx);
         if (current === null) return err(new NotFoundError("Return request not found"));
         try {
-          current.recordRefundFinish(actorId, this.deps.clock.now(), notPaidNote);
+          current.recordRefundFinish(actorId, this.deps.clock.now(), attempt, notPaidNote);
         } catch (error) {
           if (isDomainError(error)) return err(error);
           throw error;

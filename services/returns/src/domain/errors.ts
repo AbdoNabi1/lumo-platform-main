@@ -28,6 +28,8 @@ export const RETURN_REFUSAL_STATUS = {
   RESTOCK_UNAVAILABLE: 409,
   // the resolution was NOT decided: another refund on the order is sent and unconfirmed
   RETURN_REFUND_BLOCKED: 409,
+  // Close: the decided refund is not paid
+  RETURN_REFUND_NOT_COMPLETED: 409,
   // Finish: the return has no refund decision to finish
   RETURN_REFUND_NOT_DECIDED: 409,
   // Finish: an old failed refund does not prove that nothing was paid; staff must say so first

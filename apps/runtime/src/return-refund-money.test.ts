@@ -21,6 +21,7 @@ const STAFF = "staff-admin";
 const KEY = `${RETURN}:refund`;
 const SECOND = 1_000;
 const MINUTE = 60 * SECOND;
+const HOUR = 60 * MINUTE;
 
 const timeout = () => {
   throw new Error("timed out");
@@ -161,6 +162,12 @@ async function shop(captured: readonly number[] = [400]) {
         ...target,
         actorId: STAFF,
         ...(note === undefined ? {} : { previousNotPaid: { note } }),
+      }),
+    close: (note?: string) =>
+      wired.returns.advance({
+        ...target,
+        toStatus: "closed",
+        ...(note === undefined ? {} : { withoutRefund: { note, actorId: STAFF } }),
       }),
     /** `[key, status]` of every refund on a payment. */
     rows: async (index = 0) =>
@@ -333,5 +340,58 @@ describe("a return's refund, end to end", () => {
       body: { code: "RETURN_REFUND_NOT_POSSIBLE" },
     });
     expect(s.provider.sent).toEqual([]);
+  });
+
+  it("closes only once the money is back, and never without it while nobody knows", async () => {
+    const s = await shop();
+    s.provider.onRefund = timeout;
+    await s.resolve();
+    s.advance(HOUR);
+    expect(await s.close()).toMatchObject({
+      status: 409,
+      body: { code: "RETURN_REFUND_NOT_COMPLETED" },
+    });
+    expect(await s.close("cash given")).toMatchObject({
+      status: 409,
+      body: { code: "REFUND_UNCONFIRMED" },
+    });
+    s.provider.outcome = "completed";
+    await s.finish();
+    expect((await s.close()).status).toBe(200);
+    expect(await s.status()).toBe("closed");
+    expect(s.provider.sent).toEqual([400]);
+  });
+
+  it("a refund paid under a later key closes the return too", async () => {
+    const s = await shop();
+    s.provider.onRefund = refuse;
+    await s.resolve();
+    s.provider.onRefund = () => undefined;
+    await s.finish();
+    expect((await s.close()).status).toBe(200);
+  });
+
+  it("a return closed without a refund is never paid afterwards", async () => {
+    const s = await shop();
+    s.provider.onRefund = refuse;
+    await s.resolve();
+    s.provider.onRefund = () => undefined;
+    expect((await s.close("cash given")).status).toBe(200);
+    expect(await s.finish()).toMatchObject({ status: 409, body: { code: "BUSINESS_RULE" } });
+    expect(s.provider.sent).toHaveLength(1);
+  });
+
+  it("a return is not closed without a refund while Finish is sending the next attempt", async () => {
+    const s = await shop();
+    s.provider.onRefund = refuse;
+    await s.resolve();
+    let during: unknown;
+    s.provider.onRefund = async () => {
+      during = await s.close("cash given");
+    };
+    expect((await s.finish()).status).toBe(200);
+    expect(during).toMatchObject({ status: 409, body: { code: "REFUND_UNCONFIRMED" } });
+    expect(await s.status()).toBe("refund_requested");
+    expect((await s.close()).status).toBe(200);
   });
 });

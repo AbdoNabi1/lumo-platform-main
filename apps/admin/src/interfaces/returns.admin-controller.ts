@@ -119,13 +119,25 @@ export class ReturnsAdminController {
     return this.returns.acceptDecision({ ...input, actorId: principal.id });
   }
 
+  /** Closing a return without the refund that was decided gives up money the customer is owed: `payments:refund` too. */
   async advance(
     principal: Principal,
-    input: Parameters<ReturnsController["advance"]>[0],
+    {
+      withoutRefund,
+      ...input
+    }: Omit<Parameters<ReturnsController["advance"]>[0], "withoutRefund"> & {
+      readonly withoutRefund?: { readonly note: string };
+    },
   ): Promise<AdminResponse> {
     const denied = await this.guard.ensure(principal, "returns:advance");
     if (denied) return denied;
-    return this.returns.advance(input);
+    if (withoutRefund === undefined) return this.returns.advance(input);
+    const refundDenied = await this.guard.ensure(principal, "payments:refund");
+    if (refundDenied) return refundDenied;
+    return this.returns.advance({
+      ...input,
+      withoutRefund: { note: withoutRefund.note, actorId: principal.id },
+    });
   }
 
   async getByOrder(

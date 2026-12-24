@@ -158,7 +158,7 @@ function buildController(
     inspectItems: new InspectItems(lifecycleDeps),
     rejectItems: new RejectItems(lifecycleDeps),
     acceptItems: new AcceptItems({ ...lifecycleDeps, orders, stock }),
-    advanceReturn: new AdvanceReturn(lifecycleDeps),
+    advanceReturn: new AdvanceReturn({ ...lifecycleDeps, paymentsPort }),
     decideResolution: new DecideResolution({ ...lifecycleDeps, paymentsPort, refundVerification }),
     finishReturnRefund: new FinishReturnRefund({ ...lifecycleDeps, paymentsPort }),
     getReturnByOrder: new GetReturnByOrder({ returnRequests: returns, unitOfWork, orders }),

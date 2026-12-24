@@ -110,7 +110,11 @@ describe("FinishReturnRefund", () => {
     ]);
     expect(openAtCall).toBe(0);
     // recorded before the money: a close at the same moment can see that someone is sending
-    expect(storedAtCall).toEqual({ actorId: HARNESS_STAFF, at: expect.any(String) as string });
+    expect(storedAtCall).toEqual({
+      actorId: HARNESS_STAFF,
+      at: expect.any(String) as string,
+      attempt: 0,
+    });
     expect((await h.load()).status.value).toBe("refund_requested");
   });
 
@@ -125,10 +129,13 @@ describe("FinishReturnRefund", () => {
     ["refused once", { settlement: "refused", attempts: 1 }, `${KEY}:1`],
     ["refused twice", { settlement: "refused", attempts: 2 }, `${KEY}:2`],
   ])("uses the right key when the refund was %s", async (_name, refunds, key) => {
-    const { payments, finish } = await decided();
+    const { h, payments, finish } = await decided();
     payments.refunds = refunds;
     expect(codeOf(await finish())).toBe("completed");
     expect(keysOf(payments)).toEqual([key]);
+    expect((await h.load()).storedDecision["refundFinish"]).toMatchObject({
+      attempt: Number(key.split(":refund:")[1] ?? 0),
+    });
   });
 
   it("answers a paid refund as done, sends nothing and stores nothing, even on a closed return", async () => {

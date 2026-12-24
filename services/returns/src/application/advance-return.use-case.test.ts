@@ -12,6 +12,7 @@ import {
   HARNESS_TENANT,
   lifecycleHarness,
 } from "../testing/lifecycle-harness";
+import { ScriptedPaymentsPort } from "../testing/scripted-payments-port";
 import { AdvanceReturn } from "./return-lifecycle.use-cases";
 
 type Harness = ReturnType<typeof lifecycleHarness>;
@@ -78,8 +79,16 @@ async function at(h: Harness, status: ReturnStatusValue): Promise<void> {
   }
 }
 
+/** Payments says every refund is paid; `close-refund-return.use-case.test.ts` covers the ones that are not. */
+const paid = new ScriptedPaymentsPort();
+paid.refunds = { settlement: "completed", attempts: 1 };
+
 const advance = (h: Harness, toStatus: ReturnStatusValue, returnId = HARNESS_RETURN) =>
-  new AdvanceReturn(h.deps).execute({ tenantId: HARNESS_TENANT, returnId, toStatus });
+  new AdvanceReturn({ ...h.deps, paymentsPort: paid }).execute({
+    tenantId: HARNESS_TENANT,
+    returnId,
+    toStatus,
+  });
 
 describe("AdvanceReturn (generic transition: closes only)", () => {
   beforeEach(() => {
@@ -103,7 +112,7 @@ describe("AdvanceReturn (generic transition: closes only)", () => {
     }
   });
 
-  it("still closes from each closable status (rejected, items_rejected, refund/replacement/repair requested)", async () => {
+  it("still closes from each closable status (rejected, items_rejected, replacement/repair requested, a paid refund)", async () => {
     for (const from of [
       "rejected",
       "items_rejected",

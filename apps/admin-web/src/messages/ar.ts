@@ -1319,6 +1319,7 @@ export const ar: Dictionary = {
       USE_NAMED_ACTION: "الخطوة دي ليها زرار لوحدها.",
       UPDATE_REQUIRED: "الصفحة دي قديمة. حدّثها عشان تكمّل.",
       RETURN_REFUND_BLOCKED: "في استرداد تاني على الطلب ده لسه مش متأكد.",
+      RETURN_REFUND_NOT_COMPLETED: "الفلوس لسه ما رجعتش، فالمرتجع فاضل مفتوح.",
       RETURN_REFUND_NOT_DECIDED: "المرتجع ده مفيهوش قرار استرداد.",
       RETURN_REFUND_UNPROVEN: "في استرداد قديم فشل، ومفيش إثبات إن الفلوس ما رجعتش.",
     },
@@ -1347,6 +1348,7 @@ export const ar: Dictionary = {
       UPDATE_REQUIRED: "الصفحة دي قديمة. حدّثها عشان تكمّل — مفيش حاجة اتغيّرت.",
       RETURN_REFUND_BLOCKED:
         "في استرداد تاني على الطلب ده لسه مش متأكد. احسمه من الطلب الأول. مفيش حاجة اتغيّرت.",
+      RETURN_REFUND_NOT_COMPLETED: "الفلوس لسه ما رجعتش، فالمرتجع فاضل مفتوح. مفيش حاجة اتغيّرت.",
       RETURN_REFUND_NOT_DECIDED: "المرتجع ده مفيهوش قرار استرداد. مفيش حاجة اتغيّرت.",
       RETURN_REFUND_UNPROVEN:
         "في استرداد قديم فشل، ومفيش إثبات إن الفلوس ما رجعتش. راجع لوحة شركة الدفع الأول. مفيش حاجة اتغيّرت.",

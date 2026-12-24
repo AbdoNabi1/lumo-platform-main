@@ -165,6 +165,9 @@ export type MissingEvidence =
 
 const NON_BLANK = /\S/;
 
+/** How long a started refund may take to show up in Payments (Payments itself refuses to send any later). */
+const REFUND_START_HOLD_MS = 60_000;
+
 /** The namespace of every callback attempt written since T2b. Its separator is `|`, never `:`. */
 const LEGACY_CALLBACK_PREFIX = "legacy_staff_v2|";
 
@@ -825,10 +828,16 @@ export class ReturnRequest extends AggregateRoot<ReturnRequestProps> {
   }
 
   /**
-   * Someone asked for the decided refund to be sent (again): stored BEFORE the money, so a close at the same moment can
-   * see it. `notPaidNote` is their word that an earlier, unproven failure really paid nothing; those are only ever added.
+   * Someone asked for the decided refund to be sent (again): stored BEFORE the money, with the number of the attempt it
+   * is about to send, so a close at the same moment can see it. `notPaidNote` is their word that an earlier, unproven
+   * failure really paid nothing; those are only ever added.
    */
-  recordRefundFinish(actorId: string, occurredAt: Date, notPaidNote?: string): void {
+  recordRefundFinish(
+    actorId: string,
+    occurredAt: Date,
+    attempt: number,
+    notPaidNote?: string,
+  ): void {
     const by = requireActor(actorId);
     const note = requireNote(notPaidNote);
     if (this.props.status.value !== "refund_requested") {
@@ -840,7 +849,7 @@ export class ReturnRequest extends AggregateRoot<ReturnRequestProps> {
     const said = this.props.storedDecision["refundNotPaid"];
     this.props.storedDecision = {
       ...this.props.storedDecision,
-      refundFinish: { actorId: by, at },
+      refundFinish: { actorId: by, at, attempt },
       ...(note === undefined
         ? {}
         : {
@@ -850,6 +859,41 @@ export class ReturnRequest extends AggregateRoot<ReturnRequestProps> {
             ],
           }),
     };
+  }
+
+  /**
+   * Whether someone started sending the refund less than a minute ago and what became of it is not recorded yet.
+   * `recorded` is what Payments holds for this return: how many refunds, and the key of one still open. A start is over
+   * once its own attempt is there and nothing is open; an earlier refused attempt says nothing about it.
+   */
+  refundMayBeOnItsWay(
+    recorded: { readonly attempts: number; readonly openKey: string | null },
+    now: Date,
+  ): boolean {
+    const starts = this.props.attempts
+      .filter((entry) => entry.kind === "resolution")
+      .map((entry) => ({ at: entry.occurredAt.getTime(), attempt: 0 }));
+    const finish = this.props.storedDecision["refundFinish"] as
+      { readonly at?: unknown; readonly attempt?: unknown } | undefined;
+    if (finish !== undefined) {
+      starts.push({ at: Date.parse(String(finish.at)), attempt: Number(finish.attempt) });
+    }
+    return starts.some(
+      (start) =>
+        now.getTime() - start.at < REFUND_START_HOLD_MS &&
+        !(recorded.openKey === null && recorded.attempts > start.attempt),
+    );
+  }
+
+  /** Closes a return whose decided refund was never paid: a person's decision, stored with their reason. */
+  closeWithoutRefund(actorId: string, note: string, eventId: string, occurredAt: Date): void {
+    const closed = {
+      actorId: requireActor(actorId),
+      note: requireNote(note),
+      at: occurredAt.toISOString(),
+    };
+    this.transition("closed", eventId, occurredAt);
+    this.props.storedDecision = { ...this.props.storedDecision, closedWithoutRefund: closed };
   }
 
   close(eventId: string, occurredAt: Date): void {

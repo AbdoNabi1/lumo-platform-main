@@ -69,7 +69,17 @@ const acceptDecisionBody = z.object({
     .max(100),
   expectedVersion: z.number().int().min(0).optional(),
 });
-const advanceBody = z.object({ toStatus: z.string().min(1) });
+/** `withoutRefund` closes a return whose decided refund was never paid; it always comes with a reason. */
+const advanceBody = z
+  .object({
+    toStatus: z.string().min(1),
+    withoutRefund: z.literal(true).optional(),
+    note: z.string().trim().min(1).max(500).optional(),
+  })
+  .refine((body) => (body.withoutRefund === undefined) === (body.note === undefined), {
+    message: "withoutRefund and note go together",
+    path: ["note"],
+  });
 const resolutionBody = z.object({
   outcome: z.enum(["refund", "replacement", "repair"]),
   amountMinor: z.number().int().positive().optional(),
@@ -587,15 +597,17 @@ export function returnsRoutes(admin: WiredAdmin): readonly RouteDefinition[] {
       path: "/returns/:returnId/transitions",
       version: 1,
       permission: "returns:advance",
-      idempotent: true,
+      // Not transport-idempotent (N12): whether it may close depends on what became of the refund by now, and the
+      // response cache would answer before `payments:refund` is checked.
       summary:
-        "Close a return request; every other transition is a named action (409 USE_NAMED_ACTION names it)",
+        "Close a return request (withoutRefund also needs payments:refund); every other transition is a named action (409 USE_NAMED_ACTION names it)",
       schema: { params: returnIdParams, body: advanceBody },
       handle: ({ params, body, context }) =>
         admin.returns.advance(context.principal, {
           returnId: params.returnId,
           tenantId: context.tenantId,
           toStatus: body.toStatus as Parameters<typeof admin.returns.advance>[1]["toStatus"],
+          ...(body.note === undefined ? {} : { withoutRefund: { note: body.note } }),
         }),
     }),
     defineRoute({

@@ -849,3 +849,61 @@ describe("POST /returns/:returnId/refund/finish", () => {
     expect(payments.requests).toEqual([]);
   });
 });
+
+describe("POST /returns/:returnId/transitions: closing a return with a decided refund", () => {
+  const closing = (h: Harness, returnId: string) => (body: object, options: SendOptions) =>
+    h.send("POST", `/returns/${returnId}/transitions`, { toStatus: "closed", ...body }, options);
+  const WITHOUT = { withoutRefund: true, note: " cash given " };
+
+  it("an operator closes it once it is paid; until then 409, and the refusal is not replayed", async () => {
+    const { h, f, payments } = await refundDecided();
+    const close = closing(h, f.returnId);
+    const operator = { token: "operator", key: "k-close" } as const;
+    expect(await close({}, operator)).toMatchObject({
+      status: 409,
+      body: { code: "RETURN_REFUND_NOT_COMPLETED" },
+    });
+    payments.refunds = { settlement: "completed", attempts: 1 };
+    expect(await close({}, operator)).toEqual({
+      status: 200,
+      body: { returnId: f.returnId, status: "closed" },
+    });
+    // N12: a repeat gets the state as it is now, not a stored answer
+    expect(await close({}, operator)).toMatchObject({
+      status: 409,
+      body: { code: "BUSINESS_RULE" },
+    });
+  });
+
+  it("closing it without a refund needs payments:refund; the signed-in person and the note are kept", async () => {
+    const { h, f, payments } = await refundDecided();
+    payments.refunds = { settlement: "refused", attempts: 1 };
+    const close = closing(h, f.returnId);
+    const denied = await close(WITHOUT, { token: "operator" });
+    expect(denied.status).toBe(403);
+    expect(await stored(h, f.orderId)).toMatchObject({ status: "refund_requested" });
+    const claimed = { ...WITHOUT, actorId: "someone-else" };
+    expect((await close(claimed, { token: "admin" })).status).toBe(200);
+    const kept = await wiring.returns.repository.findById(f.returnId, HARNESS_TENANT);
+    expect(kept?.storedDecision["closedWithoutRefund"]).toEqual({
+      actorId: "staff-admin",
+      note: "cash given",
+      at: clock.now().toISOString(),
+    });
+  });
+
+  it.each([
+    { withoutRefund: true },
+    { withoutRefund: true, note: "" },
+    { withoutRefund: true, note: "   " },
+    { withoutRefund: true, note: "x".repeat(501) },
+    { withoutRefund: "true", note: "x" },
+    { withoutRefund: false, note: "x" },
+    { withoutRefund: false },
+    { note: "no flag" },
+  ])("refuses %j before Payments is asked", async (body) => {
+    const { h, f, payments } = await refundDecided();
+    expect((await closing(h, f.returnId)(body, { token: "admin" })).status).toBe(422);
+    expect(payments.reads).toEqual([]);
+  });
+});

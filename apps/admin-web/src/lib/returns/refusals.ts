@@ -193,7 +193,7 @@ const REFUSED: Readonly<Record<ReturnOperation, ListedRefusals>> = {
     "RETURN_REVIEW_REQUIRED",
   ]),
   "reject-items": listed(["BUSINESS_RULE", "RETURN_STALE"]),
-  close: listed(["BUSINESS_RULE"]),
+  close: listed(["BUSINESS_RULE", "RETURN_REFUND_NOT_COMPLETED", "REFUND_UNCONFIRMED"]),
   // only the refusal given BEFORE anything was decided; REFUND_UNCONFIRMED, REFUND_REFUSED and
   // RETURN_REFUND_NOT_POSSIBLE follow a stored decision
   resolution: listed(["BUSINESS_RULE", "RETURN_REFUND_BLOCKED"]),
