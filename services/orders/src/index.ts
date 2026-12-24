@@ -131,6 +131,25 @@ export {
   type QuoteLine,
   type QuoteTotals,
 } from "./domain/refund-quote";
+export {
+  assertNewRefundRequest,
+  REFUND_LINE_SOURCES,
+  REFUND_REASON_MAX,
+  refundRequestMayMove,
+  sameRefundRequest,
+} from "./domain/order-refund-request";
+export type {
+  OrderRefundRequest,
+  OrderRefundRequestLine,
+  RefundLineSource,
+  RefundRequestState,
+} from "./domain/order-refund-request";
+export type { OrderRefundRequestRepository } from "./domain/order-refund-request-repository";
+export { InMemoryOrderRefundRequestRepository } from "./infrastructure/in-memory-order-refund-request-repository";
+export {
+  PrismaOrderRefundRequestRepository,
+  type PrismaOrderRefundRequestRepositoryDeps,
+} from "./infrastructure/prisma-order-refund-request-repository";
 export type { OrderRefundRepository } from "./domain/order-refund-repository";
 export { InMemoryOrderRefundRepository } from "./infrastructure/in-memory-order-refund-repository";
 export {

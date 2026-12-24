@@ -2973,3 +2973,49 @@ describe("payments.refunds - the refund settlement migration (wave 3b-2a)", () =
     expect(dirs.indexOf(name)).toBeGreaterThan(dirs.indexOf("20261214000000_returns_restock"));
   });
 });
+
+describe("orders.order_refund_requests - migration matches the Prisma models", () => {
+  const sql = readFileSync(
+    join(migrationsDir, "20261216000000_order_refund_requests", "migration.sql"),
+    "utf-8",
+  ).replace(/\r\n/g, "\n");
+  const schema = readFileSync(
+    join(import.meta.dirname, "..", "prisma", "schema", "orders.prisma"),
+    "utf-8",
+  ).replace(/\r\n/g, "\n");
+  const statements = sql
+    .split("\n")
+    .filter((line) => !line.startsWith("--"))
+    .join("\n");
+  const columnsOf = (model: string): string[] => {
+    const body = new RegExp(`model ${model} \\{([\\s\\S]*?)\\n\\}`).exec(schema)?.[1] ?? "";
+    return body.split("\n").flatMap((line) => {
+      const field = /^\s+(\w+)\s+(?:String|Int|Boolean|DateTime)\??(\s|$)/.exec(line);
+      return field?.[1] === undefined ? [] : [/@map\("(\w+)"\)/.exec(line)?.[1] ?? field[1]];
+    });
+  };
+
+  it.each([
+    ["order_refund_requests", "OrderRefundRequest", 13],
+    ["order_refund_request_lines", "OrderRefundRequestLine", 6],
+  ])("%s has the model's columns and its own forced tenant policy", (table, model, count) => {
+    const columns = columnsOf(model);
+    expect(columns).toHaveLength(count);
+    expect([...columnsEverAddedTo("orders", table, sql)].sort()).toEqual([...columns].sort());
+    expect(sql).toContain(`ALTER TABLE "orders"."${table}" ENABLE ROW LEVEL SECURITY;`);
+    expect(sql).toContain(`ALTER TABLE "orders"."${table}" FORCE ROW LEVEL SECURITY;`);
+    expect(sql).toContain(
+      `CREATE POLICY tenant_isolation ON "orders"."${table}" FOR ALL\n` +
+        "  USING (tenant_id = current_setting('app.tenant_id', true))\n" +
+        "  WITH CHECK (tenant_id = current_setting('app.tenant_id', true));",
+    );
+  });
+
+  it("only adds: no change to a table that exists, no data written", () => {
+    expect(statements.match(/CREATE TABLE/g)).toHaveLength(2);
+    expect(statements.match(/CREATE POLICY/g)).toHaveLength(2);
+    expect(statements).not.toMatch(/\b(UPDATE "|DELETE FROM|TRUNCATE|INSERT INTO|GRANT)\b/i);
+    expect(statements).not.toMatch(/ALTER TABLE "orders"\."(?!order_refund_request)/);
+    expect(statements).not.toMatch(/DROP (?!POLICY IF EXISTS)/);
+  });
+});

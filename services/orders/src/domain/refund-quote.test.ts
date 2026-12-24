@@ -38,6 +38,11 @@ describe("netLineAmounts", () => {
     });
   });
 
+  it("a line the discount made free takes no share of the tax", () => {
+    const lines = [line("a", 1, 1), line("b", 1, 1), line("c", 1, 1)];
+    expect(net(lines, { discountMinor: 1, taxMinor: 2 })).toEqual({ a: 0, b: 2, c: 2 });
+  });
+
   it("a tax already inside the prices is not added again", () => {
     expect(net([line("a", 11_400, 1)], { taxMinor: 1_400, taxIncluded: true })).toEqual({
       a: 11_400,

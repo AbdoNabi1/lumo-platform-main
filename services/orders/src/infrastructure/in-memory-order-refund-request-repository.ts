@@ -1,0 +1,52 @@
+import {
+  assertNewRefundRequest,
+  refundRequestMayMove,
+  type OrderRefundRequest,
+} from "../domain/order-refund-request";
+import type { OrderRefundRequestRepository } from "../domain/order-refund-request-repository";
+
+export class InMemoryOrderRefundRequestRepository implements OrderRefundRequestRepository {
+  private readonly rows = new Map<string, OrderRefundRequest[]>();
+
+  async insertIfAbsent(request: OrderRefundRequest, tenantId: string): Promise<boolean> {
+    await Promise.resolve();
+    assertNewRefundRequest(request);
+    const rows = this.of(tenantId);
+    if (rows.some((row) => row.id === request.id || row.refundKey === request.refundKey)) {
+      return false;
+    }
+    this.rows.set(tenantId, [...rows, request]);
+    return true;
+  }
+
+  findById(id: string, tenantId: string): Promise<OrderRefundRequest | null> {
+    return Promise.resolve(this.of(tenantId).find((row) => row.id === id) ?? null);
+  }
+
+  findByKey(refundKey: string, tenantId: string): Promise<OrderRefundRequest | null> {
+    return Promise.resolve(this.of(tenantId).find((row) => row.refundKey === refundKey) ?? null);
+  }
+
+  listByOrder(orderId: string, tenantId: string): Promise<readonly OrderRefundRequest[]> {
+    return Promise.resolve(
+      this.of(tenantId)
+        .filter((row) => row.orderId === orderId)
+        .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id)),
+    );
+  }
+
+  settle(id: string, to: "done" | "void", at: Date, tenantId: string): Promise<boolean> {
+    const rows = this.of(tenantId);
+    const row = rows.find((one) => one.id === id);
+    if (row === undefined || !refundRequestMayMove(row.state, to)) return Promise.resolve(false);
+    this.rows.set(
+      tenantId,
+      rows.map((one) => (one === row ? { ...row, state: to, settledAt: at } : one)),
+    );
+    return Promise.resolve(true);
+  }
+
+  private of(tenantId: string): readonly OrderRefundRequest[] {
+    return this.rows.get(tenantId) ?? [];
+  }
+}
