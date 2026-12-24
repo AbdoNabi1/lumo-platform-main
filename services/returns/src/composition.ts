@@ -162,7 +162,13 @@ function buildController(
     decideResolution: new DecideResolution({ ...lifecycleDeps, paymentsPort, refundVerification }),
     finishReturnRefund: new FinishReturnRefund({ ...lifecycleDeps, paymentsPort }),
     getReturnByOrder: new GetReturnByOrder({ returnRequests: returns, unitOfWork, orders }),
-    listReturnsByOrder: new ListReturnsByOrder({ returns, unitOfWork, orders, stock }),
+    listReturnsByOrder: new ListReturnsByOrder({
+      returns,
+      unitOfWork,
+      orders,
+      stock,
+      paymentsPort,
+    }),
   });
 }
 

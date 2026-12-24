@@ -158,6 +158,12 @@ export interface ReturnDetailDto {
   readonly refundAmountMinor: number | null;
   readonly refundCurrency: string | null;
   /**
+   * Additive (wave 3b-2a), on the plural read only: what became of the decided refund, and the payment that holds it.
+   * Absent = no refund was decided, or Payments could not be read; absence never means "not started".
+   */
+  readonly refundSettlement?: ReturnListResult["refunds"][string]["settlement"];
+  readonly refundPaymentIntentId?: string | null;
+  /**
    * Additive (T3b): present ONLY while the return is `inspection_completed` — the candidates and advisory facts shown
    * before the irreversible accept. `{ unavailable: true }` when it was not or could not be read, never an empty answer.
    */
@@ -271,6 +277,7 @@ function toReturnDetailDto(
   returnRequest: ReturnRequest,
   acceptPreviews?: ReturnListResult["acceptPreviews"],
   names: StaffNames = new Map(),
+  refund?: ReturnListResult["refunds"][string],
 ): ReturnDetailDto {
   const receipt = returnRequest.receipt;
   const rejection = returnRequest.rejection;
@@ -362,6 +369,9 @@ function toReturnDetailDto(
     refundOutcome: returnRequest.refundDecision?.outcome ?? null,
     refundAmountMinor: returnRequest.refundDecision?.amountMinor ?? null,
     refundCurrency: returnRequest.refundDecision?.currency ?? null,
+    ...(refund === undefined
+      ? {}
+      : { refundSettlement: refund.settlement, refundPaymentIntentId: refund.paymentIntentId }),
     ...(returnRequest.status.value === "inspection_completed"
       ? {
           acceptPreview: acceptPreviews?.[returnRequest.id.toString()] ?? {
@@ -399,7 +409,9 @@ function toReturnListDto(result: ReturnListResult, names: StaffNames): ReturnLis
   return {
     returnsUiVersion: "w3b1b3",
     orderRef: result.orderRef,
-    items: result.returns.map((r) => toReturnDetailDto(r, result.acceptPreviews, names)),
+    items: result.returns.map((r) =>
+      toReturnDetailDto(r, result.acceptPreviews, names, result.refunds[r.id.toString()]),
+    ),
     returnable: result.returnable.map((line) => ({
       orderItemRef: line.orderItemRef,
       productRef: line.productRef,

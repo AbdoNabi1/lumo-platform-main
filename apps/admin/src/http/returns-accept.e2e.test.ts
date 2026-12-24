@@ -907,3 +907,40 @@ describe("POST /returns/:returnId/transitions: closing a return with a decided r
     expect(payments.reads).toEqual([]);
   });
 });
+
+describe("GET /orders/:orderId/returns: what became of a decided refund", () => {
+  const item = async (h: Harness, orderId: string) => {
+    const listed = await h.send("GET", `/orders/${orderId}/returns`, undefined, {
+      token: "viewer",
+    });
+    expect(listed.status).toBe(200);
+    return (listed.body["items"] as Record<string, unknown>[])[0] ?? {};
+  };
+
+  it.each(["completed", "unconfirmed", "refused", "not_started"] as const)(
+    "%s, with the payment that holds it",
+    async (settlement) => {
+      const { h, f, payments } = await refundDecided();
+      const paymentIntentId = settlement === "not_started" ? null : "intent-1";
+      payments.refunds = { settlement, paymentIntentId };
+      expect(await item(h, f.orderId)).toMatchObject({
+        refundSettlement: settlement,
+        refundPaymentIntentId: paymentIntentId,
+      });
+    },
+  );
+
+  it("both fields are absent when Payments cannot be read, never not_started", async () => {
+    const { h, f, payments } = await refundDecided();
+    payments.refunds = new Error("payments are down");
+    const read = await item(h, f.orderId);
+    expect(read).toMatchObject({ status: "refund_requested", refundOutcome: "refund" });
+    expect(read).not.toHaveProperty("refundSettlement");
+    expect(read).not.toHaveProperty("refundPaymentIntentId");
+  });
+
+  it("both fields are absent on a return with no refund decision", async () => {
+    const { h, f } = await accepted();
+    expect(await item(h, f.orderId)).not.toHaveProperty("refundSettlement");
+  });
+});
