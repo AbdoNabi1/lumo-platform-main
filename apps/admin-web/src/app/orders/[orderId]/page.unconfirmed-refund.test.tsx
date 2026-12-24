@@ -112,6 +112,8 @@ const order = (over: Record<string, unknown> = {}) => ({
   billingAddress: null,
   ...over,
 });
+/** Without a linked payment the older confirm dialog is still what Refund opens. */
+const unlinked = (over: Record<string, unknown> = {}) => order({ paymentRef: null, ...over });
 const unconfirmed = (over: Record<string, unknown> = {}) =>
   order({
     canRefund: false,
@@ -185,13 +187,18 @@ describe("the card", () => {
       expect(document.body.textContent).not.toMatch(/0[abc]000000-/);
       expect(button(t.orderPage.refund)).toBeNull();
       expect(button(t.orderLifecycle.refund)).toBeNull();
+      expect(screen.queryByRole("link", { name: t.orderPage.refund })).toBeNull();
     },
   );
 
-  it("is not there without one, and Refund is as before", async () => {
+  it("is not there without one, and both Refunds go to the refund page", async () => {
     await show(order());
     expect(card()).toBeNull();
-    expect(screen.getAllByRole("button", { name: en.orderPage.refund })).toHaveLength(2);
+    const links = screen.getAllByRole("link", { name: en.orderPage.refund });
+    expect(links.map((link) => link.getAttribute("href"))).toEqual([
+      `/orders/${ORDER_ID}/refund`,
+      `/orders/${ORDER_ID}/refund`,
+    ]);
   });
 
   it.each([
@@ -410,7 +417,7 @@ describe("Refund, then not confirmed", () => {
 
   it("says so before the page is read again; then the card has the focus and says it alone", async () => {
     mocks.refundOrderAction.mockResolvedValue(SENT);
-    const { again } = await show(order());
+    const { again } = await show(unlinked());
     fireEvent.click(screen.getAllByRole("button", { name: en.orderPage.refund })[0]!);
     fireEvent.click(await screen.findByRole("button", { name: en.orderRefundDialog.confirm }));
     expect(await screen.findByText(en.refundState.justSent)).toBeInTheDocument();
@@ -428,7 +435,7 @@ describe("Refund, then not confirmed", () => {
     );
 
     // settled as not paid: Refund is back, without the old message
-    await again(order());
+    await again(unlinked());
     expect(screen.getAllByRole("button", { name: en.orderPage.refund })).toHaveLength(2);
     expect(screen.queryByText(en.refundState.justSent)).toBeNull();
   });
@@ -441,7 +448,7 @@ describe("Refund, then not confirmed", () => {
     async (_name, at) => {
       let answer: (value: unknown) => void = () => undefined;
       mocks.refundOrderAction.mockReturnValue(new Promise((resolve) => (answer = resolve)));
-      const { again } = await show(order());
+      const { again } = await show(unlinked());
       fireEvent.click(screen.getAllByRole("button", { name: en.orderPage.refund })[at]!);
       fireEvent.click(await screen.findByRole("button", { name: en.orderRefundDialog.confirm }));
       await waitFor(() => expect(mocks.refundOrderAction).toHaveBeenCalledTimes(1));
@@ -455,7 +462,7 @@ describe("Refund, then not confirmed", () => {
   );
 
   it("an open question about a refund is taken away when another one turns out unconfirmed", async () => {
-    const { again } = await show(order());
+    const { again } = await show(unlinked());
     fireEvent.click(screen.getAllByRole("button", { name: en.orderPage.refund })[0]!);
     await screen.findByRole("dialog");
     await again(unconfirmed());

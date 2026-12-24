@@ -3,6 +3,7 @@ import { ChevronDownIcon } from "lucide-react";
 import { Card, CardContent } from "@platform/ui";
 import type { OrderDetailDto } from "@/lib/api/orders";
 import type { Locale } from "@/lib/i18n";
+import { refundHref } from "@/lib/orders/refund-href";
 import type { Dictionary } from "@/messages/en";
 import { OrderLifecycleActions } from "./order-lifecycle-actions";
 import { OrderReturnsCard, OrderReturnsCardSkeleton } from "./order-returns-card";
@@ -48,6 +49,7 @@ export function OrderAdvancedSection({
               canRefund={order.canRefund ?? order.refundable}
               {...(identity === undefined ? {} : { identity })}
               balanceMinor={order.refundableBalanceMinor}
+              refundHref={refundHref(order)}
               t={t}
             />
           </CardContent>

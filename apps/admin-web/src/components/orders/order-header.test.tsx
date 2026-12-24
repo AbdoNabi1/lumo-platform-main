@@ -38,6 +38,41 @@ async function openRefundDialog(t: Dictionary) {
   return { dialog, message: String(description?.textContent) };
 }
 
+describe("Refund goes to the refund page (wave 3b-2b)", () => {
+  const show = (over: Partial<OrderDetailDto>) =>
+    render(
+      <OrderHeader
+        order={order({ paymentRef: "intent-1", canRefund: true, ...over })}
+        t={en}
+        locale="en"
+      />,
+    );
+  const link = () => screen.queryByRole("link", { name: en.orderPage.refund });
+  const button = () => screen.queryByRole("button", { name: en.orderPage.refund });
+
+  it("an order with a linked payment: a link, and no dialog that refunds everything", () => {
+    expect.hasAssertions();
+    show({});
+    expect(link()).toHaveAttribute("href", "/orders/order-1/refund");
+    expect(button()).toBeNull();
+  });
+
+  it("nothing to refund: the disabled button with its reason", () => {
+    expect.hasAssertions();
+    show({ canRefund: false });
+    expect(link()).toBeNull();
+    expect(button()).toBeDisabled();
+    expect(button()).toHaveAttribute("title", en.orderPage.refundUnavailable);
+  });
+
+  it("without a linked payment the confirm stays: there is only something to record", () => {
+    expect.hasAssertions();
+    show({ paymentRef: null });
+    expect(link()).toBeNull();
+    expect(button()).toBeEnabled();
+  });
+});
+
 describe("OrderHeader (Plan 3B)", () => {
   it("shows the short number and both badges", () => {
     render(<OrderHeader order={order()} t={en} locale="en" />);

@@ -111,6 +111,20 @@ describe("OrderLifecycleActions — Refund follows the API's canRefund (wave 3b-
   });
 });
 
+describe("OrderLifecycleActions — Refund goes to the refund page (wave 3b-2b)", () => {
+  const props = { orderId: "order-1", status: "paid", refundHref: "/orders/order-1/refund", t: en };
+
+  it("with a page: a link instead of the dialog, and only while the API allows a refund", () => {
+    expect.hasAssertions();
+    const { rerender } = render(<OrderLifecycleActions {...props} />);
+    const link = () => screen.queryByRole("link", { name: en.orderLifecycle.refund });
+    expect(link()).toHaveAttribute("href", "/orders/order-1/refund");
+    expect(screen.queryByRole("button", { name: en.orderLifecycle.refund })).toBeNull();
+    rerender(<OrderLifecycleActions {...props} canRefund={false} />);
+    expect(link()).toBeNull();
+  });
+});
+
 describeRefundDialogContract("OrderLifecycleActions (Advanced Refund)", {
   mount: (t) => render(<OrderLifecycleActions orderId="order-1" status="paid" t={t} />),
   trigger: (t) => t.orderLifecycle.refund,

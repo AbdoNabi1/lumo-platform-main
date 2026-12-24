@@ -1,6 +1,7 @@
 "use client";
 
 import { useActionState, useId } from "react";
+import Link from "next/link";
 import { Button, Input, Label } from "@platform/ui";
 import {
   advanceOrderAction,
@@ -168,6 +169,7 @@ export function OrderLifecycleActions({
   canRefund,
   identity,
   balanceMinor,
+  refundHref,
   t,
 }: {
   readonly orderId: string;
@@ -180,6 +182,8 @@ export function OrderLifecycleActions({
   readonly canRefund?: boolean | undefined;
   readonly identity?: ReturnIdentity;
   readonly balanceMinor?: number | undefined;
+  /** Wave 3b-2b: the refund page, for an order with a linked payment; without it the confirm dialog stays. */
+  readonly refundHref?: string | undefined;
   readonly t: Dictionary;
 }) {
   const advanceTargets = advanceableStatusesFrom(status);
@@ -193,7 +197,12 @@ export function OrderLifecycleActions({
           <AdvanceOrderForm orderId={orderId} statuses={advanceTargets} t={t} />
         )}
         <MarkPaidForm orderId={orderId} t={t} />
-        {showRefund && (
+        {showRefund && refundHref !== undefined && (
+          <Button asChild size="sm" variant="destructive">
+            <Link href={refundHref}>{t.orderLifecycle.refund}</Link>
+          </Button>
+        )}
+        {showRefund && refundHref === undefined && (
           <OrderRefundDialog
             orderId={orderId}
             description={t.orderLifecycle.confirmRefund}

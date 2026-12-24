@@ -69,10 +69,10 @@ export function OrderRefundDialog({
   readonly t: Dictionary;
 }) {
   const k = t.orderRefundDialog;
-  const attempts = useRefundAttempt({ orderId, identity, balanceMinor });
+  const attempts = useRefundAttempt({ orderId, identity });
   const [state, formAction, isPending] = useActionState(
     async (previous: RefundActionState, data: FormData): Promise<RefundActionState> => {
-      const attempt = await attempts.begin();
+      const attempt = await attempts.begin(balanceMinor);
       data.set("attemptId", attempt.id);
       let answer: RefundActionState;
       try {

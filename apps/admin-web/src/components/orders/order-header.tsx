@@ -6,6 +6,7 @@ import { formatClockTime, formatCurrency, formatLongDate } from "@/lib/format";
 import type { Locale } from "@/lib/i18n";
 import { canCancelFrom } from "@/lib/order-lifecycle";
 import type { Dictionary } from "@/messages/en";
+import { refundHref } from "@/lib/orders/refund-href";
 import { ORDER_TITLE_ID } from "./order-focus";
 import { OrderMoreActions, OrderRefundButton } from "./order-header-actions";
 import { OrderFulfillmentStatusBadge, OrderPaymentStatusBadge } from "./order-status-badge";
@@ -82,6 +83,7 @@ export function OrderHeader({
           orderId={order.id}
           enabled={order.canRefund ?? order.refundable}
           confirmMessage={confirmRefund}
+          href={refundHref(order)}
           {...(identity === undefined ? {} : { identity })}
           balanceMinor={order.refundableBalanceMinor}
           blocked={order.unconfirmedRefund !== undefined}

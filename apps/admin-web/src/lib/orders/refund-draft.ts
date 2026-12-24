@@ -58,6 +58,8 @@ export interface RefundReading {
   readonly suggestedMinor: number;
   /** By {@link draftKey}, `shipping` or `amount`. */
   readonly errors: Readonly<Record<string, RefundFieldError>>;
+  /** Draft keys with something typed, of lines the last read no longer has. */
+  readonly gone: readonly string[];
   /** `null` while anything is wrong. */
   readonly intent: RefundIntent | null;
 }
@@ -99,9 +101,10 @@ export function readRefundDraft(draft: RefundDraft, context: RefundContextDto): 
     itemsMinor += unitsMinor(line, units);
   }
   // a line the last read no longer has: what was typed for it is not dropped in silence
-  for (const [key, typed] of Object.entries(draft.quantities)) {
-    if (!known.has(key) && !blank(typed)) errors[key] = "over";
-  }
+  const gone = Object.keys(draft.quantities).filter(
+    (key) => !known.has(key) && !blank(draft.quantities[key]),
+  );
+  for (const key of gone) errors[key] = "over";
 
   const { currency, refundableMinor } = context;
   const shippingLeftMinor = Math.max(
@@ -125,6 +128,7 @@ export function readRefundDraft(draft: RefundDraft, context: RefundContextDto): 
     shippingLeftMinor,
     suggestedMinor,
     errors,
+    gone,
     intent:
       amountMinor === null || Object.keys(errors).length > 0
         ? null
