@@ -11,7 +11,7 @@ import type {
   RefundOutcomeQuery,
   RefundOutcomeReader,
 } from "@platform/contracts";
-import { InMemoryEventSerializer } from "@platform/domain-events/testing";
+import { JsonEventSerializer } from "@platform/domain-events";
 import { HealthRegistry } from "@platform/health";
 import { createHttpServer, headerTenantResolver, registerRoutes } from "@platform/http";
 import type { OrderController } from "@platform/orders";
@@ -113,7 +113,7 @@ export async function refundHttpHarness(provider = new ScriptedRefundProvider())
     generate: () => `00000000-0000-7000-8000-${(ids += 1).toString(16).padStart(12, "0")}`,
   };
   const admin: WiredAdmin = wireAdmin({
-    serializer: new InMemoryEventSerializer(),
+    serializer: new JsonEventSerializer(),
     idGenerator,
     clock,
     accessControl: new RoleTableAccessControl(),
