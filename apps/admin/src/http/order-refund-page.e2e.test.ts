@@ -254,6 +254,64 @@ describe("a refund nobody confirmed", () => {
   });
 });
 
+describe("the order page afterwards", () => {
+  const orderPage = async () => {
+    const { status, body } = await h.send("GET", `/orders/${orderId}`, { role: "viewer" });
+    expect(status).toBe(200);
+    const [item] = body["items"] as readonly Record<string, unknown>[];
+    return {
+      units: [item?.["quantity"], item?.["refundedQuantity"], item?.["refundPendingQuantity"]],
+      refunds: body["refunds"],
+    };
+  };
+
+  it("names who refunded what and why, and marks the units", async () => {
+    expect((await orderPage()).units).toEqual([3, 0, 0]);
+    await press({ reason: "torn box", notifyCustomer: false }, { role: "operator" });
+    await press({ ...money, attemptId: B }, { role: "admin" });
+    const line = { orderItemId: lineId, from: "unfulfilled", quantity: 2 };
+    expect(await orderPage()).toMatchObject({
+      units: [3, 2, 0],
+      refunds: [
+        {
+          amountMinor: 2_500,
+          detail: {
+            staffName: "Ahmed",
+            reason: "torn box",
+            shippingMinor: 500,
+            notifyCustomer: false,
+            lines: [line],
+          },
+        },
+        { amountMinor: 100, detail: { staffName: null, reason: null, lines: [] } },
+      ],
+    });
+    const slips = await h.send("GET", `/orders/packing-slips?ids=${orderId}`);
+    expect(slips.body["slips"]).toMatchObject([{ lines: [{ title: "Toy", quantity: 1 }] }]);
+  });
+
+  it("an unconfirmed refund's units wait; they are not called refunded", async () => {
+    h.provider.onRefund = unanswered;
+    expect((await press()).status).toBe(202);
+    expect(await orderPage()).toEqual({ units: [3, 0, 2], refunds: [] });
+  });
+
+  it("a refund staff chose nothing for has no detail", async () => {
+    const answer = await h.send("POST", `/orders/${orderId}/refund`, { body: { attemptId: B } });
+    expect(answer.status).toBe(200);
+    const { refunds } = await orderPage();
+    expect(refunds).toMatchObject([{ amountMinor: 3_500 }]);
+    expect((refunds as readonly object[])[0]).not.toHaveProperty("detail");
+  });
+
+  it("the choices cannot be read: a 503, never units that look unrefunded", async () => {
+    vi.spyOn(InMemoryOrderRefundRequestRepository.prototype, "listByOrder").mockRejectedValue(
+      new Error("db down"),
+    );
+    expect((await h.send("GET", `/orders/${orderId}`)).status).toBe(503);
+  });
+});
+
 describe("a refund that stopped half way", () => {
   /** Stored, then the process died before Payments heard of it. */
   const crash = async () => {

@@ -102,6 +102,7 @@ import {
   type StockReleasePort as OrdersStockReleasePort,
   type PaymentVerificationPort,
   type ShippingPort as OrdersShippingPort,
+  InMemoryStaffDirectory,
   type StaffDirectoryPort,
 } from "@platform/orders";
 import { wirePages } from "@platform/pages";
@@ -1366,6 +1367,11 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
       return fulfillmentControllerCell.controller.advance(input);
     },
   };
+  const staffDirectory: StaffDirectoryPort =
+    deps.staffDirectory ??
+    (deps.prisma === undefined
+      ? new InMemoryStaffDirectory()
+      : new PrismaStaffDirectoryAdapter({ prisma: deps.prisma }));
   const ordersDeps = {
     ...deps,
     inventoryPort:
@@ -1416,9 +1422,7 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
           ? (sessionResponse.body as CheckoutSession).paymentSelection?.provider
           : undefined;
       }),
-    ...(deps.staffDirectory === undefined && deps.prisma !== undefined
-      ? { staffDirectory: new PrismaStaffDirectoryAdapter({ prisma: deps.prisma }) }
-      : {}),
+    staffDirectory,
   };
   const orders = wireOrders(ordersDeps);
   ordersControllerCell.controller = orders.orders;
@@ -2018,6 +2022,7 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
       }),
       settlement: refundSettlement,
       stored: orders.refundRequestRepository,
+      staff: staffDirectory,
       tenantUnitOfWork: inventory.tenantUnitOfWork,
       guard,
       clock: deps.clock,

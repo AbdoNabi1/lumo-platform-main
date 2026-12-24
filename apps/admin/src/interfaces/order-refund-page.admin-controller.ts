@@ -5,6 +5,7 @@ import {
   type OrderController,
   type OrderRefundRequest,
   type OrderRefundRequestRepository,
+  type StaffDirectoryPort,
 } from "@platform/orders";
 import { logger } from "@platform/utils";
 import type {
@@ -41,7 +42,8 @@ export interface OrderRefundPageAdminControllerDeps {
   readonly payments: RefundPayments;
   readonly requests: Pick<OrderRefundRequests, "read" | "reserve">;
   readonly settlement: Pick<OrderRefundSettlement, "settle" | "reconcile">;
-  readonly stored: Pick<OrderRefundRequestRepository, "findById">;
+  readonly stored: Pick<OrderRefundRequestRepository, "findById" | "listByOrder">;
+  readonly staff: StaffDirectoryPort;
   readonly tenantUnitOfWork: TenantUnitOfWork;
   readonly guard: AdminGuard;
   readonly clock: Clock;
@@ -66,6 +68,12 @@ export interface RefundPageFacts extends RefundableOrder {
   /** Absent: the order has no linked payment, so there is nothing this page can return. */
   readonly intent?: IntentForRefund;
   readonly refundableMinor: number;
+}
+
+/** What `requestsOf` answers. A person whose name cannot be read is `null`. */
+export interface OrderRefundRequestsView {
+  readonly requests: readonly OrderRefundRequest[];
+  readonly staffNames: ReadonlyMap<string, string | null>;
 }
 
 const refusal = (code: string, message: string, facts: object = {}): AdminResponse => ({
@@ -141,6 +149,46 @@ export class OrderRefundPageAdminController {
       refundableMinor: gate !== undefined && "balanceMinor" in gate ? gate.balanceMinor : 0,
     };
     return { status: 200, body };
+  }
+
+  /** Everything staff chose on this order's refunds, whatever became of it, for the order page. */
+  async requestsOf(
+    principal: Principal,
+    { tenantId, orderId }: { readonly tenantId: string; readonly orderId: string },
+  ): Promise<AdminResponse> {
+    const denied = await this.deps.guard.ensure(principal, "orders:read");
+    if (denied) return denied;
+    let requests: readonly OrderRefundRequest[];
+    try {
+      requests = await this.deps.stored.listByOrder(orderId, tenantId);
+    } catch (error) {
+      return this.unavailable(
+        "reading the order's refund requests failed",
+        tenantId,
+        orderId,
+        error,
+      );
+    }
+    const actors = [...new Set(requests.map((request) => request.actorId))];
+    const names = await Promise.all(actors.map((actorId) => this.staffName(actorId, tenantId)));
+    const body: OrderRefundRequestsView = {
+      requests,
+      staffNames: new Map(actors.map((actorId, index) => [actorId, names[index] ?? null])),
+    };
+    return { status: 200, body };
+  }
+
+  private async staffName(actorId: string, tenantId: string): Promise<string | null> {
+    try {
+      const name = (await this.deps.staff.displayNameOf(actorId, tenantId))?.trim() ?? "";
+      return name === "" ? null : name;
+    } catch (error) {
+      logger.warn("staff name lookup failed; the refund shows Staff", {
+        tenantId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    }
   }
 
   async refund(principal: Principal, input: RefundPageInput): Promise<AdminResponse> {

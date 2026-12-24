@@ -122,6 +122,14 @@ function linesOf(order: Order): readonly OrderExportLineDto[] {
   }));
 }
 
+/** Without the units refunded before they shipped: nobody packs those. */
+function linesToPack(order: Order): readonly OrderExportLineDto[] {
+  return linesOf(order).flatMap((line, index) => {
+    const quantity = order.items[index]?.netQuantity ?? 0;
+    return quantity === 0 ? [] : [{ ...line, quantity }];
+  });
+}
+
 export function toOrderExportRowDto(order: Order, facts: OrderExportFacts): OrderExportRowDto {
   const address = order.shippingAddress;
   const totals = order.totals;
@@ -172,7 +180,7 @@ export function toPackingSlipDto(order: Order, facts: PackingSlipFacts): Packing
       postalCode: address.postalCode,
       country: address.country,
     },
-    lines: linesOf(order),
+    lines: linesToPack(order),
     note: facts.annotations?.note ?? null,
     codAmountMinor: codAmountOf(order, facts.intent, facts.completedMinor),
     currency: order.currency,

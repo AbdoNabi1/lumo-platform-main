@@ -8,6 +8,7 @@ import type { InventoryItem, ProductStockSummary, WarehouseOutput } from "@platf
 import {
   derivePaymentStatus,
   isOpenOrder,
+  refundedUnitsOf,
   refundTotalsOf,
   type Order,
   type OrderAnnotations,
@@ -23,6 +24,7 @@ import type {
 import type { Paginated } from "@platform/types";
 import { logger, UnexpectedError } from "@platform/utils";
 import type { WiredAdmin } from "../composition";
+import type { OrderRefundRequestsView } from "../interfaces/order-refund-page.admin-controller";
 import type { AdminResponse } from "../interfaces/admin-response";
 import type { OrderTimelineView } from "../interfaces/orders.admin-controller";
 import {
@@ -45,6 +47,7 @@ import {
 import { orderOperationsRoutes } from "./order-operations-routes";
 import {
   orderRefundFieldsOf,
+  refundDetailsOf,
   unconfirmedRefundOf,
   type OrderRefundFields,
   type UnconfirmedRefundDto,
@@ -337,6 +340,10 @@ export interface OrderDetailItemDto {
   readonly variantTitle: string | null;
   readonly unitPriceMinor: number;
   readonly quantity: number;
+  /** Wave 3b-2b: units of paid refunds made on the refund page (a return's refund is on the return). */
+  readonly refundedQuantity: number;
+  /** Units held by a refund nobody has confirmed. */
+  readonly refundPendingQuantity: number;
   readonly lineTotalMinor: number;
   /** Plan 2C-3: the variant's picture, else the product's, read now; null once the product is gone. */
   readonly imageUrl: string | null;
@@ -485,6 +492,7 @@ function toOrderDetailDto(
   fulfilment: OrderFulfilmentFacts,
   paymentProvider: string | null,
   refundFacts: OrderRefundFields,
+  refundRequests: OrderRefundRequestsView["requests"],
   lineImages: ReadonlyMap<string, ImageDto | null>,
   annotations: OrderAnnotations | undefined,
   timelineEntries: readonly TimelineEntryDto[],
@@ -496,6 +504,12 @@ function toOrderDetailDto(
   }
   const totals = order.totals;
   const billingAddress = order.billingAddress;
+  const refunded = refundedUnitsOf(refundRequests, ["done"]);
+  const pending = refundedUnitsOf(refundRequests, ["open"]);
+  const unitsIn = (units: typeof refunded, itemId: string): number => {
+    const { unfulfilled = 0, fulfilled = 0 } = units.get(itemId) ?? {};
+    return unfulfilled + fulfilled;
+  };
   return {
     id: order.id.toString(),
     orderNumber: order.orderNumber.value,
@@ -513,6 +527,8 @@ function toOrderDetailDto(
       variantTitle: item.snapshot.variantTitle ?? null,
       unitPriceMinor: item.snapshot.unitPrice.amountMinor,
       quantity: item.quantity,
+      refundedQuantity: unitsIn(refunded, item.id.toString()),
+      refundPendingQuantity: unitsIn(pending, item.id.toString()),
       lineTotalMinor: item.lineTotal.amountMinor,
       imageUrl:
         lineImages.get(lineKey(item.snapshot.productId, item.snapshot.variantRef ?? null))?.url ??
@@ -1896,11 +1912,18 @@ export function adminRoutes(
           order.id.toString(),
         );
         if (!records.ok) return records.response;
+        const chosen = await admin.orderRefundPage.requestsOf(context.principal, {
+          tenantId: context.tenantId,
+          orderId: order.id.toString(),
+        });
+        if (chosen.status !== 200) return chosen;
+        const refundRequests = chosen.body as OrderRefundRequestsView;
         // How the customer pays is cosmetic: a payment that cannot be read shows as a dash, it does
         // not fail the order page — but then the intent-backed balance is 0 and canRefund false.
         let paymentProvider: string | null = null;
         let intentRemainingMinor: number | null = null;
         let unconfirmedRefund: UnconfirmedRefundDto | undefined;
+        let refundDetails: ReturnType<typeof refundDetailsOf> | undefined;
         if (order.paymentRef !== undefined) {
           try {
             const intent = await admin.orders.paymentIntentOf(context.principal, {
@@ -1915,6 +1938,7 @@ export function adminRoutes(
                 intentRemainingMinor = linked.refundableMinorAt(now);
               }
               unconfirmedRefund = unconfirmedRefundOf(linked, now);
+              refundDetails = refundDetailsOf(linked, refundRequests);
             }
           } catch (error) {
             logger.warn("order detail: linked payment unreadable", {
@@ -1938,7 +1962,14 @@ export function adminRoutes(
             order,
             factsOfOrder(facts.byOrder, order.id.toString()),
             paymentProvider,
-            orderRefundFieldsOf(order, records.records, intentRemainingMinor, unconfirmedRefund),
+            orderRefundFieldsOf(
+              order,
+              records.records,
+              intentRemainingMinor,
+              unconfirmedRefund,
+              refundDetails,
+            ),
+            refundRequests.requests,
             lineImages,
             annotations.byOrder.get(order.id.toString()),
             view.entries.map((entry) =>

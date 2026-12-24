@@ -14,7 +14,7 @@ import type {
 import { JsonEventSerializer } from "@platform/domain-events";
 import { HealthRegistry } from "@platform/health";
 import { createHttpServer, headerTenantResolver, registerRoutes } from "@platform/http";
-import type { OrderController } from "@platform/orders";
+import { InMemoryStaffDirectory, type OrderController } from "@platform/orders";
 import type { PaymentController, PaymentIntent } from "@platform/payments";
 import { logger } from "@platform/utils";
 import { wireAdmin, type WiredAdmin } from "../../composition";
@@ -118,6 +118,7 @@ export async function refundHttpHarness(provider = new ScriptedRefundProvider())
     clock,
     accessControl: new RoleTableAccessControl(),
     paymentProvider: provider,
+    staffDirectory: new InMemoryStaffDirectory({ "staff-op": "Ahmed" }),
   });
   const orders = (admin.orders as unknown as { readonly orders: OrderController }).orders;
   const payments = (admin.payments as unknown as { readonly payments: PaymentController }).payments;
