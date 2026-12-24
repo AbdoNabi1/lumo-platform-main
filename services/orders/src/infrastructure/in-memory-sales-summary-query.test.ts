@@ -249,7 +249,7 @@ describe("InMemorySalesSummaryQuery", () => {
     expect(summary.totalSalesMinor).toBe(7500 + 0 + 0 + 1000);
   });
 
-  it("pins that top products are NOT netted by recorded refunds (D10: regression, follow-up 3b-2)", async () => {
+  it("an amount refunded without units leaves the top products alone", async () => {
     expect.hasAssertions();
     const summary = await new InMemorySalesSummaryQuery({
       ordersOf: () => [
@@ -265,6 +265,41 @@ describe("InMemorySalesSummaryQuery", () => {
     expect(summary.totalSalesMinor).toBe(0);
     expect(summary.topProducts).toEqual([
       expect.objectContaining({ productRef: "p-1", quantity: 1, salesMinor: 1000 }),
+    ]);
+  });
+
+  it("units whose refund was paid leave the top products, shipped or not (wave 3b-2b)", async () => {
+    expect.hasAssertions();
+    const line = (productRef: string) => ({
+      productRef,
+      name: productRef,
+      unitMinor: 1000,
+      quantity: 3,
+    });
+    const summary = await new InMemorySalesSummaryQuery({
+      ordersOf: () => [
+        order({
+          id: "o",
+          createdAt: "2026-10-10T09:00:00Z",
+          lines: [line("part"), line("gone"), line("whole")],
+        }),
+      ],
+      refundedUnitsFor: (tenantId, orderId) =>
+        new Map(
+          tenantId === "tenant-a" && orderId === "o"
+            ? [
+                ["o-item-0", { unfulfilled: 1, fulfilled: 1 }],
+                ["o-item-1", { unfulfilled: 3, fulfilled: 0 }],
+              ]
+            : [],
+        ),
+    }).summarize(RANGE);
+
+    expect(
+      summary.topProducts.map((row) => [row.productRef, row.quantity, row.salesMinor]),
+    ).toEqual([
+      ["whole", 3, 3000],
+      ["part", 1, 1000],
     ]);
   });
 

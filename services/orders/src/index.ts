@@ -137,6 +137,7 @@ export {
   assertNewRefundRequest,
   REFUND_LINE_SOURCES,
   REFUND_REASON_MAX,
+  refundedUnitsOf,
   refundRequestMayMove,
   sameRefundRequest,
 } from "./domain/order-refund-request";

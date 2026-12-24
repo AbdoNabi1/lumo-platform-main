@@ -57,8 +57,9 @@ const CANCELLED_OR_CLOSED: readonly string[] = [CANCELLED_EVENT_TYPE, CLOSED_EVE
  *
  * Net sales: a legacy `refunded` event zeroes the order (the legacy rule wins, never subtracted twice);
  * otherwise `GREATEST(total - recorded completed refunds, 0)`. The total and the refund sum come from
- * `order-refund-sql.ts`, the one definition shared with the segments and the list. Top products stay
- * gross of recorded refunds (3b-1a decision D10: no line data until 3b-2).
+ * `order-refund-sql.ts`, the one definition shared with the segments and the list. Top products leave out
+ * the units of paid refund requests (wave 3b-2b), at their unit price like every other unit here; money that
+ * was refunded without units, or through a return, does not change them.
  *
  * A raw query has no Prisma `where` for the tenant guard to read, so EVERY reference to a table below
  * carries its own `tenant_id = <bound tenant>`. Money columns are `int`/`bigint` in minor units; sums
@@ -133,21 +134,29 @@ export class PrismaSalesSummaryQuery implements SalesSummaryQuery {
     }));
   }
 
-  /** Units and sales per product variant over counted, non-refunded orders; ranked by the SQL and again by the shared ranking. */
+  /** Units still sold, and their sales, per product variant over counted, non-refunded orders; ranked by the SQL and again by the shared ranking. */
   private async measureTopProducts(
     client: TransactionClient,
     input: SalesSummaryInput,
   ): Promise<readonly TopProduct[]> {
     const { tenantId, timezone, currency, from, to } = input;
+    const sold = Prisma.sql`GREATEST(i."quantity" - COALESCE(g."units", 0), 0)`;
     const rows = await client.$queryRaw<TopProductRow[]>`
       SELECT i."product_ref" AS "product_ref",
              i."variant_ref" AS "variant_ref",
              MAX(i."name") AS "name",
              MAX(i."variant_title") AS "variant_title",
-             SUM(i."quantity")::bigint AS "quantity",
-             SUM(i."unit_price_amount_minor"::bigint * i."quantity")::bigint AS "sales_minor"
+             SUM(${sold})::bigint AS "quantity",
+             SUM(i."unit_price_amount_minor"::bigint * ${sold})::bigint AS "sales_minor"
       FROM "orders"."order_items" i
       JOIN "orders"."orders" o ON o."id" = i."order_id" AND o."tenant_id" = ${tenantId}
+      LEFT JOIN (
+        SELECT l."order_item_id", SUM(l."quantity") AS "units"
+        FROM "orders"."order_refund_request_lines" l
+        JOIN "orders"."order_refund_requests" q ON q."id" = l."request_id" AND q."tenant_id" = ${tenantId}
+        WHERE l."tenant_id" = ${tenantId} AND q."state" = ${"done"}
+        GROUP BY l."order_item_id"
+      ) g ON g."order_item_id" = i."id"
       WHERE i."tenant_id" = ${tenantId}
         AND o."currency" = ${currency}
         AND o."created_at" >= ((${from}::date)::timestamp AT TIME ZONE ${timezone}) AT TIME ZONE 'UTC'
@@ -161,6 +170,7 @@ export class PrismaSalesSummaryQuery implements SalesSummaryQuery {
           WHERE r."order_id" = o."id" AND r."tenant_id" = ${tenantId} AND r."type" = ANY(${REFUNDED})
         )
       GROUP BY i."product_ref", i."variant_ref"
+      HAVING SUM(${sold}) > 0
       ORDER BY "quantity" DESC, "sales_minor" DESC, "name" ASC, i."product_ref" ASC, i."variant_ref" ASC NULLS FIRST
       LIMIT ${TOP_PRODUCTS_LIMIT}`;
     return rows.map((row) => ({

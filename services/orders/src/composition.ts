@@ -378,6 +378,7 @@ export function wireOrders(deps: OrdersWiringDeps): WiredOrders {
     new InMemorySalesSummaryQuery({
       ordersOf: (tenantId) => orders.ordersOf(tenantId),
       refundSumFor,
+      refundedUnitsFor: (tenantId, orderId) => refundRequests.unitsFor(tenantId, orderId, ["done"]),
       isArchived: (orderId, tenantId) => orders.archivedAtOf(orderId, tenantId) !== null,
     }),
     new InMemoryOrderAnnotationRepository({ orders }),

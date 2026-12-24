@@ -106,16 +106,17 @@ export function refundRequestMayMove(from: RefundRequestState, to: "done" | "voi
   return to === "done" ? from !== "done" : from === "open";
 }
 
-/** The units one order's refunds took, by line id: every request that is not proven unpaid. */
+/** The units one order's refunds took, by line id: every request that is not proven unpaid, or only `states`. */
 export function refundedUnitsOf(
   requests: readonly {
     readonly state: RefundRequestState;
     readonly lines: readonly Pick<OrderRefundRequestLine, "orderItemId" | "from" | "quantity">[];
   }[],
+  states: readonly RefundRequestState[] = REFUND_STATES_HOLDING_UNITS,
 ): ReadonlyMap<string, RefundedUnits> {
   const units = new Map<string, RefundedUnits>();
   for (const { state, lines } of requests) {
-    if (!REFUND_STATES_HOLDING_UNITS.some((holding) => holding === state)) continue;
+    if (!states.includes(state)) continue;
     for (const { orderItemId, from, quantity } of lines) {
       const known = units.get(orderItemId) ?? { unfulfilled: 0, fulfilled: 0 };
       units.set(orderItemId, { ...known, [from]: known[from] + quantity });

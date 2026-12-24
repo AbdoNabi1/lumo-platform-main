@@ -1,4 +1,5 @@
 import type { Order } from "../domain/order";
+import type { RefundedUnits } from "../domain/order-item";
 import {
   CANCELLED_EVENT_TYPE,
   isOpenOrder,
@@ -19,6 +20,11 @@ export interface InMemorySalesSummaryQueryDeps {
   /** Every order of ONE shop; the query never sees another shop's orders. */
   readonly ordersOf: (tenantId: string) => readonly Order[];
   readonly refundSumFor?: (tenantId: string, orderId: string) => number;
+  /** The units of the order's PAID refunds, by line id. Absent = none. */
+  readonly refundedUnitsFor?: (
+    tenantId: string,
+    orderId: string,
+  ) => ReadonlyMap<string, RefundedUnits>;
   /** Order operations Part 1: whether an order is archived (archived orders are not "to fulfill"). Absent = none are. */
   readonly isArchived?: (orderId: string, tenantId: string) => boolean;
 }
@@ -77,7 +83,14 @@ export class InMemorySalesSummaryQuery implements SalesSummaryQuery {
 
     const products = new Map<string, TopProduct>();
     for (const order of counted.filter((candidate) => !isRefunded(candidate))) {
+      const refunded = this.deps.refundedUnitsFor?.(input.tenantId, order.id.toString());
       for (const item of order.items) {
+        const { unfulfilled, fulfilled } = refunded?.get(item.id.toString()) ?? {
+          unfulfilled: 0,
+          fulfilled: 0,
+        };
+        const sold = Math.max(0, item.quantity - unfulfilled - fulfilled);
+        if (sold === 0) continue;
         const variantRef = item.snapshot.variantRef ?? null;
         const key = `${item.snapshot.productId}\u0000${variantRef ?? ""}`;
         const existing = products.get(key);
@@ -86,8 +99,8 @@ export class InMemorySalesSummaryQuery implements SalesSummaryQuery {
           variantRef,
           name: item.snapshot.name,
           variantTitle: item.snapshot.variantTitle ?? null,
-          quantity: (existing?.quantity ?? 0) + item.quantity,
-          salesMinor: (existing?.salesMinor ?? 0) + item.lineTotal.amountMinor,
+          quantity: (existing?.quantity ?? 0) + sold,
+          salesMinor: (existing?.salesMinor ?? 0) + item.snapshot.unitPrice.amountMinor * sold,
         });
       }
     }

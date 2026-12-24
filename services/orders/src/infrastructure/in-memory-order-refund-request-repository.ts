@@ -4,6 +4,7 @@ import {
   refundedUnitsOf,
   refundRequestMayMove,
   type OrderRefundRequest,
+  type RefundRequestState,
 } from "../domain/order-refund-request";
 import type { OrderRefundRequestRepository } from "../domain/order-refund-request-repository";
 
@@ -37,9 +38,16 @@ export class InMemoryOrderRefundRequestRepository implements OrderRefundRequestR
     );
   }
 
-  /** The offline order repository's source: the units one order's requests took, by line id. */
-  unitsFor(tenantId: string, orderId: string): ReadonlyMap<string, RefundedUnits> {
-    return refundedUnitsOf(this.of(tenantId).filter((row) => row.orderId === orderId));
+  /** The offline readers' source: the units one order's requests took, by line id. */
+  unitsFor(
+    tenantId: string,
+    orderId: string,
+    states?: readonly RefundRequestState[],
+  ): ReadonlyMap<string, RefundedUnits> {
+    return refundedUnitsOf(
+      this.of(tenantId).filter((row) => row.orderId === orderId),
+      states,
+    );
   }
 
   settle(id: string, to: "done" | "void", at: Date, tenantId: string): Promise<boolean> {

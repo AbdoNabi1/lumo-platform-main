@@ -119,7 +119,7 @@ describe("PrismaSalesSummaryQuery", () => {
     );
   });
 
-  it("pins that top products are NOT netted by recorded refunds (D10: regression, follow-up 3b-2)", async () => {
+  it("nets top products by the units of paid refund requests, never by recorded amounts", async () => {
     expect.hasAssertions();
     const { database, calls } = fakeDatabase([[], [], []]);
 
@@ -128,6 +128,11 @@ describe("PrismaSalesSummaryQuery", () => {
     const top = calls[1]?.sql ?? "";
     expect(top).toContain('FROM "orders"."order_items" i');
     expect(top).not.toContain("order_refunds");
+    expect(top).toContain('q."state" = ?');
+    expect(calls[1]?.values).toContain("done");
+    const tables = top.match(/"orders"\."\w+"/g) ?? [];
+    expect(tables).toContain('"orders"."order_refund_request_lines"');
+    expect(tenantFilterCount(top)).toBe(tables.length);
   });
 
   it("fills every day of the range and turns bigint aggregates into numbers", async () => {
