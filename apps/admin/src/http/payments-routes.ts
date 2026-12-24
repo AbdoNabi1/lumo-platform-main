@@ -73,6 +73,15 @@ const refundBody = z.object({
   amountMinor: z.number().int().positive(),
   currency: z.string().length(3),
 });
+/** uuid here, unlike the older routes: a malformed id is a 422 and never reaches a query. */
+const refundOfIntentParams = z.object({
+  paymentIntentId: z.string().uuid(),
+  refundId: z.string().uuid(),
+});
+/** Strict: who decided is the signed-in person, so a body that names someone is refused. */
+const refundSettlementBody = z
+  .object({ outcome: z.enum(["paid", "not_paid"]), note: z.string().trim().min(1).max(500) })
+  .strict();
 
 /**
  * `PaymentIntent` (`@platform/payments`) is an `Entity`: `props`/`_id` are only TS-`protected`,
@@ -288,6 +297,31 @@ export function paymentsRoutes(admin: WiredAdmin): readonly RouteDefinition[] {
             response.status === 202 ? refundUnconfirmedConflict(response.body) : response,
           );
       },
+    }),
+    // Neither is `idempotent`: a stored answer would hide what became of the refund since.
+    defineRoute({
+      method: "POST",
+      path: "/payment-intents/:paymentIntentId/refunds/:refundId/settlement",
+      version: 1,
+      permission: "payments:refund",
+      summary: "Say whether a refund the provider did not confirm was paid",
+      schema: { params: refundOfIntentParams, body: refundSettlementBody },
+      handle: ({ params, body, context }) =>
+        admin.payments.settleRefund(context.principal, {
+          ...params,
+          ...body,
+          tenantId: context.tenantId,
+        }),
+    }),
+    defineRoute({
+      method: "POST",
+      path: "/payment-intents/:paymentIntentId/refunds/:refundId/check",
+      version: 1,
+      permission: "payments:refund",
+      summary: "Ask the provider again about an unconfirmed refund (never sends money)",
+      schema: { params: refundOfIntentParams },
+      handle: ({ params, context }) =>
+        admin.payments.checkRefund(context.principal, { ...params, tenantId: context.tenantId }),
     }),
     defineRoute({
       method: "GET",

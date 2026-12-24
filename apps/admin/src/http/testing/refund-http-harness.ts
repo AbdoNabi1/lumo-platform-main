@@ -314,6 +314,7 @@ export async function refundHttpHarness(provider = new ScriptedRefundProvider())
   return {
     admin,
     orders,
+    payments,
     provider,
     send,
     intentOf,

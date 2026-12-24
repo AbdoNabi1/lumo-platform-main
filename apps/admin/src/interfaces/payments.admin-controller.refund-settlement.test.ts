@@ -33,7 +33,6 @@ const settleInput = {
   refundId: "r-1",
   outcome: "paid" as const,
   note: "seen",
-  actorId: "staff-1",
 };
 const checkInput = { tenantId: "t-1", paymentIntentId: "pi-1", refundId: "r-1" };
 
@@ -49,13 +48,13 @@ describe("PaymentsAdminController refund settlement", () => {
     expect(payments.checkRefund).not.toHaveBeenCalled();
   });
 
-  it("passes both through when allowed", async () => {
+  it("passes both through when allowed, settling as the signed-in person", async () => {
     const { admin, payments } = controller(true);
 
     expect((await admin.settleRefund(principal, settleInput)).body).toBe("settled");
     expect((await admin.checkRefund(principal, checkInput)).body).toBe("checked");
 
-    expect(payments.settleRefund).toHaveBeenCalledWith(settleInput);
+    expect(payments.settleRefund).toHaveBeenCalledWith({ ...settleInput, actorId: "staff-1" });
     expect(payments.checkRefund).toHaveBeenCalledWith(checkInput);
   });
 });
