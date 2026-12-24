@@ -1110,26 +1110,26 @@ describe("PrismaPaymentsPortAdapter (Phase A.3 — refund execution closure: bri
     expect(calls).toHaveLength(1);
   });
 
-  it("fails closed (throws, does not silently succeed) when no intent has sufficient remaining amount", async () => {
+  it("says the refund is not possible, and calls nothing, when no intent has sufficient remaining amount", async () => {
     const { controller, calls } = fakePaymentController();
     const adapter = new PrismaPaymentsPortAdapter(
       fakePrisma([SINGLE_INTENT_800_REMAINING]),
       controller,
     );
 
-    await expect(
-      adapter.requestRefund("order-1", 801, "USD", "return-1:refund", "tenant-local"),
-    ).rejects.toThrow(/sufficient remaining amount/);
+    expect(
+      await adapter.requestRefund("order-1", 801, "USD", "return-1:refund", "tenant-local"),
+    ).toEqual({ state: "not_possible" });
     expect(calls).toHaveLength(0);
   });
 
-  it("fails closed when no payment intent exists for the order at all", async () => {
+  it("says the refund is not possible when no payment intent exists for the order at all", async () => {
     const { controller, calls } = fakePaymentController();
     const adapter = new PrismaPaymentsPortAdapter(fakePrisma([]), controller);
 
-    await expect(
-      adapter.requestRefund("order-1", 1, "USD", "return-1:refund", "tenant-local"),
-    ).rejects.toThrow();
+    expect(
+      await adapter.requestRefund("order-1", 1, "USD", "return-1:refund", "tenant-local"),
+    ).toEqual({ state: "not_possible" });
     expect(calls).toHaveLength(0);
   });
 
@@ -1140,9 +1140,9 @@ describe("PrismaPaymentsPortAdapter (Phase A.3 — refund execution closure: bri
       controller,
     );
 
-    await expect(
-      adapter.requestRefund("order-1", 300, "USD", "return-1:refund", "tenant-local"),
-    ).rejects.toThrow();
+    expect(
+      await adapter.requestRefund("order-1", 300, "USD", "return-1:refund", "tenant-local"),
+    ).toEqual({ state: "not_possible" });
     expect(calls).toHaveLength(0);
   });
 
@@ -1153,9 +1153,9 @@ describe("PrismaPaymentsPortAdapter (Phase A.3 — refund execution closure: bri
       controller,
     );
 
-    await expect(
-      adapter.requestRefund("order-1", 300, "EUR", "return-1:refund", "tenant-local"),
-    ).rejects.toThrow();
+    expect(
+      await adapter.requestRefund("order-1", 300, "EUR", "return-1:refund", "tenant-local"),
+    ).toEqual({ state: "not_possible" });
     expect(calls).toHaveLength(0);
   });
 
@@ -1242,6 +1242,84 @@ describe("PrismaPaymentsPortAdapter (Phase A.3 — refund execution closure: bri
       adapter.requestRefund("order-1", 300, "USD", "return-1:refund", "tenant-local"),
     ).rejects.toThrow(/refund execution failed \(status 409\)/);
     expect(calls).toHaveLength(1); // it DID call through — the failure is Payments', not a silent no-op
+  });
+
+  it("a 202 (not confirmed) is never read as success", async () => {
+    const { controller, calls } = fakePaymentController({
+      status: 202,
+      body: { state: "unconfirmed", refundId: "refund-1" },
+    });
+    const adapter = new PrismaPaymentsPortAdapter(
+      fakePrisma([SINGLE_INTENT_800_REMAINING]),
+      controller,
+    );
+
+    expect(
+      await adapter.requestRefund("order-1", 300, "USD", "return-1:refund", "tenant-local"),
+    ).toEqual({ state: "unconfirmed", refundId: "refund-1" });
+    expect(calls).toHaveLength(1);
+  });
+});
+
+describe("refund capacity in the Returns adapters (N5: one rule, refundHoldsCapacity)", () => {
+  const NOW = new Date("2026-12-23T08:00:00.000Z");
+  const clock = { now: () => NOW };
+  const ago = (ms: number) => new Date(NOW.getTime() - ms);
+
+  function prismaHolding(refund: {
+    status: string;
+    occurredAt: Date;
+    sentAt: Date | null;
+  }): Database {
+    const client = {
+      $executeRaw: async () => 0,
+      paymentIntent: {
+        findMany: async () => [
+          {
+            id: "intent-1",
+            charges: [{ amountMinor: 1000 }],
+            refunds: [{ amountMinor: 700, ...refund }],
+          },
+        ],
+      },
+    };
+    return {
+      ...client,
+      $transaction: async (fn: (tx: unknown) => Promise<unknown>) => fn(client),
+    } as unknown as Database;
+  }
+
+  const cases = [
+    ["a never-sent reservation 60 s old no longer holds money", "pending", 60_000, null, true],
+    ["a never-sent reservation 59 s old still holds it", "pending", 59_000, null, false],
+    [
+      "a sent, unconfirmed refund holds it however old",
+      "pending",
+      3_600_000,
+      ago(3_600_000),
+      false,
+    ],
+    ["a completed refund holds it", "completed", 3_600_000, null, false],
+    ["a failed refund does not", "failed", 0, null, true],
+  ] as const;
+
+  it.each(cases)("verification: %s", async (_name, status, age, sentAt, free) => {
+    const prisma = prismaHolding({ status, occurredAt: ago(age), sentAt });
+    const adapter = new PrismaRefundVerificationAdapter(prisma, clock);
+    expect(await adapter.isRefundable("order-1", 1000, "USD", "tenant-local")).toBe(free);
+  });
+
+  it.each(cases)("execution: %s", async (_name, status, age, sentAt, free) => {
+    const prisma = prismaHolding({ status, occurredAt: ago(age), sentAt });
+    const controller = {
+      refundLifecycle: async () => ({ status: 200, body: {} }),
+    } as unknown as PaymentController;
+    const adapter = new PrismaPaymentsPortAdapter(prisma, controller, clock);
+    const call = adapter.requestRefund("order-1", 1000, "USD", "return-1:refund", "tenant-local");
+    const unconfirmed = status === "pending" && sentAt !== null;
+    expect(await call).toEqual({
+      state: free ? "completed" : unconfirmed ? "blocked" : "not_possible",
+    });
   });
 });
 

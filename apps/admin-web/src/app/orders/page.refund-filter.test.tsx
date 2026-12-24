@@ -109,6 +109,7 @@ const baseProps = {
     canShip: true,
     canCapture: true,
     canMarkCashReceived: false,
+    canSettleRefund: false,
     canEditNote: true,
     canTag: true,
     canComment: true,

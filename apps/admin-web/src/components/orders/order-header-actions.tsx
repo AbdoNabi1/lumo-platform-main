@@ -7,6 +7,7 @@ import { advanceOrderAction, archiveOrderAction, unarchiveOrderAction } from "@/
 import type { FormState } from "@/lib/api/mutation";
 import type { Dictionary } from "@/messages/en";
 import { OrderRefundDialog } from "./order-refund-dialog";
+import type { ReturnIdentity } from "./returns/operation-types";
 
 const INITIAL_STATE: FormState = { status: "idle" };
 
@@ -21,12 +22,18 @@ export function OrderRefundButton({
   orderId,
   enabled,
   confirmMessage,
+  identity,
+  balanceMinor,
+  blocked = false,
   t,
 }: {
   readonly orderId: string;
   readonly enabled: boolean;
   /** What the confirm dialog describes, built by the page (amount, and the cash line for cash on delivery). */
   readonly confirmMessage: string;
+  readonly identity?: ReturnIdentity;
+  readonly balanceMinor?: number | undefined;
+  readonly blocked?: boolean;
   readonly t: Dictionary;
 }) {
   return (
@@ -36,6 +43,9 @@ export function OrderRefundButton({
       enabled={enabled}
       triggerLabel={t.orderPage.refund}
       disabledReason={t.orderPage.refundUnavailable}
+      {...(identity === undefined ? {} : { identity })}
+      balanceMinor={balanceMinor}
+      blocked={blocked}
       t={t}
     />
   );

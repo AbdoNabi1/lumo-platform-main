@@ -64,6 +64,28 @@ export class PaymentsAdminController {
     return this.payments.refundLifecycle(input);
   }
 
+  /**
+   * Settling an unconfirmed refund moves money on the books: same permission as refunding. Who decided is
+   * always the signed-in person; the caller cannot name anyone.
+   */
+  async settleRefund(
+    principal: Principal,
+    input: Omit<Parameters<PaymentController["settleRefund"]>[0], "actorId">,
+  ): Promise<AdminResponse> {
+    const denied = await this.guard.ensure(principal, "payments:refund");
+    if (denied) return denied;
+    return this.payments.settleRefund({ ...input, actorId: principal.id });
+  }
+
+  async checkRefund(
+    principal: Principal,
+    input: Parameters<PaymentController["checkRefund"]>[0],
+  ): Promise<AdminResponse> {
+    const denied = await this.guard.ensure(principal, "payments:refund");
+    if (denied) return denied;
+    return this.payments.checkRefund(input);
+  }
+
   /** WP-13: the merchant's payment settings (which methods are offered). Never carries a credential. */
   async getSettings(
     principal: Principal,

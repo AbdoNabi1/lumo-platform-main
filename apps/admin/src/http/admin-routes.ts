@@ -14,6 +14,7 @@ import {
   type OrderFulfillmentStatus,
   type OrderPaymentStatus,
 } from "@platform/orders";
+import type { PaymentIntent } from "@platform/payments";
 import type {
   BlockedIpService,
   TestEventService,
@@ -42,7 +43,12 @@ import {
   tagFilterParam,
 } from "./order-views";
 import { orderOperationsRoutes } from "./order-operations-routes";
-import { orderRefundFieldsOf, type OrderRefundFields } from "./order-refund-dto";
+import {
+  orderRefundFieldsOf,
+  unconfirmedRefundOf,
+  type OrderRefundFields,
+  type UnconfirmedRefundDto,
+} from "./order-refund-dto";
 import { completedMinorOf, refundRecordsFor, refundTotalsFor } from "./order-refund-facts";
 import { orderAnnotationRoutes } from "./order-annotation-routes";
 import { abandonedCheckoutRoutes } from "./abandoned-checkout-routes";
@@ -213,6 +219,8 @@ const createProductBody = z.object({
 });
 
 const orderIdParams = z.object({ orderId: z.string().min(1) });
+/** Optional at both levels: today's web build sends no body at all. */
+const orderRefundBody = z.object({ attemptId: z.string().uuid().optional() }).strict().optional();
 const listOrdersQuery = z.object({
   first: z.coerce.number().int().min(1).max(100).optional(),
   after: z.string().min(1).optional(),
@@ -426,8 +434,13 @@ export interface OrderDetailDto {
    * 0 otherwise; a legacy order with no linked payment (status `paid`) = total - refundedMinor.
    */
   readonly refundableBalanceMinor: number;
-  /** `refundableBalanceMinor > 0` and the payment status is paid|partially_refunded. */
+  /** Money is left, the payment status is paid|partially_refunded, and no refund is unconfirmed (M6). */
   readonly canRefund: boolean;
+  /**
+   * Wave 3b-2a: the refund that was sent and is not confirmed, whoever made it. ABSENT when there is none or
+   * the payment cannot be read. While present, no other refund of this payment can start.
+   */
+  readonly unconfirmedRefund?: OrderRefundFields["unconfirmedRefund"];
   /** Every recorded refund, oldest first; the Payments refund id is deliberately not exposed. */
   readonly refunds: OrderRefundFields["refunds"];
   /** Order operations Part 1: when the order was archived; null when not. */
@@ -548,6 +561,9 @@ function toOrderDetailDto(
     refundedMinor: refundFacts.refundedMinor,
     refundableBalanceMinor: refundFacts.refundableBalanceMinor,
     canRefund: refundFacts.canRefund,
+    ...(refundFacts.unconfirmedRefund === undefined
+      ? {}
+      : { unconfirmedRefund: refundFacts.unconfirmedRefund }),
     refunds: refundFacts.refunds,
     archivedAt: annotations?.archivedAt?.toISOString() ?? null,
     note: annotations?.note ?? null,
@@ -1650,13 +1666,15 @@ export function adminRoutes(
       path: "/orders/:orderId/refund",
       version: 1,
       permission: "orders:refund",
-      idempotent: true,
-      summary: "Refund an order",
-      schema: { params: orderIdParams },
-      handle: ({ params, context }) =>
+      // Not `idempotent` (M7): a stored answer would hide what became of an unconfirmed refund. `attemptId`
+      // is what makes a repeat safe.
+      summary: "Refund an order (safe to repeat with the same attemptId)",
+      schema: { params: orderIdParams, body: orderRefundBody },
+      handle: ({ params, body, context }) =>
         admin.orders.refundOrder(context.principal, {
           orderId: params.orderId,
           tenantId: context.tenantId,
+          ...(body?.attemptId === undefined ? {} : { attemptId: body.attemptId }),
         }),
     }),
     defineRoute({
@@ -1881,6 +1899,7 @@ export function adminRoutes(
         // not fail the order page — but then the intent-backed balance is 0 and canRefund false.
         let paymentProvider: string | null = null;
         let intentRemainingMinor: number | null = null;
+        let unconfirmedRefund: UnconfirmedRefundDto | undefined;
         if (order.paymentRef !== undefined) {
           try {
             const intent = await admin.orders.paymentIntentOf(context.principal, {
@@ -1888,15 +1907,13 @@ export function adminRoutes(
               paymentIntentId: order.paymentRef,
             });
             if (intent.status === 200) {
-              const linked = intent.body as {
-                provider: string;
-                status: { value: string };
-                refundableMinor: number;
-              };
+              const linked = intent.body as PaymentIntent;
+              const now = admin.now();
               paymentProvider = linked.provider;
               if (REFUNDABLE_INTENT_STATUSES.has(linked.status.value)) {
-                intentRemainingMinor = linked.refundableMinor;
+                intentRemainingMinor = linked.refundableMinorAt(now);
               }
+              unconfirmedRefund = unconfirmedRefundOf(linked, now);
             }
           } catch (error) {
             logger.warn("order detail: linked payment unreadable", {
@@ -1920,7 +1937,7 @@ export function adminRoutes(
             order,
             factsOfOrder(facts.byOrder, order.id.toString()),
             paymentProvider,
-            orderRefundFieldsOf(order, records.records, intentRemainingMinor),
+            orderRefundFieldsOf(order, records.records, intentRemainingMinor, unconfirmedRefund),
             lineImages,
             annotations.byOrder.get(order.id.toString()),
             view.entries.map((entry) =>

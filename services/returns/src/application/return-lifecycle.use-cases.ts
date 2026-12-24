@@ -13,16 +13,20 @@ import type { ReturnRequest } from "../domain/return-request";
 import type { ReturnRequestRepository } from "../domain/return-request-repository";
 import { namedActionForEdge } from "../domain/value-objects/named-return-actions";
 import { RefundDecision, type ResolutionOutcome } from "../domain/value-objects/refund-decision";
-import type { ReturnStatusValue } from "../domain/value-objects/return-status";
+import { normalizeNote } from "../domain/value-objects/return-receipt";
+import { canTransitionReturn, type ReturnStatusValue } from "../domain/value-objects/return-status";
 import type { ReturnStatusOutput } from "./create-return-request.use-case";
 import type {
   NotificationPort,
   OrdersPort,
   PaymentsPort,
+  RefundRequestResult,
   RefundVerificationPort,
+  ReturnRefundAttempts,
   ShippingPort,
   TenantScopedUnitOfWork,
 } from "./ports";
+import { requireActorId } from "./require-actor";
 
 /**
  * Bounded retry on optimistic-lock conflicts only (Phase A.18, reusing the shape Payments'
@@ -54,6 +58,8 @@ export interface ReturnIdInput {
 
 export interface AdvanceReturnInput extends ReturnIdInput {
   readonly toStatus: ReturnStatusValue;
+  /** Close although the decided refund was never paid: who decided that (never a body field) and why. */
+  readonly withoutRefund?: { readonly note: string; readonly actorId: string };
 }
 
 export interface DecideApprovalInput extends ReturnIdInput {
@@ -91,20 +97,104 @@ export async function notifyBestEffort(
   }
 }
 
+export interface AdvanceReturnDeps extends ReturnLifecycleDeps {
+  readonly paymentsPort: PaymentsPort;
+}
+
 /**
  * Generic validated transition. It may only CLOSE a return (a graph-valid edge to `closed`): every other graph-valid edge
  * carries evidence a bare status change cannot supply (a decision, an RMA, a receipt, a full inspection, a stock outcome),
  * so it is refused with `USE_NAMED_ACTION` naming the action that owns it. A graph-INVALID edge keeps its 409
  * `BusinessRuleError`. Fans out Orders/Notifications best-effort.
+ *
+ * A return whose refund was decided closes only once Payments says it is paid, or when a named person closes it without
+ * a refund, which is refused while the money may be on its way.
  */
 export class AdvanceReturn implements UseCase<AdvanceReturnInput, ReturnStatusOutput, DomainError> {
-  private readonly deps: ReturnLifecycleDeps;
+  private readonly deps: AdvanceReturnDeps;
 
-  constructor(deps: ReturnLifecycleDeps) {
+  constructor(deps: AdvanceReturnDeps) {
     this.deps = deps;
   }
 
   async execute(input: AdvanceReturnInput): Promise<Result<ReturnStatusOutput, DomainError>> {
+    if (input.withoutRefund !== undefined) {
+      const actor = requireActorId(input.withoutRefund.actorId);
+      if (!actor.ok) return err(actor.error);
+      const note = normalizeNote(input.withoutRefund.note);
+      if (!note.ok) return err(note.error);
+    }
+    if (input.toStatus !== "closed") return this.advance(input);
+
+    const returnRequest = await this.deps.unitOfWork.run(input.tenantId, (tx) =>
+      this.deps.returns.findById(input.returnId, input.tenantId, tx),
+    );
+    if (returnRequest === null) return err(new NotFoundError("Return request not found"));
+    if (returnRequest.status.value !== "refund_requested") return this.advance(input);
+
+    // Outside any transaction, and a failed read refuses the close: it never reads as "paid" or as "not started".
+    const returnId = returnRequest.id.toString();
+    const refunds = (
+      await this.deps.paymentsPort.readRefunds(returnRequest.orderRef, [returnId], input.tenantId)
+    ).get(returnId);
+    if (refunds === undefined) throw new Error("Payments did not answer for this return");
+    if (refunds.settlement === "completed") return this.advance(input);
+    if (input.withoutRefund === undefined) {
+      return err(
+        new ReturnRefusalError(
+          "RETURN_REFUND_NOT_COMPLETED",
+          "the decided refund is not paid yet, so the return stays open",
+        ),
+      );
+    }
+    return this.closeWithoutRefund(input, input.withoutRefund, refunds);
+  }
+
+  /** On the return as it is now, so a refund someone started while Payments was being read is seen. */
+  private closeWithoutRefund(
+    input: AdvanceReturnInput,
+    decision: { readonly note: string; readonly actorId: string },
+    refunds: ReturnRefundAttempts,
+  ): Promise<Result<ReturnStatusOutput, DomainError>> {
+    return withConcurrencyRetry(5, () =>
+      this.deps.unitOfWork.run<Result<ReturnStatusOutput, DomainError>>(
+        input.tenantId,
+        async (tx) => {
+          const current = await this.deps.returns.findById(input.returnId, input.tenantId, tx);
+          if (current === null) return err(new NotFoundError("Return request not found"));
+          const now = this.deps.clock.now();
+          if (
+            refunds.settlement === "unconfirmed" ||
+            refunds.openMayStillBeSent ||
+            current.refundMayBeOnItsWay(refunds, now)
+          ) {
+            return err(
+              new ReturnRefusalError(
+                "REFUND_UNCONFIRMED",
+                "the refund may have been sent, so the return cannot be closed without it yet",
+              ),
+            );
+          }
+          try {
+            current.closeWithoutRefund(
+              decision.actorId,
+              decision.note,
+              this.deps.idGenerator.generate(),
+              now,
+            );
+          } catch (error) {
+            if (isDomainError(error)) return err(error);
+            throw error;
+          }
+          await this.deps.returns.save(current, input.tenantId, tx);
+          await notifyBestEffort(this.deps, current, input.tenantId);
+          return ok({ returnId: current.id.toString(), status: current.status.value });
+        },
+      ),
+    );
+  }
+
+  private advance(input: AdvanceReturnInput): Promise<Result<ReturnStatusOutput, DomainError>> {
     return this.deps.unitOfWork.run<Result<ReturnStatusOutput, DomainError>>(
       input.tenantId,
       async (tx) => {
@@ -390,6 +480,31 @@ export interface DecideResolutionDeps extends ReturnLifecycleDeps {
   readonly refundVerification?: RefundVerificationPort;
 }
 
+/** The refusal that names what happened to a refund's money; nothing for a paid one. */
+export function refundRefusal(result: RefundRequestResult): ReturnRefusalError | undefined {
+  switch (result.state) {
+    case "completed":
+      return undefined;
+    case "unconfirmed":
+      return new ReturnRefusalError(
+        "REFUND_UNCONFIRMED",
+        "the refund was sent and is not confirmed yet",
+      );
+    case "blocked":
+      return new ReturnRefusalError(
+        "REFUND_UNCONFIRMED",
+        "another refund on this payment is not confirmed yet, so this one was not sent",
+      );
+    case "refused":
+      return new ReturnRefusalError("REFUND_REFUSED", "the refund was refused; nothing was paid");
+    case "not_possible":
+      return new ReturnRefusalError(
+        "RETURN_REFUND_NOT_POSSIBLE",
+        "no payment of this order has enough left to refund; nothing was sent",
+      );
+  }
+}
+
 /**
  * Records the chosen resolution (refund/replacement/repair) and transitions accordingly. For
  * `refund`, requests it from Payments (`PaymentsPort.requestRefund`, retry-safe idempotency key)
@@ -405,6 +520,10 @@ export interface DecideResolutionDeps extends ReturnLifecycleDeps {
  * internally (Phase A.4's reserve → PSP → settle split already keeps ITS OWN transactions short);
  * only the point at which Returns invokes it moved from "inside my transaction" to "after my
  * transaction has committed". See PHASE_A13_1_RETURNS_REFUND_TRANSACTION_BOUNDARY_CLOSURE_REPORT.md.
+ *
+ * A refund is not decided at all while a refund on the order is unconfirmed (`RETURN_REFUND_BLOCKED`).
+ * Once decided, the decision stays whatever Payments answers; anything but a paid refund is answered
+ * as a refusal with its own code, never as success.
  */
 export class DecideResolution implements UseCase<
   DecideResolutionInput,
@@ -429,6 +548,11 @@ export class DecideResolution implements UseCase<
       input.outcome === "refund" && input.amountMinor !== undefined && input.currency !== undefined
         ? { amountMinor: input.amountMinor, currency: input.currency }
         : undefined;
+
+    if (refundRequest !== undefined) {
+      const refused = await this.refuseWhileUnconfirmed(input);
+      if (refused !== undefined) return err(refused);
+    }
 
     const committed = await this.deps.unitOfWork.run<Result<ReturnRequest, DomainError>>(
       input.tenantId,
@@ -481,12 +605,9 @@ export class DecideResolution implements UseCase<
     const returnRequest = committed.value;
 
     if (refundRequest !== undefined) {
-      // Outside the transaction: the resolution decision above is already durably committed, so a
-      // PSP failure here never rolls it back — it lands as a thrown/rejected error (unchanged
-      // contract: callers still see `execute()` reject, same as pre-fix), while Payments' own
-      // `settle()` (inside `requestRefund`) independently records the failed refund and frees
-      // `remaining()` capacity for a retry (see the Phase A.4/A.5 mechanisms this reuses unchanged).
-      await this.deps.paymentsPort.requestRefund(
+      // Outside the transaction: the resolution decision above is already durably committed, so
+      // nothing Payments answers rolls it back. A technical failure still rejects.
+      const refund = await this.deps.paymentsPort.requestRefund(
         returnRequest.orderRef,
         refundRequest.amountMinor,
         refundRequest.currency,
@@ -494,8 +615,35 @@ export class DecideResolution implements UseCase<
         input.tenantId,
       );
       await notifyBestEffort(this.deps, returnRequest, input.tenantId);
+      const refused = refundRefusal(refund);
+      if (refused !== undefined) return err(refused);
     }
 
     return ok({ returnId: returnRequest.id.toString(), status: returnRequest.status.value });
+  }
+
+  /**
+   * Asked only while a refund can still be decided. A return already decided goes on to be refused by
+   * its status: `RETURN_REFUND_BLOCKED` tells the caller that nothing was decided, which would be false.
+   */
+  private async refuseWhileUnconfirmed(input: ReturnIdInput): Promise<DomainError | undefined> {
+    const returnRequest = await this.deps.unitOfWork.run(input.tenantId, (tx) =>
+      this.deps.returns.findById(input.returnId, input.tenantId, tx),
+    );
+    if (returnRequest === null) return new NotFoundError("Return request not found");
+    if (!canTransitionReturn(returnRequest.status.value, "refund_requested")) return undefined;
+
+    const returnId = returnRequest.id.toString();
+    const refunds = await this.deps.paymentsPort.readRefunds(
+      returnRequest.orderRef,
+      [returnId],
+      input.tenantId,
+    );
+    return refunds.get(returnId)?.orderHasUnconfirmed === true
+      ? new ReturnRefusalError(
+          "RETURN_REFUND_BLOCKED",
+          "a refund on this order is not confirmed yet; nothing was decided",
+        )
+      : undefined;
   }
 }

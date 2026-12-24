@@ -63,7 +63,8 @@ describe("payments schema — migration history matches the Prisma model's requi
     .join("\n");
 
   // Non-optional scalar columns declared on each `payments` schema model (packages/db/prisma/schema/payments.prisma),
-  // mapped to their `@map`-ped column names. Relation fields and nullable (`?`) fields are excluded.
+  // mapped to their `@map`-ped column names. Relation fields and nullable (`?`) fields are excluded,
+  // except the refund settlement columns: the generated client names them on every read.
   const expectedColumns: Record<string, readonly string[]> = {
     payment_intents: [
       "id",
@@ -80,7 +81,19 @@ describe("payments schema — migration history matches the Prisma model's requi
     payment_attempts: ["id", "tenant_id", "intent_id", "kind", "outcome", "occurred_at"],
     processed_webhooks: ["id", "tenant_id", "provider", "event_id", "received_at"],
     charges: ["id", "tenant_id", "intent_id", "psp_token", "amount_minor", "occurred_at"],
-    refunds: ["id", "tenant_id", "intent_id", "amount_minor", "status", "occurred_at"],
+    refunds: [
+      "id",
+      "tenant_id",
+      "intent_id",
+      "amount_minor",
+      "status",
+      "occurred_at",
+      "sent_at",
+      "settled_at",
+      "settled_by",
+      "settlement_note",
+      "failure_reason",
+    ],
   };
 
   for (const [table, columns] of Object.entries(expectedColumns)) {
@@ -2865,5 +2878,98 @@ describe("returns.return_requests — submission key, digest, decision and recei
     for (const statement of returnsStatements.split(";").filter((s) => s.trim() !== "")) {
       expect(statement).toMatch(/^\s*(ALTER TABLE|CREATE UNIQUE INDEX) /);
     }
+  });
+});
+
+describe("payments.refunds - the refund settlement migration (wave 3b-2a)", () => {
+  const name = "20261215000000_refund_settlement";
+  const read = () =>
+    readFileSync(join(migrationsDir, name, "migration.sql"), "utf-8").replace(/\r\n/g, "\n");
+  const statementsOf = (sql: string) =>
+    sql
+      .split("\n")
+      .filter((line) => !line.startsWith("--"))
+      .join("\n")
+      .trim();
+  const refundModel = () => {
+    const schema = readFileSync(
+      join(import.meta.dirname, "..", "prisma", "schema", "payments.prisma"),
+      "utf-8",
+    ).replace(/\r\n/g, "\n");
+    return /model Refund \{([\s\S]*?)\n\}/.exec(schema)?.[1] ?? "";
+  };
+  const COLUMNS = ["failure_reason", "sent_at", "settled_at", "settled_by", "settlement_note"];
+
+  it("adds exactly the five columns, all nullable, none with an inline default", () => {
+    const sql = read();
+    expect([...columnsEverAddedTo("payments", "refunds", sql)].sort()).toEqual(COLUMNS);
+    // An inline default on ADD COLUMN would mark every historic row as sent.
+    for (const definition of [
+      'ADD COLUMN "sent_at" TIMESTAMP(3),',
+      'ADD COLUMN "settled_at" TIMESTAMP(3),',
+      'ADD COLUMN "settled_by" TEXT,',
+      'ADD COLUMN "settlement_note" TEXT,',
+      'ADD COLUMN "failure_reason" TEXT;',
+    ]) {
+      expect(sql).toContain(definition);
+    }
+    expect(statementsOf(sql)).not.toMatch(/NOT NULL/);
+  });
+
+  it("backfills only pending rows, and only then sets the default (N1: old rows count as sent)", () => {
+    const sql = statementsOf(read());
+    const backfill =
+      'UPDATE "payments"."refunds"\n  SET "sent_at" = "occurred_at"\n  WHERE "status" = \'pending\' AND "sent_at" IS NULL;';
+    const setDefault =
+      'ALTER TABLE "payments"."refunds"\n  ALTER COLUMN "sent_at" SET DEFAULT CURRENT_TIMESTAMP;';
+    expect(sql).toContain(backfill);
+    expect(sql).toContain(setDefault);
+    expect(sql.match(/\bUPDATE\b/g)).toHaveLength(1);
+    expect(sql.indexOf("ADD COLUMN")).toBeGreaterThan(-1);
+    expect(sql.indexOf(backfill)).toBeGreaterThan(sql.indexOf("ADD COLUMN"));
+    expect(sql.indexOf(setDefault)).toBeGreaterThan(sql.indexOf(backfill));
+  });
+
+  it("adds the status CHECK without scanning under the lock first, then validates it", () => {
+    const sql = read();
+    const add =
+      "ADD CONSTRAINT \"refunds_status_check\" CHECK (\"status\" IN ('pending', 'completed', 'failed')) NOT VALID;";
+    const validate = 'VALIDATE CONSTRAINT "refunds_status_check";';
+    expect(sql).toContain(add);
+    expect(sql).toContain(validate);
+    expect(sql.indexOf(validate)).toBeGreaterThan(sql.indexOf(add));
+  });
+
+  it("runs as one transaction with row security off, and touches nothing else", () => {
+    const sql = read();
+    const statements = statementsOf(sql);
+    expect(sql).toMatch(/^-- .*ONE transaction/m);
+    expect(statements).not.toMatch(/\b(BEGIN|COMMIT|ROLLBACK)\b/);
+    expect(statements.startsWith("SET row_security = off;")).toBe(true);
+    expect(statements.endsWith("RESET row_security;")).toBe(true);
+    expect(statements).not.toMatch(/\b(POLICY|GRANT|DROP|DELETE|TRUNCATE|INSERT)\b|CREATE TABLE/);
+    expect(statements).not.toMatch(/ALTER TABLE (?!"payments"\."refunds")/);
+  });
+
+  it("matches the Prisma model", () => {
+    const model = refundModel();
+    for (const field of [
+      /sentAt\s+DateTime\?\s+@default\(now\(\)\)\s+@map\("sent_at"\)/,
+      /settledAt\s+DateTime\?\s+@map\("settled_at"\)/,
+      /settledBy\s+String\?\s+@map\("settled_by"\)/,
+      /settlementNote\s+String\?\s+@map\("settlement_note"\)/,
+      /failureReason\s+String\?\s+@map\("failure_reason"\)/,
+    ]) {
+      expect(model).toMatch(field);
+    }
+  });
+
+  it("sorts after the previous migration under a prefix of its own", () => {
+    const dirs = readdirSync(migrationsDir, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory())
+      .map((entry) => entry.name)
+      .sort();
+    expect(dirs.filter((dir) => dir.startsWith("20261215000000"))).toEqual([name]);
+    expect(dirs.indexOf(name)).toBeGreaterThan(dirs.indexOf("20261214000000_returns_restock"));
   });
 });

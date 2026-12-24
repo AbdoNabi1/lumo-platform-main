@@ -51,10 +51,13 @@ export function ReturnsBoard({
   identity,
   locale,
   currency,
+  refundedMinor = 0,
   t,
 }: {
   readonly orderId: string;
   readonly currency: string;
+  /** What the order's recorded refunds come to; an older API does not say. */
+  readonly refundedMinor?: number | undefined;
   /** `null` when this read failed. */
   readonly list: ReturnListDto | null;
   readonly orderLines: readonly OrderLineName[];
@@ -178,6 +181,7 @@ export function ReturnsBoard({
             onOutstanding={onOutstanding}
             locale={locale}
             currency={currency}
+            refundedMinor={refundedMinor}
             t={t}
           />
         ))}

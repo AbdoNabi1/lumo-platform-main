@@ -17,8 +17,11 @@ const TABLES = [
   { schema: "catalog", table: "product_variants" },
 ] as const;
 
-/** UUIDs that sort in creation order: 00000000-0000-4000-8000-<hex n>. */
-const uid = (n: number): string => `00000000-0000-4000-8000-${n.toString(16).padStart(12, "0")}`;
+/**
+ * UUIDs that sort in creation order: 00000000-0000-4000-8001-<hex n>.
+ * The prefix must stay different from the product-list file's: both run in parallel on one database.
+ */
+const uid = (n: number): string => `00000000-0000-4000-8001-${n.toString(16).padStart(12, "0")}`;
 
 describe.runIf(Boolean(databaseUrl))("PrismaProductRepository.listVariants (integration)", () => {
   // describe.runIf still collects its body when skipped, so nothing may connect (or throw) at collection time.

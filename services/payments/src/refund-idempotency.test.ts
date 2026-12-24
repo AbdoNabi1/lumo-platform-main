@@ -4,6 +4,7 @@ import type { Clock, IdGenerator, PaymentProvider, ProviderIntent } from "@platf
 import { Money, UniqueEntityId } from "@platform/domain";
 import type { TransactionalUnitOfWork } from "@platform/repository";
 import { ConcurrencyError } from "@platform/utils";
+import { RefundRefusedError } from "@platform/contracts";
 import { PaymentIntent } from "./domain/payment-intent";
 import type { PaymentIntentRepository } from "./domain/payment-intent-repository";
 import { PaymentMethod, PspReference } from "./domain/value-objects/payment-references";
@@ -117,7 +118,11 @@ class RecordingPaymentProvider implements PaymentProvider {
     [];
   private readonly seenKeys = new Set<string>();
   realEffects = 0;
-  constructor(private readonly failFor?: (amountMinor: number) => boolean) {}
+  constructor(
+    private readonly failFor?: (amountMinor: number) => boolean,
+    private readonly delayMs = 0,
+    private readonly failure: Error = new Error("simulated PSP failure"),
+  ) {}
 
   async createIntent(): Promise<ProviderIntent> {
     throw new Error("not used by this test");
@@ -131,13 +136,14 @@ class RecordingPaymentProvider implements PaymentProvider {
     idempotencyKey: string,
   ): Promise<void> {
     this.calls.push({ providerIntentId, amountMinor, idempotencyKey });
+    if (this.delayMs > 0) await new Promise((resolve) => setTimeout(resolve, this.delayMs));
     if (this.seenKeys.has(idempotencyKey)) {
       return; // real-PSP dedup: replays the original outcome, does not move money again
     }
     this.seenKeys.add(idempotencyKey);
     this.realEffects += 1;
     if (this.failFor?.(amountMinor) === true) {
-      throw new Error("simulated PSP failure");
+      throw this.failure;
     }
   }
 
@@ -277,17 +283,15 @@ describe("Task 8/13/14 — Phase A.5 fix: idempotencyKey makes a full-request re
     expect(finalIntent?.refunds).toHaveLength(1);
   });
 
-  it("Scenario A: crash between PSP success and settle-commit — retry with the same key resumes the SAME pending reservation and calls the PSP with the SAME idempotency identity", async () => {
+  it("Scenario A: crash between PSP success and settle-commit — the same key finds the sent reservation and calls NOBODY", async () => {
     const repo = new PostgresLikePaymentIntentRepository();
     seedCapturedIntent(repo, "pi-crash-a", 1000);
     const provider = new RecordingPaymentProvider();
     const lifecycle = new RefundPaymentLifecycle(buildDeps(repo, provider));
     const idempotencyKey = "return-crash-a:refund";
 
-    // Simulated crash: reserve() commits `pending`, the PSP call happens (RecordingPaymentProvider
-    // never throws here), but we stop BEFORE `settle()` — modeling a process crash after step 2
-    // succeeded but before step 3's commit lands. Labeled simulation per Task 13: this is an
-    // in-process state model of the crash window, not a real distributed-process kill.
+    // Simulated crash: reserve and claim commit, the PSP call happens, and the process dies before
+    // the settlement commits. An in-process state model of the window, not a process kill.
     const intentBeforeCrash = await repo.findById("pi-crash-a", "tenant-a");
     if (intentBeforeCrash === null) throw new Error("fixture missing");
     const { refund } = intentBeforeCrash.requestRefund(
@@ -296,15 +300,10 @@ describe("Task 8/13/14 — Phase A.5 fix: idempotencyKey makes a full-request re
       clock.now(),
       idempotencyKey,
     );
+    intentBeforeCrash.markSent(refund.id.toString(), clock.now());
     await repo.save(intentBeforeCrash, "tenant-a");
     await provider.refund(`psp-ref-pi-crash-a`, 400, `pi-crash-a:refund:${refund.id.toString()}`);
-    // ^ PSP call succeeded for real; the process "crashes" here — settle() never ran, refund stays `pending`.
 
-    const afterCrash = await repo.findById("pi-crash-a", "tenant-a");
-    expect(afterCrash?.refunds[0]?.status).toBe("pending");
-    expect(provider.calls).toHaveLength(1);
-
-    // The caller retries the WHOLE request with the same idempotencyKey.
     const retried = await lifecycle.execute({
       tenantId: "tenant-a",
       paymentIntentId: "pi-crash-a",
@@ -312,38 +311,37 @@ describe("Task 8/13/14 — Phase A.5 fix: idempotencyKey makes a full-request re
       currency: "USD",
       idempotencyKey,
     });
-    expect(retried.ok).toBe(true);
-    if (!retried.ok) throw new Error("expected the resumed refund to succeed");
+    if (!retried.ok) throw new Error("expected an unconfirmed answer");
+    expect(retried.value.state).toBe("unconfirmed");
     expect(retried.value.refundId).toBe(refund.id.toString());
-
-    // The retry resumed the SAME reservation (same refund id) and therefore presented the PSP the
-    // SAME idempotency key as the original (pre-crash) call — exactly what lets a real PSP
-    // recognize it as a duplicate and no-op instead of moving money twice.
-    expect(provider.calls).toHaveLength(2);
-    expect(provider.calls[0]?.idempotencyKey).toBe(provider.calls[1]?.idempotencyKey);
-    expect(provider.calls[1]?.idempotencyKey).toBe(`pi-crash-a:refund:${refund.id.toString()}`);
+    // The provider's dedup is no longer relied on: nothing is sent a second time.
+    expect(provider.calls).toHaveLength(1);
 
     const finalIntent = await repo.findById("pi-crash-a", "tenant-a");
     expect(finalIntent?.refunds).toHaveLength(1); // still ONE logical refund, not two
-    expect(finalIntent?.refunds[0]?.status).toBe("completed");
+    expect(finalIntent?.refunds[0]?.status).toBe("pending");
   });
 
   it("reusing a key after the PSP call definitively failed is rejected — caller must mint a new key for a genuinely new attempt (Scenario C)", async () => {
     const repo = new PostgresLikePaymentIntentRepository();
     seedCapturedIntent(repo, "pi-failed-retry", 1000);
-    const provider = new RecordingPaymentProvider((amountMinor) => amountMinor === 300);
+    const provider = new RecordingPaymentProvider(
+      (amountMinor) => amountMinor === 300,
+      0,
+      new RefundRefusedError("declined"),
+    );
     const lifecycle = new RefundPaymentLifecycle(buildDeps(repo, provider));
     const idempotencyKey = "return-fail:refund";
 
-    await expect(
-      lifecycle.execute({
-        tenantId: "tenant-a",
-        paymentIntentId: "pi-failed-retry",
-        amountMinor: 300,
-        currency: "USD",
-        idempotencyKey,
-      }),
-    ).rejects.toThrow(/simulated PSP failure/);
+    const refused = await lifecycle.execute({
+      tenantId: "tenant-a",
+      paymentIntentId: "pi-failed-retry",
+      amountMinor: 300,
+      currency: "USD",
+      idempotencyKey,
+    });
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) expect(refused.error.code).toBe("REFUND_REFUSED");
 
     const afterFailure = await repo.findById("pi-failed-retry", "tenant-a");
     expect(afterFailure?.refunds[0]?.status).toBe("failed");
@@ -359,7 +357,7 @@ describe("Task 8/13/14 — Phase A.5 fix: idempotencyKey makes a full-request re
       idempotencyKey,
     });
     expect(reused.ok).toBe(false);
-    if (!reused.ok) expect(reused.error.code).toBe("BUSINESS_RULE");
+    if (!reused.ok) expect(reused.error.code).toBe("REFUND_REFUSED");
     expect(provider2.calls).toHaveLength(0); // rejected before ever reaching the PSP
 
     // A genuinely NEW key is a legitimate new attempt and succeeds.
@@ -402,10 +400,45 @@ describe("Task 8/13/14 — Phase A.5 fix: idempotencyKey makes a full-request re
     expect(provider.calls).toHaveLength(1); // the tampered retry never reached the PSP
   });
 
-  it("two different logical refunds (different idempotencyKeys) never share a PSP identity, even concurrently (Scenario D)", async () => {
+  it("two different logical refunds (different idempotencyKeys) never share a PSP identity (Scenario D)", async () => {
     const repo = new PostgresLikePaymentIntentRepository();
     seedCapturedIntent(repo, "pi-distinct", 1000);
     const provider = new RecordingPaymentProvider();
+    const lifecycle = new RefundPaymentLifecycle(buildDeps(repo, provider));
+
+    const a = await lifecycle.execute({
+      tenantId: "tenant-a",
+      paymentIntentId: "pi-distinct",
+      amountMinor: 400,
+      currency: "USD",
+      idempotencyKey: "return-a:refund",
+    });
+    const b = await lifecycle.execute({
+      tenantId: "tenant-a",
+      paymentIntentId: "pi-distinct",
+      amountMinor: 400,
+      currency: "USD",
+      idempotencyKey: "return-b:refund",
+    });
+
+    expect(a.ok).toBe(true);
+    expect(b.ok).toBe(true);
+    expect(provider.calls).toHaveLength(2);
+    expect(provider.calls.map((c) => c.amountMinor)).toEqual([400, 400]);
+    // Two distinct reservations must never share one idempotency key.
+    expect(new Set(provider.calls.map((c) => c.idempotencyKey)).size).toBe(2);
+    const finalIntent = await repo.findById("pi-distinct", "tenant-a");
+    const totalRefunded = finalIntent?.refunds
+      .filter((r) => r.status !== "failed")
+      .reduce((sum, r) => sum + r.amount.amountMinor, 0);
+    expect(totalRefunded).toBe(800);
+  });
+
+  it("two different keys overlapping: the second is refused while the first is open (M6)", async () => {
+    // The provider answers slowly, so the second request arrives while the first is open.
+    const repo = new PostgresLikePaymentIntentRepository();
+    seedCapturedIntent(repo, "pi-distinct", 1000);
+    const provider = new RecordingPaymentProvider(undefined, 20);
     const lifecycle = new RefundPaymentLifecycle(buildDeps(repo, provider));
 
     const [a, b] = await Promise.all([
@@ -425,20 +458,18 @@ describe("Task 8/13/14 — Phase A.5 fix: idempotencyKey makes a full-request re
       }),
     ]);
 
-    expect(a.ok).toBe(true);
-    expect(b.ok).toBe(true);
-    expect(provider.calls).toHaveLength(2);
-    expect(new Set(provider.calls.map((c) => c.idempotencyKey)).size).toBe(2);
-
+    expect([a.ok, b.ok].filter(Boolean)).toHaveLength(1);
+    const refused = [a, b].find((r) => !r.ok);
+    if (refused?.ok === false) expect(refused.error.code).toBe("REFUND_UNCONFIRMED");
+    expect(provider.calls).toHaveLength(1);
     const finalIntent = await repo.findById("pi-distinct", "tenant-a");
-    expect(
-      finalIntent?.refunds
-        .filter((r) => r.status !== "failed")
-        .reduce((s, r) => s + r.amount.amountMinor, 0),
-    ).toBe(800);
+    const totalRefunded = finalIntent?.refunds
+      .filter((r) => r.status !== "failed")
+      .reduce((sum, r) => sum + r.amount.amountMinor, 0);
+    expect(totalRefunded).toBe(400);
   });
 
-  it("concurrent retries of the SAME logical refund (same idempotencyKey, racing) collapse into exactly ONE reservation and ONE PSP call — both callers observe success", async () => {
+  it("concurrent retries of the SAME logical refund (same idempotencyKey, racing) collapse into exactly ONE reservation and ONE PSP call — neither caller is refused", async () => {
     const repo = new PostgresLikePaymentIntentRepository();
     seedCapturedIntent(repo, "pi-concurrent-same", 1000);
     const provider = new RecordingPaymentProvider();
@@ -463,14 +494,11 @@ describe("Task 8/13/14 — Phase A.5 fix: idempotencyKey makes a full-request re
     ]);
 
     // Both requests describe the SAME logical refund under the SAME key — the loser's optimistic-
-    // lock conflict (the exact A4 mechanism) forces a re-read that finds the winner's reservation
-    // and resumes it instead of failing, so both callers see success, not a spurious 409. The loser
-    // may still physically call the PSP again (an ambiguous "pending" resume calls the PSP with the
-    // SAME key rather than guessing whether the first call landed — Scenario B) but every call
-    // presents the SAME idempotency key, so a real PSP's own dedup means money moved only ONCE.
+    // lock conflict forces a re-read that finds the winner's reservation. Neither sees a spurious
+    // 409, and only the caller that claimed the send calls the PSP.
     expect(a.ok).toBe(true);
     expect(b.ok).toBe(true);
-    expect(new Set(provider.calls.map((c) => c.idempotencyKey)).size).toBe(1);
+    expect(provider.calls).toHaveLength(1);
     expect(provider.realEffects).toBe(1);
 
     const finalIntent = await repo.findById("pi-concurrent-same", "tenant-a");
@@ -525,10 +553,44 @@ describe("Task 14 — A4 concurrency regression, unaffected by the A.5 idempoten
     expect(provider.calls).toHaveLength(1);
   });
 
-  it("captured=1000, concurrent 500+500 (no idempotencyKey) — both succeed, TWO PSP calls, totaling 1000", async () => {
+  it("captured=1000, 500 then 500 (no idempotencyKey) - both succeed, TWO PSP calls, totaling 1000", async () => {
     const repo = new PostgresLikePaymentIntentRepository();
     seedCapturedIntent(repo, "pi-a4-2", 1000);
     const provider = new RecordingPaymentProvider();
+    const lifecycle = new RefundPaymentLifecycle(buildDeps(repo, provider));
+
+    const a = await lifecycle.execute({
+      tenantId: "tenant-a",
+      paymentIntentId: "pi-a4-2",
+      amountMinor: 500,
+      currency: "USD",
+    });
+    const b = await lifecycle.execute({
+      tenantId: "tenant-a",
+      paymentIntentId: "pi-a4-2",
+      amountMinor: 500,
+      currency: "USD",
+    });
+
+    expect(a.ok).toBe(true);
+    expect(b.ok).toBe(true);
+    expect(provider.calls).toHaveLength(2);
+    expect(provider.calls.map((c) => c.amountMinor)).toEqual([500, 500]);
+    // Two distinct reservations must never share one idempotency key.
+    expect(new Set(provider.calls.map((c) => c.idempotencyKey)).size).toBe(2);
+    const finalIntent = await repo.findById("pi-a4-2", "tenant-a");
+    const totalRefunded = finalIntent?.refunds
+      .filter((r) => r.status !== "failed")
+      .reduce((sum, r) => sum + r.amount.amountMinor, 0);
+    expect(totalRefunded).toBe(1000);
+    expect(finalIntent?.status.value).toBe("refunded");
+  });
+
+  it("captured=1000, concurrent 500+500 (no idempotencyKey) - one is refused while the other is open (M6)", async () => {
+    // The provider answers slowly, so the second request arrives while the first is open.
+    const repo = new PostgresLikePaymentIntentRepository();
+    seedCapturedIntent(repo, "pi-a4-2", 1000);
+    const provider = new RecordingPaymentProvider(undefined, 20);
     const lifecycle = new RefundPaymentLifecycle(buildDeps(repo, provider));
 
     const [a, b] = await Promise.all([
@@ -546,27 +608,34 @@ describe("Task 14 — A4 concurrency regression, unaffected by the A.5 idempoten
       }),
     ]);
 
-    expect(a.ok).toBe(true);
-    expect(b.ok).toBe(true);
-    expect(provider.calls).toHaveLength(2);
+    expect([a.ok, b.ok].filter(Boolean)).toHaveLength(1);
+    const refused = [a, b].find((r) => !r.ok);
+    if (refused?.ok === false) expect(refused.error.code).toBe("REFUND_UNCONFIRMED");
+    expect(provider.calls).toHaveLength(1);
     const finalIntent = await repo.findById("pi-a4-2", "tenant-a");
-    expect(finalIntent?.status.value).toBe("refunded");
+    const totalRefunded = finalIntent?.refunds
+      .filter((r) => r.status !== "failed")
+      .reduce((sum, r) => sum + r.amount.amountMinor, 0);
+    expect(totalRefunded).toBe(500);
   });
 
   it("PSP failure still releases the reservation (capacity is not permanently locked)", async () => {
     const repo = new PostgresLikePaymentIntentRepository();
     seedCapturedIntent(repo, "pi-a4-3", 1000);
-    const provider = new RecordingPaymentProvider((amountMinor) => amountMinor === 700);
+    const provider = new RecordingPaymentProvider(
+      (amountMinor) => amountMinor === 700,
+      0,
+      new RefundRefusedError("declined"),
+    );
     const lifecycle = new RefundPaymentLifecycle(buildDeps(repo, provider));
 
-    await expect(
-      lifecycle.execute({
-        tenantId: "tenant-a",
-        paymentIntentId: "pi-a4-3",
-        amountMinor: 700,
-        currency: "USD",
-      }),
-    ).rejects.toThrow(/simulated PSP failure/);
+    const refused = await lifecycle.execute({
+      tenantId: "tenant-a",
+      paymentIntentId: "pi-a4-3",
+      amountMinor: 700,
+      currency: "USD",
+    });
+    expect(refused.ok).toBe(false);
 
     const provider2 = new RecordingPaymentProvider();
     const lifecycle2 = new RefundPaymentLifecycle(buildDeps(repo, provider2));

@@ -6,6 +6,7 @@ import { advanceReturnAction } from "@/app/orders/[orderId]/returns/actions";
 import { advanceableReturnStatusesFrom, hasDedicatedActionFrom } from "@/lib/return-lifecycle";
 import type { Dictionary } from "@/messages/en";
 import { OperationShell } from "./operation-shell";
+import { refundOutstanding } from "./refund-forms";
 import { canPress, formShown, returnIntent, type ReturnFormProps } from "./return-form";
 import { useReturnOperation } from "./use-return-operation";
 
@@ -42,6 +43,7 @@ export function CloseForm(props: ReturnFormProps) {
   const { status } = returnRequest;
   const eligible =
     fresh &&
+    !refundOutstanding(returnRequest) &&
     !hasDedicatedActionFrom(status) &&
     advanceableReturnStatusesFrom(status).includes("closed");
   const intent = () => returnIntent("close", returnRequest, [["toStatus", "closed"]]);

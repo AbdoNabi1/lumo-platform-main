@@ -1,5 +1,12 @@
 import type { OrderPaymentStatusFilter, OrderRefundSource } from "@/lib/orders/payment-filter";
 import { getAdminApi, mutateAdminApi, type MutationResult } from "./client";
+import { PROVIDER_TIMEOUT_MS } from "./provider-timeout";
+import {
+  isUnconfirmedRefundDto,
+  refundAnswer,
+  type RefundAnswer,
+  type UnconfirmedRefundDto,
+} from "@/lib/orders/refund-answer";
 
 // Wave 3b-1a: the client-safe values live in `lib/orders/payment-filter.ts` (a `"use client"` file may
 // not take values from this server-only module); they are re-exported here for server callers.
@@ -464,6 +471,8 @@ export interface OrderDetailDto {
   /** Decided by the API (= `refundable` there); the page falls back to `refundable` when absent. */
   readonly canRefund?: boolean;
   readonly refunds?: readonly OrderRefundDto[];
+  /** Wave 3b-2a: absent when there is none, when the payment could not be read, and from an older API. */
+  readonly unconfirmedRefund?: UnconfirmedRefundDto;
   /** Order operations Part 1: when the order was archived; null/absent when not (an older API omits it). */
   readonly archivedAt?: string | null;
   /** Order operations Part 2 — absent from an older API. */
@@ -506,14 +515,17 @@ function isOrderDetailDto(value: unknown): value is OrderDetailDto {
     items?: unknown;
     supportsPartialFulfillment?: unknown;
     fulfillment?: unknown;
+    unconfirmedRefund?: unknown;
   };
-  // A capability or facts block that is present but malformed is an unexpected response, never "supported".
+  // A capability or facts block that is present but malformed is an unexpected response, never "supported"; an
+  // unreadable unconfirmed refund is never "no refund".
   return (
     typeof body.id === "string" &&
     Array.isArray(body.items) &&
     (body.supportsPartialFulfillment === undefined ||
       typeof body.supportsPartialFulfillment === "boolean") &&
-    (body.fulfillment === undefined || isFulfilmentFacts(body.fulfillment))
+    (body.fulfillment === undefined || isFulfilmentFacts(body.fulfillment)) &&
+    (body.unconfirmedRefund === undefined || isUnconfirmedRefundDto(body.unconfirmedRefund))
   );
 }
 
@@ -602,7 +614,7 @@ export async function createOrderFromCheckout(
 }
 
 /**
- * The remaining 5 order write routes below follow `updateProduct`'s lead (see `lib/api/
+ * The order write routes below (except the refund, which moves money and is read) follow `updateProduct`'s lead (see `lib/api/
  * products.ts`'s own T5.1 comment): none of their handlers map the response through a DTO, so
  * every one of these reads nothing off the response body — `isUnknown` only checks the call
  * succeeded. Callers `revalidatePath` the detail page afterwards, which re-fetches the real,
@@ -616,15 +628,24 @@ function orderPath(orderId: string, suffix = ""): string {
   return `/api/v1/orders/${encodeURIComponent(orderId)}${suffix}`;
 }
 
-/** `POST /orders/:orderId/refund` (`idempotent: true`, `orders:refund`). */
+/**
+ * `POST /orders/:orderId/refund` (`orders:refund`). `attemptId` names this refund: repeating it can never pay twice,
+ * and only with it does the API say "not confirmed" (202), which arrives here as `ok` with `state: "unconfirmed"`.
+ */
 export function refundOrder(
   orderId: string,
   idempotencyKey: string,
-): Promise<MutationResult<unknown>> {
+  attemptId?: string,
+): Promise<MutationResult<RefundAnswer>> {
   return mutateAdminApi(
     orderPath(orderId, "/refund"),
-    { method: "POST", idempotencyKey },
-    isUnknown,
+    {
+      method: "POST",
+      idempotencyKey,
+      timeoutMs: PROVIDER_TIMEOUT_MS,
+      ...(attemptId === undefined ? {} : { body: { attemptId } }),
+    },
+    refundAnswer(orderId),
   );
 }
 

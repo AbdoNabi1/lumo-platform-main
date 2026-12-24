@@ -1,16 +1,19 @@
 import { isIdempotencyKey } from "@/lib/returns/check";
 import { isReturnListDto, type ReturnListDto, sameOrderRef } from "@/lib/returns/list-dto";
 import { getAdminApi, mutateAdminApi, type MutationResult } from "./client";
+import { PROVIDER_TIMEOUT_MS } from "./provider-timeout";
 
 import {
   acceptAnswer,
   createAnswer,
+  finishRefundAnswer,
   inspectionAnswer,
   markReceivedAnswer,
   rejectAnswer,
   statusAnswer,
   type AcceptAnswer,
   type CreateAnswer,
+  type FinishRefundAnswer,
   type InspectionAnswer,
   type MarkReceivedAnswer,
   type StatusAnswer,
@@ -127,6 +130,7 @@ async function proven<T>(
   body: unknown,
   idempotencyKey: string,
   isProof: (value: unknown) => value is T,
+  timeoutMs?: number,
 ): Promise<ReturnWriteResult<T>> {
   // a header would trim or drop a malformed key, and the API reads an empty one as "no key": refuse to send
   if (!isIdempotencyKey(idempotencyKey)) {
@@ -134,7 +138,7 @@ async function proven<T>(
   }
   const result = await mutateAdminApi(
     `/api/v1${path}`,
-    { method: "POST", body, idempotencyKey },
+    { method: "POST", body, idempotencyKey, ...(timeoutMs === undefined ? {} : { timeoutMs }) },
     isProof,
   );
   if (result.outcome === "error") return { outcome: "unknown" };
@@ -235,13 +239,40 @@ export function submitAcceptDecision(
   );
 }
 
-/** The generic transition may only close a return. */
+/** The generic transition may only close a return. It asks Payments first when a refund was decided. */
 export function submitClose(
   returnId: string,
   key: string,
 ): Promise<ReturnWriteResult<StatusAnswer>> {
   const proof = statusAnswer(returnId, "closed");
-  return proven(writePath(returnId, "/transitions"), { toStatus: "closed" }, key, proof);
+  const body = { toStatus: "closed" };
+  return proven(writePath(returnId, "/transitions"), body, key, proof, PROVIDER_TIMEOUT_MS);
+}
+
+/** Closes a return although its decided refund was never paid (`payments:refund` too); the reason is kept. */
+export function submitCloseWithoutRefund(
+  returnId: string,
+  note: string,
+  key: string,
+): Promise<ReturnWriteResult<StatusAnswer>> {
+  const proof = statusAnswer(returnId, "closed");
+  const body = { toStatus: "closed", withoutRefund: true, note };
+  return proven(writePath(returnId, "/transitions"), body, key, proof, PROVIDER_TIMEOUT_MS);
+}
+
+/**
+ * Sends a decided refund that was never paid, for the decided amount. `previousNotPaid` is staff's word that an earlier
+ * failure really paid nothing; the API asks for it (`RETURN_REFUND_UNPROVEN`) only when that is not proven.
+ */
+export function finishReturnRefund(
+  returnId: string,
+  previousNotPaid: string | undefined,
+  key: string,
+): Promise<ReturnWriteResult<FinishRefundAnswer>> {
+  const body =
+    previousNotPaid === undefined ? {} : { previousNotPaid: true, note: previousNotPaid };
+  const proof = finishRefundAnswer(returnId);
+  return proven(writePath(returnId, "/refund/finish"), body, key, proof, PROVIDER_TIMEOUT_MS);
 }
 
 export function submitResolution(
@@ -254,5 +285,5 @@ export function submitResolution(
   key: string,
 ): Promise<ReturnWriteResult<StatusAnswer>> {
   const proof = statusAnswer(returnId, `${input.outcome}_requested`);
-  return proven(writePath(returnId, "/resolution"), input, key, proof);
+  return proven(writePath(returnId, "/resolution"), input, key, proof, PROVIDER_TIMEOUT_MS);
 }

@@ -158,8 +158,22 @@ const IF_NEW: Record<ReturnOperation, Listed> = {
     "RETURN_REVIEW_REQUIRED",
   ]),
   "reject-items": listed(["BUSINESS_RULE", "RETURN_STALE"]),
-  close: listed(["BUSINESS_RULE"]),
-  resolution: listed(["BUSINESS_RULE"]),
+  close: listed(["BUSINESS_RULE", "RETURN_REFUND_NOT_COMPLETED", "REFUND_UNCONFIRMED"]),
+  // the codes that follow a stored decision (REFUND_UNCONFIRMED, REFUND_REFUSED, RETURN_REFUND_NOT_POSSIBLE) keep it
+  resolution: listed(["BUSINESS_RULE", "RETURN_REFUND_BLOCKED"]),
+  "finish-refund": listed([
+    "BUSINESS_RULE",
+    "REFUND_REFUSED",
+    "REFUND_UNCONFIRMED",
+    "RETURN_REFUND_NOT_DECIDED",
+    "RETURN_REFUND_NOT_POSSIBLE",
+    "RETURN_REFUND_UNPROVEN",
+  ]),
+  "close-without-refund": listed([
+    "BUSINESS_RULE",
+    "RETURN_REFUND_NOT_COMPLETED",
+    "REFUND_UNCONFIRMED",
+  ]),
 };
 
 /** The only refusal that proves this intent can never commit: a return is accepted once. */

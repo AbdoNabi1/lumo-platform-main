@@ -761,6 +761,8 @@ export interface AdminWiringDeps {
 }
 
 export interface WiredAdmin {
+  /** The one clock of this graph, for a read whose answer depends on the time (what a refund still holds). */
+  readonly now: () => Date;
   /** Wave 3b-1b-2: whether partial-quantity fulfilment is active (`PARTIAL_FULFILLMENT_ENABLED`). */
   readonly partialFulfillmentEnabled: boolean;
   /** Products screen → Catalog. */
@@ -1929,6 +1931,7 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
           logger: adminLogger,
         }));
   return {
+    now: () => deps.clock.now(),
     partialFulfillmentEnabled: deps.partialFulfillmentEnabled === true,
     collections: new CollectionsAdminController({
       collections: catalog.collections,
@@ -1966,6 +1969,7 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
       fulfillment: fulfillment.fulfillment,
       payments: payments.payments,
       guard,
+      clock: deps.clock,
     }),
     draftOrders: new DraftOrdersAdminController({ orders: orders.orders, guard }),
     customers: new CustomersAdminController({ customers: identity.customers, guard }),

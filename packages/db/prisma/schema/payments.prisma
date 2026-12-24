@@ -92,9 +92,9 @@ model Charge {
 /// once (`pending` -> `completed`|`failed`) after Phase A.4 (refund-concurrency remediation):
 /// `pending` is written durably BEFORE any PSP call so it counts against the owning intent's
 /// `remaining()` capacity for every concurrent reader; `completed`/`failed` settle it after the
-/// PSP responds. A real migration would add `CHECK (status IN ('pending','completed','failed'))`
-/// (MIGRATIONS.md §3) — deferred alongside every other hand-written-SQL step in this schema until
-/// a live Postgres host is available (see MIGRATIONS.md §1).
+/// PSP responds. The database holds it to those three values (`refunds_status_check`, hand-written in
+/// `20261215000000_refund_settlement`). The settlement columns below record when the refund was sent
+/// and how it was settled.
 model Refund {
   id          String   @id @db.Uuid
   tenantId    String   @map("tenant_id")
@@ -108,6 +108,16 @@ model Refund {
   /// unique per intent (not globally) — the same key on two different intents is a distinct bug
   /// class this column does not need to prevent.
   idempotencyKey String? @map("idempotency_key")
+  /// When the refund was claimed for sending to the provider (M3). NULL on a pending row = never sent.
+  /// The default exists only for rows inserted by a release that does not know this column; this code
+  /// always writes the value, NULL included.
+  sentAt         DateTime? @default(now()) @map("sent_at")
+  /// Staff settlement (M5): when, who, why. NULL when the provider settled it.
+  settledAt      DateTime? @map("settled_at")
+  settledBy      String?   @map("settled_by")
+  settlementNote String?   @map("settlement_note")
+  /// Why a `failed` row is known unpaid: never sent, provider refusal, or staff "not paid".
+  failureReason  String?   @map("failure_reason")
 
   intent PaymentIntent @relation(fields: [intentId], references: [id], onDelete: Restrict)
 

@@ -5,6 +5,7 @@ import { JsonEventSerializer } from "@platform/domain-events";
 import {
   InMemoryReturnOrders,
   InMemoryTenantScopedUnitOfWork,
+  NO_RETURN_REFUNDS,
   wireReturns,
   type ReturnsController,
 } from "@platform/returns";
@@ -69,9 +70,11 @@ async function setup() {
       },
     },
     paymentsPort: {
+      readRefunds: (_orderRef, returnIds) =>
+        Promise.resolve(new Map(returnIds.map((id) => [id, NO_RETURN_REFUNDS]))),
       requestRefund: () => {
         refunds.push(openTransactions);
-        return Promise.resolve();
+        return Promise.resolve({ state: "completed" });
       },
     },
   });

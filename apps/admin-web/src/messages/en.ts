@@ -982,6 +982,37 @@ export const en = {
     cancel: "Cancel",
     confirm: "Refund",
   },
+  /** Wave 3b-2a: what is known about a refund that was sent. Never "paid" unless the API said so. */
+  refundState: {
+    justSent: "The refund was sent, but we don't know yet if it was paid. Don't refund it again.",
+    anotherUnconfirmed:
+      "Another refund on this payment isn't confirmed yet. Reload the page and settle it first.",
+    refused: "The payment provider refused the refund. No money was returned.",
+    notRefundable: "There's nothing to refund on this order.",
+    notRecorded: "The money was returned, but the order isn't updated yet. Reload shortly.",
+    lost: "We couldn't confirm what happened. Reload the page and check before you try again.",
+    title: "Refund not confirmed",
+    body: "{amount} was sent to {provider} on {date}. We don't know yet if it was paid. Don't refund it again.",
+    adminOnly: "Only an admin can check or settle it.",
+    adminLater: "It can be settled 10 minutes after it was sent.",
+    checkAgain: "Check again",
+    checking: "Checking…",
+    still: "Still not confirmed.",
+    paid: "It was paid",
+    notPaid: "It was not paid",
+    paidTitle: "Record this refund as paid?",
+    paidWarning:
+      "Look in your {provider} dashboard first. This records that the money was returned. It can't be undone.",
+    notPaidTitle: "Record this refund as not paid?",
+    notPaidWarning:
+      "Look in your {provider} dashboard first. This frees {amount} to be refunded again. If it was paid, the customer gets it twice.",
+    noteLabel: "What did you see?",
+    confirmedPaid: "The refund was paid.",
+    confirmedNotPaid: "The refund was not paid.",
+    providerAnswered: "{provider} answered, so its answer was saved.",
+    cancel: "Cancel",
+    notSettleable: "This refund can't be settled now. Reload the page.",
+  },
   orderLifecycle: {
     title: "Actions",
     advanceToLabel: "Advance to…",
@@ -1109,6 +1140,8 @@ export const en = {
       "accept-decision": "accept these items",
       close: "close this return",
       resolution: "decide the resolution",
+      "finish-refund": "finish the refund",
+      "close-without-refund": "close this return without a refund",
     },
     checkAgain: "Check again",
     sendAgain: "Send the same again",
@@ -1188,6 +1221,29 @@ export const en = {
     effectUnknown: "The stock effect wasn't recorded.",
     at: "At {name}.",
   },
+  /** Wave 3b-2a: what became of a return's decided refund, finishing it, and closing without it. */
+  returnRefund: {
+    decision: "Refund decision: {amount}.",
+    decisionNoAmount: "Refund decision.",
+    completed: "Refund paid.",
+    unconfirmed: "Refund not confirmed. Check it on the order.",
+    refused: "Refund refused. No money was returned.",
+    notStarted: "The refund wasn't sent.",
+    openOrder: "Open the order",
+    finish: "Finish the refund",
+    finishing: "Sending…",
+    finishTitle: "Send this refund now?",
+    finishWarning:
+      "{amount} will go back to the customer. First check your payment provider and the order's refunds, so it isn't paid twice.",
+    alreadyRefunded: "Already refunded on this order: {amount}.",
+    finishDone: "The refund was paid.",
+    unprovenNote: "What does the payment provider's dashboard show?",
+    closeWithout: "Close without refund",
+    closeWithoutTitle: "Close this return without a refund?",
+    closeWithoutWarning: "The customer gets no money from this return. It can't be undone.",
+    noteLabel: "Why?",
+    adminOnly: "Only an admin can finish the refund or close without it.",
+  },
   /** Wave 3b-1b-3 — the resolution: a recorded decision. A refund decision never says the money moved. */
   returnResolution: {
     ifRefund: "If this was a refund, check Payments before you send anything again.",
@@ -1202,7 +1258,7 @@ export const en = {
     confirmOther: "This records the decision. It can't be undone.",
     confirm: "Record decision",
     summaryRefund: "Refund: {amount}",
-    refundDone: "Refund decision recorded. Check the money in Payments.",
+    refundDone: "Refund decision recorded. The return shows what is known of the money.",
     replacementDone: "Replacement decided.",
     repairDone: "Repair decided.",
     storedAmount: "Stored decision: {amount}.",
@@ -1427,6 +1483,10 @@ export const en = {
       SHIPMENT_STOCK_PENDING: "The shipment's stock deduction is still being processed.",
       USE_NAMED_ACTION: "This step has its own button.",
       UPDATE_REQUIRED: "This page is out of date. Reload it to continue.",
+      RETURN_REFUND_BLOCKED: "Another refund on this order isn't confirmed yet.",
+      RETURN_REFUND_NOT_COMPLETED: "The refund isn't paid yet, so the return stays open.",
+      RETURN_REFUND_NOT_DECIDED: "This return has no refund decision.",
+      RETURN_REFUND_UNPROVEN: "An earlier refund failed without proof that nothing was paid.",
     },
     refundCheckPayments:
       "The refund decision may be recorded, but no money movement is confirmed. Check Payments before anyone tries again.",
@@ -1458,6 +1518,17 @@ export const en = {
       USE_NAMED_ACTION:
         "This step has its own button. Reload the page and use it — nothing was changed.",
       UPDATE_REQUIRED: "This page is out of date. Reload it to continue — nothing was changed.",
+      RETURN_REFUND_BLOCKED:
+        "Another refund on this order isn't confirmed yet. Settle it on the order first. Nothing was changed.",
+      RETURN_REFUND_NOT_COMPLETED:
+        "The refund isn't paid yet, so the return stays open. Nothing was changed.",
+      RETURN_REFUND_NOT_DECIDED: "This return has no refund decision. Nothing was changed.",
+      RETURN_REFUND_UNPROVEN:
+        "An earlier refund failed without proof that nothing was paid. Check the payment provider's dashboard first. Nothing was changed.",
+      REFUND_UNCONFIRMED: "A refund on this payment isn't confirmed yet. Settle it on the order.",
+      REFUND_REFUSED: "The payment provider refused the refund. No money was returned.",
+      RETURN_REFUND_NOT_POSSIBLE:
+        "No payment on this order has enough left for this refund. No money was returned.",
     },
   },
   /**

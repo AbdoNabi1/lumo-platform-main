@@ -25,9 +25,11 @@ const INTENT_CHILDREN = {
  * Production `PaymentIntentRepository` on the `payments` schema. Charges/attempts are append-only
  * (`skipDuplicates`, PK = entity id — never rewritten). Refunds are append-only in identity/amount/
  * occurredAt but their `status` transitions exactly once post-creation (`pending` ->
- * `completed`|`failed`, Phase A.4 refund-concurrency remediation) — written via per-row `upsert`
- * so an existing reservation's settlement is durably visible to every subsequent reader, not
- * silently dropped by `skipDuplicates`. Optimistic locking (`version`) + same-transaction outbox
+ * `completed`|`failed`, Phase A.4 refund-concurrency remediation), and the send/settlement fields
+ * (`sent_at`, `settled_*`, `failure_reason`) are written after creation too — per row, update then
+ * create, so they are durably visible to every subsequent reader, not silently dropped by
+ * `skipDuplicates`. The intent's version check runs first, so no refund row is touched by a stale
+ * writer. Optimistic locking (`version`) + same-transaction outbox
  * per ADR-0003. Only `psp_token`/`payment_method` (tokenized) are stored — card data never
  * touches this schema (G-27).
  */
@@ -78,7 +80,14 @@ export class PrismaPaymentIntentRepository
       // that tenant's row.
       const updated = await client.refund.updateMany({
         where: { id: refund.id, tenantId },
-        data: { status: refund.status },
+        data: {
+          status: refund.status,
+          sentAt: refund.sentAt,
+          settledAt: refund.settledAt,
+          settledBy: refund.settledBy,
+          settlementNote: refund.settlementNote,
+          failureReason: refund.failureReason,
+        },
       });
       if (updated.count === 0) {
         await client.refund.create({ data: refund });

@@ -14,6 +14,8 @@ const orders = vi.hoisted(() => ({
   fetchOrdersPage: vi.fn(),
 }));
 const revalidatePath = vi.hoisted(() => vi.fn());
+const readSession = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/auth/session", () => ({ readSession }));
 
 vi.mock("@/lib/api/payments", () => ({
   fetchPaymentIntent: payments.fetchPaymentIntent,
@@ -420,7 +422,7 @@ describe("refundOrderAction revalidation (wave 3b-1a R11)", () => {
 
   it("success: revalidates the list and the order, and reports success", async () => {
     expect.hasAssertions();
-    orders.refundOrder.mockResolvedValue({ outcome: "ok", data: {} });
+    orders.refundOrder.mockResolvedValue({ outcome: "ok", data: PAID });
 
     expect(await refund()).toEqual({ status: "success" });
     expect(orders.refundOrder).toHaveBeenCalledWith("order-1", expect.any(String));
@@ -441,6 +443,99 @@ describe("refundOrderAction revalidation (wave 3b-1a R11)", () => {
     expect(state.status).toBe("error");
     expect(JSON.stringify(state)).not.toContain("REFUND_NOT_RECORDED");
     bothPaths();
+  });
+
+  const PAID = { refundId: "refund-1", refundedMinor: 1000 };
+  const SENT = { state: "unconfirmed", refundId: "refund-1", amountMinor: 1000, currency: "EGP" };
+  const ATTEMPT = "7a1b0c9d-1111-4222-8333-444455556666";
+  const conflict = (code?: string) => ({ outcome: "conflict", message: "server text", code });
+
+  it.each([
+    ["paid", { outcome: "ok", data: PAID }, { status: "success" }],
+    [
+      "sent but not confirmed",
+      { outcome: "ok", data: SENT },
+      { status: "error", kind: "unknown", pending: "keep", message: en.refundState.justSent },
+    ],
+    [
+      "refused",
+      conflict("REFUND_REFUSED"),
+      { status: "error", kind: "refused", pending: "clear", message: en.refundState.refused },
+    ],
+    [
+      "another one is not confirmed",
+      conflict("REFUND_UNCONFIRMED"),
+      { pending: "clear_if_new", message: en.refundState.anotherUnconfirmed },
+    ],
+    [
+      "nothing to refund",
+      conflict("NOT_REFUNDABLE"),
+      { pending: "clear_if_new", message: en.refundState.notRefundable },
+    ],
+    ["an unknown refusal", conflict("NEW"), { pending: "keep", message: en.refundState.lost }],
+    ["a refusal without a code", conflict(), { pending: "keep", message: en.refundState.lost }],
+    [
+      "paid, not recorded",
+      { outcome: "error", message: "x", status: 500, code: "REFUND_NOT_RECORDED" },
+      { kind: "unknown", pending: "keep", message: en.refundState.notRecorded },
+    ],
+    [
+      "a timeout or a server failure",
+      { outcome: "error", message: "x", status: 502 },
+      { kind: "unknown", pending: "keep", message: en.refundState.lost },
+    ],
+    [
+      "not allowed",
+      { outcome: "forbidden" },
+      { pending: "keep", message: en.formErrors.forbidden },
+    ],
+    [
+      "signed out",
+      { outcome: "unauthorized" },
+      { pending: "keep", message: en.formErrors.unauthorized },
+    ],
+    ["no such order", { outcome: "not_found" }, { pending: "keep" }],
+    ["invalid", { outcome: "invalid", fields: [] }, { pending: "keep" }],
+  ])("%s: what is said, and whether the attempt is over", async (_name, result, expected) => {
+    expect.hasAssertions();
+    orders.refundOrder.mockResolvedValue(result);
+
+    const state = await refundOrderAction(idle, form({ orderId: "order-1", attemptId: ATTEMPT }));
+
+    expect(state).toMatchObject(expected);
+    if (state.status === "error") expect(state).toMatchObject({ sent: true, fieldErrors: {} });
+    expect(JSON.stringify(state)).not.toContain("server text");
+    expect(orders.refundOrder).toHaveBeenCalledWith("order-1", expect.any(String), ATTEMPT);
+    bothPaths();
+  });
+
+  it("a malformed attempt id is never sent, with or without it", async () => {
+    expect.hasAssertions();
+    expect(
+      await refundOrderAction(idle, form({ orderId: "order-1", attemptId: "attempt" })),
+    ).toMatchObject({ status: "error", sent: false });
+    expect(orders.refundOrder).not.toHaveBeenCalled();
+  });
+
+  it("sends only for the account the page was opened with", async () => {
+    expect.hasAssertions();
+    orders.refundOrder.mockResolvedValue({ outcome: "ok", data: PAID });
+    const page = { orderId: "order-1", pageTenantId: "tenant-1", pagePrincipalId: "staff-1" };
+    for (const session of [
+      null,
+      { tenantId: "tenant-2", principalId: "staff-1" },
+      { tenantId: "tenant-1", principalId: "staff-2" },
+    ]) {
+      readSession.mockResolvedValue(session);
+      expect(await refundOrderAction(idle, form(page))).toMatchObject({
+        status: "error",
+        sent: false,
+        pending: "keep",
+      });
+    }
+    expect(orders.refundOrder).not.toHaveBeenCalled();
+    readSession.mockResolvedValue({ tenantId: "tenant-1", principalId: "staff-1" });
+    expect(await refundOrderAction(idle, form(page))).toEqual({ status: "success" });
   });
 
   it.each([
@@ -465,8 +560,11 @@ describe("refundOrderAction revalidation (wave 3b-1a R11)", () => {
 
     expect(state).toEqual({
       status: "error",
-      message: "Something went wrong. Try again.",
+      message: en.refundState.lost,
       fieldErrors: {},
+      kind: "unknown",
+      sent: true,
+      pending: "keep",
     });
     expect(JSON.stringify(state)).not.toContain("hunter2");
     bothPaths();
