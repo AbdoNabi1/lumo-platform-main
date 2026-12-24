@@ -100,18 +100,19 @@ export interface PaymentIntentDto {
   readonly amountMinor: number;
   readonly authorizedAmountMinor: number | null;
   readonly capturedAmountMinor: number;
+  /** Completed refunds only: a failed or unconfirmed one is not known to have been paid. */
   readonly refundedAmountMinor: number;
   readonly pspReference: string | null;
   /** The first charge's own timestamp — real, derived from `charges`, never fabricated. */
   readonly capturedAt: string | null;
-  /** The most recent refund's own timestamp — real, derived from `refunds`, never fabricated. */
+  /** The most recent COMPLETED refund's own timestamp — real, derived from `refunds`, never fabricated. */
   readonly refundedAt: string | null;
 }
 
 function toPaymentIntentDto(intent: PaymentIntent): PaymentIntentDto {
-  const refunds = [...intent.refunds].sort(
-    (a, b) => a.occurredAt.getTime() - b.occurredAt.getTime(),
-  );
+  const refunds = intent.refunds
+    .filter((refund) => refund.status === "completed")
+    .sort((a, b) => a.occurredAt.getTime() - b.occurredAt.getTime());
   return {
     id: intent.id.toString(),
     orderRef: intent.orderRef,
@@ -121,7 +122,7 @@ function toPaymentIntentDto(intent: PaymentIntent): PaymentIntentDto {
     amountMinor: intent.amount.amountMinor,
     authorizedAmountMinor: intent.authorizedAmount?.amountMinor ?? null,
     capturedAmountMinor: intent.charges.reduce((sum, charge) => sum + charge.amount.amountMinor, 0),
-    refundedAmountMinor: intent.refunds.reduce((sum, refund) => sum + refund.amount.amountMinor, 0),
+    refundedAmountMinor: refunds.reduce((sum, refund) => sum + refund.amount.amountMinor, 0),
     pspReference: intent.pspReference?.value ?? null,
     capturedAt: intent.charges[0]?.occurredAt.toISOString() ?? null,
     refundedAt: refunds[refunds.length - 1]?.occurredAt.toISOString() ?? null,
