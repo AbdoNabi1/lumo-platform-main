@@ -125,6 +125,12 @@ export type {
   OrderRefundInsert,
   OrderRefundSource,
 } from "./domain/order-refund-record";
+export {
+  netLineAmounts,
+  unitsAmount,
+  type QuoteLine,
+  type QuoteTotals,
+} from "./domain/refund-quote";
 export type { OrderRefundRepository } from "./domain/order-refund-repository";
 export { InMemoryOrderRefundRepository } from "./infrastructure/in-memory-order-refund-repository";
 export {
