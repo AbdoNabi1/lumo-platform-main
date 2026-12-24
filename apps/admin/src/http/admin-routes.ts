@@ -213,6 +213,8 @@ const createProductBody = z.object({
 });
 
 const orderIdParams = z.object({ orderId: z.string().min(1) });
+/** Optional at both levels: today's web build sends no body at all. */
+const orderRefundBody = z.object({ attemptId: z.string().uuid().optional() }).strict().optional();
 const listOrdersQuery = z.object({
   first: z.coerce.number().int().min(1).max(100).optional(),
   after: z.string().min(1).optional(),
@@ -1650,13 +1652,15 @@ export function adminRoutes(
       path: "/orders/:orderId/refund",
       version: 1,
       permission: "orders:refund",
-      idempotent: true,
-      summary: "Refund an order",
-      schema: { params: orderIdParams },
-      handle: ({ params, context }) =>
+      // Not `idempotent` (M7): a stored answer would hide what became of an unconfirmed refund. `attemptId`
+      // is what makes a repeat safe.
+      summary: "Refund an order (safe to repeat with the same attemptId)",
+      schema: { params: orderIdParams, body: orderRefundBody },
+      handle: ({ params, body, context }) =>
         admin.orders.refundOrder(context.principal, {
           orderId: params.orderId,
           tenantId: context.tenantId,
+          ...(body?.attemptId === undefined ? {} : { attemptId: body.attemptId }),
         }),
     }),
     defineRoute({

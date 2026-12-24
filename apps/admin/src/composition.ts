@@ -1966,6 +1966,7 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
       fulfillment: fulfillment.fulfillment,
       payments: payments.payments,
       guard,
+      clock: deps.clock,
     }),
     draftOrders: new DraftOrdersAdminController({ orders: orders.orders, guard }),
     customers: new CustomersAdminController({ customers: identity.customers, guard }),

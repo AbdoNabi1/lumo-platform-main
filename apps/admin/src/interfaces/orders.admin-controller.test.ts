@@ -59,6 +59,7 @@ function controller(
         Pick<PaymentController, "getPaymentIntent" | "refundLifecycle" | "getPaymentIntentsByIds">
       >("PaymentController"),
     guard,
+    clock: { now: () => new Date("2026-07-06T10:00:00.000Z") },
     ...overrides,
   });
 }
@@ -444,7 +445,7 @@ describe("OrdersAdminController", () => {
         const base = {
           status: { value: options.intent?.status ?? "captured" },
           amount: { amountMinor: options.intent?.amountMinor ?? total, currency: "EGP" },
-          refundableMinor: options.intent?.refundableMinor ?? total,
+          refundableMinorAt: () => options.intent?.refundableMinor ?? total,
         };
         if (reads === 1)
           return Promise.resolve({
