@@ -6,6 +6,7 @@ import {
   fulfillmentFactsOf,
   fulfilmentSummaryOf,
   inUnfulfilledView,
+  linesOfOrder,
   needsReview,
   orderLinesOf,
   type OrderLinesInput,
@@ -120,6 +121,55 @@ describe("fulfillmentFactsOf — the status of one whole-line fulfilment, per li
     expect(facts?.status).toBe("in_progress");
     expect(fulfilmentSummaryOf(facts as never).fulfillmentWarnings).toEqual([
       "UNKNOWN_FULFILMENT_STATUS",
+    ]);
+  });
+});
+
+describe("an order some of whose units were refunded before they shipped", () => {
+  const order = (netQuantity: number) =>
+    ({
+      id: { toString: () => "o1" },
+      items: [
+        {
+          id: { toString: () => "o1-line" },
+          snapshot: { productId: "p-1" },
+          quantity: 3,
+          netQuantity,
+        },
+      ],
+    }) as never;
+  const factsOf = async (netQuantity: number, ...fulfilments: ReturnType<typeof one>[]) => {
+    const { admin } = adminAnswering(groupedFulfilments(fulfilments));
+    const read = await fulfillmentFactsOf(admin, principal, "t-1", [
+      linesOfOrder(order(netQuantity)),
+    ]);
+    if (!read.ok) throw new Error("facts read failed");
+    return factsOfOrder(read.byOrder, "o1");
+  };
+
+  it("is fulfilled once the units that are left have shipped", async () => {
+    const facts = await factsOf(1, one("o1", "delivered"));
+    expect(facts.status).toBe("delivered");
+    expect(fulfilmentSummaryOf(facts)).toEqual({
+      fulfilledUnits: 1,
+      totalUnits: 1,
+      fulfillmentWarnings: [],
+    });
+  });
+
+  it("asks only for the units that are left", async () => {
+    const facts = await factsOf(2, one("o1", "delivered"));
+    expect(facts.quantities.totals.remainingToAllocate).toBe(1);
+    expect(inUnfulfilledView(facts)).toBe(true);
+  });
+
+  it("leaves the to-fulfil lists when no unit is left", async () => {
+    const facts = await factsOf(0);
+    expect(facts.quantities.lines).toEqual([]);
+    expect([inUnfulfilledView(facts), countsAsToFulfil(facts), needsReview(facts)]).toEqual([
+      false,
+      false,
+      false,
     ]);
   });
 });

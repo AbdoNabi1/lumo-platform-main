@@ -48,6 +48,8 @@ interface FakeOrderLine {
   readonly productId: string;
   readonly variantRef?: string;
   readonly quantity: number;
+  /** Left after refunds; all of them unless a test says so. */
+  readonly netQuantity?: number;
 }
 
 /** A fake `OrderController` narrowed to `getOrder` — the only method this adapter calls. Order bodies mirror the real `Order` domain shape (`items: [{snapshot: {productId, variantRef?}, quantity}]`) since `getOrder` returns the live domain object in-process, not a stripped DTO. */
@@ -69,6 +71,7 @@ function fakeOrderController(
               ...(line.variantRef === undefined ? {} : { variantRef: line.variantRef }),
             },
             quantity: line.quantity,
+            netQuantity: line.netQuantity ?? line.quantity,
           })),
         },
       };
@@ -270,6 +273,25 @@ describe("OrdersInventoryAdapter (Orders -> Inventory, C-3)", () => {
         reference: "order-1",
       },
     ]);
+  });
+
+  it("reserves only what refunds left, and never looks at a line with nothing left", async () => {
+    const system = new FakeInventorySystem();
+    system.registerItem("product-1", "wh-1");
+    const orders = fakeOrderController({
+      "order-1": [
+        { productId: "product-1", quantity: 5, netQuantity: 3 },
+        { productId: "gone-from-the-catalog", quantity: 1, netQuantity: 0 },
+      ],
+    });
+    const adapter = build(system, new FakeWarehouseRepository([warehouseFixture("wh-1")]), orders);
+
+    await adapter.requestReservation("order-1", "tenant-a");
+
+    expect(system.reserveCalls.map((call) => [call.productId, call.quantity])).toEqual([
+      ["product-1", 3],
+    ]);
+    expect(system.lookups.map((lookup) => lookup.productId)).toEqual(["product-1"]);
   });
 
   it("zero active locations: a stock-limited line throws instead of fabricating a reservationRef", async () => {

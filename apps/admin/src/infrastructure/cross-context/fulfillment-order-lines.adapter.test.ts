@@ -19,15 +19,27 @@ function adapterAnswering(order: unknown) {
 }
 
 describe("OrdersTxLinesAdapter", () => {
-  it("maps the order's lines to authoritative facts and reads with the caller's tenant AND transaction", async () => {
+  it("maps the order's lines, net of refunded units, to authoritative facts and reads with the caller's tenant AND transaction", async () => {
     const { adapter, findById } = adapterAnswering({
       items: [
         {
           id: { toString: () => "line-1" },
           snapshot: { productId: "p-1", variantRef: "v-1" },
-          quantity: 2,
+          quantity: 5,
+          netQuantity: 2,
         },
-        { id: { toString: () => "line-2" }, snapshot: { productId: "p-2" }, quantity: 1 },
+        {
+          id: { toString: () => "line-2" },
+          snapshot: { productId: "p-2" },
+          quantity: 1,
+          netQuantity: 1,
+        },
+        {
+          id: { toString: () => "line-3" },
+          snapshot: { productId: "p-3" },
+          quantity: 4,
+          netQuantity: 0,
+        },
       ],
     });
 

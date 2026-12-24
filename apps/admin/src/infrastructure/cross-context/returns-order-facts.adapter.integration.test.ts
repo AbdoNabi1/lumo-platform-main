@@ -22,6 +22,8 @@ const databaseUrl = process.env["DATABASE_URL_TEST"];
 const TABLES = [
   { schema: "orders", table: "orders" },
   { schema: "orders", table: "order_items" },
+  { schema: "orders", table: "order_refund_requests" },
+  { schema: "orders", table: "order_refund_request_lines" },
   { schema: "orders", table: "order_events" },
   { schema: "orders", table: "order_shipping_addresses" },
   { schema: "fulfillment", table: "fulfillment_orders" },

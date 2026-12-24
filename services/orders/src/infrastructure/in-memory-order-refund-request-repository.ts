@@ -1,5 +1,7 @@
+import type { RefundedUnits } from "../domain/order-item";
 import {
   assertNewRefundRequest,
+  refundedUnitsOf,
   refundRequestMayMove,
   type OrderRefundRequest,
 } from "../domain/order-refund-request";
@@ -33,6 +35,11 @@ export class InMemoryOrderRefundRequestRepository implements OrderRefundRequestR
         .filter((row) => row.orderId === orderId)
         .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.id.localeCompare(b.id)),
     );
+  }
+
+  /** The offline order repository's source: the units one order's requests took, by line id. */
+  unitsFor(tenantId: string, orderId: string): ReadonlyMap<string, RefundedUnits> {
+    return refundedUnitsOf(this.of(tenantId).filter((row) => row.orderId === orderId));
   }
 
   settle(id: string, to: "done" | "void", at: Date, tenantId: string): Promise<boolean> {

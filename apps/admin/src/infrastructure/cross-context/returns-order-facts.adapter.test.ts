@@ -39,12 +39,23 @@ function build(scenario: Scenario = {}) {
       {
         id: { toString: () => LINE_1 },
         snapshot: { productId: "product-1", variantRef: undefined },
-        quantity: 3,
+        quantity: 5,
+        netQuantity: 4,
+        returnableQuantity: 3,
       },
       {
         id: { toString: () => "00000000-0000-4000-8000-0000000000a2" },
         snapshot: { productId: "product-2", variantRef: "v-2" },
         quantity: 1,
+        netQuantity: 1,
+        returnableQuantity: 1,
+      },
+      {
+        id: { toString: () => "00000000-0000-4000-8000-0000000000a3" },
+        snapshot: { productId: "product-3", variantRef: "v-3" },
+        quantity: 2,
+        netQuantity: 2,
+        returnableQuantity: 0,
       },
     ],
   };
@@ -144,7 +155,7 @@ describe("ReturnOrderFactsAdapter.lockAndReadInTx", () => {
     expect(facts?.orderRefAliases).toEqual(spellings);
   });
 
-  it("maps lines canonically: lowercase uuid ref, product, variant or null, quantity", async () => {
+  it("maps lines canonically: lowercase uuid ref, product, variant or null, the units a return may claim", async () => {
     expect.hasAssertions();
     const facts = await build().adapter.lockAndReadInTx(ORDER, TENANT, TX);
     expect(facts?.lines).toEqual([
@@ -159,6 +170,13 @@ describe("ReturnOrderFactsAdapter.lockAndReadInTx", () => {
         productRef: "product-2",
         variantRef: "v-2",
         quantity: 1,
+      },
+      // Kept with nothing left to return: an older return of this line must still find its line.
+      {
+        orderItemRef: "00000000-0000-4000-8000-0000000000a3",
+        productRef: "product-3",
+        variantRef: "v-3",
+        quantity: 0,
       },
     ]);
   });

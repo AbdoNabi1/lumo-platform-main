@@ -27,6 +27,8 @@ export { OrderController } from "./interfaces/order.controller";
 export type { ControllerResponse } from "./interfaces/presenter";
 export { Order } from "./domain/order";
 export type { OrderStatus } from "./domain/order";
+export type { RefundedUnits } from "./domain/order-item";
+export { netLinesOf } from "./domain/order-net-lines";
 export type {
   OrderLinesQuery,
   OrderLineSummary,

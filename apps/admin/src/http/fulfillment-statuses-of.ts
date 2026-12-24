@@ -7,7 +7,12 @@ import {
   type OrderQuantities,
   type QuantityOrderLine,
 } from "@platform/fulfillment";
-import type { Order, OrderFulfillmentStatus, OrderLineSummary } from "@platform/orders";
+import {
+  netLinesOf,
+  type Order,
+  type OrderFulfillmentStatus,
+  type OrderLineSummary,
+} from "@platform/orders";
 import { logger, toErrorEnvelope, UnexpectedError } from "@platform/utils";
 import type { WiredAdmin } from "../composition";
 import type { AdminResponse } from "../interfaces/admin-response";
@@ -30,17 +35,9 @@ export interface OrderLinesInput {
   readonly lines: readonly QuantityOrderLine[];
 }
 
-/** The canonical lines of a loaded order (`orderItemRef` = the order item's id), exactly as the tx lines adapter maps them. */
+/** The lines a loaded order still asks for (net of refunded units), exactly as the tx lines adapter reads them. */
 export function linesOfOrder(order: Order): OrderLinesInput {
-  return {
-    orderId: order.id.toString(),
-    lines: order.items.map((item) => ({
-      orderItemRef: item.id.toString(),
-      productRef: item.snapshot.productId,
-      variantRef: item.snapshot.variantRef ?? null,
-      quantity: item.quantity,
-    })),
-  };
+  return { orderId: order.id.toString(), lines: netLinesOf(order) };
 }
 
 export interface OrderFulfilmentFacts {
@@ -188,7 +185,7 @@ export function needsReview(facts: OrderFulfilmentFacts): boolean {
 
 /**
  * The wire summary of the facts: `fulfilledUnits` = SHIPPED units (never allocated, never committed stock;
- * `null` when a blocked legacy product makes it unknown), `totalUnits` = ordered units, and the distinct
+ * `null` when a blocked legacy product makes it unknown), `totalUnits` = the units the order still asks for, and the distinct
  * warning CODES (no ids). New API responses always send all three.
  */
 export function fulfilmentSummaryOf(facts: OrderFulfilmentFacts): {

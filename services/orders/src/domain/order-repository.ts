@@ -53,6 +53,7 @@ export interface OrderLineSummary {
   readonly orderItemRef: string;
   readonly productRef: string;
   readonly variantRef: string | null;
+  /** Net of the units refunded before they shipped; a line with none left is not listed. */
   readonly quantity: number;
 }
 

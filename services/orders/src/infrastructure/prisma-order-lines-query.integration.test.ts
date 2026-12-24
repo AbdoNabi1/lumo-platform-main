@@ -6,6 +6,8 @@ import { InMemoryEventSerializer } from "@platform/domain-events/testing";
 import { OutboxWriter, rootEventContext } from "@platform/messaging";
 import { placeOrderWithLines } from "../testing/order-lines-fixture";
 import { OrderEventTranslator } from "./order-event-translator";
+import { refundRequest } from "../testing/order-refund-request-fixture";
+import { PrismaOrderRefundRequestRepository } from "./prisma-order-refund-request-repository";
 import { PrismaOrderRepository } from "./prisma-order-repository";
 
 /**
@@ -22,6 +24,8 @@ const databaseUrl = process.env["DATABASE_URL_TEST"];
 const TABLES = [
   { schema: "orders", table: "orders" },
   { schema: "orders", table: "order_items" },
+  { schema: "orders", table: "order_refund_requests" },
+  { schema: "orders", table: "order_refund_request_lines" },
 ] as const;
 
 beforeEach(() => {
@@ -130,6 +134,93 @@ describe.runIf(Boolean(databaseUrl))("PrismaOrderRepository.linesOfOrders (integ
     expect([...explicit.keys()]).toEqual([mine]);
     expect([...asA.keys()]).toEqual([mine]);
     expect(bAskingForA.size).toBe(0);
+    await ctx.prisma.$disconnect();
+  });
+
+  it("every read is net of open and paid refunds of this tenant, and a void one gives the units back", async () => {
+    const ctx = wire();
+    const requests = new PrismaOrderRefundRequestRepository({ prisma: ctx.prisma });
+    const [tenantId, other] = [crypto.randomUUID(), crypto.randomUUID()];
+    const [lineA, lineB] = [crypto.randomUUID(), crypto.randomUUID()];
+    const orderId = await place(ctx, tenantId, [
+      { id: lineA, productRef: "p-1", quantity: 5 },
+      { id: lineB, productRef: "p-2", quantity: 1 },
+    ]);
+    const untouched = await place(ctx, tenantId, [
+      { id: crypto.randomUUID(), productRef: "p-1", quantity: 2 },
+    ]);
+    const take = async (shop: string, unfulfilledA: number, lineBToo: boolean) => {
+      const requestId = crypto.randomUUID();
+      const lines = [
+        { orderItemId: lineA, from: "unfulfilled", quantity: unfulfilledA, amountMinor: 1 },
+        { orderItemId: lineA, from: "fulfilled", quantity: 1, amountMinor: 1 },
+        ...(lineBToo
+          ? [{ orderItemId: lineB, from: "unfulfilled", quantity: 1, amountMinor: 1 } as const]
+          : []),
+      ] as const;
+      await ctx.unitOfWork.run((tx) =>
+        requests.insertIfAbsent(
+          refundRequest(1, { id: requestId, orderId, refundKey: requestId, lines }),
+          shop,
+          tx,
+        ),
+      );
+      return requestId;
+    };
+    const settle = (requestId: string, to: "done" | "void") =>
+      ctx.unitOfWork.run((tx) => requests.settle(requestId, to, new Date(0), tenantId, tx));
+    const read = async () => {
+      const items = (await ctx.repository.findById(orderId, tenantId))?.items ?? [];
+      const listed = (await ctx.repository.list({}, tenantId)).items.find(
+        (order) => order.id.toString() === orderId,
+      );
+      const byLine = (all: typeof items) =>
+        [lineA, lineB].map((ref) => {
+          const item = all.find((one) => one.id.toString() === ref);
+          return [item?.quantity, item?.netQuantity, item?.returnableQuantity];
+        });
+      expect(byLine(listed?.items ?? [])).toEqual(byLine(items));
+      const lines = (await ctx.repository.linesOfOrders([orderId, untouched], tenantId)).get(
+        orderId,
+      );
+      return {
+        items: byLine(items),
+        lines: Object.fromEntries((lines ?? []).map((l) => [l.orderItemRef, l.quantity])),
+      };
+    };
+
+    await take(other, 4, true); // another shop's rows that name this order change nothing here
+    expect(await read()).toEqual({
+      items: [
+        [5, 5, 5],
+        [1, 1, 1],
+      ],
+      lines: { [lineA]: 5, [lineB]: 1 },
+    });
+
+    await settle(await take(tenantId, 1, false), "done");
+    const open = await take(tenantId, 2, true);
+    expect(await read()).toEqual({
+      items: [
+        [5, 2, 0],
+        [1, 0, 0],
+      ],
+      lines: { [lineA]: 2 },
+    });
+
+    await settle(open, "void");
+    expect(await read()).toEqual({
+      items: [
+        [5, 4, 3],
+        [1, 1, 1],
+      ],
+      lines: { [lineA]: 4, [lineB]: 1 },
+    });
+
+    await take(tenantId, 4, true);
+    const all = await ctx.repository.linesOfOrders([orderId, untouched], tenantId);
+    expect(all.get(orderId)).toEqual([]);
+    expect(all.get(untouched)).toHaveLength(1);
     await ctx.prisma.$disconnect();
   });
 

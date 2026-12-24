@@ -1,3 +1,4 @@
+import type { RefundedUnits } from "./order-item";
 import { isOrderRefundUuid } from "./order-refund-record";
 
 /**
@@ -6,6 +7,12 @@ import { isOrderRefundUuid } from "./order-refund-record";
  */
 export const REFUND_REQUEST_STATES = ["open", "done", "void"] as const;
 export type RefundRequestState = (typeof REFUND_REQUEST_STATES)[number];
+
+/** An open request may have been paid, so nobody ships or returns its units meanwhile. */
+export const REFUND_STATES_HOLDING_UNITS = [
+  "open",
+  "done",
+] as const satisfies readonly RefundRequestState[];
 
 /** Where the refunded units are: not shipped yet, or already with the customer. */
 export const REFUND_LINE_SOURCES = ["unfulfilled", "fulfilled"] as const;
@@ -97,4 +104,22 @@ export function sameRefundRequest(a: OrderRefundRequest, b: OrderRefundRequest):
 /** The state a request may move to `to` from. */
 export function refundRequestMayMove(from: RefundRequestState, to: "done" | "void"): boolean {
   return to === "done" ? from !== "done" : from === "open";
+}
+
+/** The units one order's refunds took, by line id: every request that is not proven unpaid. */
+export function refundedUnitsOf(
+  requests: readonly {
+    readonly state: RefundRequestState;
+    readonly lines: readonly Pick<OrderRefundRequestLine, "orderItemId" | "from" | "quantity">[];
+  }[],
+): ReadonlyMap<string, RefundedUnits> {
+  const units = new Map<string, RefundedUnits>();
+  for (const { state, lines } of requests) {
+    if (!REFUND_STATES_HOLDING_UNITS.some((holding) => holding === state)) continue;
+    for (const { orderItemId, from, quantity } of lines) {
+      const known = units.get(orderItemId) ?? { unfulfilled: 0, fulfilled: 0 };
+      units.set(orderItemId, { ...known, [from]: known[from] + quantity });
+    }
+  }
+  return units;
 }

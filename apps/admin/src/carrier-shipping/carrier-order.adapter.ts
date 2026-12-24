@@ -33,7 +33,9 @@ export class CarrierOrderAdapter implements CarrierOrderReader {
       throw new Error(`order refund facts unavailable (status ${refunds.status})`);
     }
     const completedMinor = sumCompletedMinor(refunds.body as readonly OrderRefundRecord[]);
-    const lines = order.items.map((item) => ({
+    // Units refunded before they shipped are not handed to the carrier.
+    const items = order.items.filter((item) => item.netQuantity > 0);
+    const lines = items.map((item) => ({
       productId: item.snapshot.productId,
       variantId: item.snapshot.variantRef ?? null,
     }));
@@ -47,13 +49,13 @@ export class CarrierOrderAdapter implements CarrierOrderReader {
       currency: order.currency,
       ...(order.paymentRef === undefined ? {} : { paymentRef: order.paymentRef }),
       shippingAddress: order.shippingAddress,
-      items: order.items.map((item) => ({
+      items: items.map((item) => ({
         productId: item.snapshot.productId,
         orderItemRef: item.id.toString(),
         variantId: item.snapshot.variantRef ?? null,
         name: item.snapshot.name,
         variantTitle: item.snapshot.variantTitle ?? null,
-        quantity: item.quantity,
+        quantity: item.netQuantity,
         imageUrl:
           images.get(lineKey(item.snapshot.productId, item.snapshot.variantRef ?? null)) ?? null,
       })),

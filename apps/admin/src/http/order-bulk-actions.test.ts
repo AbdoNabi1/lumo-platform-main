@@ -13,7 +13,12 @@ function order(id: string, events: readonly string[], paymentRef?: string): Orde
     history: events.map((type) => ({ type, occurredAt: new Date(0) })),
     paymentRef,
     items: [
-      { id: { toString: () => `line-${id}` }, snapshot: { productId: `p-${id}` }, quantity: 2 },
+      {
+        id: { toString: () => `line-${id}` },
+        snapshot: { productId: `p-${id}` },
+        quantity: 2,
+        netQuantity: 2,
+      },
     ],
     totalAmount: () => ({ amountMinor: 45000 }),
   } as unknown as Order;
@@ -66,7 +71,14 @@ const run = (
 function orderOf(id: string, quantity: number, events: readonly string[] = ["placed"]): Order {
   return {
     ...order(id, events),
-    items: [{ id: { toString: () => `line-${id}` }, snapshot: { productId: `p-${id}` }, quantity }],
+    items: [
+      {
+        id: { toString: () => `line-${id}` },
+        snapshot: { productId: `p-${id}` },
+        quantity,
+        netQuantity: quantity,
+      },
+    ],
   } as unknown as Order;
 }
 
@@ -240,8 +252,18 @@ describe("bulk fulfill (Fulfill items) — wave 3b-1b-2: only what is still left
     const twoLines = {
       ...orderOf("o-1", 5),
       items: [
-        { id: { toString: () => "line-a" }, snapshot: { productId: "p-1" }, quantity: 3 },
-        { id: { toString: () => "line-b" }, snapshot: { productId: "p-1" }, quantity: 2 },
+        {
+          id: { toString: () => "line-a" },
+          snapshot: { productId: "p-1" },
+          quantity: 3,
+          netQuantity: 3,
+        },
+        {
+          id: { toString: () => "line-b" },
+          snapshot: { productId: "p-1" },
+          quantity: 2,
+          netQuantity: 2,
+        },
       ],
     } as unknown as Order;
     admin.orders.listOrders.mockResolvedValue(page([twoLines]));
@@ -289,8 +311,14 @@ describe("bulk fulfill (Fulfill items) — wave 3b-1b-2: only what is still left
           id: { toString: () => "line-a" },
           snapshot: { productId: "p-1", variantRef: "variant-red" },
           quantity: 1,
+          netQuantity: 1,
         },
-        { id: { toString: () => "line-b" }, snapshot: { productId: "p-2" }, quantity: 3 },
+        {
+          id: { toString: () => "line-b" },
+          snapshot: { productId: "p-2" },
+          quantity: 3,
+          netQuantity: 3,
+        },
       ],
     } as unknown as Order;
     const admin = stubAdmin([withVariant]);
