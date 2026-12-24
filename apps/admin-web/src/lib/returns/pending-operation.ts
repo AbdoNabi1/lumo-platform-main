@@ -34,7 +34,9 @@ export type ReturnOperation =
   | "reject-items"
   | "accept-decision"
   | "close"
-  | "resolution";
+  | "resolution"
+  | "finish-refund"
+  | "close-without-refund";
 
 export interface PendingScope {
   readonly tenantId: string;

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useState, type ReactNode } from "react";
+import Link from "next/link";
 import { Badge, Card, CardContent, CardHeader, CardTitle } from "@platform/ui";
 import { ReturnStatusBadge } from "@/components/orders/order-status-badge";
 import { formatCurrency, formatDateTime } from "@/lib/format";
@@ -8,7 +9,7 @@ import type { Locale } from "@/lib/i18n";
 import type { ReturnActionPermissions } from "@/lib/orders/order-views";
 import { canonicalRef } from "@/lib/returns/check";
 import { staffLabel } from "@/lib/staff-label";
-import type { ReturnLineDto, ReturnV2Dto } from "@/lib/returns/list-dto";
+import type { RefundSettlementValue, ReturnLineDto, ReturnV2Dto } from "@/lib/returns/list-dto";
 import type { Dictionary } from "@/messages/en";
 import { AcceptForm } from "./accept-form";
 import type { OrderFacts } from "./accept-rules";
@@ -19,6 +20,7 @@ import { LineLabel, type LineName } from "./line-label";
 import { OutstandingContext } from "./operation-shell";
 import { RETURNS_TITLE_ID } from "./page-title";
 import { ReceiveForm } from "./receive-form";
+import { CloseWithoutRefundForm, FinishRefundForm, refundOutstanding } from "./refund-forms";
 import { RejectItemsForm } from "./reject-items-form";
 import { ResolutionForm } from "./resolution-form";
 import { RmaForm } from "./rma-form";
@@ -38,6 +40,16 @@ function inspectionText(line: ReturnLineDto, t: Dictionary): string {
   return inspection.passed === true ? copy.inspectionPassed : copy.inspectionFailed;
 }
 
+function settlementText(settlement: RefundSettlementValue, t: Dictionary): string {
+  const copy = t.returnRefund;
+  return {
+    completed: copy.completed,
+    unconfirmed: copy.unconfirmed,
+    refused: copy.refused,
+    not_started: copy.notStarted,
+  }[settlement];
+}
+
 /** One return: its stored facts, and the owners of what may be done to it. */
 export function ReturnCard({
   orderId,
@@ -53,11 +65,14 @@ export function ReturnCard({
   onOutstanding,
   locale,
   currency,
+  refundedMinor,
   t,
 }: {
   readonly orderId: string;
   /** The order's own currency. */
   readonly currency: string;
+  /** What the order's recorded refunds come to. */
+  readonly refundedMinor: number;
   readonly returnRequest: ReturnV2Dto;
   /** Its place among the order's returns, oldest first. */
   readonly number: number;
@@ -79,6 +94,7 @@ export function ReturnCard({
 }) {
   const copy = t.returnScreen;
   const { id, status, receipt, rejection, rmaNumber, approved, approvalNote } = returnRequest;
+  const settlement = returnRequest.refundSettlement;
   const fresh = latest && !gone;
   /** A line the order no longer names is called by its product. */
   const productOf = (ref: string) =>
@@ -172,12 +188,29 @@ export function ReturnCard({
                 )}
                 {returnRequest.receiptEvidence === "missing" && <p>{copy.receiptMissing}</p>}
                 {rejection !== null && <p>{by(copy.rejectedBy, rejection, rejection.decidedAt)}</p>}
-                {returnRequest.refundOutcome === "refund" && (
+                {returnRequest.refundOutcome === "refund" && settlement === undefined && (
                   <p>
                     {amount === null
                       ? copy.refundDecisionNoAmount
                       : copy.refundDecision.replace("{amount}", amount)}
                   </p>
+                )}
+                {returnRequest.refundOutcome === "refund" && settlement !== undefined && (
+                  <>
+                    <p>
+                      {amount === null
+                        ? t.returnRefund.decisionNoAmount
+                        : t.returnRefund.decision.replace("{amount}", amount)}
+                    </p>
+                    <p className="flex flex-wrap items-center gap-2 font-medium">
+                      <span>{settlementText(settlement, t)}</span>
+                      {settlement === "unconfirmed" && (
+                        <Link href={`/orders/${orderId}`} className="underline">
+                          {t.returnRefund.openOrder}
+                        </Link>
+                      )}
+                    </p>
+                  </>
                 )}
                 {returnRequest.refundOutcome === "replacement" && <p>{copy.replacementDecision}</p>}
                 {returnRequest.refundOutcome === "repair" && <p>{copy.repairDecision}</p>}
@@ -257,7 +290,23 @@ export function ReturnCard({
               locale={locale}
             />
             <RmaForm {...owner} permitted={may(permissions.canIssueRma)} />
+            <FinishRefundForm
+              {...owner}
+              permitted={may(permissions.canRefund)}
+              amount={amount ?? ""}
+              alreadyRefunded={
+                refundedMinor > 0 ? formatCurrency(locale, refundedMinor, currency) : null
+              }
+            />
             <CloseForm {...owner} permitted={may(permissions.canClose)} />
+            <CloseWithoutRefundForm
+              {...owner}
+              permitted={may(permissions.canClose && permissions.canRefund)}
+            />
+            {may(permissions.canClose && !permissions.canRefund) &&
+              refundOutstanding(returnRequest) && (
+                <p className="text-muted-foreground">{t.returnRefund.adminOnly}</p>
+              )}
           </CardContent>
         </Card>
       </div>

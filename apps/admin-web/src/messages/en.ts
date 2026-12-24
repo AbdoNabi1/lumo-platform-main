@@ -1140,6 +1140,8 @@ export const en = {
       "accept-decision": "accept these items",
       close: "close this return",
       resolution: "decide the resolution",
+      "finish-refund": "finish the refund",
+      "close-without-refund": "close this return without a refund",
     },
     checkAgain: "Check again",
     sendAgain: "Send the same again",
@@ -1218,6 +1220,29 @@ export const en = {
     noStockEffect: "No stock change.",
     effectUnknown: "The stock effect wasn't recorded.",
     at: "At {name}.",
+  },
+  /** Wave 3b-2a: what became of a return's decided refund, finishing it, and closing without it. */
+  returnRefund: {
+    decision: "Refund decision: {amount}.",
+    decisionNoAmount: "Refund decision.",
+    completed: "Refund paid.",
+    unconfirmed: "Refund not confirmed. Check it on the order.",
+    refused: "Refund refused. No money was returned.",
+    notStarted: "The refund wasn't sent.",
+    openOrder: "Open the order",
+    finish: "Finish the refund",
+    finishing: "Sending…",
+    finishTitle: "Send this refund now?",
+    finishWarning:
+      "{amount} will go back to the customer. First check your payment provider and the order's refunds, so it isn't paid twice.",
+    alreadyRefunded: "Already refunded on this order: {amount}.",
+    finishDone: "The refund was paid.",
+    unprovenNote: "What does the payment provider's dashboard show?",
+    closeWithout: "Close without refund",
+    closeWithoutTitle: "Close this return without a refund?",
+    closeWithoutWarning: "The customer gets no money from this return. It can't be undone.",
+    noteLabel: "Why?",
+    adminOnly: "Only an admin can finish the refund or close without it.",
   },
   /** Wave 3b-1b-3 — the resolution: a recorded decision. A refund decision never says the money moved. */
   returnResolution: {
