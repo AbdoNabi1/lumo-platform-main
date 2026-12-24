@@ -215,8 +215,11 @@ export async function refundHttpHarness(provider = new ScriptedRefundProvider())
   /** A paid order of 1000 EGP linked to a captured payment. */
   async function paidOrder(
     method: "stripe" | "cod" = "stripe",
+    { quantity = 1, shippingMinor = 0 }: { quantity?: number; shippingMinor?: number } = {},
   ): Promise<{ readonly orderId: string; readonly paymentIntentId: string }> {
     checkouts += 1;
+    const subtotalMinor = TOTAL_MINOR * quantity;
+    const totalMinor = subtotalMinor + shippingMinor;
     const tenantId = HARNESS_TENANT;
     const address = { line1: "1 Main St", city: "Cairo", postalCode: "11511", country: "EG" };
     const created = await orders.createFromCheckout({
@@ -224,15 +227,15 @@ export async function refundHttpHarness(provider = new ScriptedRefundProvider())
       checkoutRef: `checkout-${checkouts}`,
       customerRef: "customer-1",
       currency: "EGP",
-      items: [{ productId: "p-1", name: "Toy", unitPriceAmountMinor: TOTAL_MINOR, quantity: 1 }],
+      items: [{ productId: "p-1", name: "Toy", unitPriceAmountMinor: TOTAL_MINOR, quantity }],
       billingAddress: address,
       shippingAddress: address,
       totals: {
-        subtotalMinor: TOTAL_MINOR,
+        subtotalMinor,
         taxMinor: 0,
-        shippingMinor: 0,
+        shippingMinor,
         discountMinor: 0,
-        totalMinor: TOTAL_MINOR,
+        totalMinor,
       },
     });
     const { orderId } = expectStatus(created, "createFromCheckout") as { orderId: string };
@@ -240,7 +243,7 @@ export async function refundHttpHarness(provider = new ScriptedRefundProvider())
       tenantId,
       orderRef: orderId,
       provider: method,
-      amountMinor: TOTAL_MINOR,
+      amountMinor: totalMinor,
       currency: "EGP",
       allowStaffRecorded: false,
     });
@@ -250,7 +253,7 @@ export async function refundHttpHarness(provider = new ScriptedRefundProvider())
       "recordCheckoutPayment",
     );
     if (method === "cod") {
-      const collected = { collectedAmountMinor: TOTAL_MINOR, currency: "EGP" };
+      const collected = { collectedAmountMinor: totalMinor, currency: "EGP" };
       expectStatus(
         await payments.confirmCodCollection({ tenantId, paymentIntentId, ...collected }),
         "confirmCodCollection",
@@ -266,7 +269,7 @@ export async function refundHttpHarness(provider = new ScriptedRefundProvider())
           paymentIntentId,
           pspReference: `psp-${orderId}`,
           paymentMethodToken: "tok_visa",
-          authorizedAmountMinor: TOTAL_MINOR,
+          authorizedAmountMinor: totalMinor,
         }),
         "authorize",
       );

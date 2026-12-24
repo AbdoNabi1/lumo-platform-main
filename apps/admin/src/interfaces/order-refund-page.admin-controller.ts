@@ -1,0 +1,374 @@
+import type { Clock, Principal } from "@platform/contracts";
+import { withTransactionRetry, type TenantUnitOfWork } from "@platform/inventory";
+import {
+  sameRefundRequest,
+  type OrderController,
+  type OrderRefundRequest,
+  type OrderRefundRequestRepository,
+} from "@platform/orders";
+import { logger } from "@platform/utils";
+import type {
+  NewRefundRequest,
+  OrderRefundRequests,
+  RefundableLine,
+  RefundableOrder,
+} from "../infrastructure/cross-context/order-refund-requests";
+import type { OrderRefundSettlement } from "../infrastructure/cross-context/order-refund-settlement";
+import type { AdminGuard } from "./admin-guard";
+import type { AdminResponse } from "./admin-response";
+import {
+  finishPaidRefund,
+  newRefundBalance,
+  notRefundable,
+  orderRefundKeyBase,
+  PAYMENT_UNAVAILABLE,
+  readIntentOf,
+  readOrderMoney,
+  recordCompletedRefund,
+  REFUND_REFUSED,
+  refundNotRecorded,
+  type IntentForRefund,
+  type OrderMoney,
+  type RefundPayments,
+  type UnconfirmedRefund,
+} from "./order-refund-money";
+import { refundFactsUnavailable } from "./refund-facts-unavailable";
+
+const TRANSACTION_ATTEMPTS = 3;
+
+export interface OrderRefundPageAdminControllerDeps {
+  readonly orders: OrderController;
+  readonly payments: RefundPayments;
+  readonly requests: Pick<OrderRefundRequests, "read" | "reserve">;
+  readonly settlement: Pick<OrderRefundSettlement, "settle" | "reconcile">;
+  readonly stored: Pick<OrderRefundRequestRepository, "findById">;
+  readonly tenantUnitOfWork: TenantUnitOfWork;
+  readonly guard: AdminGuard;
+  readonly clock: Clock;
+}
+
+/** What staff chose on the refund page. */
+export interface RefundPageInput {
+  readonly tenantId: string;
+  readonly orderId: string;
+  readonly attemptId: string;
+  readonly amountMinor: number;
+  readonly currency: string;
+  readonly shippingMinor: number;
+  readonly lines: NewRefundRequest["lines"];
+  readonly reason: string | null;
+  readonly notifyCustomer: boolean;
+}
+
+/** What `context` answers; the HTTP layer turns it into the page's DTO. */
+export interface RefundPageFacts extends RefundableOrder {
+  readonly money: OrderMoney;
+  /** Absent: the order has no linked payment, so there is nothing this page can return. */
+  readonly intent?: IntentForRefund;
+  readonly refundableMinor: number;
+}
+
+const refusal = (code: string, message: string, facts: object = {}): AdminResponse => ({
+  status: 409,
+  body: { code, message, ...facts },
+});
+
+const ATTEMPT_MISMATCH = refusal(
+  "REFUND_ATTEMPT_MISMATCH",
+  "This refund was already submitted with other details. Refresh the page and start again.",
+);
+
+/** Only what changes the page's fields; the rest of the page is still true. */
+const limitOf = (line: RefundableLine) => ({
+  orderItemId: line.orderItemId,
+  unfulfilled: line.unfulfilled,
+  fulfilled: line.fulfilled,
+});
+
+/**
+ * Wave 3b-2b, Shopify's refund page: staff choose units, shipping, an amount, a reason and whether to tell the
+ * customer. The choice is stored under the order lock BEFORE any money moves and holds the units; the money then
+ * goes through Payments exactly as in 3b-2a (one send, 202 is not a success), with no lock held during the call.
+ */
+export class OrderRefundPageAdminController {
+  constructor(private readonly deps: OrderRefundPageAdminControllerDeps) {}
+
+  now(): Date {
+    return this.deps.clock.now();
+  }
+
+  async context(
+    principal: Principal,
+    input: { readonly tenantId: string; readonly orderId: string },
+  ): Promise<AdminResponse> {
+    const denied = await this.deps.guard.ensure(principal, "orders:read");
+    if (denied) return denied;
+    const { tenantId } = input;
+    const now = this.deps.clock.now();
+    const read = await readOrderMoney(this.deps.orders, input);
+    if ("refusal" in read) return read.refusal;
+    const { money } = read;
+    const orderId = money.order.id.toString();
+    let intent: IntentForRefund | undefined;
+    if (money.order.paymentRef !== undefined) {
+      const found = await readIntentOf(this.deps.payments, {
+        tenantId,
+        orderId,
+        paymentRef: money.order.paymentRef,
+      });
+      if ("refusal" in found) return refundFactsUnavailable();
+      intent = found.intent;
+    }
+    const gate = intent === undefined ? undefined : newRefundBalance(money, intent, now);
+    let facts: RefundableOrder | null;
+    try {
+      facts = await this.inTransaction(tenantId, async (tx) => {
+        // An older refund that never left would otherwise keep its units off the page.
+        if (intent !== undefined) {
+          const { refunds } = intent;
+          await this.deps.settlement.reconcile({ tenantId, orderId, refunds, now }, tx);
+        }
+        return this.deps.requests.read(tenantId, orderId, tx);
+      });
+    } catch (error) {
+      return this.unavailable("reading what can be refunded failed", tenantId, orderId, error);
+    }
+    if (facts === null) return refundFactsUnavailable();
+    const body: RefundPageFacts = {
+      ...facts,
+      money,
+      ...(intent === undefined ? {} : { intent }),
+      refundableMinor: gate !== undefined && "balanceMinor" in gate ? gate.balanceMinor : 0,
+    };
+    return { status: 200, body };
+  }
+
+  async refund(principal: Principal, input: RefundPageInput): Promise<AdminResponse> {
+    const denied = await this.deps.guard.ensure(principal, "orders:refund");
+    if (denied) return denied;
+    return this.refundAs(principal.id, input);
+  }
+
+  private async refundAs(actorId: string, input: RefundPageInput): Promise<AdminResponse> {
+    const { tenantId } = input;
+    const now = this.deps.clock.now();
+    const read = await readOrderMoney(this.deps.orders, input);
+    if ("refusal" in read) return read.refusal;
+    const { money } = read;
+    const { paymentRef } = money.order;
+    if (paymentRef === undefined) return notRefundable("This order has no payment to refund");
+    const orderId = money.order.id.toString();
+    const found = await readIntentOf(this.deps.payments, { tenantId, orderId, paymentRef });
+    if ("refusal" in found) return found.refusal;
+    const { intent } = found;
+
+    const id = input.attemptId.toLowerCase();
+    const refundKey = `${orderRefundKeyBase(orderId)}:${id}`;
+    const wanted: NewRefundRequest = {
+      id,
+      orderId,
+      refundKey,
+      amountMinor: input.amountMinor,
+      shippingMinor: input.shippingMinor,
+      currency: input.currency,
+      reason: input.reason,
+      notifyCustomer: input.notifyCustomer,
+      actorId,
+      createdAt: now,
+      lines: input.lines,
+    };
+    let known: OrderRefundRequest | null;
+    try {
+      known = await this.deps.stored.findById(id, tenantId);
+    } catch (error) {
+      return this.unavailable("reading the attempt failed", tenantId, orderId, error);
+    }
+    if (known !== null) {
+      return sameContent(known, wanted)
+        ? this.resume(tenantId, known, money, paymentRef, intent)
+        : ATTEMPT_MISMATCH;
+    }
+    // The same attempt already refunded through the older route, which returns the whole balance.
+    if (intent.refunds.some((refund) => refund.idempotencyKey === refundKey)) {
+      return ATTEMPT_MISMATCH;
+    }
+
+    const gate = newRefundBalance(money, intent, now);
+    if ("refusal" in gate) return gate.refusal;
+    if (input.currency !== intent.amount.currency) {
+      return notRefundable("The refund is not in the payment's currency");
+    }
+    let outcome: Awaited<ReturnType<OrderRefundRequests["reserve"]>>;
+    try {
+      outcome = await this.inTransaction(tenantId, (tx) =>
+        this.deps.requests.reserve(
+          {
+            tenantId,
+            request: wanted,
+            refundableMinor: gate.balanceMinor,
+            refunds: intent.refunds,
+            now,
+          },
+          tx,
+        ),
+      );
+    } catch (error) {
+      return this.unavailable("storing the refund failed", tenantId, orderId, error);
+    }
+    if (outcome.reserved) return this.send(tenantId, outcome.request, money, paymentRef);
+    switch (outcome.reason) {
+      case "order_not_found":
+        return refundFactsUnavailable();
+      case "attempt_exists":
+        // A second press stored it between our read and the lock: answer from what it stored.
+        return this.refundAs(actorId, input);
+      case "quantities_changed":
+        return refusal(
+          "REFUND_QUANTITIES_CHANGED",
+          "Some of these items can no longer be refunded. Check the quantities and try again.",
+          { lines: outcome.lines.map(limitOf) },
+        );
+      case "amount_too_high":
+        return refusal(
+          "REFUND_AMOUNT_TOO_HIGH",
+          "The amount is more than what is left to refund on this order.",
+          { refundableMinor: outcome.refundableMinor },
+        );
+      case "shipping_too_high":
+        return refusal(
+          "REFUND_SHIPPING_TOO_HIGH",
+          "The shipping refund is more than what is left of the shipping that was paid.",
+          { shippingMinor: outcome.shippingMinor },
+        );
+    }
+  }
+
+  /** The same attempt again: answers from what became of it; sends only what was certainly never sent. */
+  private async resume(
+    tenantId: string,
+    request: OrderRefundRequest,
+    money: OrderMoney,
+    paymentRef: string,
+    intent: IntentForRefund,
+  ): Promise<AdminResponse> {
+    const { orderId, refundKey } = request;
+    const refund = intent.refunds.find((one) => one.idempotencyKey === refundKey);
+    if (refund?.status === "completed") {
+      await this.close(tenantId, request, "done");
+      return recordCompletedRefund(this.deps.orders, { tenantId, orderId }, money.order, refund);
+    }
+    if (refund?.status === "failed") {
+      await this.close(tenantId, request, "void");
+      return REFUND_REFUSED;
+    }
+    // Closed as unpaid: its units were given back, so it must never pay now.
+    if (request.state === "void") return REFUND_REFUSED;
+    if (request.state === "done") return refundNotRecorded();
+    return this.send(tenantId, request, money, paymentRef);
+  }
+
+  private async send(
+    tenantId: string,
+    request: OrderRefundRequest,
+    money: OrderMoney,
+    paymentRef: string,
+  ): Promise<AdminResponse> {
+    const { orders, payments } = this.deps;
+    const { orderId, refundKey, amountMinor, currency } = request;
+    let answer: AdminResponse;
+    try {
+      answer = await payments.refundLifecycle({
+        tenantId,
+        paymentIntentId: paymentRef,
+        amountMinor,
+        currency,
+        idempotencyKey: refundKey,
+      });
+    } catch {
+      // It may have been sent: the request stays open and keeps its units until Payments knows.
+      return PAYMENT_UNAVAILABLE;
+    }
+    if (answer.status === 202) {
+      const { refundId } = answer.body as UnconfirmedRefund;
+      return { status: 202, body: { state: "unconfirmed", refundId, amountMinor, currency } };
+    }
+    if (answer.status !== 200) {
+      await this.closeIfUnpaid(tenantId, request, paymentRef);
+      return answer;
+    }
+    await this.close(tenantId, request, "done");
+    return finishPaidRefund(
+      orders,
+      payments,
+      { tenantId, orderId },
+      money.order,
+      paymentRef,
+      answer,
+    );
+  }
+
+  /** Payments refused. The units go back only when its own record shows this refund was not paid. */
+  private async closeIfUnpaid(
+    tenantId: string,
+    request: OrderRefundRequest,
+    paymentRef: string,
+  ): Promise<void> {
+    const { orderId, refundKey } = request;
+    const found = await readIntentOf(this.deps.payments, { tenantId, orderId, paymentRef });
+    if ("refusal" in found) return;
+    const refund = found.intent.refunds.find((one) => one.idempotencyKey === refundKey);
+    if (refund === undefined || refund.status === "failed") {
+      await this.close(tenantId, request, "void");
+    }
+  }
+
+  /** Never fails the answer: the money is already decided, and the worker closes the request from its event. */
+  private async close(
+    tenantId: string,
+    { orderId, refundKey }: OrderRefundRequest,
+    to: "done" | "void",
+  ): Promise<void> {
+    const at = this.deps.clock.now();
+    try {
+      await this.inTransaction(tenantId, (tx) =>
+        this.deps.settlement.settle({ tenantId, orderId, refundKey, to, at }, tx),
+      );
+    } catch (error) {
+      logger.error("order refund: closing the request failed, the worker will do it", {
+        tenantId,
+        orderId,
+        to,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+
+  private inTransaction<T>(tenantId: string, work: (tx: unknown) => Promise<T>): Promise<T> {
+    return withTransactionRetry(TRANSACTION_ATTEMPTS, () =>
+      this.deps.tenantUnitOfWork.run(tenantId, work),
+    );
+  }
+
+  private unavailable(
+    what: string,
+    tenantId: string,
+    orderId: string,
+    error: unknown,
+  ): AdminResponse {
+    logger.error(`order refund: ${what}`, {
+      tenantId,
+      orderId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return refundFactsUnavailable();
+  }
+}
+
+function sameContent(stored: OrderRefundRequest, wanted: NewRefundRequest): boolean {
+  return sameRefundRequest(stored, {
+    ...wanted,
+    state: "open",
+    settledAt: null,
+    lines: wanted.lines.map((line) => ({ ...line, amountMinor: 0 })),
+  });
+}
