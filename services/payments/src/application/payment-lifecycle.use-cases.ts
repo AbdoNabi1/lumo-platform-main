@@ -1070,6 +1070,9 @@ export class RefundPaymentLifecycle implements UseCase<
         refundId: completed.refund.id.toString(),
         amountMinor: completed.refund.amount.amountMinor,
         currency: completed.refund.amount.currency,
+        ...(completed.refund.idempotencyKey === undefined
+          ? {}
+          : { refundKey: completed.refund.idempotencyKey }),
       });
     }
     return result;

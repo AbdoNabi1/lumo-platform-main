@@ -87,7 +87,13 @@ describe("settleByStaff", () => {
     expect(stored.failureReason).toBeUndefined();
     expect(states(h)).toEqual(["completed"]);
     expect(h.ports.mails).toEqual([
-      { kind: "refund_completed", refundId: "row-1", amountMinor: 400, currency: "USD" },
+      {
+        kind: "refund_completed",
+        refundId: "row-1",
+        amountMinor: 400,
+        currency: "USD",
+        refundKey: "k-1",
+      },
     ]);
     expect(provider.calls).toHaveLength(0);
   });

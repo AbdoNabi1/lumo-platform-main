@@ -301,8 +301,20 @@ describe("Task 2 — RefundPaymentLifecycle duplicate side-effect exploit (Phase
     const final = await repo.findById("pi-evt", "tenant-a");
     const [one, two] = final?.refunds ?? [];
     expect(notifications.events).toEqual([
-      { kind: "refund_completed", refundId: one?.id.toString(), amountMinor: 400, currency: "USD" },
-      { kind: "refund_completed", refundId: two?.id.toString(), amountMinor: 100, currency: "USD" },
+      {
+        kind: "refund_completed",
+        refundId: one?.id.toString(),
+        amountMinor: 400,
+        currency: "USD",
+        refundKey: "evt-1:refund",
+      },
+      {
+        kind: "refund_completed",
+        refundId: two?.id.toString(),
+        amountMinor: 100,
+        currency: "USD",
+        refundKey: "evt-2:refund",
+      },
     ]);
     // Two partial refunds are two events even though both leave the intent "partially_refunded".
     expect(one?.id.toString()).not.toBe(two?.id.toString());

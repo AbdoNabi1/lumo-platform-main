@@ -1565,7 +1565,11 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
     ordersPort: deps.ordersPort ?? new PaymentsOrdersAdapter(orders.orders),
     paymentsNotifications:
       deps.paymentsNotifications ??
-      new PaymentsNotificationAdapter(notifications.notifier, orders.orders),
+      new PaymentsNotificationAdapter(
+        notifications.notifier,
+        orders.orders,
+        orders.refundRequestRepository,
+      ),
   };
   const payments = wirePayments(paymentsDeps);
   // Populates `paymentsControllerCell` (see its declaration above, alongside `ordersDeps`) — from
