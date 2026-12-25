@@ -18,6 +18,14 @@ import type { OrderTotalsSnapshot } from "./value-objects/order-totals-snapshot"
 
 export type OrderStatus = OrderEventType;
 
+/** Money was received and the order's own lifecycle has not said that anything shipped. */
+const PAID_NOT_SHIPPED: ReadonlySet<OrderEventType> = new Set<OrderEventType>([
+  "paid",
+  "payment_received",
+  "ready_for_fulfillment",
+  "fulfillment_requested",
+]);
+
 interface OrderProps {
   readonly orderNumber: OrderNumber;
   readonly customerRef: string;
@@ -259,18 +267,7 @@ export class Order extends AggregateRoot<OrderProps> {
     if (!canTransition(fromStatus, toStatus)) {
       throw new BusinessRuleError(`Cannot transition order from "${fromStatus}" to "${toStatus}"`);
     }
-    this.record(toStatus, eventId, occurredAt);
-    this.addDomainEvent(
-      new OrderTransitioned(
-        { eventId, aggregateId: this.id, occurredAt },
-        {
-          orderNumber: this.props.orderNumber.value,
-          customerRef: this.props.customerRef,
-          fromStatus,
-          toStatus,
-        },
-      ),
-    );
+    this.move(fromStatus, toStatus, eventId, occurredAt);
   }
 
   confirm(eventId: string, occurredAt: Date): void {
@@ -279,6 +276,19 @@ export class Order extends AggregateRoot<OrderProps> {
 
   cancel(eventId: string, occurredAt: Date): void {
     this.transition("cancelled", eventId, occurredAt);
+  }
+
+  /**
+   * Staff cancel the order from its page, also when it is paid but has not shipped. A method of its own: the generic
+   * table still refuses a paid order, so a caller that knows nothing of its money cannot cancel one. What shipped is
+   * another context's fact; the caller checks it first.
+   */
+  cancelByStaff(eventId: string, occurredAt: Date): void {
+    const fromStatus = this.status;
+    if (!canTransition(fromStatus, "cancelled") && !PAID_NOT_SHIPPED.has(fromStatus)) {
+      throw new BusinessRuleError(`Cannot cancel an order from "${fromStatus}"`);
+    }
+    this.move(fromStatus, "cancelled", eventId, occurredAt);
   }
 
   hold(eventId: string, occurredAt: Date): void {
@@ -406,6 +416,26 @@ export class Order extends AggregateRoot<OrderProps> {
   /** The full append-only lifecycle history (persisted verbatim; status derives from its tail). */
   get history(): readonly OrderEvent[] {
     return this.props.history;
+  }
+
+  private move(
+    fromStatus: OrderEventType,
+    toStatus: OrderEventType,
+    eventId: string,
+    occurredAt: Date,
+  ): void {
+    this.record(toStatus, eventId, occurredAt);
+    this.addDomainEvent(
+      new OrderTransitioned(
+        { eventId, aggregateId: this.id, occurredAt },
+        {
+          orderNumber: this.props.orderNumber.value,
+          customerRef: this.props.customerRef,
+          fromStatus,
+          toStatus,
+        },
+      ),
+    );
   }
 
   private record(type: OrderEventType, eventId: string, occurredAt: Date): void {

@@ -194,6 +194,22 @@ model OrderRefund {
   @@schema("orders")
 }
 
+/// Wave 3b-3: who cancelled an order from its page, and why. An order cancelled another way has no row.
+model OrderCancellation {
+  tenantId       String   @map("tenant_id")
+  orderId        String   @map("order_id") @db.Uuid
+  attemptId      String   @map("attempt_id") @db.Uuid
+  reason         String
+  note           String?
+  notifyCustomer Boolean  @map("notify_customer")
+  actorId        String   @map("actor_id")
+  createdAt      DateTime @map("created_at")
+
+  @@id([tenantId, orderId])
+  @@map("order_cancellations")
+  @@schema("orders")
+}
+
 /// Wave 3b-2b: what staff chose for one refund, stored before any money moves. `id` is the client's attempt id;
 /// `refund_key` is the Payments refund's idempotency key. Paid money is `OrderRefund`, never this.
 model OrderRefundRequest {

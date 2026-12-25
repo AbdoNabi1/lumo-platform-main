@@ -3068,3 +3068,35 @@ describe("20261217000000_order_refund_restock - refunded units go back in stock"
     expect(statements.endsWith("RESET lock_timeout;\nRESET row_security;")).toBe(true);
   });
 });
+
+describe("20261218000000_order_cancellations - who cancelled an order and why", () => {
+  const read = (...path: string[]): string =>
+    readFileSync(join(...path), "utf-8").replace(/\r\n/g, "\n");
+  const sql = read(migrationsDir, "20261218000000_order_cancellations", "migration.sql");
+  const schema = read(import.meta.dirname, "..", "prisma", "schema", "orders.prisma");
+  const statements = sql
+    .split("\n")
+    .filter((line) => !line.startsWith("--"))
+    .join("\n");
+
+  it("has the model's columns and a forced tenant policy", () => {
+    const body = /model OrderCancellation \{([\s\S]*?)\n\}/.exec(schema)?.[1] ?? "";
+    const columns = body.split("\n").flatMap((line) => {
+      const field = /^\s+(\w+)\s+(?:String|Boolean|DateTime)\??(\s|$)/.exec(line);
+      return field?.[1] === undefined ? [] : [/@map\("(\w+)"\)/.exec(line)?.[1] ?? field[1]];
+    });
+    expect(columns).toHaveLength(8);
+    expect([...columnsEverAddedTo("orders", "order_cancellations", sql)].sort()).toEqual(
+      [...columns].sort(),
+    );
+    expect(statements).toContain("FORCE ROW LEVEL SECURITY;");
+    expect(statements).toContain("WITH CHECK (tenant_id = current_setting('app.tenant_id', true))");
+  });
+
+  it("only adds one table: nothing that exists is changed and no data is written", () => {
+    expect(statements.match(/CREATE TABLE/g)).toHaveLength(1);
+    expect(statements).not.toMatch(/ALTER TABLE "orders"\."(?!order_cancellations")/);
+    expect(statements).not.toMatch(/\b(UPDATE "|DELETE FROM|TRUNCATE|INSERT INTO|GRANT)\b/i);
+    expect(statements).not.toMatch(/DROP (?!POLICY IF EXISTS)/);
+  });
+});
