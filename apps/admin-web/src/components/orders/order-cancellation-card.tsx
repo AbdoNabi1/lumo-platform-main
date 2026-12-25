@@ -16,11 +16,14 @@ export function OrderCancellationCard({
   t,
   locale,
   timeZone,
+  mayRefund,
 }: {
   readonly order: OrderDetailDto;
   readonly t: Dictionary;
   readonly locale: Locale;
   readonly timeZone?: string;
+  /** `orders:refund`: whether the page has a Refund button to point at. */
+  readonly mayRefund: boolean;
 }) {
   const k = t.orderCancel;
   const { cancellation, currency } = order;
@@ -69,6 +72,7 @@ export function OrderCancellationCard({
                 <bdi className="tabular-nums">{formatCurrency(locale, owedMinor, currency)}</bdi>
               ),
             })}
+            {mayRefund && ` ${k.owedHint}`}
           </p>
         )}
       </CardContent>

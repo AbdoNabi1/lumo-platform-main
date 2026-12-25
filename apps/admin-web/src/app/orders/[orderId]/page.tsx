@@ -129,6 +129,7 @@ export default async function OrderDetailPage({ params }: OrderDetailPageProps) 
               t={t}
               locale={locale}
               timeZone={settings.timezone}
+              mayRefund={permissions.canRefund}
             />
             <UnconfirmedRefundSlot
               orderId={order.id}

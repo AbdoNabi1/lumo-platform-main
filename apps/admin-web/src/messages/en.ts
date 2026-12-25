@@ -1000,7 +1000,7 @@ export const en = {
     description: "Items that haven't shipped go back on sale. This can't be undone.",
     keep: "Keep order",
     shippedUnpaid:
-      "This order already shipped. Cancelling doesn't call the parcel back, and its items don't go back in stock.",
+      "A parcel from this order already left. Cancelling doesn't call it back, and its items don't go back in stock.",
     reason: "Reason",
     chooseReason: "Choose a reason",
     reasons: {
@@ -1043,7 +1043,8 @@ export const en = {
     cardTitle: "Order cancelled",
     cancelledBy: "{name} cancelled this order on {date}.",
     cancelledOn: "Cancelled on {date}.",
-    owed: "{amount} hasn't been returned to the customer yet. Use Refund to return it.",
+    owed: "{amount} hasn't been returned to the customer yet.",
+    owedHint: "Use Refund to return it.",
   },
   refundPage: {
     title: "Refund",

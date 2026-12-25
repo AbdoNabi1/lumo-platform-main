@@ -5,7 +5,7 @@ import { en } from "@/messages/en";
 import { OrderCancellationCard } from "./order-cancellation-card";
 
 const k = en.orderCancel;
-const show = (over: Partial<OrderDetailDto> = {}) => {
+const show = (over: Partial<OrderDetailDto> = {}, mayRefund = true) => {
   const order = {
     id: "order-1",
     status: "cancelled",
@@ -20,7 +20,15 @@ const show = (over: Partial<OrderDetailDto> = {}) => {
     },
     ...over,
   } as OrderDetailDto;
-  render(<OrderCancellationCard order={order} t={en} locale="en" timeZone="Africa/Cairo" />);
+  render(
+    <OrderCancellationCard
+      order={order}
+      t={en}
+      locale="en"
+      timeZone="Africa/Cairo"
+      mayRefund={mayRefund}
+    />,
+  );
   return screen.queryByRole("region", { name: k.cardTitle });
 };
 const owed = { canRefund: true, refundableBalanceMinor: 2500 };
@@ -46,6 +54,14 @@ describe("OrderCancellationCard", () => {
 
   it("money that still has to go back, also when the order was cancelled another way", () => {
     expect(show(owed)?.textContent?.replace(/\u00a0/g, " ")).toContain("EGP 25.00");
+  });
+  it("points at Refund only for someone who has that button", () => {
+    expect(show(owed)).toHaveTextContent(k.owedHint);
+  });
+  it("a viewer is told what is owed, not to press what is not there", () => {
+    const card = show(owed, false);
+    expect(card).toHaveTextContent("25.00");
+    expect(card).not.toHaveTextContent(k.owedHint);
   });
   it("cancelled another way: the card is there for the money only", () => {
     const { cancellation: _none, ...rest } = { cancellation: undefined, ...owed };

@@ -953,7 +953,7 @@ export const ar: Dictionary = {
     title: "تلغي الطلب ده؟",
     description: "القطع اللي ما اتشحنتش هترجع متاحة للبيع. مينفعش تتراجع عن الإلغاء.",
     keep: "سيب الطلب",
-    shippedUnpaid: "الطلب ده اتشحن فعلًا. الإلغاء مش بيرجّع الشحنة، وقطعها مش هترجع المخزون.",
+    shippedUnpaid: "في شحنة من الطلب ده خرجت فعلًا. الإلغاء مش بيرجّعها، وقطعها مش هترجع المخزون.",
     reason: "السبب",
     chooseReason: "اختار السبب",
     reasons: {
@@ -993,7 +993,8 @@ export const ar: Dictionary = {
     cardTitle: "الطلب ملغي",
     cancelledBy: "{name} لغى الطلب ده يوم {date}.",
     cancelledOn: "اتلغى يوم {date}.",
-    owed: "لسه {amount} ما رجعتش للعميل. استخدم زرار الاسترداد عشان ترجّعها.",
+    owed: "لسه {amount} ما رجعتش للعميل.",
+    owedHint: "استخدم زرار الاسترداد عشان ترجّعها.",
   },
   refundPage: {
     title: "استرداد",
