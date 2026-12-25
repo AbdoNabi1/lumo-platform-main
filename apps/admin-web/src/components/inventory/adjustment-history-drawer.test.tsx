@@ -102,6 +102,7 @@ describe("AdjustmentHistoryDrawer", () => {
       variantId: "v1",
       includeOrderShipments: true,
       includeOrderReturns: true,
+      includeOrderRefunds: true,
     });
     expect(within(dialog).getByText("Linen Tee").closest('bdi[dir="auto"]')).not.toBeNull();
 
@@ -170,6 +171,7 @@ describe("AdjustmentHistoryDrawer", () => {
       variantId: "v1",
       includeOrderShipments: true,
       includeOrderReturns: true,
+      includeOrderRefunds: true,
       after: "cursor-2",
     });
     expect(within(dialog).queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
@@ -367,6 +369,26 @@ describe("AdjustmentHistoryDrawer — returned-stock rows (wave 3b-1b-3)", () =>
     expect(document.body.textContent).not.toContain("../../admin");
   });
 
+  it.each([
+    ["en", en],
+    ["ar", ar],
+  ] as const)("shows stock a refund put back as its own kind: %s", async (locale, t) => {
+    const over = {
+      kind: "order_refund",
+      returnRequestId: undefined,
+      refundRequestId: "ref-1",
+    } as const;
+    serve([returned(2, over), returned(1, { ...over, orderNumber: undefined })]);
+    const { items } = await rowsOf(2, t, locale);
+    const link = within(items[0]!).getByRole("link");
+    expect(link).toHaveAttribute("href", `/orders/${ORDER}`);
+    expect(link).toHaveTextContent(t.adjustmentHistory.orderRefund.replace("{number}", "1042"));
+    expect(within(items[0]!).getByText("Omar")).toBeInTheDocument();
+    expect(items[0]).not.toHaveTextContent(t.stockAdjust.reasons.return_restock);
+    expect(within(items[1]!).getByText(t.adjustmentHistory.kinds.order_refund)).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("ref-1");
+  });
+
   it("says it in Arabic with the number isolated", async () => {
     serve([returned(1, { actorLabel: null })]);
     const { dialog, items } = await rowsOf(1, ar, "ar");
@@ -409,6 +431,7 @@ describe("AdjustmentHistoryDrawer — returned-stock rows (wave 3b-1b-3)", () =>
       variantId: "v1",
       includeOrderShipments: true,
       includeOrderReturns: true,
+      includeOrderRefunds: true,
       after: "cursor-1",
     });
   });

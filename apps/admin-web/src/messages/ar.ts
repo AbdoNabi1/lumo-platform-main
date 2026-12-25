@@ -1721,7 +1721,7 @@ export const ar: Dictionary = {
   adjustmentHistory: {
     title: "سجل التعديلات",
     description:
-      "تغييرات المخزون من الأحدث للأقدم — تغييرات الموظفين، والطلبات اللي اتشحنت، والمرتجعات اللي رجعت المخزون. السجل بيبدأ من التحديث ده.",
+      "تغييرات المخزون من الأحدث للأقدم — تغييرات الموظفين، والطلبات اللي اتشحنت، والمرتجعات والاستردادات اللي رجعت المخزون. السجل بيبدأ من التحديث ده.",
     empty: "لسه مفيش تغييرات متسجلة.",
     loading: "جارٍ التحميل…",
     loadMore: "حمّل المزيد",
@@ -1732,6 +1732,7 @@ export const ar: Dictionary = {
     system: "النظام",
     orderShipment: "تم الشحن — طلب رقم {number}",
     orderReturn: "مرتجع — طلب رقم {number}",
+    orderRefund: "استرداد — طلب رقم {number}",
     onHandAfter: "في المخزن بعد التغيير: {onHand}",
     kinds: {
       receive: "استلام",
@@ -1740,6 +1741,7 @@ export const ar: Dictionary = {
       transfer_in: "نقل للداخل",
       order_shipment: "تم الشحن",
       order_return: "مرتجع",
+      order_refund: "استرداد",
     },
   },
   pricingPage: {

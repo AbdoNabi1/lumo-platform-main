@@ -490,6 +490,33 @@ describe("loadAdjustmentsAction — the returned-stock opt-in (wave 3b-1b-3)", (
     });
   });
 
+  it.each([true, false, "true", 1])("refunded stock is its own opt-in: %j", async (asked) => {
+    expect.hasAssertions();
+    inventory.fetchAdjustments.mockReset();
+    inventory.fetchAdjustments.mockResolvedValue({ outcome: "ok", items: [], pageInfo: {} });
+    const result = await loadAdjustmentsAction({
+      productId: "p1",
+      variantId: "v1",
+      includeOrderRefunds: asked,
+    });
+    const good = typeof asked === "boolean";
+    expect(result.outcome).toBe(good ? "ok" : "error");
+    expect(inventory.fetchAdjustments.mock.calls).toEqual(
+      good
+        ? [
+            [
+              {
+                productId: "p1",
+                variantId: "v1",
+                first: 30,
+                ...(asked ? { includeOrderRefunds: true } : {}),
+              },
+            ],
+          ]
+        : [],
+    );
+  });
+
   it.each(["true", 1, null, {}])("refuses includeOrderReturns %j", async (bad) => {
     expect.hasAssertions();
     inventory.fetchAdjustments.mockReset();

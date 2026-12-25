@@ -39,8 +39,17 @@ function formatWhen(locale: Locale, iso: string): string {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** The kinds that name an order, and the phrase of each. */
+const ORDER_PHRASES = {
+  order_shipment: "orderShipment",
+  order_return: "orderReturn",
+  order_refund: "orderRefund",
+} as const;
+const namesOrder = (kind: InventoryAdjustmentDto["kind"]): kind is keyof typeof ORDER_PHRASES =>
+  kind in ORDER_PHRASES;
+
 /**
- * "Shipped — order #1042" or "Returned — order #1042", the whole phrase a link to the order when the API gave a real
+ * "Shipped — order #1042", "Returned — order #1042" or "Refunded — order #1042", the whole phrase a link to the order when the API gave a real
  * order id and a number; the plain word when the number is missing (never invented). The number is isolated with `bdi`
  * so it reads correctly inside Arabic text.
  */
@@ -51,13 +60,13 @@ function OrderRowLabel({
   onNavigate,
 }: {
   readonly entry: InventoryAdjustmentDto;
-  readonly kind: "order_shipment" | "order_return";
+  readonly kind: keyof typeof ORDER_PHRASES;
   readonly copy: Dictionary["adjustmentHistory"];
   readonly onNavigate: () => void;
 }) {
   const number = entry.orderNumber;
   if (number === undefined || number.length === 0) return <>{copy.kinds[kind]}</>;
-  const phrase = kind === "order_shipment" ? copy.orderShipment : copy.orderReturn;
+  const phrase = copy[ORDER_PHRASES[kind]];
   const [before = "", after = ""] = phrase.split("{number}");
   const label = (
     <>
@@ -124,6 +133,7 @@ export function AdjustmentHistoryDrawer({
           // also ask for the system rows ("Shipped" and "Returned — order #N"); an older API ignores these
           includeOrderShipments: true,
           includeOrderReturns: true,
+          includeOrderRefunds: true,
           ...(after !== null ? { after } : {}),
         });
       } catch {
@@ -201,7 +211,7 @@ export function AdjustmentHistoryDrawer({
               <li key={entry.id} className="flex flex-col gap-0.5 py-3 text-sm">
                 <div className="flex items-baseline justify-between gap-3">
                   <span className="font-medium">
-                    {entry.kind === "order_shipment" || entry.kind === "order_return" ? (
+                    {namesOrder(entry.kind) ? (
                       <OrderRowLabel
                         entry={entry}
                         kind={entry.kind}
