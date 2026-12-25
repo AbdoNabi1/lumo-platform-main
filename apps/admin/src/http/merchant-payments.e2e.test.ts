@@ -1172,6 +1172,58 @@ describe("merchant payments through the real HTTP pipeline (WP-13)", () => {
       expect((await intentOf("tok-a", opened.paymentIntentId)).status).toBe("captured");
     });
 
+    it.each(["advance", "cancel"])(
+      "records a payment made after staff cancelled the order through /%s, and the order stays cancelled",
+      async (route) => {
+        const { opened, amountMinor, orderId } = await paidPaymob(
+          "tenant-a",
+          "tok-a",
+          CREDS.a,
+          `sess-late-${route}`,
+        );
+        const { items } = ok<{ items: { id: string }[] }>(
+          await get("/orders", admin("tok-a")),
+          "list orders",
+        );
+        const order = `/orders/${items[0]?.id ?? ""}`;
+        const body =
+          route === "advance"
+            ? { toStatus: "cancelled" }
+            : {
+                attemptId: "0d000000-0000-4000-8000-00000000000d",
+                reason: "customer",
+                notifyCustomer: false,
+                refund: "none",
+              };
+        ok(await post(`${order}/${route}`, admin("tok-a"), body), "cancel");
+        expect((await intentOf("tok-a", opened.paymentIntentId)).status).toBe("cancelled");
+
+        const cb = signedCallback({
+          orderId,
+          transactionId: 777,
+          amountCents: amountMinor,
+          currency: "USD",
+          secret: CREDS.a.hmacSecret,
+        });
+        const first = await deliver("tenant-a", cb);
+        const again = await deliver("tenant-a", cb);
+
+        expect(first.statusCode).toBe(200);
+        expect((again.json() as { duplicate: boolean }).duplicate).toBe(true);
+        expect((await intentOf("tok-a", opened.paymentIntentId)).status).toBe("captured");
+        // Only the payment's own event may tell the order (no consumer runs here): staff still cannot.
+        const byStaff = await post(
+          `${order}/mark-paid`,
+          { ...admin("tok-a"), "idempotency-key": `late-${route}` },
+          { paymentRef: opened.paymentIntentId },
+        );
+        expect(byStaff.statusCode).toBe(409);
+        expect(ok<{ status: string }>(await get(order, admin("tok-a")), "order").status).toBe(
+          "cancelled",
+        );
+      },
+    );
+
     it("rejects a wrong signature, a tampered body, and a missing hmac — before recording anything", async () => {
       const { opened, amountMinor, orderId } = await paidPaymob(
         "tenant-a",

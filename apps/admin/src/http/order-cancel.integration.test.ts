@@ -3,7 +3,7 @@ import type { Database } from "@platform/db";
 import { createTestPrismaClient } from "@platform/db/testing";
 import type { FulfillmentController } from "@platform/fulfillment";
 import type { InventoryController } from "@platform/inventory";
-import { PrismaOrderCancellationRepository } from "@platform/orders";
+import { PrismaOrderCancellationRepository, type OrderController } from "@platform/orders";
 import type { PaymentController } from "@platform/payments";
 import { InMemoryCarrierCredentialVault, type ShippingController } from "@platform/shipping";
 import { fakeRegistration } from "@platform/shipping/testing";
@@ -357,6 +357,64 @@ describe.runIf(Boolean(databaseUrl))("cancelling an order on a real database", (
         expect(facts).toMatchObject({ cancelled: 0, held: 2 });
       }
       return answer.status === 200;
+    });
+    expect(seen).toEqual(BOTH);
+  }, 60_000);
+
+  it("against the payment's own event: whichever is first, the money is on the order and can go back once", async () => {
+    const orders: OrderController = inner(h.admin.orders, "orders");
+    /** What the worker's `PaymentCapturedConsumer` does, with its retry when it was beaten to the order's row. */
+    const told = async (order: Placed): Promise<number> => {
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          const answer = await orders.markPaid({
+            tenantId,
+            orderId: order.orderId,
+            paymentRef: order.paymentIntentId,
+            moneyWasTaken: true,
+          });
+          return answer.status;
+        } catch (error) {
+          if (attempt === 5) throw error;
+        }
+      }
+    };
+    const seen = await race(async (after, first) => {
+      const order = await place(true);
+      await capture(order);
+      const [answer, event] = await Promise.all([
+        first(() => cancel(order, NONE)),
+        after(() => told(order)),
+      ]);
+      expect(event).toBe(200);
+      expect(await told(order)).toBe(answer.status === 200 ? 200 : 409); // a repeat of the event
+
+      const page = await h.send("GET", `/orders/${order.orderId}`);
+      expect(page.body).toMatchObject({ paymentStatus: "paid", canRefund: true });
+      if (answer.status !== 200) {
+        expect(answer.body["code"]).toBe("REFUND_AMOUNT_CHANGED");
+        expect(page.body["status"]).toBe("payment_received");
+        return false;
+      }
+      expect(page.body).toMatchObject({ status: "cancelled", refundableBalanceMinor: TOTAL });
+      expect(await factsOf(order)).toMatchObject({ rows: 1, held: 0, fulfilment: "cancelled" });
+      const refund = await h.send("POST", `/orders/${order.orderId}/refunds`, {
+        body: {
+          attemptId: crypto.randomUUID(),
+          amountMinor: TOTAL,
+          currency: "EGP",
+          shippingMinor: 0,
+          lines: [],
+          notifyCustomer: false,
+        },
+      });
+      expect(refund.status).toBe(200);
+      expect(paidBack()).toBe(TOTAL);
+      expect((await h.send("GET", `/orders/${order.orderId}`)).body).toMatchObject({
+        paymentStatus: "refunded",
+        canRefund: false,
+      });
+      return true;
     });
     expect(seen).toEqual(BOTH);
   }, 60_000);
