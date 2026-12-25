@@ -568,11 +568,76 @@ describe("InMemoryInventoryAdjustmentLog order_return", () => {
     const { log, setNow } = build();
     await log.record([append(1), append(2)], TENANT_A, {});
     setNow(new Date(FIXED_NOW.getTime() + 1000));
-    const later = "order_refund" as InventoryAdjustmentAppend["kind"];
+    const later = "later_kind" as InventoryAdjustmentAppend["kind"];
     await log.record([append(3, { kind: later }), append(4, { kind: later })], TENANT_A, {});
     for (const flags of [{}, { includeOrderShipments: true, includeOrderReturns: true }]) {
       const rows = await log.list({ first: 2, ...flags }, TENANT_A);
       expect(rows.map((row) => row.id)).toEqual([fid(0x302), fid(0x301)]);
     }
+  });
+});
+
+describe("InMemoryInventoryAdjustmentLog order_refund", () => {
+  const ORDER = fid(0x4ab);
+  const orderRefund = (n: number, overrides: Partial<InventoryAdjustmentAppend> = {}) =>
+    append(n, {
+      kind: "order_refund",
+      reason: "return_restock",
+      delta: 2,
+      onHandAfter: 7,
+      actorId: "staff-1",
+      orderRef: ORDER,
+      refundRequestId: fid(0x7ab),
+      ...overrides,
+    });
+
+  it("claims a (refund, item) once whatever the case of its ids; another item or refund claims again", async () => {
+    const { log } = build();
+    expect(await log.claimOrderRefund(orderRefund(1), TENANT_A, {})).toBe(true);
+    const again = orderRefund(2, {
+      itemId: orderRefund(1).itemId.toUpperCase(),
+      refundRequestId: fid(0x7ab).toUpperCase(),
+    });
+    expect(await log.claimOrderRefund(again, TENANT_A, {})).toBe(false);
+    expect(await log.claimOrderRefund(orderRefund(3, { itemId: fid(0x299) }), TENANT_A, {})).toBe(
+      true,
+    );
+    expect(
+      await log.claimOrderRefund(orderRefund(4, { refundRequestId: fid(0x7ac) }), TENANT_A, {}),
+    ).toBe(true);
+    expect(await log.findOrderLedger(TENANT_A, [ORDER], {})).toHaveLength(3);
+  });
+
+  it("a return and a refund with the same id never block each other", async () => {
+    const { log } = build();
+    const asReturn = orderRefund(1, {
+      kind: "order_return",
+      refundRequestId: null,
+      returnRequestId: fid(0x7ab),
+    });
+    expect(await log.claimOrderReturn(asReturn, TENANT_A, {})).toBe(true);
+    expect(
+      await log.claimOrderRefund(orderRefund(2, { itemId: asReturn.itemId }), TENANT_A, {}),
+    ).toBe(true);
+  });
+
+  it("claims only its own kind", async () => {
+    const { log } = build();
+    await expect(log.claimOrderRefund(append(1), TENANT_A, {})).rejects.toThrow(/order_refund/);
+    await expect(log.claimOrderReturn(orderRefund(1), TENANT_A, {})).rejects.toThrow(
+      /order_return/,
+    );
+  });
+
+  it("the history lists it only when asked, on its own", async () => {
+    const { log } = build();
+    await log.record([append(1)], TENANT_A, {});
+    await log.claimOrderRefund(orderRefund(2), TENANT_A, {});
+    const ids = async (flags: object) =>
+      (await log.list({ first: 5, ...flags }, TENANT_A)).map((row) => row.id).sort();
+    expect(await ids({ includeOrderShipments: true, includeOrderReturns: true })).toEqual([
+      fid(0x301),
+    ]);
+    expect(await ids({ includeOrderRefunds: true })).toEqual([fid(0x301), fid(0x302)]);
   });
 });

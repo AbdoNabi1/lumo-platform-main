@@ -779,6 +779,7 @@ describe("shipment-commit schema gate (S2): probe → consumers, delivery, readi
       { item: "column:inventory.inventory_adjustments.order_ref" },
       { item: "column:inventory.inventory_adjustments.fulfillment_order_id" },
       { item: "column:inventory.inventory_adjustments.return_request_id" },
+      { item: "column:inventory.inventory_adjustments.refund_request_id" },
     ]);
     const error = vi.spyOn(core.logger, "error").mockImplementation(() => undefined);
 

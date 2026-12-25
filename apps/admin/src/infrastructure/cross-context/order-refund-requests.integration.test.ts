@@ -7,10 +7,15 @@ import {
 } from "@platform/db/testing";
 import { InMemoryEventSerializer } from "@platform/domain-events/testing";
 import { PrismaFulfillmentOrderRepository } from "@platform/fulfillment";
-import { PrismaInventoryAdjustmentLog, wireReleaseOrderUnits } from "@platform/inventory";
+import {
+  PrismaInventoryAdjustmentLog,
+  wireReleaseOrderUnits,
+  wireRestockReturnedItems,
+} from "@platform/inventory";
 import { PrismaOrderRefundRequestRepository, PrismaOrderRepository } from "@platform/orders";
 import { wireReturns } from "@platform/returns";
 import { OrderRefundRequests } from "./order-refund-requests";
+import { prismaOrderRefundRestock } from "./order-refund-restock";
 import { OrderRefundSettlement } from "./order-refund-settlement";
 import { PrismaOrderRefAliasReader, ReturnOrderFactsAdapter } from "./returns-order-facts.adapter";
 
@@ -85,13 +90,19 @@ describe.runIf(Boolean(databaseUrl))("reserving a refund on a real database", ()
       },
       tenantUnitOfWork: { run: (_tenant, work) => inTransaction(work) },
     });
+    const restock = prismaOrderRefundRestock(
+      wireRestockReturnedItems({ ...infra, prisma }),
+      fulfilments,
+    );
     const refunds = new OrderRefundRequests({
+      restock,
       settlement: new OrderRefundSettlement({
         requests,
         orders,
         fulfilments,
         ledger,
         release: wireReleaseOrderUnits({ ...infra, prisma }),
+        restock,
         lockOrder,
       }),
       requests,

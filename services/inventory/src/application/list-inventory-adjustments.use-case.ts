@@ -30,6 +30,8 @@ export interface ListInventoryAdjustmentsInput {
    * excluded in the query, before pagination. Never implied by `includeOrderShipments`.
    */
   readonly includeOrderReturns?: boolean;
+  /** Opt-in (`includeOrderRefunds=true` on the route), independent of the other two: the `order_refund` rows. */
+  readonly includeOrderRefunds?: boolean;
   /** Default 50, clamped 1..100. */
   readonly first?: number;
   /** History cursor (`history-cursor.ts`); anything else → `ValidationError` field `after` (422). */
@@ -93,6 +95,7 @@ export class ListInventoryAdjustments implements UseCase<
         ...(input.warehouseId !== undefined ? { warehouseId: input.warehouseId } : {}),
         ...(input.includeOrderShipments === true ? { includeOrderShipments: true } : {}),
         ...(input.includeOrderReturns === true ? { includeOrderReturns: true } : {}),
+        ...(input.includeOrderRefunds === true ? { includeOrderRefunds: true } : {}),
         ...(legacyItemIds.length > 0 ? { legacyItemIds } : {}),
         ...(after !== undefined ? { after } : {}),
       },

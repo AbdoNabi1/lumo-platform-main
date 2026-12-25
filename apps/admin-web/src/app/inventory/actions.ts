@@ -415,12 +415,18 @@ export async function loadAdjustmentsAction(input: unknown): Promise<FetchAdjust
   const after = record?.["after"];
   const includeOrderShipments = record?.["includeOrderShipments"];
   const includeOrderReturns = record?.["includeOrderReturns"];
+  const includeOrderRefunds = record?.["includeOrderRefunds"];
   const known =
     record !== null &&
     Object.keys(record).every((key) =>
-      ["productId", "variantId", "after", "includeOrderShipments", "includeOrderReturns"].includes(
-        key,
-      ),
+      [
+        "productId",
+        "variantId",
+        "after",
+        "includeOrderShipments",
+        "includeOrderReturns",
+        "includeOrderRefunds",
+      ].includes(key),
     );
   if (
     !known ||
@@ -433,7 +439,8 @@ export async function loadAdjustmentsAction(input: unknown): Promise<FetchAdjust
     (after !== undefined &&
       (typeof after !== "string" || after.length === 0 || after.length > 200)) ||
     (includeOrderShipments !== undefined && typeof includeOrderShipments !== "boolean") ||
-    (includeOrderReturns !== undefined && typeof includeOrderReturns !== "boolean")
+    (includeOrderReturns !== undefined && typeof includeOrderReturns !== "boolean") ||
+    (includeOrderRefunds !== undefined && typeof includeOrderRefunds !== "boolean")
   ) {
     return { outcome: "error", message: "Invalid history request" };
   }
@@ -445,5 +452,6 @@ export async function loadAdjustmentsAction(input: unknown): Promise<FetchAdjust
     // The system rows are opt-in, each on its own; `false` is the same as not asking.
     ...(includeOrderShipments === true ? { includeOrderShipments: true } : {}),
     ...(includeOrderReturns === true ? { includeOrderReturns: true } : {}),
+    ...(includeOrderRefunds === true ? { includeOrderRefunds: true } : {}),
   });
 }

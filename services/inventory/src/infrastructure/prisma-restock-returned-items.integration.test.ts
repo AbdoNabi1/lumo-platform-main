@@ -261,6 +261,7 @@ describe.runIf(Boolean(databaseUrl))("RestockReturnedItems (integration)", () =>
         real.findOrderShipments(fulfillmentOrderId, tenantId, tx),
       claimOrderShipment: (entry, tenantId, tx) => real.claimOrderShipment(entry, tenantId, tx),
       claimOrderReturn: (entry, tenantId, tx) => real.claimOrderReturn(entry, tenantId, tx),
+      claimOrderRefund: (entry, tenantId, tx) => real.claimOrderRefund(entry, tenantId, tx),
       findOrderLedger: async (tenantId, orderRefs, tx) => {
         const rows = await real.findOrderLedger(tenantId, orderRefs, tx);
         await afterRead();

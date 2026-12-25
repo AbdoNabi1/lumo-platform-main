@@ -26,6 +26,8 @@ const refundPageBody = z
             orderItemId: z.string().uuid(),
             from: z.enum(REFUND_LINE_SOURCES),
             quantity: minor.min(1),
+            /** The stock row these units go back to; absent: they are not put back. */
+            restockItemId: z.string().uuid().optional(),
           })
           .strict(),
       )

@@ -5,7 +5,7 @@ import { fetchPaymentIntent } from "@/lib/api/payments";
 import { formatCurrency, formatLongDate, formatNumber } from "@/lib/format";
 import type { Locale } from "@/lib/i18n";
 import { isolateName } from "@/lib/orders/order-timeline";
-import { refundLines } from "@/lib/orders/refund-line";
+import { refundLines, restockNotes } from "@/lib/orders/refund-line";
 import { refundSourceLabel } from "@/lib/orders/refund-source-label";
 import { paymentMethodLabel } from "@/lib/payment-method-label";
 import type { Dictionary } from "@/messages/en";
@@ -261,6 +261,11 @@ function RefundDetail({
         <bdi key={line} dir="auto">
           {line}
         </bdi>
+      ))}
+      {restockNotes(refund, items, t).map((note) => (
+        <span key={note} dir="auto">
+          {note}
+        </span>
       ))}
       {detail.shippingMinor > 0 && (
         <span>{k.refundShipping.replace("{amount}", () => money(detail.shippingMinor))}</span>

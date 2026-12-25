@@ -81,6 +81,25 @@ describe("settlement", () => {
     expect(h.provider.refunds).toHaveLength(0);
   });
 
+  it("paid: the order says so at once, before the worker hears of it", async () => {
+    const refundId = await seed();
+    await settle(refundId, paid);
+    expect(await h.recordsOf(orderId)).toMatchObject([{ amountMinor: 1000 }]);
+    const { body } = await h.send("GET", `/orders/${orderId}`);
+    expect(body).toMatchObject({ paymentStatus: "refunded", refunds: [{ amountMinor: 1000 }] });
+  });
+
+  it("paid, but the order cannot be told now: the settlement still stands", async () => {
+    const refundId = await seed();
+    vi.spyOn(h.orders, "recordRefund").mockRejectedValue(new Error("database away"));
+    expect(await settle(refundId, paid)).toMatchObject({
+      status: 200,
+      body: { state: "completed" },
+    });
+    expect((await rowOf(refundId)).status).toBe("completed");
+    expect(await h.recordsOf(orderId)).toEqual([]);
+  });
+
   it("Z6 not paid: fails the refund, and the money can be refunded again", async () => {
     const refundId = await seed();
 
@@ -175,6 +194,7 @@ describe("check again", () => {
     expect(reader.reads).toHaveLength(1);
     expect((await rowOf(refundId)).status).toBe(status);
     expect(reader.refunds).toHaveLength(0);
+    expect(await h.recordsOf(orderId)).toHaveLength(outcome === "completed" ? 1 : 0);
   });
 
   it("still unknown: 200 unconfirmed, nothing written, nothing sent", async () => {

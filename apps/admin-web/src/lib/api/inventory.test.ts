@@ -635,6 +635,22 @@ describe("fetchAdjustments — returned-stock rows (wave 3b-1b-3)", () => {
     expect(params.get("includeOrderReturns")).toBe(returns === true ? "true" : null);
   });
 
+  it("asks for refunded stock on its own, reads its rows, and rejects a malformed refund id", async () => {
+    expect.hasAssertions();
+    const { returnRequestId: _return, ...rest } = row;
+    const refunded = { ...rest, kind: "order_refund", refundRequestId: "ref-1" };
+    const asked = stubBody({ items: [refunded], pageInfo });
+    expect(await fetchAdjustments({ includeOrderRefunds: true })).toEqual({
+      outcome: "ok",
+      items: [refunded],
+      pageInfo,
+    });
+    const params = new URL((asked.mock.calls[0] as [string])[0]).searchParams;
+    expect([...params]).toEqual([["includeOrderRefunds", "true"]]);
+    stubBody({ items: [{ ...refunded, refundRequestId: 7 }], pageInfo });
+    expect((await fetchAdjustments({ includeOrderRefunds: false })).outcome).toBe("error");
+  });
+
   it("accepts the returned-stock kind, and rejects a malformed return id", async () => {
     expect.hasAssertions();
     stubBody({ items: [row], pageInfo });

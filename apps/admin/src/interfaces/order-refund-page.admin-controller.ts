@@ -15,6 +15,7 @@ import type {
   RefundableOrder,
 } from "../infrastructure/cross-context/order-refund-requests";
 import type { OrderRefundSettlement } from "../infrastructure/cross-context/order-refund-settlement";
+import type { WarehouseNameReader } from "../infrastructure/cross-context/warehouse-names";
 import type { AdminGuard } from "./admin-guard";
 import type { AdminResponse } from "./admin-response";
 import {
@@ -29,6 +30,7 @@ import {
   REFUND_REFUSED,
   refundNotRecorded,
   type IntentForRefund,
+  type OrderForRefund,
   type OrderMoney,
   type RefundPayments,
   type UnconfirmedRefund,
@@ -44,6 +46,7 @@ export interface OrderRefundPageAdminControllerDeps {
   readonly settlement: Pick<OrderRefundSettlement, "settle" | "reconcile">;
   readonly stored: Pick<OrderRefundRequestRepository, "findById" | "listByOrder">;
   readonly staff: StaffDirectoryPort;
+  readonly warehouseNames: WarehouseNameReader;
   readonly tenantUnitOfWork: TenantUnitOfWork;
   readonly guard: AdminGuard;
   readonly clock: Clock;
@@ -74,6 +77,8 @@ export interface RefundPageFacts extends RefundableOrder {
 export interface OrderRefundRequestsView {
   readonly requests: readonly OrderRefundRequest[];
   readonly staffNames: ReadonlyMap<string, string | null>;
+  /** Of the places refunded units went back to; one that cannot be read is `null` or absent. */
+  readonly warehouseNames: ReadonlyMap<string, string | null>;
 }
 
 const refusal = (code: string, message: string, facts: object = {}): AdminResponse => ({
@@ -92,6 +97,9 @@ const limitOf = (line: RefundableLine) => ({
   unfulfilled: line.unfulfilled,
   fulfilled: line.fulfilled,
 });
+
+const restockOf = ({ orderItemId, restock }: RefundableLine) =>
+  restock === undefined ? [] : [{ orderItemId, restock }];
 
 /**
  * Wave 3b-2b, Shopify's refund page: staff choose units, shipping, an amount, a reason and whether to tell the
@@ -174,8 +182,30 @@ export class OrderRefundPageAdminController {
     const body: OrderRefundRequestsView = {
       requests,
       staffNames: new Map(actors.map((actorId, index) => [actorId, names[index] ?? null])),
+      warehouseNames: await this.warehouseNamesOf(tenantId, requests),
     };
     return { status: 200, body };
+  }
+
+  private async warehouseNamesOf(
+    tenantId: string,
+    requests: readonly OrderRefundRequest[],
+  ): Promise<ReadonlyMap<string, string | null>> {
+    const ids = requests.flatMap((request) =>
+      request.lines.flatMap(({ restock }) => (restock === undefined ? [] : [restock.warehouseId])),
+    );
+    if (ids.length === 0) return new Map();
+    try {
+      return await this.deps.tenantUnitOfWork.run(tenantId, (tx) =>
+        this.deps.warehouseNames.namesOf(tenantId, [...new Set(ids)], tx),
+      );
+    } catch (error) {
+      logger.warn("warehouse name lookup failed; the refund shows no place", {
+        tenantId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return new Map();
+    }
   }
 
   private async staffName(actorId: string, tenantId: string): Promise<string | null> {
@@ -188,6 +218,42 @@ export class OrderRefundPageAdminController {
         error: error instanceof Error ? error.message : String(error),
       });
       return null;
+    }
+  }
+
+  /**
+   * An unconfirmed refund was just settled or found out (`answer` is what Payments said): the order is told now, so that
+   * the page read next already shows it. Never fails: the money is decided, and the worker does the same from its event.
+   */
+  async tellOrder(tenantId: string, paymentIntentId: string, answer: AdminResponse): Promise<void> {
+    if (answer.status !== 200) return;
+    const { refundId, state } = answer.body as {
+      readonly refundId?: string;
+      readonly state?: string;
+    };
+    if (state !== "completed" && state !== "refused") return;
+    try {
+      const read = await this.deps.payments.getPaymentIntent({ tenantId, paymentIntentId });
+      if (read.status !== 200) return;
+      const { orderRef: orderId, refunds } = read.body as IntentForRefund;
+      const refund = refunds.find((one) => one.id.toString() === refundId);
+      if (refund === undefined) return;
+      const { idempotencyKey: refundKey } = refund;
+      if (refundKey !== undefined) {
+        await this.close(tenantId, { orderId, refundKey }, state === "completed" ? "done" : "void");
+      }
+      if (state !== "completed" || refund.status !== "completed") return;
+      const found = await this.deps.orders.getOrder({ tenantId, orderId });
+      if (found.status !== 200) return;
+      const order = found.body as OrderForRefund;
+      if (order.paymentRef !== paymentIntentId) return;
+      await recordCompletedRefund(this.deps.orders, { tenantId, orderId }, order, refund);
+    } catch (error) {
+      logger.warn("order refund: telling the order failed, the worker will do it", {
+        tenantId,
+        paymentIntentId,
+        error: error instanceof Error ? error.message : String(error),
+      });
     }
   }
 
@@ -275,6 +341,12 @@ export class OrderRefundPageAdminController {
           "REFUND_QUANTITIES_CHANGED",
           "Some of these items can no longer be refunded. Check the quantities and try again.",
           { lines: outcome.lines.map(limitOf) },
+        );
+      case "restock_unavailable":
+        return refusal(
+          "REFUND_RESTOCK_UNAVAILABLE",
+          "Some of these items cannot go back in stock there. Check where they go, or turn restocking off.",
+          { lines: outcome.lines.flatMap(restockOf) },
         );
       case "amount_too_high":
         return refusal(
@@ -373,7 +445,7 @@ export class OrderRefundPageAdminController {
   /** Never fails the answer: the money is already decided, and the worker closes the request from its event. */
   private async close(
     tenantId: string,
-    { orderId, refundKey }: OrderRefundRequest,
+    { orderId, refundKey }: Pick<OrderRefundRequest, "orderId" | "refundKey">,
     to: "done" | "void",
   ): Promise<void> {
     const at = this.deps.clock.now();
@@ -417,6 +489,13 @@ function sameContent(stored: OrderRefundRequest, wanted: NewRefundRequest): bool
     ...wanted,
     state: "open",
     settledAt: null,
-    lines: wanted.lines.map((line) => ({ ...line, amountMinor: 0 })),
+    lines: wanted.lines.map(({ restockItemId, ...line }) => ({
+      ...line,
+      amountMinor: 0,
+      // Only the place staff chose is compared.
+      ...(restockItemId === undefined
+        ? {}
+        : { restock: { itemId: restockItemId, warehouseId: "", quantity: null } }),
+    })),
   });
 }

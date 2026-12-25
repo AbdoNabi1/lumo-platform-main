@@ -2117,6 +2117,10 @@ describe("inventory.inventory_adjustments — migration matches the Prisma model
     join(migrationsDir, returnsRestockName, "migration.sql"),
     "utf-8",
   ).replace(/\r\n/g, "\n");
+  const refundRestockSql = readFileSync(
+    join(migrationsDir, "20261217000000_order_refund_restock", "migration.sql"),
+    "utf-8",
+  ).replace(/\r\n/g, "\n");
   const schema = readFileSync(
     join(import.meta.dirname, "..", "prisma", "schema", "inventory.prisma"),
     "utf-8",
@@ -2187,11 +2191,11 @@ describe("inventory.inventory_adjustments — migration matches the Prisma model
 
   it("every column the model declares is created by the migration", () => {
     expect.hasAssertions();
-    // the 3a-2 table PLUS the follow-up migrations' additive columns (order_ref, fulfillment_order_id, return_request_id)
+    // the 3a-2 table PLUS the follow-up migrations' additive columns (order_ref, fulfillment_order_id, return_request_id, refund_request_id)
     const actual = columnsEverAddedTo(
       "inventory",
       "inventory_adjustments",
-      `${sql}\n${followUpSql}\n${returnsRestockSql}`,
+      `${sql}\n${followUpSql}\n${returnsRestockSql}\n${refundRestockSql}`,
     );
     for (const column of modelColumns()) {
       expect(actual.has(column), `expected "inventory"."inventory_adjustments"."${column}"`).toBe(
@@ -2975,6 +2979,10 @@ describe("payments.refunds - the refund settlement migration (wave 3b-2a)", () =
 });
 
 describe("orders.order_refund_requests - migration matches the Prisma models", () => {
+  const restockSql = readFileSync(
+    join(migrationsDir, "20261217000000_order_refund_restock", "migration.sql"),
+    "utf-8",
+  ).replace(/\r\n/g, "\n");
   const sql = readFileSync(
     join(migrationsDir, "20261216000000_order_refund_requests", "migration.sql"),
     "utf-8",
@@ -2997,11 +3005,12 @@ describe("orders.order_refund_requests - migration matches the Prisma models", (
 
   it.each([
     ["order_refund_requests", "OrderRefundRequest", 13],
-    ["order_refund_request_lines", "OrderRefundRequestLine", 6],
+    ["order_refund_request_lines", "OrderRefundRequestLine", 9],
   ])("%s has the model's columns and its own forced tenant policy", (table, model, count) => {
     const columns = columnsOf(model);
     expect(columns).toHaveLength(count);
-    expect([...columnsEverAddedTo("orders", table, sql)].sort()).toEqual([...columns].sort());
+    const everAdded = columnsEverAddedTo("orders", table, `${sql}\n${restockSql}`);
+    expect([...everAdded].sort()).toEqual([...columns].sort());
     expect(sql).toContain(`ALTER TABLE "orders"."${table}" ENABLE ROW LEVEL SECURITY;`);
     expect(sql).toContain(`ALTER TABLE "orders"."${table}" FORCE ROW LEVEL SECURITY;`);
     expect(sql).toContain(
@@ -3017,5 +3026,45 @@ describe("orders.order_refund_requests - migration matches the Prisma models", (
     expect(statements).not.toMatch(/\b(UPDATE "|DELETE FROM|TRUNCATE|INSERT INTO|GRANT)\b/i);
     expect(statements).not.toMatch(/ALTER TABLE "orders"\."(?!order_refund_request)/);
     expect(statements).not.toMatch(/DROP (?!POLICY IF EXISTS)/);
+  });
+});
+
+describe("20261217000000_order_refund_restock - refunded units go back in stock", () => {
+  const sql = readFileSync(
+    join(migrationsDir, "20261217000000_order_refund_restock", "migration.sql"),
+    "utf-8",
+  ).replace(/\r\n/g, "\n");
+  const statements = sql
+    .split("\n")
+    .filter((line) => !line.startsWith("--"))
+    .join("\n")
+    .trim();
+
+  it("widens the kind CHECK to the seven kinds, in the order the live worker accepts", () => {
+    expect(statements).toContain(
+      `ADD CONSTRAINT "inventory_adjustments_kind_check"\n  CHECK ("kind" IN ('receive', 'adjust', 'transfer_out', 'transfer_in', 'order_shipment', 'order_return', 'order_refund'));`,
+    );
+  });
+
+  it("recreates the ledger index under its name with the three kinds the query names", () => {
+    expect(statements).toContain(
+      'DROP INDEX "inventory"."inventory_adjustments_order_ledger_idx";',
+    );
+    expect(statements).toContain(
+      `CREATE INDEX "inventory_adjustments_order_ledger_idx"\n  ON "inventory"."inventory_adjustments" ("tenant_id", "order_ref", "item_id")\n  WHERE "kind" IN ('order_shipment', 'order_return', 'order_refund');`,
+    );
+  });
+
+  it("leaves the shipment objects the worker vouches for alone, and writes no data", () => {
+    expect(statements).not.toContain("inventory_adjustments_order_shipment_");
+    expect(statements).not.toMatch(
+      /\b(UPDATE|DELETE|TRUNCATE|INSERT|GRANT|POLICY|REFERENCES)\b|CREATE TABLE|DROP COLUMN/i,
+    );
+    expect(statements.match(/DROP (CONSTRAINT|INDEX)/g)).toHaveLength(2);
+  });
+
+  it("gives up after 5 seconds instead of holding the shop, and leaves the session as it was", () => {
+    expect(statements.startsWith("SET row_security = off;\nSET lock_timeout = '5s';")).toBe(true);
+    expect(statements.endsWith("RESET lock_timeout;\nRESET row_security;")).toBe(true);
   });
 });

@@ -317,6 +317,150 @@ describe("a refund", () => {
   });
 });
 
+describe("units the customer sends back (wave 3b-2b-2)", () => {
+  const CAIRO = {
+    itemId: "0f000000-0000-4000-8000-00000000000f",
+    warehouseName: "Cairo",
+    remaining: 4,
+  };
+  const GIZA = { ...CAIRO, itemId: "0f000000-0000-4000-8000-00000000001f", warehouseName: "Giza" };
+  const lines = (state: "ready" | "choose" | "pending" | "untracked" | "review") => [
+    refundLine({
+      ordered: 5,
+      netMinor: 5000,
+      fulfilled: 3,
+      restock: {
+        state,
+        candidates: state === "ready" ? [CAIRO] : state === "choose" ? [CAIRO, GIZA] : [],
+      },
+    }),
+  ];
+  const box = (t: Dictionary = en) => screen.queryByLabelText(t.refundPage.restock);
+  const sentLines = (call = 0) => JSON.parse(String(posted(call)["lines"])) as unknown;
+
+  it.each([
+    ["en", en],
+    ["ar", ar],
+  ] as const)(
+    "the box comes with the units, is on, and says what it does: %s",
+    async (locale, t) => {
+      mocks.locale = locale;
+      await show({ lines: lines("ready") });
+      expect(box(t)).toBeNull();
+      type(quantity("unfulfilled", t), "1");
+      expect(box(t)).toBeNull();
+      type(quantity("fulfilled", t), "2");
+      expect(box(t)).toBeChecked();
+      expect(box(t)).toHaveAccessibleDescription(t.refundPage.restockHint);
+      fireEvent.click(
+        screen.getByRole("button", { name: new RegExp(`^${t.refundPage.submitEmpty}`) }),
+      );
+      const dialog = await screen.findByRole("dialog");
+      expect(dialog).toHaveTextContent(/Cairo/);
+      expect(dialog.textContent).not.toMatch(/\{\w+\}/);
+    },
+  );
+
+  it("on: confirms how many go where, and sends the place", async () => {
+    await show({ lines: lines("ready") });
+    type(quantity("fulfilled"), "2");
+    const dialog = await confirm(SUCCESS);
+    expect(dialog.getByText(/^2 back in stock at .*Cairo/)).toBeInTheDocument();
+    await settled();
+    expect(sentLines()).toEqual([
+      {
+        orderItemId: REFUND_LINE_ID,
+        from: "fulfilled",
+        quantity: 2,
+        restockItemId: CAIRO.itemId,
+      },
+    ]);
+  });
+
+  it("off: says the stock stays as it is, and sends no place", async () => {
+    await show({ lines: lines("ready") });
+    type(quantity("fulfilled"), "2");
+    fireEvent.click(box()!);
+    const dialog = await confirm(SUCCESS);
+    expect(dialog.getByText(en.refundPage.confirmNoRestock)).toBeInTheDocument();
+    await settled();
+    expect(sentLines()).toEqual([{ orderItemId: REFUND_LINE_ID, from: "fulfilled", quantity: 2 }]);
+  });
+
+  it("two places: asks which, and does not refund before it is chosen", async () => {
+    await show({ lines: lines("choose") });
+    type(quantity("fulfilled"), "1");
+    const place = screen.getByLabelText(fill(en.refundPage.restockPlaceOf, { item: "Toy · Red" }));
+    expect(place).toHaveValue("");
+    fireEvent.click(submit());
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(place).toHaveAttribute("aria-invalid", "true");
+    expect(place).toHaveFocus();
+    expect(place).toHaveAccessibleDescription(en.returnAccept.errorLocation);
+    type(place, GIZA.itemId);
+    const dialog = await confirm(SUCCESS);
+    expect(dialog.getByText(/^1 back in stock at .*Giza/)).toBeInTheDocument();
+    await settled();
+    expect(sentLines()).toMatchObject([{ restockItemId: GIZA.itemId }]);
+  });
+
+  it.each([
+    ["untracked", en.refundPage.restockUntracked],
+    ["review", en.refundPage.restockReview],
+    ["pending", en.refundPage.restockPending],
+  ] as const)("%s: no box, says why, and the refund still works", async (state, said) => {
+    await show({ lines: lines(state) });
+    expect(screen.getByText(said)).toBeInTheDocument();
+    type(quantity("fulfilled"), "1");
+    expect(box()).toBeNull();
+    await confirm(SUCCESS);
+    await settled();
+    expect(sentLines()).toEqual([{ orderItemId: REFUND_LINE_ID, from: "fulfilled", quantity: 1 }]);
+  });
+
+  it("the stock became known after a lost answer: pressing again is still the same refund", async () => {
+    const { again } = await show({ lines: lines("pending") });
+    type(quantity("fulfilled"), "1");
+    const dialog = await confirm(new Error("connection lost"));
+    await dialog.findByRole("alert");
+    fireEvent.click(dialog.getByRole("button", { name: en.refundPage.cancel }));
+    await settled();
+    await again({ lines: lines("ready") });
+    expect(box()).toBeChecked();
+    const second = await confirm(refundConflict("REFUND_ATTEMPT_MISMATCH", en));
+    expect(await second.findByText(en.refundPage.attemptMismatch)).toBeInTheDocument();
+    expect(sentLines(1)).toMatchObject([{ restockItemId: CAIRO.itemId }]);
+    expect(posted(1)["attemptId"]).toBe(posted(0)["attemptId"]);
+  });
+
+  it("the place is gone when it is sent: says so, keeps what was typed, and can go on without it", async () => {
+    const { again } = await show({ lines: lines("ready") });
+    type(quantity("fulfilled"), "1");
+    const dialog = await confirm(refundConflict("REFUND_RESTOCK_UNAVAILABLE", en));
+    expect(await dialog.findByRole("alert")).toHaveTextContent(en.refundPage.restockUnavailable);
+    await again({ lines: lines("review") });
+    fireEvent.click(dialog.getByRole("button", { name: en.refundPage.cancel }));
+    await settled();
+    expect(quantity("fulfilled")).toHaveValue("1");
+    await confirm(SUCCESS);
+    await settled();
+    expect(sentLines(1)).toEqual([{ orderItemId: REFUND_LINE_ID, from: "fulfilled", quantity: 1 }]);
+  });
+
+  it("all of them are on a return: does not say what stock does, as nothing can be chosen", async () => {
+    await show({ lines: [refundLine({ fulfilled: 0, onReturn: 1 })] });
+    expect(screen.getByText(en.refundPage.fulfilledHintRestock)).toBeInTheDocument();
+    expect(screen.queryByText(en.refundPage.fulfilledHint)).toBeNull();
+  });
+
+  it("an older server says nothing about stock: the page keeps its earlier words", async () => {
+    await show();
+    expect(screen.getByText(en.refundPage.fulfilledHint)).toBeInTheDocument();
+    type(quantity("fulfilled"), "1");
+    expect(box()).toBeNull();
+  });
+});
+
 describe("a mistake is said at its field, and nothing is asked", () => {
   it.each([
     [

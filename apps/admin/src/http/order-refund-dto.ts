@@ -30,13 +30,22 @@ export interface OrderRefundDetailDto {
   readonly reason: string | null;
   readonly shippingMinor: number;
   readonly notifyCustomer: boolean;
-  readonly lines: readonly Pick<OrderRefundRequestLine, "orderItemId" | "from" | "quantity">[];
+  readonly lines: readonly (Pick<OrderRefundRequestLine, "orderItemId" | "from" | "quantity"> & {
+    /**
+     * Absent: staff did not ask for these units back in stock. `quantity` is how many really went back; `null` for
+     * the moment between the payment and the stock.
+     */
+    readonly restocked?: {
+      readonly quantity: number | null;
+      readonly warehouseName: string | null;
+    };
+  })[];
 }
 
 /** The staff's choices by Payments refund id; the two meet only in the refund's key. */
 export function refundDetailsOf(
   intent: Pick<PaymentIntent, "refunds">,
-  { requests, staffNames }: OrderRefundRequestsView,
+  { requests, staffNames, warehouseNames }: OrderRefundRequestsView,
 ): ReadonlyMap<string, OrderRefundDetailDto> {
   const byKey = new Map(requests.map((request) => [request.refundKey, request]));
   return new Map(
@@ -49,7 +58,19 @@ export function refundDetailsOf(
         reason,
         shippingMinor,
         notifyCustomer,
-        lines: lines.map(({ orderItemId, from, quantity }) => ({ orderItemId, from, quantity })),
+        lines: lines.map(({ orderItemId, from, quantity, restock }) => ({
+          orderItemId,
+          from,
+          quantity,
+          ...(restock === undefined
+            ? {}
+            : {
+                restocked: {
+                  quantity: restock.quantity,
+                  warehouseName: warehouseNames.get(restock.warehouseId) ?? null,
+                },
+              }),
+        })),
       };
       return [[refund.id.toString(), detail] as const];
     }),

@@ -1,7 +1,7 @@
-import { OrderRefundSettlement } from "@platform/admin";
+import { OrderRefundSettlement, prismaOrderRefundRestock } from "@platform/admin";
 import { PrismaUnitOfWork, setTenantScope, type TransactionClient } from "@platform/db";
 import { requireEnvelopeTenant, type IntegrationEvent } from "@platform/domain-events";
-import { wireReleaseOrderUnits } from "@platform/inventory";
+import { wireReleaseOrderUnits, wireRestockReturnedItems } from "@platform/inventory";
 import {
   KafkaMessageProducer,
   type MessagingMetrics,
@@ -71,6 +71,7 @@ export class OrderRefundSettlementHandler implements EventHandler<
       orderId: orderRef,
       state: this.to,
       releasedUnits: outcome.releasedUnits,
+      ...(outcome.restockedUnits === undefined ? {} : { restockedUnits: outcome.restockedUnits }),
     });
   }
 }
@@ -80,15 +81,18 @@ export function buildOrderRefundSettlementConsumerRuntimes(
   core: RuntimeCore,
   metrics?: MessagingMetrics,
 ): readonly SupervisedConsumer[] {
+  const stores = buildOrderStockStores(core);
+  const stock = {
+    prisma: core.prisma,
+    serializer: core.serializer,
+    idGenerator: core.idGenerator,
+    clock: core.clock,
+  };
   const settlement = new OrderRefundSettlement({
-    ...buildOrderStockStores(core),
+    ...stores,
     requests: new PrismaOrderRefundRequestRepository({ prisma: core.prisma }),
-    release: wireReleaseOrderUnits({
-      prisma: core.prisma,
-      serializer: core.serializer,
-      idGenerator: core.idGenerator,
-      clock: core.clock,
-    }),
+    release: wireReleaseOrderUnits(stock),
+    restock: prismaOrderRefundRestock(wireRestockReturnedItems(stock), stores.fulfilments),
   });
   const build = (to: keyof typeof EVENT_OF, group: string): SupervisedConsumer =>
     buildProcessedConsumer<RefundCompletedPayload, TransactionClient>(

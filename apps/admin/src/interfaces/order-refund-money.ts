@@ -37,6 +37,7 @@ export interface RefundOfIntent {
   readonly sentAt?: Date;
 }
 export interface IntentForRefund {
+  readonly orderRef: string;
   readonly status: { readonly value: string };
   readonly amount: { readonly amountMinor: number; readonly currency: string };
   /** What can still be refunded at `now` (captured − the refunds that hold money), Payments' one definition. */

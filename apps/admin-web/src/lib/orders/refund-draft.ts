@@ -22,6 +22,10 @@ export interface RefundDraft {
   readonly amount: string | null;
   readonly reason: string;
   readonly notify: boolean;
+  /** Put the units the customer has back in stock, where that can be done. */
+  readonly restock: boolean;
+  /** The place chosen for an order line that left several. */
+  readonly shelves: Readonly<Record<string, string>>;
 }
 
 export const EMPTY_REFUND_DRAFT: RefundDraft = {
@@ -30,12 +34,16 @@ export const EMPTY_REFUND_DRAFT: RefundDraft = {
   amount: null,
   reason: "",
   notify: true,
+  restock: true,
+  shelves: {},
 };
 
 export interface RefundIntentLine {
   readonly orderItemId: string;
   readonly from: RefundLineSource;
   readonly quantity: number;
+  /** Absent: these units do not go back in stock. */
+  readonly restockItemId?: string;
 }
 
 /** Exactly what is confirmed, and then posted. */
@@ -48,6 +56,15 @@ export interface RefundIntent {
   readonly notifyCustomer: boolean;
 }
 
+/**
+ * What makes two presses the same refund. Not where the units go: that follows the stock, which may have changed after a
+ * lost answer, and pressing again must never be a second payment. The API refuses the same attempt with another place.
+ */
+export const moneyOf = (intent: RefundIntent) => ({
+  ...intent,
+  lines: intent.lines.map(({ orderItemId, from, quantity }) => ({ orderItemId, from, quantity })),
+});
+
 export type RefundFieldError = "invalid" | "over";
 
 export interface RefundReading {
@@ -56,7 +73,13 @@ export interface RefundReading {
   readonly shippingLeftMinor: number;
   /** Units and shipping together, never more than is left to refund. */
   readonly suggestedMinor: number;
-  /** By {@link draftKey}, `shipping` or `amount`. */
+  readonly restock: {
+    /** Some chosen units can go back in stock. */
+    readonly offered: boolean;
+    /** Order lines whose place staff have to choose. */
+    readonly choose: readonly string[];
+  };
+  /** By {@link draftKey}, {@link shelfKey}, `shipping` or `amount`. */
   readonly errors: Readonly<Record<string, RefundFieldError>>;
   /** Draft keys with something typed, of lines the last read no longer has. */
   readonly gone: readonly string[];
@@ -66,6 +89,8 @@ export interface RefundReading {
 
 export const draftKey = (orderItemId: string, from: RefundLineSource): string =>
   `${from}:${orderItemId}`;
+
+export const shelfKey = (orderItemId: string): string => `shelf:${orderItemId}`;
 
 const blank = (typed: string | undefined) => typed === undefined || typed.trim() === "";
 
@@ -83,6 +108,8 @@ export function readRefundDraft(draft: RefundDraft, context: RefundContextDto): 
   const errors: Record<string, RefundFieldError> = {};
   const lines: RefundIntentLine[] = [];
   const known = new Set<string>();
+  const choose: string[] = [];
+  let offered = false;
   let itemsMinor = 0;
   for (const line of context.lines) {
     let units = 0;
@@ -95,7 +122,27 @@ export function readRefundDraft(draft: RefundDraft, context: RefundContextDto): 
       else if (quantity > line[from]) errors[key] = "over";
       else if (quantity > 0) {
         units += quantity;
-        lines.push({ orderItemId: line.orderItemId, from, quantity });
+        const candidates = from === "fulfilled" ? (line.restock?.candidates ?? []) : [];
+        let place: string | undefined;
+        if (candidates.length > 0) {
+          offered = true;
+          if (candidates.length > 1) choose.push(line.orderItemId);
+          const chosen = draft.shelves[line.orderItemId];
+          if (draft.restock) {
+            place = (
+              candidates.length === 1
+                ? candidates[0]
+                : candidates.find((candidate) => candidate.itemId === chosen)
+            )?.itemId;
+            if (place === undefined) errors[shelfKey(line.orderItemId)] = "invalid";
+          }
+        }
+        lines.push({
+          orderItemId: line.orderItemId,
+          from,
+          quantity,
+          ...(place === undefined ? {} : { restockItemId: place }),
+        });
       }
     }
     itemsMinor += unitsMinor(line, units);
@@ -127,6 +174,7 @@ export function readRefundDraft(draft: RefundDraft, context: RefundContextDto): 
     shippingMinor,
     shippingLeftMinor,
     suggestedMinor,
+    restock: { offered, choose },
     errors,
     gone,
     intent:
@@ -141,4 +189,21 @@ export function readRefundDraft(draft: RefundDraft, context: RefundContextDto): 
             notifyCustomer: draft.notify,
           },
   };
+}
+
+/** How many units go back to each place, as the confirm says it: never more than the place can take. */
+export function restockPlaces(
+  lines: readonly RefundIntentLine[],
+  context: RefundContextDto,
+): readonly { readonly warehouseName: string | null; readonly quantity: number }[] {
+  const places = new Map<string | null, number>();
+  for (const { orderItemId, quantity, restockItemId } of lines) {
+    const place = context.lines
+      .find((line) => line.orderItemId === orderItemId)
+      ?.restock?.candidates.find((candidate) => candidate.itemId === restockItemId);
+    if (place === undefined) continue;
+    const { warehouseName, remaining } = place;
+    places.set(warehouseName, (places.get(warehouseName) ?? 0) + Math.min(quantity, remaining));
+  }
+  return [...places].map(([warehouseName, quantity]) => ({ warehouseName, quantity }));
 }

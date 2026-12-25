@@ -316,6 +316,18 @@ export function wireReleaseOrderReservations(
   return new ReleaseOrderReservations({ items, idGenerator: deps.idGenerator, clock: deps.clock });
 }
 
+/** Worker/consumer factory for `RestockReturnedItems` over the same Prisma stores. */
+export function wireRestockReturnedItems(deps: PrismaStockWiringDeps): RestockReturnedItems {
+  const { items, adjustments } = buildPrismaStockStores(deps);
+  return new RestockReturnedItems({
+    items,
+    adjustments,
+    idGenerator: deps.idGenerator,
+    clock: deps.clock,
+    newHistoryId: deps.newHistoryId ?? (() => crypto.randomUUID()),
+  });
+}
+
 /** Worker/consumer factory for `ReleaseOrderUnits` over the same Prisma stores. */
 export function wireReleaseOrderUnits(deps: PrismaStockWiringDeps): ReleaseOrderUnits {
   const { items } = buildPrismaStockStores(deps);

@@ -34,6 +34,29 @@ export function refundLines(
   });
 }
 
+/** What became of the units staff asked back in stock; nothing for units they did not, or while it is not known. */
+export function restockNotes(
+  { detail }: OrderRefundDto,
+  items: readonly RefundedItem[],
+  t: Dictionary,
+): readonly string[] {
+  const k = t.orderPage;
+  return (detail?.lines ?? []).flatMap(({ orderItemId, quantity: asked, restocked }) => {
+    const item = items.find((one) => one.id === orderItemId);
+    if (item === undefined || restocked === undefined || restocked.quantity === null) return [];
+    const { quantity, warehouseName } = restocked;
+    const words =
+      quantity === 0 ? k.restockedNone : quantity < asked ? k.restockedSome : k.restockedAll;
+    const values: Readonly<Record<string, string>> = {
+      item: lineText(item),
+      count: String(quantity),
+      asked: String(asked),
+      place: isolateName(warehouseName ?? t.returnAccept.unnamedLocation),
+    };
+    return [words.replace(/\{(\w+)\}/g, (slot, name: string) => values[name] ?? slot)];
+  });
+}
+
 /** Without the earlier refunds that the order's own "refunded" event already tells. */
 export function timelineRefunds(
   refunds: readonly OrderRefundDto[],

@@ -2,8 +2,8 @@ import type { RestockCandidate, RestockReviewReason } from "./restock-errors";
 import { STOCK_QUANTITY_MAX } from "./stock-adjustment";
 
 /**
- * Pure planner of a returns restock (no I/O): which physical row takes back how many units of each returned line.
- * Everything it knows comes from the ORDER LEDGER (`order_shipment` and `order_return` rows of one order), the
+ * Pure planner of the restock of a return or a refund (no I/O): which physical row takes back how many units of each returned line.
+ * Everything it knows comes from the ORDER LEDGER (`order_shipment`, `order_return` and `order_refund` rows of one order), the
  * pre-allocation snapshot of the physical rows and the order's line identities, so a restock can never put more
  * units back than the order took out of that exact pool, never borrows a sibling variant's units, never reroutes a
  * stale warehouse choice and refuses (instead of guessing) whenever the identity of the implicated physical row is
@@ -36,13 +36,14 @@ export interface RestockLineRequest {
 
 export interface RestockLedgerFact {
   readonly itemId: string;
-  readonly kind: "order_shipment" | "order_return";
+  readonly kind: "order_shipment" | "order_return" | "order_refund";
   readonly productRef: string;
   readonly variantRef: string | null;
   readonly warehouseId: string;
-  /** Negative for a shipment, positive for a return. */
+  /** Negative for a shipment, positive for units given back. */
   readonly delta: number;
   readonly returnRequestId: string | null;
+  readonly refundRequestId?: string | null;
 }
 
 export interface RestockRowFact {
@@ -63,7 +64,9 @@ export interface RestockPlanInput {
     readonly variantId: string | null;
   }[];
   readonly lines: readonly RestockLineRequest[];
-  readonly returnRequestId: string;
+  /** What puts the units back: a return, or a refund. Neither for a read-only snapshot. */
+  readonly returnRequestId?: string | undefined;
+  readonly refundRequestId?: string | undefined;
 }
 
 export type RestockLinePlan =
@@ -156,7 +159,7 @@ function evaluateItem(
     return refused("warehouse_mismatch");
   }
   // Variant evidence, by kind. Only SHIPMENT facts are evidence of which variant the deduction came from: a prior
-  // `order_return` is derived from an earlier plan and never proves anything (R2.2).
+  // `order_return` or `order_refund` is derived from an earlier plan and never proves anything (R2.2).
   const nonNull = (values: readonly (string | null)[]): Set<string> =>
     new Set(values.filter((value): value is string => value !== null));
   const shipments = facts.filter((fact) => fact.kind === "order_shipment");
@@ -197,7 +200,7 @@ function evaluateItem(
     facts.filter((fact) => fact.kind === "order_shipment").map((fact) => -fact.delta),
   );
   const returned = sum(
-    facts.filter((fact) => fact.kind === "order_return").map((fact) => fact.delta),
+    facts.filter((fact) => fact.kind !== "order_shipment").map((fact) => fact.delta),
   );
   const ceiling = shipped - returned;
   // Shipments carry −q and returns +q, so Σ −delta over the pool is exactly shipped − restocked of the pool.
@@ -238,7 +241,8 @@ interface PoolContext {
  */
 function createPoolContext(input: RestockPlanInput): PoolContext {
   const { ledger, rows, orderLineIdentities } = input;
-  const returnId = input.returnRequestId.toLowerCase();
+  const returnId = input.returnRequestId?.toLowerCase();
+  const refundId = input.refundRequestId?.toLowerCase();
 
   const ledgerByItem = new Map<string, RestockLedgerFact[]>();
   for (const fact of ledger) {
@@ -248,7 +252,13 @@ function createPoolContext(input: RestockPlanInput): PoolContext {
   }
   const rowById = new Map(rows.map((row) => [row.itemId, row]));
   const alreadyLedgered = ledger.some(
-    (fact) => fact.kind === "order_return" && fact.returnRequestId?.toLowerCase() === returnId,
+    (fact) =>
+      (fact.kind === "order_return" &&
+        returnId !== undefined &&
+        fact.returnRequestId?.toLowerCase() === returnId) ||
+      (fact.kind === "order_refund" &&
+        refundId !== undefined &&
+        fact.refundRequestId?.toLowerCase() === refundId),
   );
 
   // Item evaluations per product, once, ascending itemId. An item is implicated by a product when any of its ledger

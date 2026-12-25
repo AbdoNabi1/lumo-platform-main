@@ -14,7 +14,7 @@ import { refundResultState } from "@/lib/orders/refund-result";
 import { REFUND_NOTE_MAX, type RefundSettlementState } from "@/lib/orders/refund-settlement";
 import { refundUnknown, type RefundActionState } from "@/lib/orders/refund-state";
 import { accountRefusal } from "@/lib/returns/account-guard";
-import { count, filled, listOf, oneOf, positive, shape, uuid } from "@/lib/returns/check";
+import { count, filled, listOf, oneOf, optional, positive, shape, uuid } from "@/lib/returns/check";
 import type { Dictionary } from "@/messages/en";
 
 /**
@@ -107,7 +107,12 @@ export async function settleRefundAction(
 }
 
 const refundLines = listOf(
-  shape({ orderItemId: uuid, from: oneOf(...REFUND_LINE_SOURCES), quantity: positive }),
+  shape({
+    orderItemId: uuid,
+    from: oneOf(...REFUND_LINE_SOURCES),
+    quantity: positive,
+    restockItemId: optional(uuid),
+  }),
 );
 
 function parsed(json: string): unknown {

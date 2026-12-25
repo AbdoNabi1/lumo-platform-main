@@ -529,7 +529,8 @@ describe("PrismaInventoryAdjustmentLog order_return", () => {
     expect(call.sql).toContain('FROM "inventory"."inventory_adjustments"');
     expect(call.sql).toContain('"tenant_id" = ?');
     expect(call.sql).toContain('"order_ref" = ANY(?::text[])');
-    expect(call.sql).toContain(`"kind" IN ('order_shipment', 'order_return')`);
+    expect(call.sql).toContain(`"kind" IN ('order_shipment', 'order_return', 'order_refund')`);
+    expect(call.sql).toContain('"refund_request_id" AS "refundRequestId"');
     expect(call.sql).toContain('ORDER BY "created_at" ASC, "id" ASC');
     expect(call.sql).toContain('"return_request_id" AS "returnRequestId"');
     expect(call.values).toEqual([TENANT_A, [ORDER, ORDER.toUpperCase()]]);
@@ -591,5 +592,85 @@ describe("PrismaInventoryAdjustmentLog order_return", () => {
     expect(returned).toMatchObject({ kind: "order_return", returnRequestId: RETURN_ID });
     expect(Object.keys(returned ?? {})).not.toContain("fulfillmentOrderId");
     expect(Object.keys(staff ?? {})).not.toContain("returnRequestId");
+  });
+});
+
+describe("PrismaInventoryAdjustmentLog order_refund", () => {
+  const REFUND_ID = fid(0x701);
+  const orderRefund = (overrides: Partial<InventoryAdjustmentAppend> = {}) =>
+    append(1, {
+      kind: "order_refund",
+      reason: "return_restock",
+      delta: 2,
+      onHandAfter: 9,
+      actorId: "staff-1",
+      note: null,
+      orderRef: fid(0x4ab),
+      refundRequestId: REFUND_ID,
+      ...overrides,
+    });
+
+  it("claimOrderRefund inserts once per (refund, item) with every value bound", async () => {
+    const recorder = createRecordingPrisma({ $queryRaw: [{ id: fid(0x301) }] });
+    const log = new PrismaInventoryAdjustmentLog({ prisma: recorder.prisma });
+    expect(await log.claimOrderRefund(orderRefund(), TENANT_A, recorder.prisma)).toBe(true);
+    expect(recorder.calls).toHaveLength(1);
+    const call = recorder.calls[0];
+    if (call?.kind !== "raw") throw new Error("expected one raw statement");
+    expect(call.sql).toContain(
+      `ON CONFLICT ("tenant_id", "refund_request_id", "item_id") WHERE "kind" = 'order_refund'`,
+    );
+    expect(call.sql).toContain("DO NOTHING");
+    for (const value of [fid(0x301), TENANT_A, fid(0x201), fid(0x4ab), REFUND_ID, "staff-1"]) {
+      expect(call.sql).not.toContain(value);
+      expect(call.values).toContain(value);
+    }
+  });
+
+  it("claimOrderRefund answers false only for no row, and lets a database failure through", async () => {
+    const taken = createRecordingPrisma({ $queryRaw: [] });
+    const log = new PrismaInventoryAdjustmentLog({ prisma: taken.prisma });
+    expect(await log.claimOrderRefund(orderRefund(), TENANT_A, taken.prisma)).toBe(false);
+    const failing = createRecordingPrisma({
+      $queryRaw: () => {
+        throw new Error("violates check constraint");
+      },
+    });
+    await expect(log.claimOrderRefund(orderRefund(), TENANT_A, failing.prisma)).rejects.toThrow(
+      "violates check constraint",
+    );
+  });
+
+  it("claimOrderRefund needs the transaction and its own kind, before any statement", async () => {
+    const recorder = createRecordingPrisma();
+    const log = new PrismaInventoryAdjustmentLog({ prisma: recorder.prisma });
+    await expect(log.claimOrderRefund(orderRefund(), TENANT_A, undefined)).rejects.toThrow(
+      /transaction/,
+    );
+    await expect(log.claimOrderRefund(append(1), TENANT_A, recorder.prisma)).rejects.toThrow(
+      /order_refund/,
+    );
+    await expect(log.claimOrderRefund(orderRefund(), TENANT_B, recorder.prisma)).rejects.toThrow();
+    expect(recorder.calls).toEqual([]);
+  });
+
+  it("record and list carry the refund id, and only on its rows", async () => {
+    const recorder = createRecordingPrisma({
+      "inventoryAdjustment.findMany": [
+        { ...row(1), kind: "order_refund", orderRef: fid(0x4ab), refundRequestId: REFUND_ID },
+        { ...row(2), refundRequestId: null },
+      ],
+    });
+    const log = new PrismaInventoryAdjustmentLog({ prisma: recorder.prisma });
+    await log.record([append(1), orderRefund({ id: fid(0x399) })], TENANT_A, recorder.prisma);
+    const { data } = recorder.delegateCalls()[0]?.args as { data: Record<string, unknown>[] };
+    expect(data.map((one) => one["refundRequestId"])).toEqual([undefined, REFUND_ID]);
+    const [refund, staff] = await log.list(
+      { first: 10, includeOrderRefunds: true },
+      TENANT_A,
+      recorder.prisma,
+    );
+    expect(refund).toMatchObject({ kind: "order_refund", refundRequestId: REFUND_ID });
+    expect(Object.keys(staff ?? {})).not.toContain("refundRequestId");
   });
 });

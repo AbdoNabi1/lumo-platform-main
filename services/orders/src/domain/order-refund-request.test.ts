@@ -83,3 +83,40 @@ it("a paid refund wins over void; nothing leaves done", () => {
   expect(refundRequestMayMove("done", "void")).toBe(false);
   expect(refundRequestMayMove("done", "done")).toBe(false);
 });
+
+describe("where refunded units go back to", () => {
+  const restock = { itemId: id(70), warehouseId: "wh-1", quantity: null };
+  const withRestock = (over: object = {}, from: "fulfilled" | "unfulfilled" = "fulfilled") => {
+    const [line] = refundRequest(1).lines;
+    if (line === undefined) throw new Error("the fixture has lines");
+    return refundRequest(1, { lines: [{ ...line, from, restock: { ...restock, ...over } }] });
+  };
+
+  it("is accepted on units the customer has", () => {
+    expect(() => assertNewRefundRequest(withRestock())).not.toThrow();
+  });
+
+  it.each([
+    ["an item id that is not a uuid", withRestock({ itemId: "shelf" })],
+    ["no warehouse", withRestock({ warehouseId: "" })],
+    ["a count before the refund is paid", withRestock({ quantity: 1 })],
+    ["units that never shipped", withRestock({}, "unfulfilled")],
+  ])("is refused with %s", (_name, request) => {
+    expect(() => assertNewRefundRequest(request)).toThrow("Invalid order refund request");
+  });
+
+  it("belongs to the attempt: another place, or none, is another refund", () => {
+    const [line] = refundRequest(1).lines;
+    if (line === undefined) throw new Error("the fixture has lines");
+    const none = refundRequest(1, { lines: [{ ...line, from: "fulfilled" }] });
+    expect(sameRefundRequest(withRestock(), withRestock({ itemId: id(70).toUpperCase() }))).toBe(
+      true,
+    );
+    expect(sameRefundRequest(withRestock(), withRestock({ itemId: id(71) }))).toBe(false);
+    expect(sameRefundRequest(withRestock(), none)).toBe(false);
+    // What became of it is not part of what was asked.
+    expect(sameRefundRequest(withRestock(), withRestock({ quantity: 2, warehouseId: "x" }))).toBe(
+      true,
+    );
+  });
+});

@@ -434,10 +434,16 @@ export async function fetchStockLevels(query: StockLevelsQuery): Promise<FetchSt
  * `order_shipment` (wave 3b-1b) is a SYSTEM row: stock left On hand because an order was marked as shipped.
  * The API only returns it when asked (`includeOrderShipments`), so an older API never sends it.
  * `order_return` (wave 3b-1b-3) is stock an accepted return put back, by the staff member who accepted it; asked for on
- * its own with `includeOrderReturns`.
+ * its own with `includeOrderReturns`. `order_refund` (wave 3b-2b-2) is stock a paid refund put back: `includeOrderRefunds`.
  */
 export type StockAdjustmentKind =
-  "receive" | "adjust" | "transfer_out" | "transfer_in" | "order_shipment" | "order_return";
+  | "receive"
+  | "adjust"
+  | "transfer_out"
+  | "transfer_in"
+  | "order_shipment"
+  | "order_return"
+  | "order_refund";
 
 /** One row of a stock history. `actorLabel` is a display name or null — never an id or an email. */
 export interface InventoryAdjustmentDto {
@@ -458,6 +464,8 @@ export interface InventoryAdjustmentDto {
   readonly fulfillmentOrderId?: string;
   /** `order_return` rows only. */
   readonly returnRequestId?: string;
+  /** `order_refund` rows only. */
+  readonly refundRequestId?: string;
   /** The order's number as the shop shows it; absent when it could not be resolved (never invented). */
   readonly orderNumber?: string;
 }
@@ -474,6 +482,7 @@ const ADJUSTMENT_KINDS: readonly string[] = [
   "transfer_in",
   "order_shipment",
   "order_return",
+  "order_refund",
 ];
 
 /** Absent (an older API, or any staff row) or a string — anything else is a malformed row. */
@@ -500,6 +509,7 @@ function isInventoryAdjustmentDto(value: unknown): value is InventoryAdjustmentD
     isOptionalString(value["orderRef"]) &&
     isOptionalString(value["fulfillmentOrderId"]) &&
     isOptionalString(value["returnRequestId"]) &&
+    isOptionalString(value["refundRequestId"]) &&
     isOptionalString(value["orderNumber"])
   );
 }
@@ -523,6 +533,8 @@ export interface AdjustmentsQuery {
   readonly includeOrderShipments?: boolean;
   /** Opt in to the returned-stock rows (wave 3b-1b-3), whatever is asked of shipments. */
   readonly includeOrderReturns?: boolean;
+  /** Opt in to the rows of stock a refund put back (wave 3b-2b-2). */
+  readonly includeOrderRefunds?: boolean;
 }
 
 export type FetchAdjustmentsResult =
@@ -544,6 +556,7 @@ export async function fetchAdjustments(query: AdjustmentsQuery): Promise<FetchAd
   if (query.after !== undefined) params.set("after", query.after);
   if (query.includeOrderShipments === true) params.set("includeOrderShipments", "true");
   if (query.includeOrderReturns === true) params.set("includeOrderReturns", "true");
+  if (query.includeOrderRefunds === true) params.set("includeOrderRefunds", "true");
 
   const suffix = params.toString().length === 0 ? "" : `?${params.toString()}`;
   const result = await getAdminApi(

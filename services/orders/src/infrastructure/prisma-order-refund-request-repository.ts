@@ -22,6 +22,9 @@ interface RequestRow extends Omit<OrderRefundRequest, "state" | "lines"> {
     readonly source: string;
     readonly quantity: number;
     readonly amountMinor: number;
+    readonly restockItemId: string | null;
+    readonly restockWarehouseId: string | null;
+    readonly restockedQuantity: number | null;
   }[];
 }
 
@@ -30,11 +33,21 @@ function toRequest({ tenantId: _tenant, lines, state, ...row }: RequestRow): Ord
   return {
     ...row,
     state: state as RefundRequestState,
-    lines: lines.map(({ orderItemId, source, quantity, amountMinor }) => ({
-      orderItemId,
-      from: source as RefundLineSource,
-      quantity,
-      amountMinor,
+    lines: lines.map((line) => ({
+      orderItemId: line.orderItemId,
+      from: line.source as RefundLineSource,
+      quantity: line.quantity,
+      amountMinor: line.amountMinor,
+      // the table's CHECK keeps the two together
+      ...(line.restockItemId !== null && line.restockWarehouseId !== null
+        ? {
+            restock: {
+              itemId: line.restockItemId,
+              warehouseId: line.restockWarehouseId,
+              quantity: line.restockedQuantity,
+            },
+          }
+        : {}),
     })),
   };
 }
@@ -62,8 +75,10 @@ export class PrismaOrderRefundRequestRepository implements OrderRefundRequestRep
     if (inserted.count === 0) return false;
     if (lines.length > 0) {
       await client.orderRefundRequestLine.createMany({
-        data: lines.map(({ from, ...line }) => ({
+        data: lines.map(({ from, restock, ...line }) => ({
           ...line,
+          restockItemId: restock?.itemId ?? null,
+          restockWarehouseId: restock?.warehouseId ?? null,
           source: from,
           tenantId,
           requestId: request.id,
@@ -126,6 +141,28 @@ export class PrismaOrderRefundRequestRepository implements OrderRefundRequestRep
       data: { state: to, settledAt: at },
     });
     return updated.count === 1;
+  }
+
+  async recordRestocked(
+    id: string,
+    lines: readonly { readonly orderItemId: string; readonly quantity: number }[],
+    tenantId: string,
+    tx: unknown,
+  ): Promise<void> {
+    const client = this.requireTx(tx);
+    for (const { orderItemId, quantity } of lines) {
+      const updated = await client.orderRefundRequestLine.updateMany({
+        where: {
+          tenantId,
+          requestId: id,
+          orderItemId,
+          source: "fulfilled",
+          restockItemId: { not: null },
+        },
+        data: { restockedQuantity: quantity },
+      });
+      if (updated.count !== 1) throw new Error("the refund line has no restock to record");
+    }
   }
 
   private requireTx(tx: unknown): TransactionClient {

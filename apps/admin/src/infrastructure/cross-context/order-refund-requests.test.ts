@@ -13,6 +13,7 @@ const TENANT = "00000000-0000-4000-8000-0000000000a1";
 const P1 = "00000000-0000-4000-8000-000000000c01";
 const P2 = "00000000-0000-4000-8000-000000000c02";
 const NOW = new Date("2026-12-24T10:00:00.000Z");
+const SHELF = "00000000-0000-4000-8000-000000000f01";
 const attempt = (n: number) => `00000000-0000-4000-8000-00000000020${String(n)}`;
 
 interface Units {
@@ -66,7 +67,9 @@ async function world() {
     returns: Units[];
     unreadable: UnreadableReturn[];
     reconcileFirst: string[];
-  } = { fulfilments: [], returns: [], unreadable: [], reconcileFirst: [] };
+    /** The stock row that can take shirts back; `null`: none can. */
+    shelf: string | null;
+  } = { fulfilments: [], returns: [], unreadable: [], reconcileFirst: [], shelf: SHELF };
   const refunds = new OrderRefundRequests({
     settlement: {
       reconcile: () => {
@@ -75,6 +78,40 @@ async function world() {
       },
     },
     requests: wired.refundRequestRepository,
+    restock: {
+      optionsFor: (_tenant, _order, lineIds) =>
+        Promise.resolve(
+          new Map(
+            lineIds.map((id) => [
+              id,
+              facts.shelf === null
+                ? ({ state: "review", candidates: [] } as const)
+                : ({
+                    state: "ready",
+                    candidates: [
+                      {
+                        itemId: facts.shelf,
+                        warehouseId: "wh-1",
+                        warehouseName: "Cairo",
+                        remaining: 3,
+                      },
+                    ],
+                  } as const),
+            ]),
+          ),
+        ),
+      place: (_tenant, _order, _request, asked) =>
+        Promise.resolve(
+          asked.every((line) => line.itemId === facts.shelf)
+            ? new Map(
+                asked.map((line) => [
+                  line.orderItemId,
+                  { itemId: line.itemId, warehouseId: "wh-1" },
+                ]),
+              )
+            : null,
+        ),
+    },
     orders: {
       findById: (id, tenantId, tx) => {
         facts.reconcileFirst.push("order");
@@ -130,7 +167,12 @@ async function world() {
 
   const reserve = (
     n: number,
-    lines: readonly (readonly [line: number, from: RefundLineSource, quantity: number])[],
+    lines: readonly (readonly [
+      line: number,
+      from: RefundLineSource,
+      quantity: number,
+      restockItemId?: string,
+    ])[],
     overrides: Partial<NewRefundRequest> & { readonly refundableMinor?: number } = {},
   ) => {
     const { refundableMinor = 4_090, ...rest } = overrides;
@@ -151,10 +193,11 @@ async function world() {
           notifyCustomer: true,
           actorId: "staff-1",
           createdAt: NOW,
-          lines: lines.map(([line, from, quantity]) => ({
+          lines: lines.map(([line, from, quantity, restockItemId]) => ({
             orderItemId: ids[line] ?? "",
             from,
             quantity,
+            restockItemId,
           })),
           ...rest,
         },
@@ -316,6 +359,54 @@ describe("reserving a refund", () => {
       request: { id: attempt(1), state: "open" },
     });
     expect(await w.stored()).toHaveLength(1);
+  });
+
+  it("stores where the units go back to, and only for the lines that asked", async () => {
+    const w = await world();
+    w.facts.fulfilments = [
+      { line: 0, quantity: 3, status: "delivered" },
+      { line: 1, quantity: 1, status: "delivered" },
+    ];
+    const read = await w.refunds.read(TENANT, w.orderId, {});
+    expect(read?.lines.map((line) => line.restock?.state)).toEqual(["ready", "ready"]);
+    expect(
+      await w.reserve(1, [
+        [0, "fulfilled", 2, SHELF],
+        [1, "fulfilled", 1],
+      ]),
+    ).toMatchObject({ reserved: true });
+    const [request] = await w.stored();
+    const restockOf = (line: number) =>
+      request?.lines.find((one) => one.orderItemId === w.ids[line])?.restock;
+    expect(restockOf(0)).toEqual({ itemId: SHELF, warehouseId: "wh-1", quantity: null });
+    expect(restockOf(1)).toBeUndefined();
+  });
+
+  it("a line with nothing shipped has no place to go back to", async () => {
+    const w = await world();
+    const read = await w.refunds.read(TENANT, w.orderId, {});
+    expect(read?.lines.map((line) => line.restock)).toEqual([undefined, undefined]);
+  });
+
+  it("stores nothing when the units cannot go back there any more, and says what can", async () => {
+    const w = await world();
+    w.facts.fulfilments = [{ line: 0, quantity: 3, status: "delivered" }];
+    w.facts.shelf = null;
+    const refused = await w.reserve(1, [[0, "fulfilled", 1, SHELF]]);
+    expect(refused).toMatchObject({ reserved: false, reason: "restock_unavailable" });
+    expect(
+      "lines" in refused && refused.lines.find((line) => line.orderItemId === w.ids[0])?.restock,
+    ).toEqual({ state: "review", candidates: [] });
+    expect(await w.stored()).toEqual([]);
+    expect(await w.reserve(1, [[0, "fulfilled", 1]])).toMatchObject({ reserved: true });
+  });
+
+  it("units that never shipped cannot be asked back into stock", async () => {
+    const w = await world();
+    expect(await w.reserve(1, [[0, "unfulfilled", 1, SHELF]])).toMatchObject({
+      reason: "restock_unavailable",
+    });
+    expect(await w.stored()).toEqual([]);
   });
 
   it("an unknown order stores nothing", async () => {

@@ -38,6 +38,8 @@ export interface InventoryAdjustmentQuery {
    * limit, exactly like R9 does for shipments. Never implied by `includeOrderShipments`.
    */
   readonly includeOrderReturns?: boolean;
+  /** Opt-in, independent of the other two: `true` also returns the `order_refund` rows (put back from the refund page). */
+  readonly includeOrderRefunds?: boolean;
   /** Already normalised to 1..100. */
   readonly first: number;
   readonly after?: HistoryCursor;
@@ -48,7 +50,10 @@ export interface InventoryAdjustmentQuery {
  * refuses a page with a kind it does not know. A new kind does not compile until it is decided here.
  */
 export function listedAdjustmentKinds(
-  query: Pick<InventoryAdjustmentQuery, "includeOrderShipments" | "includeOrderReturns">,
+  query: Pick<
+    InventoryAdjustmentQuery,
+    "includeOrderShipments" | "includeOrderReturns" | "includeOrderRefunds"
+  >,
 ): readonly StockAdjustmentKind[] {
   const listed: Readonly<Record<StockAdjustmentKind, boolean>> = {
     receive: true,
@@ -57,6 +62,7 @@ export function listedAdjustmentKinds(
     transfer_in: true,
     order_shipment: query.includeOrderShipments === true,
     order_return: query.includeOrderReturns === true,
+    order_refund: query.includeOrderRefunds === true,
   };
   return STOCK_ADJUSTMENT_KINDS.filter((kind) => listed[kind]);
 }
@@ -111,6 +117,12 @@ export interface InventoryAdjustmentLog extends OrderLedgerReader {
    * treats it as a late failure and throws so its whole transaction rolls back. `tx` is required.
    */
   claimOrderReturn(
+    entry: InventoryAdjustmentAppend,
+    tenantId: string,
+    tx: unknown,
+  ): Promise<boolean>;
+  /** {@link claimOrderReturn} for a refund: the key is `(tenant_id, refund_request_id, item_id) WHERE kind = 'order_refund'`. */
+  claimOrderRefund(
     entry: InventoryAdjustmentAppend,
     tenantId: string,
     tx: unknown,

@@ -3,6 +3,7 @@ export {
   wireInventory,
   wireReleaseOrderReservations,
   wireReleaseOrderUnits,
+  wireRestockReturnedItems,
 } from "./composition";
 export type { InventoryWiringDeps, WiredInventory } from "./composition";
 export { InventoryController } from "./interfaces/inventory.controller";
@@ -108,6 +109,7 @@ export {
   type RestockReturnedItemsResult,
   type RestockRowEffect,
   type RestockSnapshot,
+  type RestockSnapshotInput,
 } from "./application/restock-returned-items.use-case";
 export {
   RESTOCK_REFUSAL_CODES,

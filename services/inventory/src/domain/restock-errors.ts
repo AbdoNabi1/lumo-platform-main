@@ -27,7 +27,7 @@ export type RestockReviewReason =
   | "warehouse_mismatch"
   /** the row's current variant is a different non-null variant */
   | "conflicting_variant"
-  /** an `order_return` row of THIS return already exists (never read as a replay, B7) */
+  /** a ledger row of THIS return or refund already exists (never read as a replay, B7) */
   | "return_already_ledgered"
   /** onHand + grouped quantity > STOCK_QUANTITY_MAX */
   | "quantity_overflow";

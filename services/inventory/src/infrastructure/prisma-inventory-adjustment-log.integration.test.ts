@@ -652,6 +652,107 @@ describe.runIf(Boolean(databaseUrl))("PrismaInventoryAdjustmentLog (integration)
     expect(everything.seen).toHaveLength(8);
     expect(new Set(everything.seen).size).toBe(8);
   });
+
+  // ---- wave 3b-2b-2 T1: order_refund rows ----------------------------------------------------------------------
+  const refunded = (tenantId: string, overrides: Partial<InventoryAdjustmentAppend> = {}) =>
+    restock(tenantId, {
+      kind: "order_refund",
+      returnRequestId: null,
+      refundRequestId: crypto.randomUUID(),
+      ...overrides,
+    });
+  const claimRefundTx = (tenantId: string, entry: InventoryAdjustmentAppend): Promise<boolean> =>
+    prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT set_config('app.tenant_id', ${tenantId}, true)`;
+      return log.claimOrderRefund(entry, tenantId, tx);
+    });
+
+  it("order_refund: claimed once per (refund, item) also when two transactions race, read back in the ledger and in its own history opt-in (real SQL)", async () => {
+    const entry = refunded(tenantA);
+    const again = { ...entry, id: crypto.randomUUID() };
+    const claims = await Promise.all([
+      claimRefundTx(tenantA, entry),
+      claimRefundTx(tenantA, again),
+    ]);
+    expect(claims.filter(Boolean)).toHaveLength(1);
+    expect(await claimRefundTx(tenantA, { ...again, itemId: crypto.randomUUID() })).toBe(true);
+    const ledger = await ledgerTx(tenantA, [entry.orderRef ?? ""]);
+    expect(ledger.map((row) => [row.kind, row.refundRequestId])).toEqual([
+      ["order_refund", entry.refundRequestId],
+      ["order_refund", entry.refundRequestId],
+    ]);
+    const others = { includeOrderShipments: true, includeOrderReturns: true };
+    expect(await log.list({ first: 10, ...others }, tenantA)).toEqual([]);
+    expect(await log.list({ first: 10, includeOrderRefunds: true }, tenantA)).toHaveLength(2);
+  });
+
+  it("the order_refund CHECK refuses every bad shape, and a refund id on any other kind (real SQL)", async () => {
+    const bad: Record<string, InventoryAdjustmentAppend> = {
+      "no order": refunded(tenantA, { orderRef: null }),
+      "blank order": refunded(tenantA, { orderRef: "\t" }),
+      "no refund id": refunded(tenantA, { refundRequestId: null }),
+      "a return id too": refunded(tenantA, { returnRequestId: crypto.randomUUID() }),
+      "a fulfilment id": refunded(tenantA, { fulfillmentOrderId: crypto.randomUUID() }),
+      "negative delta": refunded(tenantA, { delta: -1 }),
+      "another reason": refunded(tenantA, { reason: "correction" }),
+      "no actor": refunded(tenantA, { actorId: null }),
+      "blank actor": refunded(tenantA, { actorId: "\n" }),
+      "refund id on a staff row": append(tenantA, { refundRequestId: crypto.randomUUID() }),
+      "refund id on a shipment": shipment(tenantA, { refundRequestId: crypto.randomUUID() }),
+      "refund id on a return": restock(tenantA, { refundRequestId: crypto.randomUUID() }),
+    };
+    for (const [name, entry] of Object.entries(bad)) {
+      await expect(
+        prisma.inventoryAdjustment.create({ data: toData(entry) }),
+        name,
+      ).rejects.toThrow(/inventory_adjustments_/);
+    }
+    expect(await prisma.inventoryAdjustment.count({ where: { tenantId: tenantA } })).toBe(0);
+  });
+
+  it("an order_refund row stays inside its tenant (RLS, real SQL)", async () => {
+    const mine = refunded(tenantA);
+    await runWithRlsEnforced(prisma, tenantA, TABLES, async (tx) => {
+      expect(await log.claimOrderRefund(mine, tenantA, tx)).toBe(true);
+    });
+    await expect(
+      runWithRlsEnforced(prisma, tenantA, TABLES, (tx) =>
+        log.claimOrderRefund(refunded(tenantB), tenantB, tx),
+      ),
+    ).rejects.toThrow(/row-level security/);
+    expect(
+      await runWithRlsEnforced(prisma, tenantB, TABLES, (tx) =>
+        log.findOrderLedger(tenantA, [mine.orderRef ?? ""], tx),
+      ),
+    ).toEqual([]);
+  });
+
+  it("one order's ledger is read through its index in a shop with 20,000 rows (EXPLAIN, real SQL)", async () => {
+    const order = crypto.randomUUID();
+    // On a temporary twin with the migrated indexes: 20,000 dead rows in the real table would change the plans that
+    // later suites on this database pin.
+    const plan = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`
+        CREATE TEMP TABLE "ledger_twin" (LIKE "inventory"."inventory_adjustments" INCLUDING ALL) ON COMMIT DROP`;
+      await tx.$executeRaw`
+        INSERT INTO "ledger_twin"
+          ("id", "tenant_id", "item_id", "product_ref", "warehouse_id", "kind", "reason", "delta",
+           "on_hand_after", "reserved_after", "order_ref", "fulfillment_order_id")
+        SELECT gen_random_uuid(), ${tenantA}, gen_random_uuid(), 'p', 'w', 'order_shipment', 'correction', -1,
+               5, 0, gen_random_uuid()::text, gen_random_uuid()
+          FROM generate_series(1, 20000)`;
+      await tx.$executeRaw`ANALYZE "ledger_twin"`;
+      // The literal kind list of findOrderLedger: the partial index serves it only while its predicate covers all three.
+      return tx.$queryRaw<{ "QUERY PLAN": unknown }[]>`
+        EXPLAIN (FORMAT JSON)
+        SELECT "id" FROM "ledger_twin"
+         WHERE "tenant_id" = ${tenantA} AND "order_ref" = ANY(${[order]}::text[])
+           AND "kind" IN ('order_shipment', 'order_return', 'order_refund')`;
+    });
+    const text = JSON.stringify(plan);
+    expect(text).toMatch(/"Index Cond":"[^}]*order_ref/);
+    expect(text).not.toContain("Seq Scan");
+  });
 });
 
 function toData(entry: InventoryAdjustmentAppend) {
@@ -672,5 +773,6 @@ function toData(entry: InventoryAdjustmentAppend) {
     ...(entry.orderRef != null ? { orderRef: entry.orderRef } : {}),
     ...(entry.fulfillmentOrderId != null ? { fulfillmentOrderId: entry.fulfillmentOrderId } : {}),
     ...(entry.returnRequestId != null ? { returnRequestId: entry.returnRequestId } : {}),
+    ...(entry.refundRequestId != null ? { refundRequestId: entry.refundRequestId } : {}),
   };
 }

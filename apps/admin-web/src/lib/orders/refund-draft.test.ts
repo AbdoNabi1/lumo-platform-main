@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
+import type { RefundContextLine } from "./refund-context";
 import { refundContext, refundLine, REFUND_LINE_ID } from "./refund-context-fixture";
-import { draftKey, EMPTY_REFUND_DRAFT, readRefundDraft, type RefundDraft } from "./refund-draft";
+import {
+  draftKey,
+  EMPTY_REFUND_DRAFT,
+  moneyOf,
+  readRefundDraft,
+  restockPlaces,
+  shelfKey,
+  type RefundDraft,
+} from "./refund-draft";
 
 const U = draftKey(REFUND_LINE_ID, "unfulfilled");
 const F = draftKey(REFUND_LINE_ID, "fulfilled");
@@ -103,6 +112,77 @@ describe("readRefundDraft", () => {
       readRefundDraft(draft({ amount: "1", reason: " torn ", notify: false }), refundContext())
         .intent,
     ).toMatchObject({ reason: "torn", notifyCustomer: false });
+  });
+
+  describe("units that go back in stock", () => {
+    const CAIRO = { itemId: "shelf-1", warehouseName: "Cairo", remaining: 5 };
+    const GIZA = { itemId: "shelf-2", warehouseName: null, remaining: 1 };
+    const back = (restock: RefundContextLine["restock"]) =>
+      refundContext({ lines: [refundLine({ fulfilled: 3, restock })] });
+    const sent = (read: ReturnType<typeof readRefundDraft>) =>
+      read.intent?.lines.map((line) => line.restockItemId);
+
+    it("one place is used by itself; switched off, nothing goes back", () => {
+      const context = back({ state: "ready", candidates: [CAIRO] });
+      const quantities = { [U]: "1", [F]: "2" };
+      const read = readRefundDraft(draft({ quantities }), context);
+      expect(read.restock).toEqual({ offered: true, choose: [] });
+      expect(sent(read)).toEqual([undefined, "shelf-1"]);
+      expect(restockPlaces(read.intent!.lines, context)).toEqual([
+        { warehouseName: "Cairo", quantity: 2 },
+      ]);
+      const off = readRefundDraft(draft({ quantities, restock: false }), context);
+      expect(off.restock.offered).toBe(true);
+      expect(sent(off)).toEqual([undefined, undefined]);
+      expect(off.intent?.lines[1]).not.toHaveProperty("restockItemId");
+      // where units go is not part of what makes two presses the same refund
+      expect(moneyOf(read.intent!)).toEqual(moneyOf(off.intent!));
+    });
+
+    it("several places: one must be chosen, and one that is gone must be chosen again", () => {
+      const context = back({ state: "choose", candidates: [CAIRO, GIZA] });
+      const read = (shelf?: string, restock = true) =>
+        readRefundDraft(
+          draft({
+            quantities: { [F]: "2" },
+            restock,
+            shelves: shelf === undefined ? {} : { [REFUND_LINE_ID]: shelf },
+          }),
+          context,
+        );
+      for (const missing of [read(), read("shelf-9")]) {
+        expect(missing.errors).toEqual({ [shelfKey(REFUND_LINE_ID)]: "invalid" });
+        expect(missing.intent).toBeNull();
+        expect(missing.restock.choose).toEqual([REFUND_LINE_ID]);
+      }
+      expect(read(undefined, false).errors).toEqual({});
+      expect(sent(read("shelf-2"))).toEqual(["shelf-2"]);
+      // it says what that place can take, not what was asked
+      expect(restockPlaces(read("shelf-2").intent!.lines, context)).toEqual([
+        { warehouseName: null, quantity: 1 },
+      ]);
+    });
+
+    it.each(["untracked", "review", "pending"] as const)(
+      "%s: the money still goes back, and no stock is asked for",
+      (state) => {
+        const read = readRefundDraft(
+          draft({ quantities: { [F]: "1" } }),
+          back({ state, candidates: [] }),
+        );
+        expect(read.restock).toEqual({ offered: false, choose: [] });
+        expect(sent(read)).toEqual([undefined]);
+      },
+    );
+
+    it("units that never shipped, or a server that says nothing, offer nothing", () => {
+      const context = back({ state: "ready", candidates: [CAIRO] });
+      expect(readRefundDraft(draft({ quantities: { [U]: "1" } }), context).restock.offered).toBe(
+        false,
+      );
+      const older = readRefundDraft(draft({ quantities: { [F]: "1" } }), back(undefined));
+      expect([older.restock.offered, sent(older)]).toEqual([false, [undefined]]);
+    });
   });
 
   it("a quantity typed for a line that is gone is an error, never silently left out", () => {
