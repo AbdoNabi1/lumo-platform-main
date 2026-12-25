@@ -8,6 +8,8 @@ import type {
   OrderController,
   OrderRefundRequestRepository,
   PaymentVoidPort,
+  StaffDirectoryPort,
+  Order,
 } from "@platform/orders";
 import { logger } from "@platform/utils";
 import type {
@@ -57,15 +59,35 @@ export interface CancelledOrderRefund {
   readonly currency?: string;
 }
 
+/** What the order page is told about cancelling. For staff only: the reason and the note never reach the customer. */
+export interface OrderCancelView {
+  readonly cancel: {
+    readonly allowed: boolean;
+    readonly blockedBy?: CancelBlock;
+    readonly paid: boolean;
+    readonly shippedUnpaid: boolean;
+  };
+  /** Absent: not cancelled, or cancelled another way. */
+  readonly cancellation?: {
+    readonly reason: CancelReason;
+    readonly note: string | null;
+    /** `null`: the person can no longer be named. */
+    readonly staffName: string | null;
+    readonly notifyCustomer: boolean;
+    readonly at: string;
+  };
+}
+
 export interface OrderCancelAdminControllerDeps {
   readonly orders: OrderController;
   readonly payments: RefundPayments;
-  readonly cancellations: Pick<OrderCancellations, "cancel">;
+  readonly cancellations: Pick<OrderCancellations, "cancel" | "verdict">;
   readonly stored: Pick<OrderCancellationRepository, "findByOrder">;
   readonly refundRequests: Pick<OrderRefundRequestRepository, "findById">;
   readonly refundPage: Pick<OrderRefundPageAdminController, "sendStored">;
   readonly notifications: NotificationPort;
   readonly paymentVoid: PaymentVoidPort;
+  readonly staff: StaffDirectoryPort;
   readonly tenantUnitOfWork: TenantUnitOfWork;
   readonly guard: AdminGuard;
   readonly clock: Clock;
@@ -102,6 +124,53 @@ const moneyChanged = (refundableMinor: number): AdminResponse =>
  */
 export class OrderCancelAdminController {
   constructor(private readonly deps: OrderCancelAdminControllerDeps) {}
+
+  /** For an order the caller was already allowed to read. A failed read offers no cancellation; it never fails the page. */
+  async viewOf(tenantId: string, order: Order): Promise<OrderCancelView> {
+    const orderId = order.id.toString();
+    try {
+      const { row, verdict } = await this.deps.tenantUnitOfWork.run(tenantId, async (tx) => ({
+        row: await this.deps.stored.findByOrder(orderId, tenantId, tx),
+        verdict: await this.deps.cancellations.verdict(tenantId, order, tx),
+      }));
+      const { blockedBy, paid, shippedUnpaid } = verdict;
+      return {
+        cancel: {
+          allowed: blockedBy === null,
+          ...(blockedBy === null ? {} : { blockedBy }),
+          paid,
+          shippedUnpaid,
+        },
+        ...(row === null
+          ? {}
+          : {
+              cancellation: {
+                reason: row.reason,
+                note: row.note,
+                staffName: await this.staffName(row.actorId, tenantId),
+                notifyCustomer: row.notifyCustomer,
+                at: row.createdAt.toISOString(),
+              },
+            }),
+      };
+    } catch (error) {
+      logger.error("order cancel: reading what the page shows failed", {
+        tenantId,
+        orderId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return { cancel: { allowed: false, paid: false, shippedUnpaid: false } };
+    }
+  }
+
+  private async staffName(actorId: string, tenantId: string): Promise<string | null> {
+    try {
+      const name = (await this.deps.staff.displayNameOf(actorId, tenantId))?.trim() ?? "";
+      return name === "" ? null : name;
+    } catch {
+      return null;
+    }
+  }
 
   async cancel(principal: Principal, input: CancelOrderPageInput): Promise<AdminResponse> {
     const denied =

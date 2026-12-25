@@ -2076,6 +2076,7 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
       refundPage: orderRefundPage,
       notifications: orderNotifications,
       paymentVoid,
+      staff: staffDirectory,
       tenantUnitOfWork: inventory.tenantUnitOfWork,
       guard,
       clock: deps.clock,

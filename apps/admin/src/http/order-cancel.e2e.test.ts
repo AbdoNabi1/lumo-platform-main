@@ -3,6 +3,7 @@ import type { FulfillmentController, FulfillmentOrder } from "@platform/fulfillm
 import { RefundRefusedError } from "@platform/contracts";
 import type { InventoryController, InventoryItem } from "@platform/inventory";
 import type { ShippingController } from "@platform/shipping";
+import { InMemoryOrderCancellationRepository } from "@platform/orders";
 import { logger } from "@platform/utils";
 import { AdminGuard } from "../interfaces/admin-guard";
 import { adminStaff, HARNESS_TENANT } from "./testing/orders-harness";
@@ -421,4 +422,60 @@ it("cash that was collected is returned by hand: the refund is recorded", async 
   await start({}, "cod");
   expect((await cancel()).body["refund"]).toMatchObject({ state: "refunded", amountMinor: TOTAL });
   expect(await h.recordsOf(orderId)).toMatchObject([{ amountMinor: TOTAL }]);
+});
+
+describe("what the order page is told", () => {
+  it("a paid order that has not shipped may be cancelled", async () => {
+    await start();
+    const body = await order();
+    expect(body["cancel"]).toEqual({ allowed: true, paid: true, shippedUnpaid: false });
+    expect(body).not.toHaveProperty("cancellation");
+  });
+
+  it("why it may not: shipped, a label, or over", async () => {
+    await start();
+    const picking = await fulfil(1, "picking");
+    const shipping = inner<ShippingController>(h.admin.shipping, "shipping");
+    const made = await shipping.create({
+      tenantId,
+      fulfillmentRef: picking,
+      packages: [{ reference: "1", itemRefs: [PRODUCT], weightGrams: 1 }],
+    });
+    const { shipmentId } = made.body as { readonly shipmentId: string };
+    await shipping.createLabel({ tenantId, shipmentId });
+    expect((await order())["cancel"]).toMatchObject({ allowed: false, blockedBy: "label" });
+    await fulfil(1, "shipped");
+    expect((await order())["cancel"]).toMatchObject({ allowed: false, blockedBy: "shipped" });
+  });
+
+  it("cash on delivery with the courier: allowed, and it says that it left", async () => {
+    await start({ unpaid: true }, "cod");
+    await fulfil(2, "shipped");
+    expect((await order())["cancel"]).toEqual({ allowed: true, paid: false, shippedUnpaid: true });
+  });
+
+  it("who cancelled it, when and why; the name, never the id", async () => {
+    await start();
+    await cancel({ reason: "inventory", note: "broken" }, { role: "operator" });
+    const body = await order();
+    expect(body["cancel"]).toMatchObject({ allowed: false, blockedBy: "closed" });
+    expect(body["cancellation"]).toEqual({
+      reason: "inventory",
+      note: "broken",
+      staffName: "Ahmed",
+      notifyCustomer: true,
+      at: "2026-12-01T10:00:00.000Z",
+    });
+    expect(JSON.stringify(body["cancellation"])).not.toContain("staff-op");
+  });
+
+  it("the page still opens when this cannot be read, and offers no cancellation", async () => {
+    await start();
+    vi.spyOn(InMemoryOrderCancellationRepository.prototype, "findByOrder").mockRejectedValue(
+      new Error("database away"),
+    );
+    const { status, body } = await h.send("GET", `/orders/${orderId}`);
+    expect(status).toBe(200);
+    expect(body["cancel"]).toEqual({ allowed: false, paid: false, shippedUnpaid: false });
+  });
 });

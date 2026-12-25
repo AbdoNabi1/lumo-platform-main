@@ -1959,28 +1959,31 @@ export function adminRoutes(
         );
         return {
           status: 200,
-          body: toOrderDetailDto(
-            order,
-            factsOfOrder(facts.byOrder, order.id.toString()),
-            paymentProvider,
-            orderRefundFieldsOf(
+          body: {
+            ...toOrderDetailDto(
               order,
-              records.records,
-              intentRemainingMinor,
-              unconfirmedRefund,
-              refundDetails,
+              factsOfOrder(facts.byOrder, order.id.toString()),
+              paymentProvider,
+              orderRefundFieldsOf(
+                order,
+                records.records,
+                intentRemainingMinor,
+                unconfirmedRefund,
+                refundDetails,
+              ),
+              refundRequests.requests,
+              lineImages,
+              annotations.byOrder.get(order.id.toString()),
+              view.entries.map((entry) =>
+                toTimelineEntryDto(entry, {
+                  actorRef: context.principal.id,
+                  canModerate: view.canModerate,
+                }),
+              ),
+              admin.partialFulfillmentEnabled === true,
             ),
-            refundRequests.requests,
-            lineImages,
-            annotations.byOrder.get(order.id.toString()),
-            view.entries.map((entry) =>
-              toTimelineEntryDto(entry, {
-                actorRef: context.principal.id,
-                canModerate: view.canModerate,
-              }),
-            ),
-            admin.partialFulfillmentEnabled === true,
-          ),
+            ...(await admin.orderCancel.viewOf(context.tenantId, order)),
+          },
         };
       },
     }),
