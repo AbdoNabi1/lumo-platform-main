@@ -1153,6 +1153,54 @@ describe("GET /inventory/adjustments — order_return rows (wave 3b-1b-3)", () =
     ]);
   });
 
+  it("refund rows have their own opt-in and carry the refund, the order and the person who asked", async () => {
+    const tenant = nextTenant();
+    const s = await stocked(tenant);
+    const [orderRef, refundRequestId] = [newId(), newId()];
+    ORDERS[tenant] = { [orderRef]: "#2043" };
+    await staffRow(tenant, s);
+    await returnRow(tenant, s, orderRef);
+    advance();
+    await wiring.inventory.adjustmentLog.claimOrderRefund(
+      {
+        id: newId(),
+        tenantId: tenant,
+        itemId: newId(),
+        productRef: s.productId,
+        variantRef: s.variantId,
+        warehouseId: s.warehouseId,
+        kind: "order_refund",
+        reason: "return_restock",
+        delta: 1,
+        onHandAfter: 8,
+        reservedAfter: 0,
+        actorId: STAFF_IDS.operator,
+        note: null,
+        orderRef,
+        refundRequestId,
+      },
+      tenant,
+      {},
+    );
+    const others = await history(tenant, "?includeOrderShipments=true&includeOrderReturns=true");
+    expect(kinds(others.body)).toEqual(["order_return", "receive"]);
+    expect(others.res.body).not.toMatch(/order_refund|refundRequestId/);
+    expect(kinds((await history(tenant, "?includeOrderRefunds=false")).body)).toEqual(["receive"]);
+    const { body } = await history(tenant, "?includeOrderRefunds=true");
+    expect(kinds(body)).toEqual(["order_refund", "receive"]);
+    expect(body.items[0]).toMatchObject({
+      delta: 1,
+      actorLabel: "Omar",
+      orderRef,
+      orderNumber: "#2043",
+      refundRequestId,
+    });
+    expect(body.items[0]).not.toHaveProperty("returnRequestId");
+    expect((await h.get("/inventory/adjustments?includeOrderRefunds=1", tenant)).statusCode).toBe(
+      422,
+    );
+  });
+
   it("opt-in: the return row carries returnRequestId, orderRef, orderNumber and the REAL actor label (never an id or email)", async () => {
     const tenant = nextTenant();
     const s = await stocked(tenant);

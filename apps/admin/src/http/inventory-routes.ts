@@ -222,6 +222,8 @@ export const inventoryAdjustmentsQuery = z
      * An older API strips this unknown key (zod objects strip), so a newer web against it simply gets no return rows.
      */
     includeOrderReturns: z.enum(["true", "false"]).optional(),
+    /** Opt-in to the system `order_refund` rows (wave 3b-2b-2), independent of the other two; absent ≡ `false`. */
+    includeOrderRefunds: z.enum(["true", "false"]).optional(),
   })
   .superRefine((query, ctx) => {
     if (query.variantId !== undefined && query.productId === undefined) {
@@ -307,6 +309,8 @@ export interface InventoryAdjustmentDto {
    * member who accepted the return (`actorLabel`).
    */
   readonly returnRequestId?: string;
+  /** `order_refund` rows only (wave 3b-2b-2): the refund that put the units back. OMITTED on every other kind. */
+  readonly refundRequestId?: string;
   readonly orderNumber?: string;
 }
 export interface InventoryAdjustmentsResponseDto {
@@ -372,6 +376,7 @@ export function toAdjustmentDto(
     ...(entry.orderRef != null ? { orderRef: entry.orderRef } : {}),
     ...(entry.fulfillmentOrderId != null ? { fulfillmentOrderId: entry.fulfillmentOrderId } : {}),
     ...(entry.returnRequestId != null ? { returnRequestId: entry.returnRequestId } : {}),
+    ...(entry.refundRequestId != null ? { refundRequestId: entry.refundRequestId } : {}),
     ...(orderNumber !== undefined ? { orderNumber } : {}),
   };
 }
@@ -417,9 +422,14 @@ async function resolveActorLabels(
   }
 }
 
+const ORDER_KINDS: ReadonlySet<StockAdjustmentKind> = new Set([
+  "order_shipment",
+  "order_return",
+  "order_refund",
+]);
+
 /**
- * ONE batched, tenant-scoped order-number lookup per history page, only for the system shipment rows that name an
- * order. A failure only costs the numbers (the UI then shows "Shipped" without number or link) — never a guess.
+ * ONE batched, tenant-scoped order-number lookup per history page, only for the system rows that name an order. A failure only costs the numbers (the UI then shows "Shipped" without number or link) — never a guess.
  */
 async function resolveOrderNumbers(
   admin: Pick<WiredAdmin, "orderNumbers">,
@@ -429,9 +439,7 @@ async function resolveOrderNumbers(
   const ids = [
     ...new Set(
       entries.flatMap((entry) =>
-        (entry.kind === "order_shipment" || entry.kind === "order_return") && entry.orderRef != null
-          ? [entry.orderRef]
-          : [],
+        ORDER_KINDS.has(entry.kind) && entry.orderRef != null ? [entry.orderRef] : [],
       ),
     ),
   ];
@@ -509,6 +517,9 @@ export function inventoryReadRoutes(admin: WiredAdmin): readonly RouteDefinition
             : {}),
           ...(query.includeOrderReturns !== undefined
             ? { includeOrderReturns: query.includeOrderReturns === "true" }
+            : {}),
+          ...(query.includeOrderRefunds !== undefined
+            ? { includeOrderRefunds: query.includeOrderRefunds === "true" }
             : {}),
         });
         if (response.status !== 200) return response;
