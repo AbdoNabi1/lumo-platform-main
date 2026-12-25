@@ -33,6 +33,7 @@ interface AdjustmentRow {
   readonly orderRef: string | null;
   readonly fulfillmentOrderId: string | null;
   readonly returnRequestId: string | null;
+  readonly refundRequestId: string | null;
   readonly createdAt: Date;
 }
 
@@ -81,6 +82,7 @@ export class PrismaInventoryAdjustmentLog implements InventoryAdjustmentLog {
           ? { fulfillmentOrderId: entry.fulfillmentOrderId }
           : {}),
         ...(entry.returnRequestId != null ? { returnRequestId: entry.returnRequestId } : {}),
+        ...(entry.refundRequestId != null ? { refundRequestId: entry.refundRequestId } : {}),
       })),
     });
   }
@@ -159,8 +161,39 @@ export class PrismaInventoryAdjustmentLog implements InventoryAdjustmentLog {
     return rows.length === 1;
   }
 
+  /** The twin of {@link claimOrderReturn} on `(tenant_id, refund_request_id, item_id) WHERE kind = 'order_refund'`. */
+  async claimOrderRefund(
+    entry: InventoryAdjustmentAppend,
+    tenantId: string,
+    tx: unknown,
+  ): Promise<boolean> {
+    if (tx === undefined || tx === null) {
+      throw new Error(
+        "PrismaInventoryAdjustmentLog.claimOrderRefund requires the stock transaction client: the claim is part of the stock transaction.",
+      );
+    }
+    assertAdjustmentAppend(entry, tenantId);
+    if (entry.kind !== "order_refund") {
+      throw new Error("claimOrderRefund only claims kind 'order_refund' rows");
+    }
+    const client = tx as TransactionClient;
+    const rows = await client.$queryRaw<{ id: string }[]>`
+      INSERT INTO "inventory"."inventory_adjustments"
+        ("id", "tenant_id", "item_id", "product_ref", "variant_ref", "warehouse_id", "kind", "reason", "delta",
+         "on_hand_after", "reserved_after", "actor_id", "note", "order_ref", "refund_request_id")
+      VALUES
+        (${entry.id}::uuid, ${entry.tenantId}, ${entry.itemId}::uuid, ${entry.productRef}, ${entry.variantRef},
+         ${entry.warehouseId}, 'order_refund', ${entry.reason}, ${entry.delta}::integer,
+         ${entry.onHandAfter}::integer, ${entry.reservedAfter}::integer, ${entry.actorId}, ${entry.note},
+         ${entry.orderRef ?? null}, ${entry.refundRequestId ?? null}::uuid)
+      ON CONFLICT ("tenant_id", "refund_request_id", "item_id") WHERE "kind" = 'order_refund'
+      DO NOTHING
+      RETURNING "id"`;
+    return rows.length === 1;
+  }
+
   /**
-   * Every system ledger row (`order_shipment` + `order_return`) of one order under EXACTLY the given order_ref
+   * Every system ledger row (`order_shipment`, `order_return`, `order_refund`) of one order under EXACTLY the given order_ref
    * spellings. Raw SQL with the kind list written as a literal: Postgres can use the partial index
    * `inventory_adjustments_order_ledger_idx` only when the WHERE provably implies its predicate, which a bound
    * parameter list would not. The tenant predicate is explicit (the tenant-where scanner does not read `$queryRaw`;
@@ -183,11 +216,12 @@ export class PrismaInventoryAdjustmentLog implements InventoryAdjustmentLog {
              "variant_ref" AS "variantRef", "warehouse_id" AS "warehouseId", "kind", "reason", "delta",
              "on_hand_after" AS "onHandAfter", "reserved_after" AS "reservedAfter", "actor_id" AS "actorId", "note",
              "order_ref" AS "orderRef", "fulfillment_order_id" AS "fulfillmentOrderId",
-             "return_request_id" AS "returnRequestId", "created_at" AS "createdAt"
+             "return_request_id" AS "returnRequestId", "refund_request_id" AS "refundRequestId",
+             "created_at" AS "createdAt"
         FROM "inventory"."inventory_adjustments"
        WHERE "tenant_id" = ${tenantId}
          AND "order_ref" = ANY(${refs}::text[])
-         AND "kind" IN ('order_shipment', 'order_return')
+         AND "kind" IN ('order_shipment', 'order_return', 'order_refund')
        ORDER BY "created_at" ASC, "id" ASC`;
     return rows.map(toEntry);
   }
@@ -284,6 +318,7 @@ function toEntry(row: AdjustmentRow): InventoryAdjustmentEntry {
     ...(row.fulfillmentOrderId !== null ? { fulfillmentOrderId: row.fulfillmentOrderId } : {}),
     // loose `!= null`: rows from an older shape (and test mocks) have no such field at all, never emit `undefined`
     ...(row.returnRequestId != null ? { returnRequestId: row.returnRequestId } : {}),
+    ...(row.refundRequestId != null ? { refundRequestId: row.refundRequestId } : {}),
     createdAt: row.createdAt,
   };
 }

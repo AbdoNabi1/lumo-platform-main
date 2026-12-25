@@ -107,6 +107,7 @@ describe("receive stock history", () => {
       claimOrderShipment: app.adjustments.claimOrderShipment.bind(app.adjustments),
       findOrderShipments: app.adjustments.findOrderShipments.bind(app.adjustments),
       claimOrderReturn: app.adjustments.claimOrderReturn.bind(app.adjustments),
+      claimOrderRefund: app.adjustments.claimOrderRefund.bind(app.adjustments),
       findOrderLedger: app.adjustments.findOrderLedger.bind(app.adjustments),
     };
     const { ReceiveStock } = await import("./receive-stock.use-case");

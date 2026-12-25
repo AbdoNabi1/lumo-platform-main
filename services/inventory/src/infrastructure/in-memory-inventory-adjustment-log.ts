@@ -114,18 +114,35 @@ export class InMemoryInventoryAdjustmentLog implements InventoryAdjustmentLog {
     tenantId: string,
     tx: unknown,
   ): Promise<boolean> {
+    return this.claimRestock("order_return", "returnRequestId", entry, tenantId, tx);
+  }
+
+  /** Twin of the Prisma `claimOrderRefund`: the same rules on the (tenant, refund, item) key. */
+  claimOrderRefund(
+    entry: InventoryAdjustmentAppend,
+    tenantId: string,
+    tx: unknown,
+  ): Promise<boolean> {
+    return this.claimRestock("order_refund", "refundRequestId", entry, tenantId, tx);
+  }
+
+  private claimRestock(
+    kind: "order_return" | "order_refund",
+    source: "returnRequestId" | "refundRequestId",
+    entry: InventoryAdjustmentAppend,
+    tenantId: string,
+    tx: unknown,
+  ): Promise<boolean> {
     return new Promise((resolve) => {
       assertAdjustmentAppend(entry, tenantId);
-      if (entry.kind !== "order_return") {
-        throw new Error("claimOrderReturn only claims kind 'order_return' rows");
-      }
-      // PostgreSQL compares uuid columns by value, so the UUID key parts (return id, item id) and the history-row id
+      if (entry.kind !== kind) throw new Error(`only '${kind}' rows are claimed here`);
+      // PostgreSQL compares uuid columns by value, so the UUID key parts (source id, item id) and the history-row id
       // are compared canonically here; the tenant stays an exact string, like `order_ref` everywhere.
       const exists = this.rows.some(
         (row) =>
-          row.kind === "order_return" &&
+          row.kind === kind &&
           row.tenantId === tenantId &&
-          sameUuid(row.returnRequestId, entry.returnRequestId) &&
+          sameUuid(row[source], entry[source]) &&
           sameUuid(row.itemId, entry.itemId),
       );
       if (exists) {
@@ -146,7 +163,7 @@ export class InMemoryInventoryAdjustmentLog implements InventoryAdjustmentLog {
   }
 
   /**
-   * Twin of the Prisma `findOrderLedger`: both system kinds of the order under EXACTLY the given order_ref strings
+   * Twin of the Prisma `findOrderLedger`: the three system kinds of the order under EXACTLY the given order_ref strings
    * (case sensitive, like `= ANY(text[])`), oldest first then by id, returned as copies. `tx` is accepted for port
    * parity; the in-memory store has no transaction-scoped read.
    */
@@ -162,7 +179,7 @@ export class InMemoryInventoryAdjustmentLog implements InventoryAdjustmentLog {
         .filter(
           (row) =>
             row.tenantId === tenantId &&
-            (row.kind === "order_shipment" || row.kind === "order_return") &&
+            ["order_shipment", "order_return", "order_refund"].includes(row.kind) &&
             row.orderRef != null &&
             refs.has(row.orderRef),
         )

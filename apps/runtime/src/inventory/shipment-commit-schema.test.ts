@@ -154,12 +154,13 @@ describe("six-kind bridge (3b-1b-3 T1a)", () => {
   it("a six-kind row without definition is not ready", async () => {
     await expect(verdict(null)).resolves.toEqual({ ready: false, missing: ["check:kind"] });
   });
-  it("the probe statement names exactly ONE new object: the return_request_id column (T1b); no CHECK, index or returns object", async () => {
+  it("of the return and refund objects the probe names only the two columns the client reads", async () => {
     const { core, calls } = coreAnswering(async () => ALL);
     await probeShipmentCommitSchema(core);
     const sql = calls[0]?.sql ?? "";
     expect(sql.match(/return_request_id/g)).toHaveLength(1);
-    expect(sql).not.toMatch(/order_return|order_ledger|returns\./);
+    expect(sql.match(/refund_request_id/g)).toHaveLength(1);
+    expect(sql).not.toMatch(/order_return|order_refund|order_ledger|returns\./);
     expect(sql.match(/c\.table_name = 'inventory_adjustments'/g)).toHaveLength(1);
     expect(sql.match(/t\.relname = 'inventory_adjustments'/g)).toHaveLength(3);
   });
@@ -171,8 +172,8 @@ describe("six-kind bridge (3b-1b-3 T1a)", () => {
 });
 
 describe("probeShipmentCommitSchema", () => {
-  it("lists exactly the nine items the migrations create (the shipment eight + the return_request_id column)", () => {
-    expect(SHIPMENT_COMMIT_SCHEMA_ITEMS).toHaveLength(9);
+  it("lists exactly the ten items the migrations create (the shipment eight + the return and refund columns)", () => {
+    expect(SHIPMENT_COMMIT_SCHEMA_ITEMS).toHaveLength(10);
     expect([...SHIPMENT_COMMIT_SCHEMA_ITEMS].sort()).toEqual(
       [
         "check:kind",
@@ -183,12 +184,13 @@ describe("probeShipmentCommitSchema", () => {
         "column:inventory.inventory_adjustments.fulfillment_order_id",
         "column:inventory.inventory_adjustments.order_ref",
         "column:inventory.inventory_adjustments.return_request_id",
+        "column:inventory.inventory_adjustments.refund_request_id",
         "index:unique",
       ].sort(),
     );
   });
 
-  it("is ready when the catalog returns all nine items", async () => {
+  it("is ready when the catalog returns all ten items", async () => {
     const { core, calls } = coreAnswering(async () => ALL);
 
     await expect(probeShipmentCommitSchema(core)).resolves.toEqual({ ready: true, missing: [] });
@@ -490,14 +492,14 @@ describe("probeShipmentCommitSchema", () => {
       expect(calls[0]?.values).toEqual([]);
     });
 
-    it("matches exactly the six schema/table/column pairs (Sol 3 #3 + the T1b return_request_id column)", async () => {
+    it("matches exactly the seven schema/table/column pairs", async () => {
       const sql = await statement();
 
       expect(sql).toMatch(
         /table_schema = 'fulfillment'\s+AND\s+c?\.?table_name = 'fulfillment_orders'\s+AND\s+c?\.?column_name IN \('dispatched_at', 'manual_carrier_name', 'tracking_url'\)/,
       );
       expect(sql).toMatch(
-        /table_schema = 'inventory'\s+AND\s+c?\.?table_name = 'inventory_adjustments'\s+AND\s+c?\.?column_name IN \('order_ref', 'fulfillment_order_id', 'return_request_id'\)/,
+        /table_schema = 'inventory'\s+AND\s+c?\.?table_name = 'inventory_adjustments'\s+AND\s+c?\.?column_name IN \('order_ref', 'fulfillment_order_id', 'return_request_id', 'refund_request_id'\)/,
       );
     });
 

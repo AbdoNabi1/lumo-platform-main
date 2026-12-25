@@ -23,6 +23,8 @@ export interface CommitHooks {
   claim?: (nth: number) => boolean | undefined;
   /** Runs before each `claimOrderReturn` (the returns restock); same contract as `claim`. */
   claimReturn?: (nth: number) => boolean | undefined;
+  /** Runs before each `claimOrderRefund`; same contract as `claim`. */
+  claimRefund?: (nth: number) => boolean | undefined;
   /** Runs before each `findByProduct`; throw to fail the read. */
   beforeFind?: (productId: string) => void;
 }
@@ -45,6 +47,7 @@ export function buildCommitApp(
   let saves = 0;
   let claims = 0;
   let returnClaims = 0;
+  let refundClaims = 0;
 
   const items = Object.create(app.items) as InventoryItemRepository;
   items.save = async (item, tenantId, tx) => {
@@ -79,6 +82,13 @@ export function buildCommitApp(
       const forced = hooks.claimReturn?.(returnClaims);
       if (forced !== undefined) return forced;
       return app.adjustments.claimOrderReturn(entry, tenantId, tx);
+    },
+    claimOrderRefund: async (entry, tenantId, tx) => {
+      refundClaims += 1;
+      calls.push(`claimRefund:${entry.itemId}`);
+      const forced = hooks.claimRefund?.(refundClaims);
+      if (forced !== undefined) return forced;
+      return app.adjustments.claimOrderRefund(entry, tenantId, tx);
     },
     findOrderLedger: (tenantId, orderRefs, tx) => {
       calls.push("findOrderLedger");

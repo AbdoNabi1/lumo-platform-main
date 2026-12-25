@@ -18,11 +18,12 @@ import type { RuntimeCore } from "../composition";
  */
 
 /**
- * The nine things the worker's generated client needs, as the probe names them: the eight of migration
+ * The ten things the worker's generated client needs, as the probe names them: the eight of migration
  * `20261213000000_inventory_order_shipment`, plus (3b-1b-3 T1b) the `return_request_id` column of
  * `20261214000000_returns_restock` — the newly generated `inventory_adjustments` model selects it on EVERY read, so a
- * worker on a database without it would fail each shipment event. Only the COLUMN is probed: the order_return CHECK
- * and the two partial indexes of that migration are never read by the worker.
+ * worker on a database without it would fail each shipment event - and for the same reason the `refund_request_id`
+ * column of `20261217000000_order_refund_restock`. Only the COLUMNS are probed: the CHECKs and partial indexes of those
+ * two migrations are never read by the worker.
  */
 export const SHIPMENT_COMMIT_SCHEMA_ITEMS: readonly string[] = [
   "column:fulfillment.fulfillment_orders.dispatched_at",
@@ -31,6 +32,7 @@ export const SHIPMENT_COMMIT_SCHEMA_ITEMS: readonly string[] = [
   "column:inventory.inventory_adjustments.order_ref",
   "column:inventory.inventory_adjustments.fulfillment_order_id",
   "column:inventory.inventory_adjustments.return_request_id",
+  "column:inventory.inventory_adjustments.refund_request_id",
   "check:kind",
   "check:order_shipment",
   "index:unique",
@@ -60,7 +62,7 @@ export interface ShipmentCommitSchemaStatus {
  * `delta < 0` bare. Only whitespace is normalised before comparing (see {@link normalizeCheckDefinition}).
  */
 // Deploy this bridge to every worker before widening the CHECK; never roll back to a five-kind-only worker.
-// Besides the shipment schema this probe attests exactly ONE return object: the return_request_id column (T1b).
+// Besides the shipment schema this probe attests only the return_request_id and refund_request_id columns.
 export const KIND_CHECK_FIVE_KINDS =
   "CHECK ((kind = ANY (ARRAY['receive'::text, 'adjust'::text, 'transfer_out'::text, " +
   "'transfer_in'::text, 'order_shipment'::text])))";
@@ -127,7 +129,7 @@ export async function probeShipmentCommitSchema(
               AND c.column_name IN ('dispatched_at', 'manual_carrier_name', 'tracking_url'))
           OR (c.table_schema = 'inventory'
               AND c.table_name = 'inventory_adjustments'
-              AND c.column_name IN ('order_ref', 'fulfillment_order_id', 'return_request_id'))
+              AND c.column_name IN ('order_ref', 'fulfillment_order_id', 'return_request_id', 'refund_request_id'))
       UNION ALL
       SELECT 'check:kind', pg_get_constraintdef(k.oid)
         FROM pg_constraint k

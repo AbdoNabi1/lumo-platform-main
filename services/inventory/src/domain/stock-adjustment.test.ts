@@ -39,6 +39,7 @@ describe("stock adjustment vocabulary", () => {
       transfer_in: "correction",
       order_shipment: "correction",
       order_return: "return_restock",
+      order_refund: "return_restock",
     });
     expect(Object.keys(DEFAULT_REASON_BY_KIND).sort()).toEqual([...STOCK_ADJUSTMENT_KINDS].sort());
   });
@@ -61,6 +62,7 @@ describe("stock adjustment vocabulary", () => {
       "transfer_in",
       "order_shipment",
       "order_return",
+      "order_refund",
     ]);
     expect(isStockAdjustmentKind("order_shipment")).toBe(true);
     expect(isStockAdjustmentKind("order_return")).toBe(true);
@@ -221,6 +223,38 @@ describe("assertAdjustmentAppend", () => {
       expect(() =>
         assertAdjustmentAppend({ ...valid, kind, returnRequestId: fid(0x601) }, TENANT_A),
       ).toThrow();
+    }
+  });
+
+  const orderRefund: InventoryAdjustmentAppend = {
+    ...orderReturn,
+    kind: "order_refund",
+    returnRequestId: null,
+    refundRequestId: fid(0x701),
+  };
+
+  it("order_refund is the twin of order_return with a refund id", () => {
+    expect(() => assertAdjustmentAppend(orderRefund, TENANT_A)).not.toThrow();
+  });
+
+  it.each([
+    ["a blank orderRef", { orderRef: " \t" }],
+    ["no refundRequestId", { refundRequestId: null }],
+    ["a non-UUID refundRequestId", { refundRequestId: "not-a-uuid" }],
+    ["a returnRequestId", { returnRequestId: fid(0x601) }],
+    ["a fulfillmentOrderId", { fulfillmentOrderId: fid(0x501) }],
+    ["a negative delta", { delta: -2 }],
+    ["another reason", { reason: "correction" as const }],
+    ["a blank actorId", { actorId: "\n" }],
+  ])("order_refund refuses %s", (_label, override) => {
+    expect(() => assertAdjustmentAppend({ ...orderRefund, ...override }, TENANT_A)).toThrow();
+  });
+
+  it("a refundRequestId on any other kind is refused", () => {
+    for (const entry of [valid, shipment, orderReturn]) {
+      expect(() =>
+        assertAdjustmentAppend({ ...entry, refundRequestId: fid(0x701) }, TENANT_A),
+      ).toThrow(/refundRequestId|order_shipment\/order_return/);
     }
   });
 

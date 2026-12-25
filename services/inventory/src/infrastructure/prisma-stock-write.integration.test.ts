@@ -182,6 +182,7 @@ describe.runIf(Boolean(databaseUrl))("staff stock writes (integration)", () => {
       findOrderShipments: (fulfillmentOrderId, tenant, tx) =>
         app.adjustments.findOrderShipments(fulfillmentOrderId, tenant, tx),
       claimOrderReturn: (entry, tenant, tx) => app.adjustments.claimOrderReturn(entry, tenant, tx),
+      claimOrderRefund: (entry, tenant, tx) => app.adjustments.claimOrderRefund(entry, tenant, tx),
       findOrderLedger: (tenant, orderRefs, tx) =>
         app.adjustments.findOrderLedger(tenant, orderRefs, tx),
     };

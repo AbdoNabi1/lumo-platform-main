@@ -227,6 +227,11 @@ model OrderRefundRequestLine {
   source      String
   quantity    Int
   amountMinor Int    @map("amount_minor")
+  /// The stock row and warehouse staff send the units back to; both null = not put back. A bare id, never an FK.
+  restockItemId      String? @map("restock_item_id") @db.Uuid
+  restockWarehouseId String? @map("restock_warehouse_id")
+  /// How many units really went back; null until the refund is confirmed as paid.
+  restockedQuantity  Int?    @map("restocked_quantity")
 
   request OrderRefundRequest @relation(fields: [tenantId, requestId], references: [tenantId, id], onDelete: Restrict, map: "order_refund_request_lines_request_fkey")
 
