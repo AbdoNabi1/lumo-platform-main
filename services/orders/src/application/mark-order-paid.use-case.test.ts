@@ -44,7 +44,7 @@ function wire(shadow?: PaymentTruthShadowPort, paymentVerification?: PaymentVeri
     shadow,
     paymentVerification,
   });
-  return { placeOrder, markOrderPaid };
+  return { placeOrder, markOrderPaid, orders };
 }
 
 async function placeAnOrder(placeOrder: PlaceOrder): Promise<string> {
@@ -163,5 +163,23 @@ describe("MarkOrderPaid (Sprint A1 — Payment Truth Foundation)", () => {
     await markOrderPaid.execute({ tenantId: "tenant-a", orderId, paymentRef: "payment-xyz" });
 
     expect(seen).toEqual([{ orderId, paymentRef: "payment-xyz" }]);
+  });
+
+  it("staff cannot mark a cancelled order paid: only the payment's own event may (wave 3b-3b)", async () => {
+    const { placeOrder, markOrderPaid, orders } = wire();
+    const orderId = await placeAnOrder(placeOrder);
+    const order = await orders.findById(orderId, "tenant-a");
+    order?.cancel("evt-cancel", clock.now());
+    if (order) await orders.save(order, "tenant-a");
+
+    const result = await markOrderPaid.execute({
+      tenantId: "tenant-a",
+      orderId,
+      paymentRef: "payment-1",
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.message).toMatch(/cannot be paid from status "cancelled"/);
+    expect((await orders.findById(orderId, "tenant-a"))?.history).toHaveLength(2);
   });
 });

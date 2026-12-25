@@ -10,6 +10,7 @@ import { PlaceOrder } from "../application/place-order.use-case";
 import { RecordCheckoutPayment } from "../application/record-checkout-payment.use-case";
 import { Order } from "../domain/order";
 import { OrderItem } from "../domain/order-item";
+import { derivePaymentStatus, isOpenOrder } from "../domain/order-statuses";
 import { AddressSnapshot } from "../domain/value-objects/address-snapshot";
 import { OrderNumber } from "../domain/value-objects/order-number";
 import { OrderTotalsSnapshot } from "../domain/value-objects/order-totals-snapshot";
@@ -250,5 +251,105 @@ describe("PaymentCapturedConsumer (first real cross-context flow)", () => {
     await expect(consumer.handle(capturedEvent(orderId, "msg-2"))).resolves.toBeUndefined();
 
     expect((await orders.findById(orderId, "tenant-a"))?.status).toBe("payment_received");
+  });
+});
+
+describe("the customer paid after the order was cancelled (wave 3b-3b)", () => {
+  const ORDER = "order-late";
+  const read = async (orders: InMemoryOrderRepository) => {
+    const order = await orders.findById(ORDER, "tenant-a");
+    if (order === null) throw new Error("order lost");
+    return order;
+  };
+  /** Cancelled at `at`; by default later than the clock that records the payment, as with two servers. */
+  const cancelled = async (at = new Date("2026-07-05T00:00:00.500Z"), closed = false) => {
+    const wired = wire();
+    await orderAwaitingCapture(wired.orders, ORDER);
+    const order = await read(wired.orders);
+    order.cancel("evt-cancel", at);
+    if (closed) order.close("evt-close", at);
+    await wired.orders.save(order, "tenant-a");
+    return { ...wired, sent: wired.outbox.snapshot().length };
+  };
+
+  it("keeps the order cancelled and says the money is here", async () => {
+    const { consumer, orders } = await cancelled();
+
+    await consumer.handle(capturedEvent(ORDER));
+
+    const order = await read(orders);
+    expect(order.status).toBe("cancelled");
+    expect(isOpenOrder(order.history)).toBe(false);
+    expect(derivePaymentStatus(order.history)).toBe("paid");
+    expect(order.paymentRef).toBe("intent-1");
+    expect(order.history.map((e) => e.type).slice(-3)).toEqual([
+      "cancelled",
+      "payment_received",
+      "cancelled",
+    ]);
+  });
+
+  it("dates the rows one after the other, whatever the clock says: storage sorts them by time", async () => {
+    const { consumer, orders } = await cancelled();
+
+    await consumer.handle(capturedEvent(ORDER));
+
+    const times = (await read(orders)).history.slice(-3).map((e) => e.occurredAt.getTime());
+    expect(times[1]).toBeGreaterThan(times[0] ?? Infinity);
+    expect(times[2]).toBeGreaterThan(times[1] ?? Infinity);
+  });
+
+  it("dates the payment when it was recorded, when that is later than the cancellation", async () => {
+    const { consumer, orders } = await cancelled(new Date("2026-07-01T00:00:00.000Z"));
+
+    await consumer.handle(capturedEvent(ORDER));
+
+    const paid = (await read(orders)).history.find((e) => e.type === "payment_received");
+    expect(paid?.occurredAt).toEqual(clock.now());
+  });
+
+  it("announces nothing: no second cancellation mail, no sale", async () => {
+    const { consumer, outbox, sent } = await cancelled();
+
+    await consumer.handle(capturedEvent(ORDER));
+
+    expect(outbox.snapshot()).toHaveLength(sent);
+  });
+
+  it("changes nothing the second time", async () => {
+    const { consumer, orders } = await cancelled();
+    await consumer.handle(capturedEvent(ORDER, "msg-1"));
+    const rows = (await read(orders)).history.length;
+
+    await consumer.handle(capturedEvent(ORDER, "msg-2"));
+
+    expect((await read(orders)).history).toHaveLength(rows);
+  });
+
+  it("a cancelled order that was closed stays closed", async () => {
+    const { consumer, orders } = await cancelled(undefined, true);
+
+    await consumer.handle(capturedEvent(ORDER));
+
+    expect((await read(orders)).status).toBe("closed");
+    expect(derivePaymentStatus((await read(orders)).history)).toBe("paid");
+  });
+
+  it("an order paid first and cancelled later takes a repeat of its own payment, and refuses another one", async () => {
+    const { consumer, orders } = wire();
+    await orderAwaitingCapture(orders, ORDER);
+    await consumer.handle(capturedEvent(ORDER, "msg-1"));
+    const order = await read(orders);
+    order.cancelByStaff("evt-cancel", clock.now());
+    await orders.save(order, "tenant-a");
+    const rows = order.history.length;
+
+    await consumer.handle(capturedEvent(ORDER, "msg-2"));
+    await expect(
+      consumer.handle({ ...capturedEvent(ORDER, "msg-3"), aggregateId: "intent-2" }),
+    ).rejects.toThrow(/another payment/);
+
+    expect((await read(orders)).history).toHaveLength(rows);
+    expect((await read(orders)).paymentRef).toBe("intent-1");
   });
 });

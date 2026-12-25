@@ -26,6 +26,8 @@ export interface PaymentCapturedConsumerDeps {
  *   — Payment Truth Foundation) → SUCCESS (duplicate delivery that slipped past the inbox — the
  *   effect already holds). Detected via `Order.completePayment`'s own transition-error message for
  *   either terminal-for-payment status.
+ * - Order cancelled before the customer paid → recorded, the order stays cancelled, and staff can refund it
+ *   (wave 3b-3b, `Order.recordLatePayment`). A repeat changes nothing.
  * - Order not found → THROW (retryable): `order.placed` and the capture may race across
  *   contexts; the retry schedule absorbs the ordering gap.
  * - **No tenant on the envelope → THROW** (G-64). `MarkOrderPaid` is scoped by the envelope's own
@@ -49,6 +51,7 @@ export class PaymentCapturedConsumer implements EventHandler<PaymentCapturedPayl
       tenantId,
       orderId: event.payload.orderRef,
       paymentRef: event.aggregateId, // the payment intent id
+      moneyWasTaken: true,
     });
     if (result.ok) {
       return;

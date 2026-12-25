@@ -11,6 +11,7 @@ import { OrderRefunded } from "./events/order-refunded.event";
 import { OrderTransitioned } from "./events/order-transitioned.event";
 import { canTransition, OrderEvent, type OrderEventType } from "./order-event";
 import { OrderItem, type RefundedUnits } from "./order-item";
+import { CANCELLED_EVENT_TYPE, PAID_EVENT_TYPES } from "./order-statuses";
 import type { RefundPolicy } from "./refund-policy";
 import type { AddressSnapshot } from "./value-objects/address-snapshot";
 import type { OrderNumber } from "./value-objects/order-number";
@@ -241,6 +242,35 @@ export class Order extends AggregateRoot<OrderProps> {
       return;
     }
     throw new BusinessRuleError(`Order cannot be paid from status "${this.status}"`);
+  }
+
+  /** Whether the order was ever cancelled (it may be closed since). */
+  get wasCancelled(): boolean {
+    return this.props.history.some((entry) => entry.type === CANCELLED_EVENT_TYPE);
+  }
+
+  /**
+   * The customer paid after the order was cancelled: their payment page outlives the order (wave 3b-3b). Two rows are
+   * added, the payment and then the order's own status again, so the LAST row, which every version of this code reads as
+   * the status, still says cancelled and nothing can ship, while the payment reads as received and can be refunded.
+   * Dated after the last row whatever this server's clock says, because storage orders the history by time. Raises no
+   * event: nobody is told of a second cancellation or of a sale. Returns false when this payment is already recorded.
+   */
+  recordLatePayment(paymentRef: string, nextEventId: () => string, occurredAt: Date): boolean {
+    if (!this.wasCancelled) {
+      throw new BusinessRuleError(`Order is not cancelled but "${this.status}"`);
+    }
+    if (this.props.history.some((entry) => PAID_EVENT_TYPES.includes(entry.type))) {
+      if (this.props.paymentRef === paymentRef) return false;
+      throw new BusinessRuleError("The cancelled order was already paid by another payment");
+    }
+    const standing = this.status;
+    const last = Math.max(...this.props.history.map((entry) => entry.occurredAt.getTime()));
+    const paidAt = Math.max(occurredAt.getTime(), last + 1);
+    this.record("payment_received", nextEventId(), new Date(paidAt));
+    this.record(standing, nextEventId(), new Date(paidAt + 1));
+    this.props.paymentRef = paymentRef;
+    return true;
   }
 
   refund(policy: RefundPolicy, eventId: string, occurredAt: Date): void {
