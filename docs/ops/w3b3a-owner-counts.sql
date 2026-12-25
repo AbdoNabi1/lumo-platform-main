@@ -55,9 +55,8 @@ WHERE EXISTS (SELECT 1 FROM inventory.reservations r
               WHERE r.reference = c.order_id::text AND r.tenant_id = c.tenant_id)
 LIMIT 200;
 
--- BLOCK 4 - any day after: cancelled orders whose money has not all gone back. Rows are not an error by themselves: staff
--- may have chosen "Refund later". `cancelled_from_page = false`, or money that arrived after the cancellation, needs a look:
--- the order page may say there is nothing to refund, and then it goes back from the provider's own dashboard.
+-- BLOCK 4 - any day after: cancelled orders whose RECORDED money has not all gone back. Rows are not an error by themselves:
+-- staff may have chosen "Refund later". It cannot show a payment that arrived after the cancellation; BLOCK 5 is for those.
 SELECT i.tenant_id, o.order_number, i.provider, i.status AS payment, round(i.amount_minor / 100.0, 2) AS amount, i.currency,
   e.cancelled_at, c.order_id IS NOT NULL AS cancelled_from_page, c.reason
 FROM payments.payment_intents i
@@ -66,5 +65,20 @@ JOIN (SELECT tenant_id, order_id, max(occurred_at) AS cancelled_at FROM orders.o
       WHERE type = 'cancelled' GROUP BY tenant_id, order_id) e ON e.order_id = o.id AND e.tenant_id = o.tenant_id
 LEFT JOIN orders.order_cancellations c ON c.order_id = o.id AND c.tenant_id = o.tenant_id
 WHERE i.status IN ('captured', 'partially_refunded')
+ORDER BY e.cancelled_at DESC
+LIMIT 200;
+
+-- BLOCK 5 - any day, also BEFORE this release: cancelled orders whose customer had an online payment page open.
+-- A payment made there after the cancellation is refused by the platform and recorded nowhere (fixed in wave 3b-3b), so no
+-- query can say who paid. Look each `look_for` up in the provider's dashboard (Paymob: the order id). Paid there = return it
+-- from that dashboard. No rows = nobody can be affected.
+SELECT i.tenant_id, o.order_number, i.provider, i.psp_reference AS look_for, round(i.amount_minor / 100.0, 2) AS amount,
+  i.currency, i.created_at AS opened_at, e.cancelled_at
+FROM payments.payment_intents i
+JOIN orders.orders o ON o.id::text = i.order_ref AND o.tenant_id = i.tenant_id
+JOIN (SELECT tenant_id, order_id, max(occurred_at) AS cancelled_at FROM orders.order_events
+      WHERE type = 'cancelled' GROUP BY tenant_id, order_id) e ON e.order_id = o.id AND e.tenant_id = o.tenant_id
+WHERE i.provider NOT IN ('cod', 'manual') AND i.psp_reference IS NOT NULL
+  AND i.status NOT IN ('captured', 'partially_refunded', 'refunded')
 ORDER BY e.cancelled_at DESC
 LIMIT 200;

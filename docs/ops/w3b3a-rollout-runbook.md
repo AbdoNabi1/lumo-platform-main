@@ -1,6 +1,6 @@
 # Wave 3b-3a rollout runbook: cancel an order from its page
 
-Owner queries: `w3b3a-owner-counts.sql` (blocks 1–4). Rehearsed by the lead on 2026-12-25 on a disposable local Postgres 16: the 96
+Owner queries: `w3b3a-owner-counts.sql` (blocks 1–5). Rehearsed by the lead on 2026-12-25 on a disposable local Postgres 16: the 96
 earlier migrations, block 1, the apply script, a second apply ("already exists"), block 2; blocks 2–4 on the database of the browser
 run, and block 3 against rows broken on purpose. Supabase itself is not rehearsed (**UNVERIFIED**).
 
@@ -110,8 +110,9 @@ No order is cancelled in production as a test. After the first real one, BLOCK 3
 
 ## 7. After checks
 
-BLOCKS 3 and 4 the same day and the next day. Any row in BLOCK 3 goes to Opus. A row in BLOCK 4 is money that is still with the shop:
-ask whether that was the choice.
+BLOCKS 3, 4 and 5 the same day and the next day. Any row in BLOCK 3 goes to Opus. A row in BLOCK 4 is money that is still with the shop:
+ask whether that was the choice. Every row in BLOCK 5 is looked up in the provider's dashboard: until wave 3b-3b a payment made after
+the cancellation is refused by the platform and recorded nowhere, so only the dashboard shows it.
 
 ## 8. Rollback
 
