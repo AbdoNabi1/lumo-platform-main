@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { PaymentProvider } from "@platform/contracts";
 import { PrismaOutboxStore, PrismaUnitOfWork } from "@platform/db";
 import { createTestPrismaClient } from "@platform/db/testing";
@@ -21,40 +21,49 @@ const databaseUrl = process.env["DATABASE_URL_TEST"];
 
 describe.runIf(Boolean(databaseUrl))("a provider's callback on Postgres", () => {
   const tenantId = `tenant-webhook-${crypto.randomUUID()}`;
-  const prisma = createTestPrismaClient(databaseUrl);
   const clock = { now: () => new Date() };
   const idGenerator = { generate: () => crypto.randomUUID() };
-  const outbox = new OutboxWriter({
-    store: new PrismaOutboxStore(prisma),
-    translator: new PaymentEventTranslator(),
-    serializer: new InMemoryEventSerializer(),
-    clock,
-    producer: "payments",
+
+  // Opened in `beforeAll`, never in the describe body: vitest runs that body even when the suite is skipped.
+  function wire() {
+    const prisma = createTestPrismaClient(databaseUrl);
+    const outbox = new OutboxWriter({
+      store: new PrismaOutboxStore(prisma),
+      translator: new PaymentEventTranslator(),
+      serializer: new InMemoryEventSerializer(),
+      clock,
+      producer: "payments",
+    });
+    const intents = new PrismaPaymentIntentRepository({
+      prisma,
+      outbox,
+      context: rootEventContext(idGenerator),
+    });
+    const deps = {
+      intents,
+      unitOfWork: new PrismaUnitOfWork(prisma),
+      idGenerator,
+      clock,
+      // Paymob's shape; no callback ever calls the provider itself.
+      providers: staticProviders({} as PaymentProvider, {
+        settlesAtPayTime: true,
+        deliversWebhooks: true,
+        requiresMerchantCredentials: true,
+        chargesOffSession: false,
+      }),
+    };
+    const webhook = new RecordWebhook({
+      ...deps,
+      processedWebhooks: new PrismaProcessedWebhookStore(prisma),
+      captureSettlement: new CapturePaymentLifecycle(deps),
+    });
+    return { prisma, intents, unitOfWork: deps.unitOfWork, webhook };
+  }
+  let db: ReturnType<typeof wire>;
+  beforeAll(() => {
+    db = wire();
   });
-  const intents = new PrismaPaymentIntentRepository({
-    prisma,
-    outbox,
-    context: rootEventContext(idGenerator),
-  });
-  const deps = {
-    intents,
-    unitOfWork: new PrismaUnitOfWork(prisma),
-    idGenerator,
-    clock,
-    // Paymob's shape; no callback ever calls the provider itself.
-    providers: staticProviders({} as PaymentProvider, {
-      settlesAtPayTime: true,
-      deliversWebhooks: true,
-      requiresMerchantCredentials: true,
-      chargesOffSession: false,
-    }),
-  };
-  const webhook = new RecordWebhook({
-    ...deps,
-    processedWebhooks: new PrismaProcessedWebhookStore(prisma),
-    captureSettlement: new CapturePaymentLifecycle(deps),
-  });
-  afterAll(() => prisma.$disconnect());
+  afterAll(() => db.prisma.$disconnect());
 
   async function openPayment(reference: string): Promise<string> {
     const amount = Money.create(5000, "EGP");
@@ -66,11 +75,11 @@ describe.runIf(Boolean(databaseUrl))("a provider's callback on Postgres", () => 
       "paymob",
     );
     intent.recordProviderIntent(reference);
-    await deps.unitOfWork.run((tx) => intents.save(intent, tenantId, tx));
+    await db.unitOfWork.run((tx) => db.intents.save(intent, tenantId, tx));
     return intent.id.toString();
   }
   const paid = (reference: string) =>
-    webhook.execute({
+    db.webhook.execute({
       tenantId,
       paymentIntentId: reference,
       provider: "paymob",
@@ -92,7 +101,7 @@ describe.runIf(Boolean(databaseUrl))("a provider's callback on Postgres", () => 
     });
     expect(await paid(ref)).toMatchObject({ ok: true, value: { duplicate: true } });
 
-    const stored = await intents.findById(id, tenantId);
+    const stored = await db.intents.findById(id, tenantId);
     expect(stored?.status.value).toBe("captured");
     expect(stored?.charges).toHaveLength(1);
   });
