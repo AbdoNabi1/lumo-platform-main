@@ -108,6 +108,7 @@ export {
   type RestockReturnedItemsResult,
   type RestockRowEffect,
   type RestockSnapshot,
+  type RestockSnapshotInput,
 } from "./application/restock-returned-items.use-case";
 export {
   RESTOCK_REFUSAL_CODES,

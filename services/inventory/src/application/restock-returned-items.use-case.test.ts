@@ -976,3 +976,80 @@ describe("RestockReturnedItems.snapshotIn — the read-only candidate snapshot",
     expect(t.calls).toEqual(["findOrderLedger", `findByProduct:${P1}`, `findByProduct:${P2}`]);
   });
 });
+
+describe("RestockReturnedItems - for a refund", () => {
+  const REFUND = fid(0x7ab);
+  const refundInput = (lines: RestockReturnedItemsInput["lines"]): RestockReturnedItemsInput => {
+    const { returnRequestId: _return, ...rest } = input(lines);
+    return { ...rest, refundRequestId: REFUND };
+  };
+
+  it("writes an order_refund row under the refund's id, and a later return gets only what is left", async () => {
+    const t = buildCommitApp();
+    await t.seedRow(1, { productId: P1, warehouseId: W1, variantId: V1 }, 7);
+    await shipped(t, 1, 3);
+
+    const refunded = value(await t.restock.executeIn(refundInput([line(1, 2)]), undefined));
+
+    expect(refunded.outcomes[0]).toMatchObject({ outcome: "restocked", applied: 2 });
+    const { ledger, rows } = await state(t, [1]);
+    expect(rows[0]?.onHand).toBe(9);
+    const written = ledger.find((entry) => entry.kind !== "order_shipment");
+    expect(written).toMatchObject({
+      kind: "order_refund",
+      reason: "return_restock",
+      delta: 2,
+      actorId: STAFF.admin,
+      orderRef: ORDER,
+      refundRequestId: REFUND,
+    });
+    expect(written?.returnRequestId ?? null).toBeNull();
+    const returned = value(await t.restock.executeIn(input([line(1, 2)]), undefined));
+    expect(returned.outcomes[0]).toMatchObject({ outcome: "capped", applied: 1 });
+    expect((await t.row(itemOf(1)))?.stockLevel.onHand).toBe(10);
+  });
+
+  it("a refund after a return gets only what is left", async () => {
+    const t = buildCommitApp();
+    await t.seedRow(1, { productId: P1, warehouseId: W1, variantId: V1 }, 7);
+    await shipped(t, 1, 3);
+    value(await t.restock.executeIn(input([line(1, 2)]), undefined));
+    const refunded = value(await t.restock.executeIn(refundInput([line(1, 3)]), undefined));
+    expect(refunded.outcomes[0]).toMatchObject({ applied: 1, shortfall: 2 });
+  });
+
+  it("a second time is refused, and a lost claim throws", async () => {
+    const t = buildCommitApp();
+    await t.seedRow(1, { productId: P1, warehouseId: W1, variantId: V1 }, 7);
+    await shipped(t, 1, 3);
+    t.hooks.claimRefund = (nth) => (nth === 1 ? false : undefined);
+    await expect(t.restock.executeIn(refundInput([line(1, 1)]), undefined)).rejects.toThrow(
+      /claim lost/,
+    );
+    value(await t.restock.executeIn(refundInput([line(1, 1)]), undefined));
+    const again = await t.restock.executeIn(refundInput([line(1, 1)]), undefined);
+    expect(again.ok).toBe(false);
+  });
+
+  it("needs exactly one source, a return or a refund", async () => {
+    const t = buildCommitApp();
+    const { returnRequestId: _return, ...none } = input([line(1, 1)]);
+    for (const bad of [none, { ...input([line(1, 1)]), refundRequestId: REFUND }]) {
+      const result = await t.restock.executeIn(bad, undefined);
+      expect(result.ok === false && result.error).toBeInstanceOf(ValidationError);
+    }
+    expect(t.calls).toEqual([]);
+  });
+
+  it("the read-only snapshot needs neither a source nor a staff member", async () => {
+    const t = buildCommitApp();
+    await t.seedRow(1, { productId: P1, warehouseId: W1, variantId: V1 }, 7);
+    await shipped(t, 1, 3);
+    const { returnRequestId: _return, actorId: _actor, ...facts } = input([line(1, 1)]);
+    const snapshot = await t.restock.snapshotIn(facts, undefined);
+    expect(snapshot.ok && snapshot.value.lines[0]).toMatchObject({
+      poolState: "eligible",
+      candidates: [{ itemId: itemOf(1), warehouseId: W1, remaining: 3 }],
+    });
+  });
+});

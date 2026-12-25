@@ -971,3 +971,46 @@ describe("snapshotRestockPools — the read-only pre-allocation snapshot behind 
     expect(JSON.stringify(input)).toBe(before);
   });
 });
+
+describe("planOrderRestock - units a refund already put back", () => {
+  const REFUND = fid(0x7ab);
+  const refunded = (quantity: number, over: Partial<RestockLedgerFact> = {}) =>
+    back(itemA, quantity, {
+      kind: "order_refund",
+      returnRequestId: null,
+      refundRequestId: fid(0x702),
+      ...over,
+    });
+  const forRefund = { returnRequestId: undefined, refundRequestId: REFUND } as const;
+
+  it("count like returned ones, for a later return and for a later refund", () => {
+    const ledger = [ship(itemA, 5), back(itemA, 1), refunded(2)];
+    expect(only(plan({ ledger, lines: [line(1, 5)] }))).toMatchObject({ applied: 2 });
+    expect(only(plan({ ledger, lines: [line(1, 5)], ...forRefund }))).toMatchObject({ applied: 2 });
+  });
+
+  it("more given back than shipped is inconsistent, whoever gave it back", () => {
+    const ledger = [ship(itemA, 2), back(itemA, 1), refunded(2)];
+    expect(only(plan({ ledger, lines: [line(1, 1)] }))).toMatchObject({
+      reason: "inconsistent_balances",
+    });
+  });
+
+  it("are never the proof of a legacy row's variant", () => {
+    const ledger = [ship(itemA, 3, { variantRef: null }), refunded(1)];
+    expect(
+      only(plan({ ledger, rows: [row(itemA, { variantRef: null })], lines: [line(1, 1)] })),
+    ).toMatchObject({ kind: "review_required", reason: "variant_unproven" });
+  });
+
+  it("the same refund a second time is refused, whatever the id's case; a return with that id is not", () => {
+    const again = [ship(itemA, 5), refunded(1, { refundRequestId: REFUND.toUpperCase() })];
+    expect(only(plan({ ledger: again, lines: [line(1, 1)], ...forRefund }))).toMatchObject({
+      reason: "return_already_ledgered",
+    });
+    const other = [ship(itemA, 5), back(itemA, 1, { returnRequestId: REFUND })];
+    expect(only(plan({ ledger: other, lines: [line(1, 1)], ...forRefund }))).toMatchObject({
+      kind: "planned",
+    });
+  });
+});

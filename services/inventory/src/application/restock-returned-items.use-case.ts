@@ -30,8 +30,10 @@ export interface RestockReturnedItemsInput {
   readonly orderRef: string;
   /** Every spelling to read the ledger under (exact-string match); MUST include `orderRef`. */
   readonly orderRefAliases: readonly string[];
-  /** UUID of the return being accepted. */
-  readonly returnRequestId: string;
+  /** What puts the units back, exactly one: the UUID of the return being accepted... */
+  readonly returnRequestId?: string | undefined;
+  /** ...or of the refund request that was paid. */
+  readonly refundRequestId?: string | undefined;
   /** `Principal.id` of the staff member, non-blank. */
   readonly actorId: string;
   /** Persisted return-line order; NO duplicate `lineRef`. */
@@ -42,6 +44,10 @@ export interface RestockReturnedItemsInput {
     readonly variantId: string | null;
   }[];
 }
+
+/** A snapshot decides nothing, so it needs no source and no staff member. */
+export type RestockSnapshotInput = Omit<RestockReturnedItemsInput, "actorId"> &
+  Partial<Pick<RestockReturnedItemsInput, "actorId">>;
 
 /**
  * `restocked`: applied === requested. `capped`: applied < requested (including 0 = the proven deduction is
@@ -74,7 +80,8 @@ export interface RestockRowEffect {
 }
 
 export interface RestockReturnedItemsResult {
-  readonly returnRequestId: string;
+  readonly returnRequestId?: string;
+  readonly refundRequestId?: string;
   readonly orderRef: string;
   /** Input order, one per line. */
   readonly outcomes: readonly RestockLineOutcome[];
@@ -94,17 +101,24 @@ export interface RestockReturnedItemsDeps {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Pure input check; `null` = valid. Nothing is read or written before it passes. */
-function validate(input: RestockReturnedItemsInput): ValidationError | null {
+function validate(input: RestockSnapshotInput, readOnly = false): ValidationError | null {
   const issues: { field: string; message: string }[] = [];
   if (input.tenantId.length === 0) issues.push({ field: "tenantId", message: "is required" });
   if (!UUID.test(input.orderRef)) issues.push({ field: "orderRef", message: "must be a UUID" });
   if (!input.orderRefAliases.includes(input.orderRef)) {
     issues.push({ field: "orderRefAliases", message: "must include the canonical orderRef" });
   }
-  if (!UUID.test(input.returnRequestId)) {
-    issues.push({ field: "returnRequestId", message: "must be a UUID" });
+  const { returnRequestId, refundRequestId } = input;
+  const sources = [returnRequestId, refundRequestId].filter((id) => id !== undefined);
+  if (sources.length > 1 || (sources.length === 0 && !readOnly)) {
+    issues.push({ field: "returnRequestId", message: "exactly one of a return and a refund" });
   }
-  if (input.actorId.trim().length === 0) issues.push({ field: "actorId", message: "is required" });
+  if (sources.some((id) => !UUID.test(id))) {
+    const field = returnRequestId === undefined ? "refundRequestId" : "returnRequestId";
+    issues.push({ field, message: "must be a UUID" });
+  }
+  if ((input.actorId ?? (readOnly ? "-" : "")).trim().length === 0)
+    issues.push({ field: "actorId", message: "is required" });
   if (input.lines.length === 0) issues.push({ field: "lines", message: "at least one line" });
   const seen = new Set<string>();
   input.lines.forEach((line, index) => {
@@ -152,11 +166,11 @@ export interface RestockSnapshot {
 }
 
 /**
- * Puts the units of an accepted return back on the physical rows the order's own ledger took them from, inside the
+ * Puts the units of an accepted return, or of a paid refund, back on the physical rows the order's own ledger took them from, inside the
  * CALLER's open, tenant-scoped transaction (the caller already holds the order lock). It never opens a transaction and
  * never retries. Only refusals decided BEFORE the first write come back as `err` (`ValidationError`,
  * `RestockRefusalError`); every later failure — a lost claim, a PK/CHECK/RLS error, a CAS `ConcurrencyError`, an outbox
- * failure — THROWS so the caller's transaction rolls everything back (claims included). A lost `order_return` claim is
+ * failure — THROWS so the caller's transaction rolls everything back (claims included). A lost claim is
  * never read as a replay (B7): the coordinator's durable decision replay runs before this call.
  */
 export class RestockReturnedItems {
@@ -177,6 +191,7 @@ export class RestockReturnedItems {
 
     const { items, adjustments, idGenerator, clock, newHistoryId } = this.deps;
     const rows: RestockRowEffect[] = [];
+    const { returnRequestId, refundRequestId } = input;
     // Ascending itemId (the deadlock rule): the planner already orders the groups.
     for (const group of planned.plan.groups) {
       const item = planned.snapshot.get(group.itemId);
@@ -191,7 +206,7 @@ export class RestockReturnedItems {
         productRef: item.product.value,
         variantRef: group.variantRef,
         warehouseId: item.warehouseId.value,
-        kind: "order_return",
+        kind: refundRequestId === undefined ? "order_return" : "order_refund",
         reason: "return_restock",
         delta: group.quantity,
         onHandAfter: item.stockLevel.onHand,
@@ -199,13 +214,20 @@ export class RestockReturnedItems {
         actorId: input.actorId,
         note: null,
         orderRef: input.orderRef,
-        returnRequestId: input.returnRequestId,
+        ...(returnRequestId !== undefined ? { returnRequestId } : {}),
+        ...(refundRequestId !== undefined ? { refundRequestId } : {}),
       };
       // Claim strictly BEFORE the save: only the transaction that inserted the ledger row may touch stock.
-      if (!(await adjustments.claimOrderReturn(entry, input.tenantId, tx))) {
-        throw new Error(
-          `order_return claim lost for (return ${input.returnRequestId}, item ${group.itemId})`,
-        );
+      const claimed =
+        refundRequestId === undefined
+          ? await adjustments.claimOrderReturn(entry, input.tenantId, tx)
+          : await adjustments.claimOrderRefund(entry, input.tenantId, tx);
+      if (!claimed) {
+        const source =
+          refundRequestId === undefined
+            ? `return ${returnRequestId ?? ""}`
+            : `refund ${refundRequestId}`;
+        throw new Error(`${entry.kind} claim lost for (${source}, item ${group.itemId})`);
       }
       await items.save(item, input.tenantId, tx);
       rows.push({
@@ -239,10 +261,10 @@ export class RestockReturnedItems {
    * `null` when the order has no recorded shipment. Only an input validation failure comes back as `err`.
    */
   async snapshotIn(
-    input: RestockReturnedItemsInput,
+    input: RestockSnapshotInput,
     tx: unknown,
   ): Promise<Result<RestockSnapshot, DomainError>> {
-    const failure = validate(input);
+    const failure = validate(input, true);
     if (failure !== null) return err(failure);
     const loaded = await this.load(input, tx);
     let firstShipmentAt: Date | null = null;
@@ -282,7 +304,7 @@ export class RestockReturnedItems {
   }
 
   /** The reads every plan starts from: the order's ledger, then one immutable snapshot of each product's rows. */
-  private async load(input: RestockReturnedItemsInput, tx: unknown): Promise<Loaded> {
+  private async load(input: RestockSnapshotInput, tx: unknown): Promise<Loaded> {
     const { items, adjustments } = this.deps;
     const entries = await adjustments.findOrderLedger(input.tenantId, input.orderRefAliases, tx);
     // One immutable pre-allocation snapshot per distinct product, ascending.
@@ -293,7 +315,9 @@ export class RestockReturnedItems {
       }
     }
     const ledger: RestockLedgerFact[] = entries.flatMap((entry) =>
-      entry.kind === "order_shipment" || entry.kind === "order_return"
+      entry.kind === "order_shipment" ||
+      entry.kind === "order_return" ||
+      entry.kind === "order_refund"
         ? [
             {
               itemId: entry.itemId,
@@ -303,6 +327,7 @@ export class RestockReturnedItems {
               warehouseId: entry.warehouseId,
               delta: entry.delta,
               returnRequestId: entry.returnRequestId ?? null,
+              refundRequestId: entry.refundRequestId ?? null,
             },
           ]
         : [],
@@ -324,6 +349,7 @@ export class RestockReturnedItems {
         orderLineIdentities: input.orderLineIdentities,
         lines: input.lines,
         returnRequestId: input.returnRequestId,
+        refundRequestId: input.refundRequestId,
       },
     };
   }
@@ -376,5 +402,12 @@ function result(
         throw new Error(`line ${index} has no outcome`);
     }
   });
-  return { returnRequestId: input.returnRequestId, orderRef: input.orderRef, outcomes, rows };
+  const { returnRequestId, refundRequestId, orderRef } = input;
+  return {
+    ...(returnRequestId !== undefined ? { returnRequestId } : {}),
+    ...(refundRequestId !== undefined ? { refundRequestId } : {}),
+    orderRef,
+    outcomes,
+    rows,
+  };
 }
