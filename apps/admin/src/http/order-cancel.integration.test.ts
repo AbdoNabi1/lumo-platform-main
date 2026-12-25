@@ -4,6 +4,7 @@ import { createTestPrismaClient } from "@platform/db/testing";
 import type { FulfillmentController } from "@platform/fulfillment";
 import type { InventoryController } from "@platform/inventory";
 import { PrismaOrderCancellationRepository } from "@platform/orders";
+import type { PaymentController } from "@platform/payments";
 import { InMemoryCarrierCredentialVault, type ShippingController } from "@platform/shipping";
 import { fakeRegistration } from "@platform/shipping/testing";
 import { logger } from "@platform/utils";
@@ -22,23 +23,26 @@ import {
  */
 const databaseUrl = process.env["DATABASE_URL_TEST"];
 const ROUNDS = 6;
-/** How long the other side waits, in ms, so that each of the two arrives first in some rounds. */
-const HEAD_START = [0, 0, 15, 40, 80, 160, 400] as const;
+/**
+ * How long the other side waits, in ms; below zero, the cancellation waits instead. The two ends make each side finish
+ * first at least once on any machine, the middle makes them meet.
+ */
+const HEAD_START = [-1_500, -40, 0, 0, 15, 40, 80, 160, 1_500] as const;
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-/** The cancellation against `other`, once per head start; answers which outcomes were seen. */
+type Delayed = <T>(work: () => Promise<T>) => Promise<T>;
+const delayed =
+  (ms: number): Delayed =>
+  async (work) => {
+    await wait(Math.max(0, ms));
+    return work();
+  };
+/** The cancellation (`first`) against the other side (`after`), once per head start; answers which outcomes were seen. */
 async function race(
-  round: (after: <T>(work: () => Promise<T>) => Promise<T>) => Promise<boolean>,
+  round: (after: Delayed, first: Delayed) => Promise<boolean>,
 ): Promise<ReadonlySet<boolean>> {
   const seen = new Set<boolean>();
-  for (const ms of HEAD_START) {
-    seen.add(
-      await round(async (work) => {
-        await wait(ms);
-        return work();
-      }),
-    );
-  }
+  for (const ms of HEAD_START) seen.add(await round(delayed(ms), delayed(-ms)));
   return seen;
 }
 const BOTH = new Set([true, false]);
@@ -53,6 +57,7 @@ describe.runIf(Boolean(databaseUrl))("cancelling an order on a real database", (
   let stock: InventoryController;
   let fulfillment: FulfillmentController;
   let shipping: ShippingController;
+  let payments: PaymentController;
   let warehouseId: string;
   let asked = 0;
   const carrier = fakeRegistration();
@@ -75,6 +80,7 @@ describe.runIf(Boolean(databaseUrl))("cancelling an order on a real database", (
     stock = inner(h.admin.inventory, "inventory");
     fulfillment = inner(h.admin.fulfillment, "fulfillment");
     shipping = inner(h.admin.shipping, "shipping");
+    payments = inner(h.admin.payments, "payments");
     const registered = await h.admin.inventory.registerWarehouse(adminStaff, {
       tenantId,
       name: "Cairo",
@@ -161,6 +167,18 @@ describe.runIf(Boolean(databaseUrl))("cancelling an order on a real database", (
       fulfilment: work.status,
     };
   };
+  /** The money itself, before the order hears of it: in production an order is marked paid only once this is done. */
+  const capture = async ({ orderId, paymentIntentId }: Placed): Promise<void> => {
+    const ref = { tenantId, paymentIntentId };
+    await payments.advance({ ...ref, toStatus: "processing" });
+    await payments.authorize({
+      ...ref,
+      pspReference: `psp-${orderId}`,
+      paymentMethodToken: "tok_visa",
+      authorizedAmountMinor: TOTAL,
+    });
+    expect((await payments.captureLifecycle(ref)).status).toBe(200);
+  };
   /** What the provider was asked for since `place`; the tests run one order at a time. */
   const paidBack = (): number =>
     provider.refunds.slice(asked).reduce((total, refund) => total + refund.amountMinor, 0);
@@ -193,10 +211,10 @@ describe.runIf(Boolean(databaseUrl))("cancelling an order on a real database", (
   });
 
   it("against Mark as shipped: it ships and stays paid, or it is refunded and never ships", async () => {
-    const seen = await race(async (after) => {
+    const seen = await race(async (after, first) => {
       const order = await place();
       const [answer, shipped] = await Promise.all([
-        cancel(order),
+        first(() => cancel(order)),
         after(() =>
           h.send("POST", `/fulfillments/${order.fulfillmentOrderId}/mark-shipped`, { body: {} }),
         ),
@@ -270,7 +288,7 @@ describe.runIf(Boolean(databaseUrl))("cancelling an order on a real database", (
   }, 60_000);
 
   it("against a carrier label: the label blocks it, or the carrier is never asked", async () => {
-    const seen = await race(async (after) => {
+    const seen = await race(async (after, first) => {
       const order = await place();
       const made = await shipping.create({
         tenantId,
@@ -280,7 +298,7 @@ describe.runIf(Boolean(databaseUrl))("cancelling an order on a real database", (
       const { shipmentId } = made.body as { readonly shipmentId: string };
       const before = carrier.record.createCalls.length;
       const [answer, label] = await Promise.all([
-        cancel(order),
+        first(() => cancel(order)),
         after(() =>
           shipping.createLabel({
             tenantId,
@@ -313,10 +331,11 @@ describe.runIf(Boolean(databaseUrl))("cancelling an order on a real database", (
   }, 60_000);
 
   it("against the payment being recorded: it is never cancelled as unpaid once paid", async () => {
-    const seen = await race(async (after) => {
+    const seen = await race(async (after, first) => {
       const order = await place(true);
+      await capture(order);
       const [answer, paid] = await Promise.all([
-        cancel(order, NONE),
+        first(() => cancel(order, NONE)),
         // Refused, or beaten to the order's row: either way the order does not become paid.
         after(() =>
           h.admin.orders
