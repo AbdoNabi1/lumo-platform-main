@@ -6,6 +6,7 @@ import { err, ok, type Result } from "@platform/types";
 import { type DomainError, NotFoundError } from "@platform/utils";
 import type { PaymentIntentRepository } from "../domain/payment-intent-repository";
 import type { PaymentStatusValue } from "../domain/value-objects/payment-status";
+import { withConcurrencyRetry } from "./payment-lifecycle.use-cases";
 import {
   capabilitiesOrRefusal,
   type ProcessedWebhookStore,
@@ -71,6 +72,8 @@ export interface RecordWebhookDeps {
   readonly captureSettlement?: CaptureSettlementPort;
 }
 
+const MAX_CONCURRENCY_RETRIES = 5;
+
 /** Webhook kinds that map directly onto a validated lifecycle transition (Sprint 4.8). Unrecognized kinds are still recorded, just don't transition. */
 const KIND_TO_STATUS: Readonly<Record<string, PaymentStatusValue>> = {
   authorized: "authorized",
@@ -105,117 +108,125 @@ export class RecordWebhook implements UseCase<
     // (see below) instead of the generic bare-status `transition()` this loop otherwise uses.
     const deferToCaptureSettlement = toStatus === "captured" && captureSettlement !== undefined;
 
-    const recorded = await this.deps.unitOfWork.run<
-      Result<
-        { readonly paymentIntentId: string; readonly duplicate: boolean; readonly status: string },
-        DomainError
-      >
-    >(async (tx) => {
-      // Phase A.10 (Tasks 4-6): `input.paymentIntentId` is NOT always our own domain id — a real
-      // Stripe webhook's `data.object.id` is Stripe's OWN PaymentIntent reference
-      // (`payments-webhook-routes.ts`), which only ever lands on our aggregate as `pspReference`
-      // (set by `AuthorizePayment`), never as `id`. Try the domain id first (existing callers —
-      // e.g. this repo's own test fixtures, and any future non-Stripe provider that DOES key by our
-      // id — are unaffected), then fall back to the PSP reference so a genuine Stripe webhook
-      // actually correlates to its intent instead of failing closed with a false "not found". The
-      // RESOLVED domain id (`intent.id`, never the caller-supplied `input.paymentIntentId` verbatim)
-      // is what every downstream step — `captureSettlement.settle()`, the response body — must use.
-      const intent =
-        (await this.deps.intents.findById(input.paymentIntentId, input.tenantId, tx)) ??
-        (await this.deps.intents.findByPspReference(input.paymentIntentId, input.tenantId, tx));
-      if (intent === null) {
-        return err(new NotFoundError("Payment intent not found"));
-      }
-      const paymentIntentId = intent.id.toString();
-
-      const alreadyProcessed = await this.deps.processedWebhooks.hasProcessed(
-        input.provider,
-        input.eventId,
-        input.tenantId,
-      );
-      if (alreadyProcessed) {
-        return ok({ paymentIntentId, duplicate: true, status: intent.status.value });
-      }
-
-      // A webhook may only speak for the provider the shopper chose for THIS intent. Without this a
-      // verified callback from one provider could drive an intent that was opened for another.
-      // A provider that does not declare `deliversWebhooks` (cash on delivery has no PSP to call
-      // us) cannot be the sender of one: a webhook claiming to settle it is forged by definition —
-      // only `ConfirmCodCollection` (an operator's explicit action) marks it paid.
-      const capabilities = capabilitiesOrRefusal(this.deps.providers, intent.provider);
-      if (!capabilities.ok) return err(capabilities.error);
-      if (!capabilities.value.deliversWebhooks) {
-        return err(
-          new BusinessRuleError(
-            "This payment method has no provider webhooks; it is settled by an operator confirming the collection",
-          ),
-        );
-      }
-      if (input.provider !== intent.provider) {
-        return err(
-          new BusinessRuleError("Webhook provider does not match the payment intent's provider"),
-        );
-      }
-      if (
-        (input.amountMinor !== undefined && input.amountMinor !== intent.amount.amountMinor) ||
-        (input.currency !== undefined && input.currency.toUpperCase() !== intent.amount.currency)
-      ) {
-        return err(new BusinessRuleError("Webhook amount does not match the payment intent"));
-      }
-
-      try {
-        intent.recordWebhook(
-          input.provider,
-          input.kind,
-          this.deps.idGenerator.generate(),
-          this.deps.clock.now(),
-        );
-        // Phase A.11 (Task 11 — webhook ordering): `ProcessedWebhookStore` dedups on `(tenant, provider,
-        // eventId)` only, so a genuinely DISTINCT Stripe event (different eventId — e.g. a second
-        // `payment_intent.payment_failed` for a second failed attempt) that maps to the SAME status
-        // the intent has already reached must not be forced through `transition()` — the
-        // status-transition table has no self-transition for any status (by design: a self-loop is
-        // not a "move"), so re-presenting an already-reached target status is not a new transition
-        // to reject, it is a webhook to just record. This mirrors the no-op guard
-        // `CapturePaymentLifecycle.settle()` already applies for `captured` via `alreadyCaptured`
-        // (`payment-lifecycle.use-cases.ts`) — `captured` itself never reaches this line in
-        // production (`deferToCaptureSettlement` is always wired), but `authorized`/`failed`/
-        // `cancelled`/`expired` do. A genuinely illegal cross-status webhook (current status differs
-        // from `toStatus` and the transition table forbids it) is unaffected and still rejected below.
-        if (deferToCaptureSettlement && capabilities.value.settlesAtPayTime) {
-          // Paymob (WP-13): the signed callback IS the capture — there was no capture request. Bring
-          // the intent to the one status `settle()` may follow, in this same transaction.
-          intent.prepareDirectCapture(
-            () => this.deps.idGenerator.generate(),
-            this.deps.clock.now(),
-            input.providerTransactionRef,
-          );
+    // Read again when someone else saved the intent first (staff cancelling the order at the same moment): Paymob
+    // documents no redelivery, so a paid callback that fails here may be the only word we get of that money.
+    const recorded = await withConcurrencyRetry(MAX_CONCURRENCY_RETRIES, () =>
+      this.deps.unitOfWork.run<
+        Result<
+          {
+            readonly paymentIntentId: string;
+            readonly duplicate: boolean;
+            readonly status: string;
+          },
+          DomainError
+        >
+      >(async (tx) => {
+        // Phase A.10 (Tasks 4-6): `input.paymentIntentId` is NOT always our own domain id — a real
+        // Stripe webhook's `data.object.id` is Stripe's OWN PaymentIntent reference
+        // (`payments-webhook-routes.ts`), which only ever lands on our aggregate as `pspReference`
+        // (set by `AuthorizePayment`), never as `id`. Try the domain id first (existing callers —
+        // e.g. this repo's own test fixtures, and any future non-Stripe provider that DOES key by our
+        // id — are unaffected), then fall back to the PSP reference so a genuine Stripe webhook
+        // actually correlates to its intent instead of failing closed with a false "not found". The
+        // RESOLVED domain id (`intent.id`, never the caller-supplied `input.paymentIntentId` verbatim)
+        // is what every downstream step — `captureSettlement.settle()`, the response body — must use.
+        const intent =
+          (await this.deps.intents.findById(input.paymentIntentId, input.tenantId, tx)) ??
+          (await this.deps.intents.findByPspReference(input.paymentIntentId, input.tenantId, tx));
+        if (intent === null) {
+          return err(new NotFoundError("Payment intent not found"));
         }
-        if (
-          toStatus !== undefined &&
-          !deferToCaptureSettlement &&
-          intent.status.value !== toStatus
-        ) {
-          intent.transition(toStatus, this.deps.idGenerator.generate(), this.deps.clock.now());
-        }
-      } catch (error) {
-        if (isDomainError(error)) return err(error);
-        throw error;
-      }
+        const paymentIntentId = intent.id.toString();
 
-      await this.deps.intents.save(intent, input.tenantId, tx);
-      if (!deferToCaptureSettlement) {
-        // Marked processed here, in the same step that fully handled the event. When deferring,
-        // marking happens only after `captureSettlement.settle()` below actually succeeds — a
-        // webhook whose settlement step fails (or never runs, crash) must remain replayable.
-        await this.deps.processedWebhooks.markProcessed(
+        const alreadyProcessed = await this.deps.processedWebhooks.hasProcessed(
           input.provider,
           input.eventId,
           input.tenantId,
         );
-      }
-      return ok({ paymentIntentId, duplicate: false, status: intent.status.value });
-    });
+        if (alreadyProcessed) {
+          return ok({ paymentIntentId, duplicate: true, status: intent.status.value });
+        }
+
+        // A webhook may only speak for the provider the shopper chose for THIS intent. Without this a
+        // verified callback from one provider could drive an intent that was opened for another.
+        // A provider that does not declare `deliversWebhooks` (cash on delivery has no PSP to call
+        // us) cannot be the sender of one: a webhook claiming to settle it is forged by definition —
+        // only `ConfirmCodCollection` (an operator's explicit action) marks it paid.
+        const capabilities = capabilitiesOrRefusal(this.deps.providers, intent.provider);
+        if (!capabilities.ok) return err(capabilities.error);
+        if (!capabilities.value.deliversWebhooks) {
+          return err(
+            new BusinessRuleError(
+              "This payment method has no provider webhooks; it is settled by an operator confirming the collection",
+            ),
+          );
+        }
+        if (input.provider !== intent.provider) {
+          return err(
+            new BusinessRuleError("Webhook provider does not match the payment intent's provider"),
+          );
+        }
+        if (
+          (input.amountMinor !== undefined && input.amountMinor !== intent.amount.amountMinor) ||
+          (input.currency !== undefined && input.currency.toUpperCase() !== intent.amount.currency)
+        ) {
+          return err(new BusinessRuleError("Webhook amount does not match the payment intent"));
+        }
+
+        try {
+          intent.recordWebhook(
+            input.provider,
+            input.kind,
+            this.deps.idGenerator.generate(),
+            this.deps.clock.now(),
+          );
+          // Phase A.11 (Task 11 — webhook ordering): `ProcessedWebhookStore` dedups on `(tenant, provider,
+          // eventId)` only, so a genuinely DISTINCT Stripe event (different eventId — e.g. a second
+          // `payment_intent.payment_failed` for a second failed attempt) that maps to the SAME status
+          // the intent has already reached must not be forced through `transition()` — the
+          // status-transition table has no self-transition for any status (by design: a self-loop is
+          // not a "move"), so re-presenting an already-reached target status is not a new transition
+          // to reject, it is a webhook to just record. This mirrors the no-op guard
+          // `CapturePaymentLifecycle.settle()` already applies for `captured` via `alreadyCaptured`
+          // (`payment-lifecycle.use-cases.ts`) — `captured` itself never reaches this line in
+          // production (`deferToCaptureSettlement` is always wired), but `authorized`/`failed`/
+          // `cancelled`/`expired` do. A genuinely illegal cross-status webhook (current status differs
+          // from `toStatus` and the transition table forbids it) is unaffected and still rejected below.
+          if (deferToCaptureSettlement && capabilities.value.settlesAtPayTime) {
+            // Paymob (WP-13): the signed callback IS the capture — there was no capture request. Bring
+            // the intent to the one status `settle()` may follow, in this same transaction.
+            intent.prepareProviderCapture(
+              () => this.deps.idGenerator.generate(),
+              this.deps.clock.now(),
+              input.providerTransactionRef,
+            );
+          }
+          if (
+            toStatus !== undefined &&
+            !deferToCaptureSettlement &&
+            intent.status.value !== toStatus
+          ) {
+            intent.transition(toStatus, this.deps.idGenerator.generate(), this.deps.clock.now());
+          }
+        } catch (error) {
+          if (isDomainError(error)) return err(error);
+          throw error;
+        }
+
+        await this.deps.intents.save(intent, input.tenantId, tx);
+        if (!deferToCaptureSettlement) {
+          // Marked processed here, in the same step that fully handled the event. When deferring,
+          // marking happens only after `captureSettlement.settle()` below actually succeeds — a
+          // webhook whose settlement step fails (or never runs, crash) must remain replayable.
+          await this.deps.processedWebhooks.markProcessed(
+            input.provider,
+            input.eventId,
+            input.tenantId,
+          );
+        }
+        return ok({ paymentIntentId, duplicate: false, status: intent.status.value });
+      }),
+    );
 
     if (!recorded.ok) return err(recorded.error);
     if (recorded.value.duplicate) {

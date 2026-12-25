@@ -1,4 +1,4 @@
-import { staticCapabilities } from "./test-support/static-provider-resolver";
+import { staticCapabilities, staticProviders } from "./test-support/static-provider-resolver";
 import { describe, expect, it } from "vitest";
 import type { Clock, IdGenerator } from "@platform/contracts";
 import { Money, UniqueEntityId } from "@platform/domain";
@@ -7,6 +7,7 @@ import { ConcurrencyError } from "@platform/utils";
 import { PaymentIntent } from "./domain/payment-intent";
 import type { PaymentIntentRepository } from "./domain/payment-intent-repository";
 import { PaymentMethod, PspReference } from "./domain/value-objects/payment-references";
+import { CapturePaymentLifecycle } from "./application/payment-lifecycle.use-cases";
 import { RecordWebhook, type RecordWebhookDeps } from "./application/record-webhook.use-case";
 import { InMemoryProcessedWebhookStore } from "./infrastructure/in-memory-port-adapters";
 import { PaymentIntentMapper, type PaymentIntentRow } from "./infrastructure/payment-intent.mapper";
@@ -258,5 +259,76 @@ describe("Task 11 — webhook-after-success: a second, distinctly-id'd webhook m
     });
     expect(illegal.ok).toBe(false);
     if (!illegal.ok) expect(illegal.error.code).toBe("BUSINESS_RULE");
+  });
+});
+
+describe("a paid callback that meets the cancellation of the same payment (wave 3b-3b)", () => {
+  const PAYS_ON_ITS_OWN_PAGE = {
+    settlesAtPayTime: true,
+    deliversWebhooks: true,
+    requiresMerchantCredentials: false,
+    chargesOffSession: false,
+  };
+
+  /** Commits `cancelled` between the callback's read and its write, `times` times over. */
+  class CancelledUnderneath extends PostgresLikePaymentIntentRepository {
+    constructor(private times: number) {
+      super();
+    }
+
+    override async save(intent: PaymentIntent, tenantId: string): Promise<void> {
+      if (this.times > 0) {
+        this.times -= 1;
+        const other = await this.findById(intent.id.toString(), tenantId);
+        if (other === null) throw new Error("invalid fixture");
+        if (other.status.value === "created") other.transition("cancelled", "c-1", new Date(0));
+        await super.save(other, tenantId);
+      }
+      await super.save(intent, tenantId);
+    }
+  }
+
+  const deliver = async (times: number) => {
+    const repo = new CancelledUnderneath(times);
+    const id = UniqueEntityId.from("pi-race");
+    repo.seed(PaymentIntent.createIntent(id, "order-race", usd(1000), "paymob"));
+    const captureSettlement = new CapturePaymentLifecycle({
+      intents: repo,
+      unitOfWork: new PassthroughUnitOfWork(),
+      idGenerator: sequentialIds("cap"),
+      clock,
+      providers: staticProviders({} as never, PAYS_ON_ITS_OWN_PAGE),
+    });
+    const webhook = new RecordWebhook(
+      buildWebhookDeps(repo, {
+        providers: staticCapabilities(PAYS_ON_ITS_OWN_PAGE),
+        captureSettlement,
+      }),
+    );
+    const result = webhook.execute({
+      tenantId: "tenant-local",
+      paymentIntentId: "pi-race",
+      provider: "paymob",
+      eventId: "777:captured",
+      kind: "captured",
+      providerTransactionRef: "777",
+      amountMinor: 1000,
+      currency: "USD",
+    });
+    return { repo, result };
+  };
+
+  it("reads again and records the money, once", async () => {
+    const { repo, result } = await deliver(1);
+
+    expect((await result).ok).toBe(true);
+    const intent = await repo.findById("pi-race", "tenant-local");
+    expect(intent?.status.value).toBe("captured");
+    expect(intent?.charges).toHaveLength(1);
+    expect(intent?.attempts.filter((a) => a.kind === "webhook")).toHaveLength(1);
+  });
+
+  it("gives up after a few tries with an error, never with an answer that says recorded", async () => {
+    await expect((await deliver(99)).result).rejects.toThrow(ConcurrencyError);
   });
 });

@@ -239,6 +239,15 @@ export class PaymentIntent extends AggregateRoot<PaymentIntentProps> {
         `Cannot transition payment from "${fromStatus}" to "${toStatus}"`,
       );
     }
+    this.move(fromStatus, toStatus, eventId, occurredAt);
+  }
+
+  private move(
+    fromStatus: PaymentStatusValue,
+    toStatus: PaymentStatusValue,
+    eventId: string,
+    occurredAt: Date,
+  ): void {
     this.props.status = PaymentStatus.from(toStatus);
     this.addDomainEvent(
       new PaymentTransitioned(
@@ -355,6 +364,24 @@ export class PaymentIntent extends AggregateRoot<PaymentIntentProps> {
     // Any other starting status (failed, cancelled, expired, refunded, closed…) has no legal path
     // to capture_requested and is rejected by the transition table here.
     this.transition("capture_requested", nextEventId(), occurredAt);
+  }
+
+  /**
+   * {@link prepareDirectCapture} on the PROVIDER's own verified word that it took the money, which also holds for an
+   * intent we `cancelled` or `expired`: that only closed our record, and the customer could still pay on the provider's
+   * page (wave 3b-3b). Refusing would leave the money taken and written down nowhere. A method of its own, not an edge in
+   * the transition table: no staff action, cash collection or generic status change may revive a cancelled payment.
+   */
+  prepareProviderCapture(
+    nextEventId: () => string,
+    occurredAt: Date,
+    providerTransactionRef?: string,
+  ): void {
+    const fromStatus = this.props.status.value;
+    if (fromStatus === "cancelled" || fromStatus === "expired") {
+      this.move(fromStatus, "capture_requested", nextEventId(), occurredAt);
+    }
+    this.prepareDirectCapture(nextEventId, occurredAt, providerTransactionRef);
   }
 
   markFailed(reason: string, eventId: string, occurredAt: Date): void {
