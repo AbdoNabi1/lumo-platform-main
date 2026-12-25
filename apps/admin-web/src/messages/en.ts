@@ -368,6 +368,9 @@ export const en = {
     refundBy: "By {author}",
     refundShipping: "Shipping: {amount}",
     refundNotNotified: "The customer wasn't emailed.",
+    restockedAll: "{item}: {count} back in stock at {place}.",
+    restockedSome: "{item}: {count} of {asked} back in stock at {place}. Adjust the rest by hand.",
+    restockedNone: "{item}: not put back in stock. Adjust it by hand.",
     orderedItems: "Ordered items",
     partialUnavailable: "Partial fulfillment isn't available on this server yet.",
     fulfilmentsTitle: "Fulfillments",
@@ -1007,6 +1010,15 @@ export const en = {
     unfulfilledHint: "Refunded units leave the order and go back on sale.",
     fulfilled: "Fulfilled",
     fulfilledHint: "Stock doesn't change. If the items are coming back, create a return instead.",
+    fulfilledHintRestock: "If the items are coming back later, create a return instead.",
+    restock: "Restock items",
+    restockHint:
+      "Turn this off if the customer keeps the items, or if you already added them back.",
+    restockPlaceOf: "Where it goes back: {item}",
+    restockUntracked: "Stock isn't tracked for this item, so it can't be restocked here.",
+    restockReview: "We can't tell which stock this item came from. Adjust its stock by hand.",
+    restockPending:
+      "This item just shipped and its stock isn't updated yet. To restock it, reload in a minute.",
     createReturn: "Go to returns",
     review: "Needs a review",
     reviewHint:
@@ -1045,6 +1057,9 @@ export const en = {
     confirmTitle: "Refund {amount}?",
     confirmOnline: "The money goes back through {provider}. You can't undo this.",
     confirmLines: "Items: {items}",
+    confirmRestock: "{count} back in stock at {place}.",
+    confirmNoRestock: "The items the customer has don't go back in stock.",
+    confirmSomeRestock: "The other items the customer has don't go back in stock.",
     confirmShipping: "Shipping: {amount}",
     confirmNoLines: "No items chosen. Only the money is returned.",
     confirmNotify: "The customer gets an email.",
@@ -1058,6 +1073,8 @@ export const en = {
     attemptMismatch:
       "This refund was already sent with other details. Check the order, then start again.",
     quantitiesChanged: "Some of these items can no longer be refunded. Check the quantities.",
+    restockUnavailable:
+      "Some of these items can't go back in stock there. Check where they go, or turn restocking off. Nothing was refunded.",
     amountTooHigh: "The amount is more than what's left to refund.",
     shippingTooHigh: "The shipping amount is more than what's left to refund.",
   },

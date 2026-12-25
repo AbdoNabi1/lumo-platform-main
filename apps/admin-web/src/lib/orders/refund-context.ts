@@ -6,6 +6,7 @@ import {
   isRecord,
   listOf,
   nullable,
+  oneOf,
   optional,
   positive,
   shape,
@@ -21,6 +22,19 @@ export const REFUND_UI_VERSION = "w3b2b";
 /** Where the units are, as Shopify's two groups: not shipped yet, or already with the customer. */
 export const REFUND_LINE_SOURCES = ["unfulfilled", "fulfilled"] as const;
 export type RefundLineSource = (typeof REFUND_LINE_SOURCES)[number];
+
+/**
+ * `ready`: one place. `choose`: they left several. `pending`: just shipped, the stock is not counted yet. `untracked`:
+ * no stock was taken for them. `review`: the records do not say.
+ */
+const RESTOCK_STATES = ["ready", "choose", "pending", "untracked", "review"] as const;
+
+export interface RestockPlace {
+  readonly itemId: string;
+  readonly warehouseName: string | null;
+  /** The most units it can take back. */
+  readonly remaining: number;
+}
 
 export interface RefundContextLine {
   readonly orderItemId: string;
@@ -38,6 +52,11 @@ export interface RefundContextLine {
   readonly onReturn: number;
   /** `false`: the line's records disagree, so it cannot be chosen by quantity. */
   readonly exact: boolean;
+  /** Where the units the customer has can go back to (wave 3b-2b-2). Absent: none are there, or an older API. */
+  readonly restock?: {
+    readonly state: (typeof RESTOCK_STATES)[number];
+    readonly candidates: readonly RestockPlace[];
+  };
 }
 
 export interface RefundContextDto {
@@ -79,6 +98,14 @@ const contextShape = shape({
       inOpenFulfilment: count,
       onReturn: count,
       exact: flag,
+      restock: optional(
+        shape({
+          state: oneOf(...RESTOCK_STATES),
+          candidates: listOf(
+            shape({ itemId: filled, warehouseName: nullable(text), remaining: count }),
+          ),
+        }),
+      ),
     }),
   ),
 });

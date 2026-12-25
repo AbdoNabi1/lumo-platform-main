@@ -429,7 +429,14 @@ describe("OrderPaymentCard — the order's recorded refunds and Net payment (wav
       reason: "torn box",
       shippingMinor: 500,
       notifyCustomer: false,
-      lines: [{ orderItemId: "line-1", from: "unfulfilled", quantity: 2 }],
+      lines: [
+        {
+          orderItemId: "line-1",
+          from: "fulfilled",
+          quantity: 2,
+          restocked: { quantity: 2, warehouseName: "Cairo" },
+        },
+      ],
     };
     const base = order();
     await renderCard(
@@ -439,6 +446,7 @@ describe("OrderPaymentCard — the order's recorded refunds and Net payment (wav
     );
     expect(screen.getByText(/By .*Ahmed/)).toBeInTheDocument();
     expect(screen.getByText("Toy · Red × 2")).toBeInTheDocument();
+    expect(screen.getByText(/^Toy · Red: 2 back in stock at .*Cairo/)).toBeInTheDocument();
     expect(screen.getByText(new RegExp(`Shipping: .*5\\.00`))).toBeInTheDocument();
     expect(screen.getByText("torn box")).toBeInTheDocument();
     expect(screen.getByText(en.orderPage.refundNotNotified)).toBeInTheDocument();

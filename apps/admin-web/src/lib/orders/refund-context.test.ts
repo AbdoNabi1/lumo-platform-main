@@ -40,6 +40,23 @@ describe("fetchRefundContext", () => {
     ["no balance", { ...refundContext(), refundableMinor: undefined }],
     ["a negative limit", refundContext({ lines: [refundLine({ unfulfilled: -1 })] })],
     ["a line without its state", { ...refundContext(), lines: [{ ...refundLine(), exact: 1 }] }],
+    [
+      "a place without what it can take",
+      refundContext({
+        lines: [
+          {
+            ...refundLine(),
+            restock: { state: "ready", candidates: [{ itemId: "i", warehouseName: null }] },
+          } as never,
+        ],
+      }),
+    ],
+    [
+      "a stock state this page does not know",
+      refundContext({
+        lines: [{ ...refundLine(), restock: { state: "soon", candidates: [] } } as never],
+      }),
+    ],
     ["a broken unconfirmed refund", { ...refundContext(), unconfirmedRefund: {} }],
   ])("%s is an error, never an empty page", async (_name, body) => {
     answers(body);

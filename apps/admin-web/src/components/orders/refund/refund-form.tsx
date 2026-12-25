@@ -19,11 +19,14 @@ import type { Locale } from "@/lib/i18n";
 import type { RefundContextDto } from "@/lib/orders/refund-context";
 import {
   EMPTY_REFUND_DRAFT,
+  moneyOf,
   readRefundDraft,
   REFUND_REASON_MAX,
+  restockPlaces,
   type RefundDraft,
   type RefundIntent,
 } from "@/lib/orders/refund-draft";
+import { isolateName } from "@/lib/orders/order-timeline";
 import { refundUnknown, type RefundActionState } from "@/lib/orders/refund-state";
 import { paymentMethodLabel } from "@/lib/payment-method-label";
 import { fromMinorUnits } from "@/lib/products/money";
@@ -101,7 +104,7 @@ export function RefundForm({
   const [{ answer, intent: answered, reused }, dispatch, busy] = useActionState(
     async (_previous: Outcome, intent: RefundIntent): Promise<Outcome> => {
       try {
-        const attempt = await attempts.begin(["units", intent]);
+        const attempt = await attempts.begin(["units", moneyOf(intent)]);
         let result: RefundActionState;
         try {
           result = await refundUnitsAction(
@@ -197,6 +200,8 @@ export function RefundForm({
     return units > 0 ? [lineText(line, units)] : [];
   });
 
+  const back = restockPlaces(asked?.lines ?? [], context);
+
   const amountText =
     draft.amount ??
     (reading.suggestedMinor > 0 ? fromMinorUnits(reading.suggestedMinor, currency) : "");
@@ -247,6 +252,14 @@ export function RefundForm({
                 errors={errors}
                 fieldId={fieldId}
                 onType={(key, typed) => type({ quantities: { ...draft.quantities, [key]: typed } })}
+                restock={{
+                  ...reading.restock,
+                  on: draft.restock,
+                  shelves: draft.shelves,
+                  onToggle: (restock) => type({ restock }),
+                  onShelf: (line, itemId) =>
+                    type({ shelves: { ...draft.shelves, [line]: itemId } }),
+                }}
                 orderId={orderId}
                 currency={currency}
                 locale={locale}
@@ -461,6 +474,17 @@ export function RefundForm({
               ? k.confirmNoLines
               : fill(k.confirmLines, { items: items.join(locale === "ar" ? "، " : ", ") })}
           </p>
+          {back.map(({ warehouseName, quantity }) => (
+            <p key={warehouseName ?? ""}>
+              {fill(k.confirmRestock, {
+                count: String(quantity),
+                place: isolateName(warehouseName ?? t.returnAccept.unnamedLocation),
+              })}
+            </p>
+          ))}
+          {asked?.lines.some(
+            (line) => line.from === "fulfilled" && line.restockItemId === undefined,
+          ) && <p>{back.length === 0 ? k.confirmNoRestock : k.confirmSomeRestock}</p>}
           {asked !== undefined && asked.shippingMinor > 0 && (
             <p>{fill(k.confirmShipping, { amount: money(asked.shippingMinor) })}</p>
           )}

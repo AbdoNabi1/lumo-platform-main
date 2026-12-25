@@ -454,6 +454,11 @@ export interface OrderRefundDto {
       readonly orderItemId: string;
       readonly from: "unfulfilled" | "fulfilled";
       readonly quantity: number;
+      /** Wave 3b-2b-2: staff asked for these units back in stock. `null`: not known yet; 0: none went back. */
+      readonly restocked?: {
+        readonly quantity: number | null;
+        readonly warehouseName: string | null;
+      };
     }[];
   };
 }

@@ -3,7 +3,7 @@ import type { OrderRefundDto } from "@/lib/api/orders";
 import { ar } from "@/messages/ar";
 import { en } from "@/messages/en";
 import { isolateName } from "./order-timeline";
-import { refundLines, refundTitle, timelineRefunds } from "./refund-line";
+import { refundLines, refundTitle, restockNotes, timelineRefunds } from "./refund-line";
 
 const items = [
   { id: "a", name: "Toy", variantTitle: "Red" },
@@ -44,6 +44,32 @@ describe("a refund in words", () => {
     expect(refundLines(refund(), items)).toEqual(["Toy · Red × 3", "Cup × 1"]);
     expect(refundLines(elsewhere, items)).toEqual([]);
     expect(refundLines(refund(), [])).toEqual([]);
+  });
+
+  it("what went back in stock, what did not, and nothing while it is not known", () => {
+    const line = (over: object) => ({
+      orderItemId: "a",
+      from: "fulfilled" as const,
+      quantity: 2,
+      ...over,
+    });
+    const notes = (...lines: ReturnType<typeof line>[]) =>
+      restockNotes(refund({ detail: { ...refund().detail!, lines } }), items, en);
+    const cairo = isolateName("Cairo");
+    expect(
+      notes(
+        line({ restocked: { quantity: 2, warehouseName: "Cairo" } }),
+        line({ orderItemId: "b", restocked: { quantity: 1, warehouseName: "Cairo" } }),
+        line({ orderItemId: "b", restocked: { quantity: 0, warehouseName: null } }),
+        line({ restocked: { quantity: null, warehouseName: "Cairo" } }),
+        line({}),
+      ),
+    ).toEqual([
+      `Toy · Red: 2 back in stock at ${cairo}.`,
+      `Cup: 1 of 2 back in stock at ${cairo}. Adjust the rest by hand.`,
+      "Cup: not put back in stock. Adjust it by hand.",
+    ]);
+    expect(restockNotes(elsewhere, items, en)).toEqual([]);
   });
 
   it("an earlier refund the order's own history already tells is not told twice", () => {

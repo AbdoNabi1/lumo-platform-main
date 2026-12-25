@@ -67,6 +67,13 @@ describe("refundUnitsAction", () => {
     expect(paths).toEqual(["/orders", "/orders/order-1", "/orders/order-1/returns"]);
   });
 
+  it("sends where the units go back to", async () => {
+    refundOrderUnits.mockResolvedValue(PAID);
+    const line = { ...LINE, from: "fulfilled", restockItemId: FORM.attemptId };
+    await act({ lines: JSON.stringify([line]) });
+    expect(refundOrderUnits.mock.calls[0]?.[1]).toMatchObject({ lines: [line] });
+  });
+
   it("no reason is not sent as an empty one", async () => {
     refundOrderUnits.mockResolvedValue(PAID);
     await act({ reason: "  ", notifyCustomer: "true" });
@@ -80,6 +87,7 @@ describe("refundUnitsAction", () => {
     ["NOT_REFUNDABLE", en.refundState.notRefundable, "clear_if_new", undefined],
     ["REFUND_ATTEMPT_MISMATCH", en.refundPage.attemptMismatch, "clear", undefined],
     ["REFUND_QUANTITIES_CHANGED", en.refundPage.quantitiesChanged, "clear_if_new", "lines"],
+    ["REFUND_RESTOCK_UNAVAILABLE", en.refundPage.restockUnavailable, "clear_if_new", "lines"],
     ["REFUND_AMOUNT_TOO_HIGH", en.refundPage.amountTooHigh, "clear_if_new", "amountMinor"],
     ["REFUND_SHIPPING_TOO_HIGH", en.refundPage.shippingTooHigh, "clear_if_new", "shippingMinor"],
   ])("409 %s is said in our words", async (code, message, pending, field) => {
@@ -143,6 +151,7 @@ describe("refundUnitsAction", () => {
     ["lines that are not a list", { lines: "{}" }],
     ["a line without units", { lines: JSON.stringify([{ ...LINE, quantity: 0 }]) }],
     ["a line from nowhere", { lines: JSON.stringify([{ ...LINE, from: "shipped" }]) }],
+    ["a place that is no id", { lines: JSON.stringify([{ ...LINE, restockItemId: "shelf" }]) }],
     ["a long reason", { reason: "x".repeat(501) }],
     ["no word on the customer", { notifyCustomer: "" }],
   ])("%s: refused here, nothing sent", async (_name, fields) => {
