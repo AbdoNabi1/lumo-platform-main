@@ -16,6 +16,7 @@ import {
   canTransitionFulfillment,
   FulfillmentStatus,
   MANUAL_DISPATCH_START_STATUSES,
+  ORDER_CANCEL_START_STATUSES,
   type FulfillmentStatusValue,
 } from "./value-objects/fulfillment-status";
 import type { ManualDispatchMeta } from "./value-objects/manual-dispatch";
@@ -139,12 +140,7 @@ export class FulfillmentOrder extends AggregateRoot<FulfillmentOrderProps> {
     if (toStatus === "shipment_dispatched" && this.props.dispatchedAt === undefined) {
       this.props.dispatchedAt = occurredAt;
     }
-    this.addDomainEvent(
-      new FulfillmentTransitioned(
-        { eventId, aggregateId: this.id, occurredAt },
-        { orderRef: this.props.orderRef, fromStatus, toStatus },
-      ),
-    );
+    this.raiseTransitioned(fromStatus, toStatus, eventId, occurredAt);
   }
 
   /** Requests a stock reservation from Inventory (`InventoryPort`) — Fulfillment never reserves stock itself. */
@@ -253,6 +249,16 @@ export class FulfillmentOrder extends AggregateRoot<FulfillmentOrderProps> {
     this.transition("cancelled", eventId, occurredAt);
   }
 
+  /** The whole order is cancelled: stops this work even when picking or packing has begun. */
+  cancelForOrder(eventId: string, occurredAt: Date): void {
+    const fromStatus = this.props.status.value;
+    if (!ORDER_CANCEL_START_STATUSES.includes(fromStatus)) {
+      throw new BusinessRuleError(`Cannot cancel a fulfillment from "${fromStatus}"`);
+    }
+    this.props.status = FulfillmentStatus.from("cancelled");
+    this.raiseTransitioned(fromStatus, "cancelled", eventId, occurredAt);
+  }
+
   close(eventId: string, occurredAt: Date): void {
     this.transition("closed", eventId, occurredAt);
   }
@@ -267,6 +273,20 @@ export class FulfillmentOrder extends AggregateRoot<FulfillmentOrderProps> {
   /** Records a carrier webhook receipt as an append-only attempt (replay-safety is enforced by the application layer's `ProcessedCarrierWebhookStore`, before this is ever called twice for the same event). The application layer follows this with its own validated `transition()` call for recognized kinds. */
   recordCarrierWebhook(kind: string, occurredAt: Date): void {
     this.recordAttempt("carrier_webhook", "succeeded", occurredAt, kind);
+  }
+
+  private raiseTransitioned(
+    fromStatus: FulfillmentStatusValue,
+    toStatus: FulfillmentStatusValue,
+    eventId: string,
+    occurredAt: Date,
+  ): void {
+    this.addDomainEvent(
+      new FulfillmentTransitioned(
+        { eventId, aggregateId: this.id, occurredAt },
+        { orderRef: this.props.orderRef, fromStatus, toStatus },
+      ),
+    );
   }
 
   private recordAttempt(

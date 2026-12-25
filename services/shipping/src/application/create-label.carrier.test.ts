@@ -14,7 +14,12 @@ import {
   type FakeCarrierScript,
 } from "../testing/carrier-doubles";
 import { PostgresLikeShipmentRepository, TrackingUnitOfWork } from "../testing/shipping-doubles";
-import { CreateLabel, IN_FLIGHT_GRACE_MS, RetryShipment } from "./shipment-lifecycle.use-cases";
+import {
+  CreateLabel,
+  IN_FLIGHT_GRACE_MS,
+  RetryShipment,
+  type CreateLabelDeps,
+} from "./shipment-lifecycle.use-cases";
 
 beforeEach(() => {
   expect.hasAssertions();
@@ -31,7 +36,11 @@ const details = {
   description: "Desc.",
   packageImages: [],
 };
-async function harness(script: FakeCarrierScript = {}, enabled = true) {
+async function harness(
+  script: FakeCarrierScript = {},
+  enabled = true,
+  labelGate?: CreateLabelDeps["labelGate"],
+) {
   const shipments = new PostgresLikeShipmentRepository();
   const unitOfWork = new TrackingUnitOfWork();
   const clock = fixedClock();
@@ -57,6 +66,7 @@ async function harness(script: FakeCarrierScript = {}, enabled = true) {
   const create = new CreateLabel({
     ...deps,
     carriers,
+    labelGate,
     carrierProvider: {
       createLabel: () => Promise.reject(new Error("legacy called")),
       voidLabel: () => Promise.resolve(),
@@ -76,6 +86,31 @@ async function harness(script: FakeCarrierScript = {}, enabled = true) {
     run: () => create.execute({ tenantId: "t", shipmentId: "s", carrier: details }),
   };
 }
+
+describe("CreateLabel and an order that may be cancelled meanwhile", () => {
+  it("asks in the transaction that opens the attempt, before anything is written", async () => {
+    const asked: unknown[] = [];
+    const h = await harness({}, true, async (tenantId, fulfillmentRef, tx) => {
+      const attempts = (await h.shipment())?.attempts.length;
+      asked.push([tenantId, fulfillmentRef, tx !== undefined, h.unitOfWork.openCount, attempts]);
+      return true;
+    });
+    expect((await h.run()).ok).toBe(true);
+    expect(asked).toEqual([["t", "f", true, 1, 0]]);
+    expect(h.fake.record.createCalls).toHaveLength(1);
+  });
+
+  it("a closed order gets no label: the carrier is never called and no attempt is kept", async () => {
+    const h = await harness({}, true, () => Promise.resolve(false));
+    const result = await h.run();
+    expect(!result.ok && result.error).toMatchObject({
+      code: "ORDER_NOT_SHIPPABLE",
+      httpStatus: 409,
+    });
+    expect(h.fake.record.createCalls).toHaveLength(0);
+    expect((await h.shipment())?.attempts).toHaveLength(0);
+  });
+});
 
 describe("CreateLabel carrier path", () => {
   it("returns 422 for an unregistered carrier", async () => {

@@ -114,6 +114,7 @@ const baseProps = {
     canEditNote: true,
     canTag: true,
     canComment: true,
+    canCancel: true,
   },
   exportContext: undefined,
   t: en,

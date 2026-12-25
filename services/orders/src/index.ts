@@ -154,6 +154,16 @@ export {
   PrismaOrderRefundRequestRepository,
   type PrismaOrderRefundRequestRepositoryDeps,
 } from "./infrastructure/prisma-order-refund-request-repository";
+export {
+  assertNewCancellation,
+  CANCEL_NOTE_MAX,
+  CANCEL_REASONS,
+  type CancelReason,
+  type OrderCancellation,
+} from "./domain/order-cancellation";
+export type { OrderCancellationRepository } from "./domain/order-cancellation-repository";
+export { InMemoryOrderCancellationRepository } from "./infrastructure/in-memory-order-cancellation-repository";
+export { PrismaOrderCancellationRepository } from "./infrastructure/prisma-order-cancellation-repository";
 export type { OrderRefundRepository } from "./domain/order-refund-repository";
 export { InMemoryOrderRefundRepository } from "./infrastructure/in-memory-order-refund-repository";
 export {

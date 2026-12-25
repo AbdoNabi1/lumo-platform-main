@@ -103,6 +103,9 @@ import { GetOrderRefundTotals } from "./application/get-order-refund-totals.use-
 import { ListOrderRefunds } from "./application/list-order-refunds.use-case";
 import { RecordOrderRefund } from "./application/record-order-refund.use-case";
 import type { OrderRefundRepository } from "./domain/order-refund-repository";
+import type { OrderCancellationRepository } from "./domain/order-cancellation-repository";
+import { InMemoryOrderCancellationRepository } from "./infrastructure/in-memory-order-cancellation-repository";
+import { PrismaOrderCancellationRepository } from "./infrastructure/prisma-order-cancellation-repository";
 import type { OrderRefundRequestRepository } from "./domain/order-refund-request-repository";
 import { InMemoryOrderRefundRequestRepository } from "./infrastructure/in-memory-order-refund-request-repository";
 import { PrismaOrderRefundRequestRepository } from "./infrastructure/prisma-order-refund-request-repository";
@@ -165,6 +168,8 @@ export interface WiredOrders {
   readonly orderRepository: OrderRepository;
   /** What staff chose for each refund. The order repository reads the same rows, so its lines are net of them. */
   readonly refundRequestRepository: OrderRefundRequestRepository;
+  /** Who cancelled an order from its page, and why. */
+  readonly cancellationRepository: OrderCancellationRepository;
   readonly drainOutbox: () => Promise<number>;
   readonly deliveredEventTypes: readonly string[];
 }
@@ -334,6 +339,7 @@ export function wireOrders(deps: OrdersWiringDeps): WiredOrders {
     return {
       orderRepository: orders,
       refundRequestRepository: new PrismaOrderRefundRequestRepository({ prisma: deps.prisma }),
+      cancellationRepository: new PrismaOrderCancellationRepository({ prisma: deps.prisma }),
       orders: buildController(
         orders,
         unitOfWork,
@@ -408,6 +414,7 @@ export function wireOrders(deps: OrdersWiringDeps): WiredOrders {
     orders: controller,
     orderRepository: orders,
     refundRequestRepository: refundRequests,
+    cancellationRepository: new InMemoryOrderCancellationRepository(),
     drainOutbox: () => relay.drainOnce(),
     deliveredEventTypes: delivered,
   };

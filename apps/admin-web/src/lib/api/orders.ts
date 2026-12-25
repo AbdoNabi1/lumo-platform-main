@@ -2,6 +2,12 @@ import type { OrderPaymentStatusFilter, OrderRefundSource } from "@/lib/orders/p
 import { getAdminApi, mutateAdminApi, type MutationResult } from "./client";
 import { PROVIDER_TIMEOUT_MS } from "./provider-timeout";
 import {
+  isOrderCancelDto,
+  isOrderCancellationDto,
+  type OrderCancelDto,
+  type OrderCancellationDto,
+} from "@/lib/orders/cancel";
+import {
   isUnconfirmedRefundDto,
   refundAnswer,
   type RefundAnswer,
@@ -495,6 +501,9 @@ export interface OrderDetailDto {
   readonly refunds?: readonly OrderRefundDto[];
   /** Wave 3b-2a: absent when there is none, when the payment could not be read, and from an older API. */
   readonly unconfirmedRefund?: UnconfirmedRefundDto;
+  /** Wave 3b-3: absent from an older API, where the status alone decides. */
+  readonly cancel?: OrderCancelDto;
+  readonly cancellation?: OrderCancellationDto;
   /** Order operations Part 1: when the order was archived; null/absent when not (an older API omits it). */
   readonly archivedAt?: string | null;
   /** Order operations Part 2 — absent from an older API. */
@@ -538,6 +547,8 @@ function isOrderDetailDto(value: unknown): value is OrderDetailDto {
     supportsPartialFulfillment?: unknown;
     fulfillment?: unknown;
     unconfirmedRefund?: unknown;
+    cancel?: unknown;
+    cancellation?: unknown;
   };
   // A capability or facts block that is present but malformed is an unexpected response, never "supported"; an
   // unreadable unconfirmed refund is never "no refund".
@@ -547,7 +558,9 @@ function isOrderDetailDto(value: unknown): value is OrderDetailDto {
     (body.supportsPartialFulfillment === undefined ||
       typeof body.supportsPartialFulfillment === "boolean") &&
     (body.fulfillment === undefined || isFulfilmentFacts(body.fulfillment)) &&
-    (body.unconfirmedRefund === undefined || isUnconfirmedRefundDto(body.unconfirmedRefund))
+    (body.unconfirmedRefund === undefined || isUnconfirmedRefundDto(body.unconfirmedRefund)) &&
+    (body.cancel === undefined || isOrderCancelDto(body.cancel)) &&
+    (body.cancellation === undefined || isOrderCancellationDto(body.cancellation))
   );
 }
 

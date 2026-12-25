@@ -73,6 +73,33 @@ describe("Refund goes to the refund page (wave 3b-2b)", () => {
   });
 });
 
+describe("Cancel order in the header (wave 3b-3)", () => {
+  const cancel = { allowed: true, paid: true, shippedUnpaid: false };
+  const item = () => screen.queryByRole("button", { name: en.orderPage.cancelOrder });
+  it("the API decides, not the status: a paid order may be cancelled", () => {
+    expect.hasAssertions();
+    render(<OrderHeader order={order({ status: "paid", cancel })} t={en} locale="en" />);
+    fireEvent.click(item() as HTMLElement);
+    expect(screen.getByRole("dialog", { name: en.orderCancel.title })).toBeInTheDocument();
+  });
+  it("an older API says nothing: the status decides, as before", () => {
+    expect.hasAssertions();
+    const { rerender } = render(<OrderHeader order={order()} t={en} locale="en" />);
+    expect(item()).toBeEnabled();
+    rerender(<OrderHeader order={order({ status: "paid" })} t={en} locale="en" />);
+    expect(item()).toBeNull();
+  });
+  it("a viewer is offered neither", () => {
+    expect.hasAssertions();
+    const { rerender } = render(
+      <OrderHeader order={order({ cancel })} t={en} locale="en" mayCancel={false} />,
+    );
+    expect(item()).toBeNull();
+    rerender(<OrderHeader order={order()} t={en} locale="en" mayCancel={false} />);
+    expect(item()).toBeNull();
+  });
+});
+
 describe("OrderHeader (Plan 3B)", () => {
   it("shows the short number and both badges", () => {
     render(<OrderHeader order={order()} t={en} locale="en" />);

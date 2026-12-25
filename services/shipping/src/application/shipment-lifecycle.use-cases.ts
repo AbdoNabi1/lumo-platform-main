@@ -131,6 +131,12 @@ export interface CreateLabelDeps extends ShipmentLifecycleDeps {
    */
   readonly carrierProvider?: CarrierProviderPort | undefined;
   readonly carriers?: CarrierResolver;
+  /**
+   * Whether the order behind this fulfilment may still ship. Runs in the transaction that stores the label attempt and
+   * holds the order's lock until it commits: an order being cancelled either sees the attempt, or is seen here.
+   */
+  readonly labelGate?:
+    ((tenantId: string, fulfillmentRef: string, tx: unknown) => Promise<boolean>) | undefined;
 }
 
 interface CreateLabelPrecheck {
@@ -298,6 +304,11 @@ export class CreateLabel implements UseCase<CreateLabelInput, CreateLabelOutput,
             new BusinessRuleError(
               `Cannot transition shipment from "${shipment.status.value}" to "label_created"`,
             ),
+          );
+        const open = await this.deps.labelGate?.(input.tenantId, shipment.fulfillmentRef, tx);
+        if (open === false)
+          return err(
+            new CarrierError("ORDER_NOT_SHIPPABLE", "The order was cancelled or closed", 409),
           );
         const reference = shipment.nextLabelReference(details.reference);
         shipment.beginLabelAttempt(reference, this.deps.clock.now());

@@ -80,7 +80,14 @@ describe.runIf(Boolean(databaseUrl))("tracking over the Postgres outbox (integra
         retryDelaysMs: [5_000],
         batchSize: 500,
       });
-      await relay.drainOnce();
+      // As the worker does: pass after pass. The database is shared with every other suite, whose
+      // older rows are taken first, so one pass may not reach this row.
+      const waiting = () =>
+        runReadScoped(prisma, tenantId, (tx) =>
+          tx.outboxEntry.count({ where: { id: messageId, status: "pending", attempts: 0 } }),
+        );
+      do await relay.drainOnce();
+      while ((await waiting()) > 0);
 
       const record = await runReadScoped(prisma, tenantId, (tx) =>
         tx.trackingEventRecord.findFirst({ where: { tenantId, eventId } }),

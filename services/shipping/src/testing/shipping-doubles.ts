@@ -16,7 +16,7 @@ export class TrackingUnitOfWork implements TransactionalUnitOfWork<unknown> {
   async run<T>(work: (context: unknown) => Promise<T>): Promise<T> {
     this.openCount += 1;
     try {
-      return await work(undefined);
+      return await work({});
     } finally {
       this.openCount -= 1;
     }

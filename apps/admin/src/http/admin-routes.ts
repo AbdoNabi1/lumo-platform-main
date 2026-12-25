@@ -52,6 +52,7 @@ import {
   type OrderRefundFields,
   type UnconfirmedRefundDto,
 } from "./order-refund-dto";
+import { orderCancelRoutes } from "./order-cancel-routes";
 import { orderRefundPageRoutes } from "./order-refund-page-routes";
 import { completedMinorOf, refundRecordsFor, refundTotalsFor } from "./order-refund-facts";
 import { orderAnnotationRoutes } from "./order-annotation-routes";
@@ -1958,28 +1959,31 @@ export function adminRoutes(
         );
         return {
           status: 200,
-          body: toOrderDetailDto(
-            order,
-            factsOfOrder(facts.byOrder, order.id.toString()),
-            paymentProvider,
-            orderRefundFieldsOf(
+          body: {
+            ...toOrderDetailDto(
               order,
-              records.records,
-              intentRemainingMinor,
-              unconfirmedRefund,
-              refundDetails,
+              factsOfOrder(facts.byOrder, order.id.toString()),
+              paymentProvider,
+              orderRefundFieldsOf(
+                order,
+                records.records,
+                intentRemainingMinor,
+                unconfirmedRefund,
+                refundDetails,
+              ),
+              refundRequests.requests,
+              lineImages,
+              annotations.byOrder.get(order.id.toString()),
+              view.entries.map((entry) =>
+                toTimelineEntryDto(entry, {
+                  actorRef: context.principal.id,
+                  canModerate: view.canModerate,
+                }),
+              ),
+              admin.partialFulfillmentEnabled === true,
             ),
-            refundRequests.requests,
-            lineImages,
-            annotations.byOrder.get(order.id.toString()),
-            view.entries.map((entry) =>
-              toTimelineEntryDto(entry, {
-                actorRef: context.principal.id,
-                canModerate: view.canModerate,
-              }),
-            ),
-            admin.partialFulfillmentEnabled === true,
-          ),
+            ...(await admin.orderCancel.viewOf(context.tenantId, order)),
+          },
         };
       },
     }),
@@ -2614,6 +2618,7 @@ export function adminRoutes(
     ...checkoutRoutes(admin),
     ...paymentsRoutes(admin),
     ...orderRefundPageRoutes(admin),
+    ...orderCancelRoutes(admin),
     ...paymentsWebhookRoutes(admin),
     ...publicCarrierWebhookRoutes(admin),
     ...platformBillingRoutes(admin),

@@ -5,6 +5,7 @@ import type { OrderDetailDto } from "@/lib/api/orders";
 import { formatClockTime, formatCurrency, formatLongDate } from "@/lib/format";
 import type { Locale } from "@/lib/i18n";
 import { canCancelFrom } from "@/lib/order-lifecycle";
+import { orderCancelFacts } from "@/lib/orders/cancel";
 import type { Dictionary } from "@/messages/en";
 import { refundHref } from "@/lib/orders/refund-href";
 import { ORDER_TITLE_ID } from "./order-focus";
@@ -26,6 +27,7 @@ export function OrderHeader({
   locale,
   canArchive = false,
   mayRefund = true,
+  mayCancel = true,
   identity,
 }: {
   readonly order: OrderDetailDto;
@@ -35,7 +37,9 @@ export function OrderHeader({
   readonly canArchive?: boolean;
   /** `orders:refund`, from the session's role on the server; no Refund at all when false. */
   readonly mayRefund?: boolean;
-  /** The account the page was opened with: a refund is sent only under it. */
+  /** `orders:cancel`, from the session's role on the server; no Cancel order at all when false. */
+  readonly mayCancel?: boolean;
+  /** The account the page was opened with: a refund or a cancellation is sent only under it. */
   readonly identity?: ReturnIdentity;
 }) {
   const placedAt = new Date(order.createdAt);
@@ -97,8 +101,11 @@ export function OrderHeader({
         <OrderMoreActions
           orderId={order.id}
           canArchive={canArchive}
-          canCancel={canCancelFrom(order.status)}
+          canCancel={mayCancel && canCancelFrom(order.status)}
+          cancel={mayCancel ? orderCancelFacts(order) : undefined}
           archived={Boolean(order.archivedAt)}
+          {...(identity === undefined ? {} : { identity })}
+          locale={locale}
           t={t}
         />
       </div>

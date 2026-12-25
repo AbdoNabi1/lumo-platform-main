@@ -168,6 +168,34 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+describe("cancelling the order (wave 3b-3)", () => {
+  const cancel = { allowed: true, paid: true, shippedUnpaid: false };
+  it.each([
+    ["admin", true],
+    ["operator", true],
+    ["viewer", false],
+  ])("%s: offered %s", async (role, offered) => {
+    mocks.role = role;
+    await show(order({ cancel }));
+    expect(button(en.orderPage.cancelOrder) !== null).toBe(offered);
+  });
+
+  it("the page says who did it, on the shop's own day, and that the money is still owed", async () => {
+    const at = "2026-12-24T23:30:00.000Z";
+    const cancellation = {
+      reason: "customer",
+      note: null,
+      staffName: "Ahmed",
+      notifyCustomer: true,
+      at,
+    };
+    await show(order({ status: "cancelled", cancel: { ...cancel, allowed: false }, cancellation }));
+    const region = screen.getByRole("region", { name: en.orderCancel.cardTitle });
+    expect(region).toHaveTextContent("Ahmed cancelled this order on December 25, 2026.");
+    expect(region).toHaveTextContent("10.50");
+  });
+});
+
 describe("the card", () => {
   it.each([
     ["en", en, "EGP"],
