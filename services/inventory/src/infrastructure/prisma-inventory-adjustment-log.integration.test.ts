@@ -675,7 +675,13 @@ describe.runIf(Boolean(databaseUrl))("PrismaInventoryAdjustmentLog (integration)
       claimRefundTx(tenantA, again),
     ]);
     expect(claims.filter(Boolean)).toHaveLength(1);
-    expect(await claimRefundTx(tenantA, { ...again, itemId: crypto.randomUUID() })).toBe(true);
+    expect(
+      await claimRefundTx(tenantA, {
+        ...refunded(tenantA),
+        orderRef: entry.orderRef,
+        refundRequestId: entry.refundRequestId,
+      }),
+    ).toBe(true);
     const ledger = await ledgerTx(tenantA, [entry.orderRef ?? ""]);
     expect(ledger.map((row) => [row.kind, row.refundRequestId])).toEqual([
       ["order_refund", entry.refundRequestId],
