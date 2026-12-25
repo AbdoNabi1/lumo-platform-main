@@ -46,6 +46,7 @@ import { RecordCarrierWebhook } from "./application/record-carrier-webhook.use-c
 import {
   AdvanceShipment,
   CreateLabel,
+  type CreateLabelDeps,
   RetryShipment,
   UpdateTracking,
   VoidLabel,
@@ -99,6 +100,8 @@ export interface ShippingWiringDeps {
   readonly carrierCredentialVault?: CarrierCredentialVault;
   /** 32 random bytes, base64url. Overridable so tests get deterministic webhook secrets. */
   readonly randomSecret?: () => string;
+  /** See {@link CreateLabelDeps.labelGate}. Absent: every shipment may be labelled. */
+  readonly labelGate?: CreateLabelDeps["labelGate"];
 }
 
 export interface WiredShipping {
@@ -200,6 +203,7 @@ function buildController(
       ...lifecycleDeps,
       carrierProvider,
       carriers: carriers.resolver,
+      labelGate: deps.labelGate,
     }),
     cancelCarrierShipment: new CancelCarrierShipment({
       ...lifecycleDeps,

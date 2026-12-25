@@ -41,7 +41,12 @@ import type {
 } from "@platform/contracts";
 import { wireCoupons } from "@platform/coupons";
 import { wireCustomer360 } from "@platform/customer-360";
-import { lockOrderForStock, type Database, type TransactionClient } from "@platform/db";
+import {
+  lockOrderForStock,
+  setTenantScope,
+  type Database,
+  type TransactionClient,
+} from "@platform/db";
 import type { EventSerializer } from "@platform/domain-events";
 import { wireExperience } from "@platform/experience";
 import { wireExperimentation } from "@platform/experimentation";
@@ -1433,7 +1438,17 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
   const pricing = wirePricing(deps);
   const finance = wireFinance({ ...deps, postingAccounts: DEFAULT_FINANCE_POSTING_ACCOUNTS });
   // Plan 3C: wired before Checkout, whose real shipping adapter quotes the shop's zones.
-  const shipping = wireShipping(deps);
+  const shipping = wireShipping({
+    ...deps,
+    // Wave 3b-3: no carrier label for an order that is being cancelled. Everything it uses is built below.
+    labelGate: async (tenantId, fulfillmentRef, tx) => {
+      if (deps.prisma !== undefined) await setTenantScope(tx as TransactionClient, tenantId);
+      const found = await fulfillment.fulfillmentOrders.findById(fulfillmentRef, tenantId, tx);
+      if (found === null) return true;
+      const order = await lockOrder(tx, tenantId, found.orderRef);
+      return !order.exists || order.open;
+    },
+  });
   const automation = wireAutomation(deps);
   const analytics = wireAnalytics();
   const cart = wireCart(deps);
