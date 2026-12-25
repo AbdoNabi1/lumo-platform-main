@@ -59,6 +59,23 @@ describe("mergeTimeline", () => {
     ]);
   });
 
+  it("shows one cancellation when the customer paid after it, not the row that repeats it", () => {
+    const at = (minute: number) => `2026-10-19T08:0${minute}:00.000Z`;
+    const [day] = mergeTimeline(
+      [
+        { type: "created", occurredAt: at(0) },
+        { type: "cancelled", occurredAt: at(1) },
+        { type: "payment_received", occurredAt: at(2) },
+        { type: "cancelled", occurredAt: at(3) },
+      ],
+      [],
+      "UTC",
+    );
+    expect(day?.items.map((item) => (item.kind === "event" ? item.event.type : item.kind))).toEqual(
+      ["payment_received", "cancelled", "created"],
+    );
+  });
+
   it("puts a staff line above a lifecycle event at the same instant, and keeps events' own newest-first order", () => {
     const at = "2026-10-19T08:00:00.000Z";
     const [day] = mergeTimeline(

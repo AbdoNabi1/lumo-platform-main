@@ -993,6 +993,7 @@ export const ar: Dictionary = {
     cardTitle: "الطلب ملغي",
     cancelledBy: "{name} لغى الطلب ده يوم {date}.",
     cancelledOn: "اتلغى يوم {date}.",
+    paidLate: "العميل دفع يوم {date}، بعد ما الطلب اتلغى.",
     owed: "لسه {amount} ما رجعتش للعميل.",
     owedHint: "استخدم زرار الاسترداد عشان ترجّعها.",
   },
