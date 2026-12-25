@@ -285,10 +285,15 @@ export class Order extends AggregateRoot<OrderProps> {
    */
   cancelByStaff(eventId: string, occurredAt: Date): void {
     const fromStatus = this.status;
-    if (!canTransition(fromStatus, "cancelled") && !PAID_NOT_SHIPPED.has(fromStatus)) {
+    if (!this.staffMayCancel) {
       throw new BusinessRuleError(`Cannot cancel an order from "${fromStatus}"`);
     }
     this.move(fromStatus, "cancelled", eventId, occurredAt);
+  }
+
+  /** Whether {@link cancelByStaff} accepts the order as its own lifecycle stands. */
+  get staffMayCancel(): boolean {
+    return canTransition(this.status, "cancelled") || PAID_NOT_SHIPPED.has(this.status);
   }
 
   hold(eventId: string, occurredAt: Date): void {

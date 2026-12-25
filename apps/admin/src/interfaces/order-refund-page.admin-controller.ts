@@ -363,6 +363,28 @@ export class OrderRefundPageAdminController {
     }
   }
 
+  /**
+   * Sends the refund a cancellation stored, or answers what became of it. The caller has authorized it. Safe to repeat:
+   * it is the refund page's own attempt, by its id.
+   */
+  async sendStored(tenantId: string, requestId: string): Promise<AdminResponse> {
+    let request: OrderRefundRequest | null;
+    try {
+      request = await this.deps.stored.findById(requestId, tenantId);
+    } catch (error) {
+      return this.unavailable("reading the stored refund failed", tenantId, requestId, error);
+    }
+    if (request === null) return refundFactsUnavailable();
+    const { orderId } = request;
+    const read = await readOrderMoney(this.deps.orders, { tenantId, orderId });
+    if ("refusal" in read) return read.refusal;
+    const { paymentRef } = read.money.order;
+    if (paymentRef === undefined) return notRefundable("This order has no payment to refund");
+    const found = await readIntentOf(this.deps.payments, { tenantId, orderId, paymentRef });
+    if ("refusal" in found) return found.refusal;
+    return this.resume(tenantId, request, read.money, paymentRef, found.intent);
+  }
+
   /** The same attempt again: answers from what became of it; sends only what was certainly never sent. */
   private async resume(
     tenantId: string,

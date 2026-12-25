@@ -52,6 +52,7 @@ import {
   type OrderRefundFields,
   type UnconfirmedRefundDto,
 } from "./order-refund-dto";
+import { orderCancelRoutes } from "./order-cancel-routes";
 import { orderRefundPageRoutes } from "./order-refund-page-routes";
 import { completedMinorOf, refundRecordsFor, refundTotalsFor } from "./order-refund-facts";
 import { orderAnnotationRoutes } from "./order-annotation-routes";
@@ -2614,6 +2615,7 @@ export function adminRoutes(
     ...checkoutRoutes(admin),
     ...paymentsRoutes(admin),
     ...orderRefundPageRoutes(admin),
+    ...orderCancelRoutes(admin),
     ...paymentsWebhookRoutes(admin),
     ...publicCarrierWebhookRoutes(admin),
     ...platformBillingRoutes(admin),

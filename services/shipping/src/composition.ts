@@ -106,6 +106,8 @@ export interface ShippingWiringDeps {
 
 export interface WiredShipping {
   readonly shipping: ShippingController;
+  /** For a caller that must read a parcel in ITS transaction (cancelling the whole order). */
+  readonly shipmentRepository: Pick<ShipmentRepository, "findByFulfillmentRef">;
   /** Plan 3C: the shop's shipping zones and rates (Settings → Shipping and delivery). */
   readonly zones: ShippingZonesController;
   readonly drainOutbox: () => Promise<number>;
@@ -262,6 +264,7 @@ export function wireShipping(deps: ShippingWiringDeps): WiredShipping {
     );
 
     return {
+      shipmentRepository: shipments,
       // No generic `CarrierProviderPort` in the production graph: a generic label request / void is refused
       // with 409 SHIPMENT_PROVIDER_UNAVAILABLE instead of fabricating `offline-carrier` shipments. Real
       // carriers (Bosta, carrier-details) are the `carriers` foundation and are unaffected.
@@ -314,6 +317,7 @@ export function wireShipping(deps: ShippingWiringDeps): WiredShipping {
   });
 
   return {
+    shipmentRepository: shipments,
     shipping: controller,
     zones: buildZonesController(new InMemoryShippingZoneRepository(), unitOfWork, deps),
     drainOutbox: () => relay.drainOnce(),

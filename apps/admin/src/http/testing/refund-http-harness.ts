@@ -105,11 +105,14 @@ export interface SeededRefund {
   readonly settled?: "completed" | "failed";
 }
 
-export async function refundHttpHarness(provider = new ScriptedRefundProvider()) {
+export async function refundHttpHarness(
+  provider = new ScriptedRefundProvider(),
+  over: Partial<Parameters<typeof wireAdmin>[0]> = {},
+) {
   let ms = T0.getTime();
   const clock = { now: () => new Date(ms) };
   let ids = 0;
-  const idGenerator = {
+  const idGenerator = over.idGenerator ?? {
     generate: () => `00000000-0000-7000-8000-${(ids += 1).toString(16).padStart(12, "0")}`,
   };
   const admin: WiredAdmin = wireAdmin({
@@ -119,6 +122,7 @@ export async function refundHttpHarness(provider = new ScriptedRefundProvider())
     accessControl: new RoleTableAccessControl(),
     paymentProvider: provider,
     staffDirectory: new InMemoryStaffDirectory({ "staff-op": "Ahmed" }),
+    ...over,
   });
   const orders = (admin.orders as unknown as { readonly orders: OrderController }).orders;
   const payments = (admin.payments as unknown as { readonly payments: PaymentController }).payments;
@@ -220,10 +224,13 @@ export async function refundHttpHarness(provider = new ScriptedRefundProvider())
       quantity = 1,
       shippingMinor = 0,
       item = { productId: "p-1" },
+      unpaid = false,
     }: {
       quantity?: number;
       shippingMinor?: number;
       item?: { readonly productId: string; readonly variantRef?: string };
+      /** Stops before any money is received. */
+      unpaid?: boolean;
     } = {},
   ): Promise<{ readonly orderId: string; readonly paymentIntentId: string }> {
     checkouts += 1;
@@ -233,7 +240,7 @@ export async function refundHttpHarness(provider = new ScriptedRefundProvider())
     const address = { line1: "1 Main St", city: "Cairo", postalCode: "11511", country: "EG" };
     const created = await orders.createFromCheckout({
       tenantId,
-      checkoutRef: `checkout-${checkouts}`,
+      checkoutRef: over.prisma === undefined ? `checkout-${checkouts}` : idGenerator.generate(),
       customerRef: "customer-1",
       currency: "EGP",
       items: [{ ...item, name: "Toy", unitPriceAmountMinor: TOTAL_MINOR, quantity }],
@@ -261,6 +268,7 @@ export async function refundHttpHarness(provider = new ScriptedRefundProvider())
       await orders.recordCheckoutPayment({ tenantId, orderId, paymentRef: paymentIntentId }),
       "recordCheckoutPayment",
     );
+    if (unpaid) return { orderId, paymentIntentId };
     if (method === "cod") {
       const collected = { collectedAmountMinor: totalMinor, currency: "EGP" };
       expectStatus(

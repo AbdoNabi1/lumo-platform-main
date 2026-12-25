@@ -162,6 +162,7 @@ export {
   type OrderCancellation,
 } from "./domain/order-cancellation";
 export type { OrderCancellationRepository } from "./domain/order-cancellation-repository";
+export { PrismaOrderCancellationRepository } from "./infrastructure/prisma-order-cancellation-repository";
 export type { OrderRefundRepository } from "./domain/order-refund-repository";
 export { InMemoryOrderRefundRepository } from "./infrastructure/in-memory-order-refund-repository";
 export {

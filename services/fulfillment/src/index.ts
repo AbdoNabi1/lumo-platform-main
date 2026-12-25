@@ -21,7 +21,10 @@ export type {
   OrderLockState,
   OrderStockGatePort,
 } from "./application/ports";
-export { MANUAL_DISPATCH_START_STATUSES } from "./domain/value-objects/fulfillment-status";
+export {
+  MANUAL_DISPATCH_START_STATUSES,
+  ORDER_CANCEL_START_STATUSES,
+} from "./domain/value-objects/fulfillment-status";
 export {
   FULFILLMENT_REFUSAL_CODES,
   FulfillmentRefusalError,
