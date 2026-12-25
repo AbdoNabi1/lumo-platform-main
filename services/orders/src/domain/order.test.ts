@@ -66,6 +66,21 @@ describe("Order", () => {
     ).toThrow(BusinessRuleError);
   });
 
+  it("dates every history row after the one before it, even when the clock stands still or goes back", () => {
+    const order = placedOrder();
+    order.markPaid("payment-1", "evt-pay", new Date(0));
+    order.refund(new RefundPolicy(), "evt-refund", new Date(-5_000));
+
+    expect(order.history.map((entry) => entry.occurredAt.getTime())).toEqual([0, 1, 2]);
+  });
+
+  it("keeps the clock's own time when it is later than the last row", () => {
+    const order = placedOrder();
+    order.markPaid("payment-1", "evt-pay", new Date(60_000));
+
+    expect(order.history.at(-1)?.occurredAt).toEqual(new Date(60_000));
+  });
+
   it("transitions placed → paid → refunded, emitting events", () => {
     const order = placedOrder();
     order.pullDomainEvents();
