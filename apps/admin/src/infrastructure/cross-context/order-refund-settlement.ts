@@ -6,11 +6,13 @@ import {
 } from "@platform/fulfillment";
 import type { OrderUnits, ReleaseOrderUnits } from "@platform/inventory";
 import type {
+  Order,
   OrderRefundRequest,
   OrderRefundRequestRepository,
   OrderRepository,
 } from "@platform/orders";
 import { refundHoldsCapacity, type RefundCapacityRow } from "@platform/payments";
+import type { OrderRefundRestock } from "./order-refund-restock";
 import type { LockedOrderState } from "./order-stock-cleanup";
 
 /** How long a request may wait for its refund to appear in Payments: as long as an unsent refund holds money. */
@@ -22,7 +24,10 @@ export interface RefundFact extends RefundCapacityRow {
 }
 
 export interface OrderRefundSettlementDeps {
-  readonly requests: Pick<OrderRefundRequestRepository, "findByKey" | "listByOrder" | "settle">;
+  readonly requests: Pick<
+    OrderRefundRequestRepository,
+    "findByKey" | "listByOrder" | "settle" | "recordRestocked"
+  >;
   readonly orders: Pick<OrderRepository, "findById">;
   readonly fulfilments: Pick<FulfillmentOrderRepository, "findAllByOrderRef">;
   readonly ledger: {
@@ -33,6 +38,7 @@ export interface OrderRefundSettlementDeps {
     ): Promise<readonly unknown[]>;
   };
   readonly release: Pick<ReleaseOrderUnits, "executeIn">;
+  readonly restock: Pick<OrderRefundRestock, "putBack">;
   /** FIRST statement of every method. Production: `lockOrderForStock`. */
   readonly lockOrder: (tx: unknown, tenantId: string, orderId: string) => Promise<LockedOrderState>;
 }
@@ -47,12 +53,17 @@ export interface SettleRefundRequest {
 }
 
 export type SettleRefundOutcome =
-  | { readonly settled: true; readonly releasedUnits: number }
+  | {
+      readonly settled: true;
+      readonly releasedUnits: number;
+      /** Units put back in stock; absent when staff asked for none. */
+      readonly restockedUnits?: number;
+    }
   | { readonly settled: false; readonly reason: "order_not_found" | "no_request" | "unchanged" };
 
 /**
  * Wave 3b-2b: the ONE place that turns the outcome of a refund's money into the state of the request staff made,
- * and puts the unshipped units of a PAID refund back on sale. Used by the refund route, by the worker (from the
+ * and puts the units of a PAID refund back on sale: the unshipped ones, and the shipped ones staff asked back. Used by the refund route, by the worker (from the
  * Payments events) and before an order is refunded or fulfilled again, so it may run several times for one refund:
  * the request's compare-and-set lets exactly one of them free the units.
  *
@@ -111,12 +122,41 @@ export class OrderRefundSettlement {
     if (!(await this.deps.requests.settle(request.id, to, at, tenantId, tx))) {
       return { settled: false, reason: "unchanged" };
     }
-    const releasedUnits = to === "done" ? await this.release(request, tenantId, tx) : 0;
-    return { settled: true, releasedUnits };
+    if (to !== "done" || request.lines.length === 0) return { settled: true, releasedUnits: 0 };
+    // Read AFTER the state change, so the lines are net of this refund too (a void one had given its units back).
+    const order = await this.deps.orders.findById(request.orderId, tenantId, tx);
+    if (order === null) throw new Error("the refunded order cannot be read");
+    const releasedUnits = await this.release(request, order, tenantId, tx);
+    const restockedUnits = await this.putBack(request, order, tenantId, tx);
+    return {
+      settled: true,
+      releasedUnits,
+      ...(restockedUnits === undefined ? {} : { restockedUnits }),
+    };
+  }
+
+  private async putBack(
+    request: OrderRefundRequest,
+    order: Order,
+    tenantId: string,
+    tx: unknown,
+  ): Promise<number | undefined> {
+    const asked = request.lines.flatMap(({ orderItemId, quantity, restock }) =>
+      restock === undefined ? [] : [{ orderItemId, quantity, itemId: restock.itemId }],
+    );
+    if (asked.length === 0) return undefined;
+    const back = await this.deps.restock.putBack(tenantId, order, request, asked, tx);
+    const lines = asked.map(({ orderItemId }) => ({
+      orderItemId,
+      quantity: back.get(orderItemId) ?? 0,
+    }));
+    await this.deps.requests.recordRestocked(request.id, lines, tenantId, tx);
+    return lines.reduce((total, line) => total + line.quantity, 0);
   }
 
   private async release(
     request: OrderRefundRequest,
+    order: Order,
     tenantId: string,
     tx: unknown,
   ): Promise<number> {
@@ -126,9 +166,6 @@ export class OrderRefundSettlement {
         .map((line) => [line.orderItemId.toLowerCase(), line.quantity]),
     );
     if (given.size === 0) return 0;
-    // Read AFTER the state change, so the lines are net of this refund too (a void one had given its units back).
-    const order = await this.deps.orders.findById(request.orderId, tenantId, tx);
-    if (order === null) throw new Error("the refunded order cannot be read");
     const left = computeOrderQuantities(
       order.items.map((item) => ({
         orderItemRef: item.id.toString(),

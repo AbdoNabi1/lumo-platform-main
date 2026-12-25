@@ -20,6 +20,7 @@ import {
   type ReturnListing,
   type ReturnRequestRepository,
 } from "@platform/returns";
+import type { OrderRefundRestock, RefundRestockOptions } from "./order-refund-restock";
 import type { OrderRefundSettlement, RefundFact } from "./order-refund-settlement";
 import type { OrderRefAliasReader } from "./returns-order-facts.adapter";
 
@@ -44,6 +45,8 @@ export interface RefundableLine {
   readonly onReturn: number;
   /** `false`: the line's records disagree, so its units cannot be chosen; the amount still can. */
   readonly exact: boolean;
+  /** Where the units already with the customer can go back to. Absent when there are none to choose. */
+  readonly restock?: RefundRestockOptions;
 }
 
 export interface RefundableOrder {
@@ -123,7 +126,10 @@ export interface NewRefundRequest extends Omit<
   OrderRefundRequest,
   "state" | "settledAt" | "lines"
 > {
-  readonly lines: readonly Omit<OrderRefundRequestLine, "amountMinor">[];
+  readonly lines: readonly (Omit<OrderRefundRequestLine, "amountMinor" | "restock"> & {
+    /** The stock row these units go back to; absent: they are not put back. */
+    readonly restockItemId?: string | undefined;
+  })[];
 }
 
 export type ReserveRefundOutcome =
@@ -140,6 +146,12 @@ export type ReserveRefundOutcome =
       readonly reason: "quantities_changed";
       readonly lines: readonly RefundableLine[];
     }
+  /** Some units cannot go back where staff chose; `lines` say what can. */
+  | {
+      readonly reserved: false;
+      readonly reason: "restock_unavailable";
+      readonly lines: readonly RefundableLine[];
+    }
   | {
       readonly reserved: false;
       readonly reason: "amount_too_high";
@@ -153,6 +165,7 @@ export type ReserveRefundOutcome =
 
 export interface OrderRefundRequestsDeps {
   readonly settlement: Pick<OrderRefundSettlement, "reconcile">;
+  readonly restock: Pick<OrderRefundRestock, "optionsFor" | "place">;
   readonly requests: Pick<
     OrderRefundRequestRepository,
     "insertIfAbsent" | "findById" | "listByOrder"
@@ -179,9 +192,19 @@ export class OrderRefundRequests {
     const byRef = await this.deps.fulfilments.findAllByOrderRefs(refs, tenantId, tx);
     const returns = await this.deps.returns.listByOrderTolerant(canonical, tenantId, tx);
     const requests = await this.deps.requests.listByOrder(canonical, tenantId, tx);
+    const lines = refundableLinesOf(order, [...byRef.values()].flat(), returns);
+    const restock = await this.deps.restock.optionsFor(
+      tenantId,
+      order,
+      lines.filter((line) => line.fulfilled > 0).map((line) => line.orderItemId),
+      tx,
+    );
     return {
       order,
-      lines: refundableLinesOf(order, [...byRef.values()].flat(), returns),
+      lines: lines.map((line) => {
+        const options = restock.get(line.orderItemId);
+        return options === undefined ? line : { ...line, restock: options };
+      }),
       shipping: {
         paidMinor: Math.max(
           0,
@@ -221,7 +244,8 @@ export class OrderRefundRequests {
     const byId = new Map(facts.lines.map((line) => [line.orderItemId.toLowerCase(), line]));
     const taken = new Map<string, number>();
     const lines: OrderRefundRequestLine[] = [];
-    for (const { orderItemId, from, quantity } of request.lines) {
+    const goBack: { orderItemId: string; quantity: number; itemId: string }[] = [];
+    for (const { orderItemId, from, quantity, restockItemId } of request.lines) {
       const line = byId.get(orderItemId.toLowerCase());
       if (line === undefined || quantity > line[from]) {
         return { reserved: false, reason: "quantities_changed", lines: facts.lines };
@@ -234,6 +258,11 @@ export class OrderRefundRequests {
         quantity,
         amountMinor: unitsAmount(line.netMinor, line.ordered, before, quantity),
       });
+      if (restockItemId === undefined) continue;
+      if (from !== "fulfilled") {
+        return { reserved: false, reason: "restock_unavailable", lines: facts.lines };
+      }
+      goBack.push({ orderItemId: line.orderItemId, quantity, itemId: restockItemId });
     }
     const shippingLeft = Math.max(0, facts.shipping.paidMinor - facts.shipping.refundedMinor);
     if (request.shippingMinor > shippingLeft) {
@@ -242,7 +271,22 @@ export class OrderRefundRequests {
     if (request.amountMinor > refundableMinor) {
       return { reserved: false, reason: "amount_too_high", refundableMinor };
     }
-    const stored: OrderRefundRequest = { ...request, lines, state: "open", settledAt: null };
+    const places =
+      goBack.length === 0
+        ? new Map<string, never>()
+        : await this.deps.restock.place(tenantId, facts.order, request, goBack, tx);
+    if (places === null) {
+      return { reserved: false, reason: "restock_unavailable", lines: facts.lines };
+    }
+    const stored: OrderRefundRequest = {
+      ...request,
+      lines: lines.map((line) => {
+        const place = line.from === "fulfilled" ? places.get(line.orderItemId) : undefined;
+        return place === undefined ? line : { ...line, restock: { ...place, quantity: null } };
+      }),
+      state: "open",
+      settledAt: null,
+    };
     if (!(await this.deps.requests.insertIfAbsent(stored, tenantId, tx))) {
       throw new Error("the refund request was stored by another transaction");
     }

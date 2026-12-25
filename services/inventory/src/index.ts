@@ -3,6 +3,7 @@ export {
   wireInventory,
   wireReleaseOrderReservations,
   wireReleaseOrderUnits,
+  wireRestockReturnedItems,
 } from "./composition";
 export type { InventoryWiringDeps, WiredInventory } from "./composition";
 export { InventoryController } from "./interfaces/inventory.controller";

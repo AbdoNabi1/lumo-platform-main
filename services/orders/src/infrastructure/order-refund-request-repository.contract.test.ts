@@ -145,7 +145,7 @@ describe.each(layers)("order refund requests: %s", (_name, make) => {
 
   it("refuses a count for a line that does not go back", async () => {
     await insert(refundRequest(1));
-    const [line] = refundRequest(1).lines;
+    const line = refundRequest(1).lines.find((one) => one.from === "fulfilled");
     await expect(
       layer.write((tx) =>
         layer.repo.recordRestocked(
@@ -155,7 +155,7 @@ describe.each(layers)("order refund requests: %s", (_name, make) => {
           tx,
         ),
       ),
-    ).rejects.toThrow("restock");
+    ).rejects.toThrow("no restock to record");
   });
 
   it("an id that is not a uuid names nothing", async () => {

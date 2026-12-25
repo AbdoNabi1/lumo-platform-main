@@ -3,6 +3,7 @@ import { InMemoryEventSerializer } from "@platform/domain-events/testing";
 import type { FulfillmentOrder } from "@platform/fulfillment";
 import { wireInventory } from "@platform/inventory";
 import { wireOrders, type OrderRefundRequestLine } from "@platform/orders";
+import { OrderRefundRestock } from "./order-refund-restock";
 import { OrderRefundSettlement, type RefundFact } from "./order-refund-settlement";
 
 beforeEach(() => {
@@ -72,6 +73,34 @@ async function world(lines: readonly Line[], shipments: readonly Shipment[] = []
     expect(reserved.status).toBe(201);
   }
 
+  const stockRows = await inventory.inventoryItemRepository.findByProduct(P1, TENANT);
+  const itemIds = lines.map(
+    (line) => stockRows.find((row) => row.variantRef === line.variantRef)?.id.toString() ?? "",
+  );
+  for (const [index, { line, quantity, committed }] of shipments.entries()) {
+    if (!committed) continue;
+    await inventory.adjustmentLog.claimOrderShipment(
+      {
+        id: crypto.randomUUID(),
+        tenantId: TENANT,
+        itemId: itemIds[line] ?? "",
+        productRef: P1,
+        variantRef: lines[line]?.variantRef ?? null,
+        warehouseId: WH,
+        kind: "order_shipment",
+        reason: "correction",
+        delta: -quantity,
+        onHandAfter: 10,
+        reservedAfter: 0,
+        actorId: null,
+        note: null,
+        orderRef: orderId,
+        fulfillmentOrderId: `00000000-0000-4000-8000-00000000090${String(index)}`,
+      },
+      TENANT,
+      undefined,
+    );
+  }
   const calls: string[] = [];
   const settlement = new OrderRefundSettlement({
     requests: orders.refundRequestRepository,
@@ -107,6 +136,19 @@ async function world(lines: readonly Line[], shipments: readonly Shipment[] = []
         return inventory.releaseOrderUnits.executeIn(input, tx);
       },
     },
+    restock: new OrderRefundRestock({
+      restock: {
+        snapshotIn: () => Promise.reject(new Error("a paid refund is not a preview")),
+        previewIn: () => Promise.reject(new Error("a paid refund is not a preview")),
+        executeIn: (input, tx) => {
+          calls.push("restock");
+          return inventory.restockReturnedItems.executeIn(input, tx);
+        },
+      },
+      shipments: { pendingFor: () => Promise.reject(new Error("decided before paying")) },
+      aliases: { aliasesOf: (_tenant, id) => Promise.resolve([id]) },
+      warehouseNames: { namesOf: () => Promise.reject(new Error("nobody reads names here")) },
+    }),
     lockOrder: async (_tx, tenantId, id) => {
       calls.push("lock");
       const found = await orders.orderRepository.findById(id, tenantId);
@@ -122,6 +164,7 @@ async function world(lines: readonly Line[], shipments: readonly Shipment[] = []
       line: number,
       from: OrderRefundRequestLine["from"],
       units: number,
+      back?: "back",
     ])[],
     createdAt = ago(300),
   ) => {
@@ -142,11 +185,14 @@ async function world(lines: readonly Line[], shipments: readonly Shipment[] = []
           actorId: "staff-1",
           createdAt,
           settledAt: null,
-          lines: asked.map(([line, from, quantity]) => ({
+          lines: asked.map(([line, from, quantity, back]) => ({
             orderItemId: lineIds[line] ?? "",
             from,
             quantity,
             amountMinor: 0,
+            ...(back === undefined
+              ? {}
+              : { restock: { itemId: itemIds[line] ?? "", warehouseId: WH, quantity: null } }),
           })),
         },
         TENANT,
@@ -169,7 +215,26 @@ async function world(lines: readonly Line[], shipments: readonly Shipment[] = []
       (line) => rows.find((row) => row.variantRef === line.variantRef)?.stockLevel.reserved,
     );
   };
-  return { ask, settle, reconcile, states, held, calls, otherOrderId: elsewhere.orderId };
+  const onHand = async () => {
+    const rows = await inventory.inventoryItemRepository.findByProduct(P1, TENANT);
+    return itemIds.map((id) => rows.find((row) => row.id.toString() === id)?.stockLevel.onHand);
+  };
+  /** What each line that was to go back says, in the order asked. */
+  const wentBack = async () =>
+    (await orders.refundRequestRepository.listByOrder(orderId, TENANT)).flatMap(({ lines: of }) =>
+      of.flatMap((line) => (line.restock === undefined ? [] : [line.restock.quantity])),
+    );
+  return {
+    ask,
+    settle,
+    reconcile,
+    states,
+    held,
+    onHand,
+    wentBack,
+    calls,
+    otherOrderId: elsewhere.orderId,
+  };
 }
 
 describe("OrderRefundSettlement.settle", () => {
@@ -247,6 +312,48 @@ describe("OrderRefundSettlement.settle", () => {
       reason: "order_not_found",
     });
     expect([await w.held(), await w.states()]).toEqual([[1], ["open"]]);
+  });
+});
+
+describe("OrderRefundSettlement - units the customer sends back", () => {
+  const shippedTwo = () =>
+    world([{ variantRef: V1, ordered: 3, held: 1 }], [{ line: 0, quantity: 2, committed: true }]);
+
+  it("go back once the refund is paid, once, after the unshipped ones are freed", async () => {
+    const w = await shippedTwo();
+    const key = await w.ask([
+      [0, "unfulfilled", 1],
+      [0, "fulfilled", 2, "back"],
+    ]);
+    expect(await w.settle(key, "done")).toEqual({
+      settled: true,
+      releasedUnits: 1,
+      restockedUnits: 2,
+    });
+    expect(w.calls).toEqual(["lock", "release", "restock"]);
+    expect([await w.held(), await w.onHand(), await w.wentBack()]).toEqual([[0], [12], [2]]);
+    expect(await w.settle(key, "done")).toEqual({ settled: false, reason: "unchanged" });
+    expect(await w.onHand()).toEqual([12]);
+  });
+
+  it("stay out while the refund is unpaid, and go back when it turns out paid", async () => {
+    const w = await shippedTwo();
+    const key = await w.ask([[0, "fulfilled", 1, "back"]]);
+    await w.settle(key, "void");
+    expect([await w.onHand(), await w.wentBack()]).toEqual([[10], [null]]);
+    await w.settle(key, "done");
+    expect([await w.onHand(), await w.wentBack()]).toEqual([[11], [1]]);
+  });
+
+  it("a stock that cannot take them never holds back the paid refund: 0 went back", async () => {
+    const w = await world([{ variantRef: V1, ordered: 2, held: 0 }]);
+    const key = await w.ask([[0, "fulfilled", 1, "back"]]);
+    expect(await w.settle(key, "done")).toEqual({
+      settled: true,
+      releasedUnits: 0,
+      restockedUnits: 0,
+    });
+    expect([await w.states(), await w.onHand(), await w.wentBack()]).toEqual([["done"], [10], [0]]);
   });
 });
 

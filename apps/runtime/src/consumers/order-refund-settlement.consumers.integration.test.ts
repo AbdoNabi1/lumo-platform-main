@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { OrderRefundSettlement } from "@platform/admin";
+import { OrderRefundSettlement, prismaOrderRefundRestock } from "@platform/admin";
 import {
   PrismaProcessedEventStore,
   type Database,
@@ -8,7 +8,11 @@ import {
 } from "@platform/db";
 import { createTestPrismaClient, ensureRlsProbeRole, setRlsProbeRole } from "@platform/db/testing";
 import { InMemoryEventSerializer } from "@platform/domain-events/testing";
-import { wireInventory, wireReleaseOrderUnits } from "@platform/inventory";
+import {
+  wireInventory,
+  wireReleaseOrderUnits,
+  wireRestockReturnedItems,
+} from "@platform/inventory";
 import { EventConsumer, InMemoryDeadLetterStore, RetryPolicy } from "@platform/messaging";
 import { PrismaOrderRefundRequestRepository, type RefundCompletedPayload } from "@platform/orders";
 import type { RuntimeCore } from "../composition";
@@ -179,10 +183,13 @@ describe.runIf(Boolean(databaseUrl))("refund request settlement in the worker (P
     const enforced = enforcing(prisma);
     const core = { prisma: enforced, serializer, clock, idGenerator } as unknown as RuntimeCore;
     const deadLetters = new InMemoryDeadLetterStore();
+    const stores = buildOrderStockStores(core);
+    const stock = { prisma: enforced, serializer, clock, idGenerator };
     const settlement = new OrderRefundSettlement({
-      ...buildOrderStockStores(core),
+      ...stores,
       requests: new PrismaOrderRefundRequestRepository({ prisma: enforced }),
-      release: wireReleaseOrderUnits({ prisma: enforced, serializer, clock, idGenerator }),
+      release: wireReleaseOrderUnits(stock),
+      restock: prismaOrderRefundRestock(wireRestockReturnedItems(stock), stores.fulfilments),
     });
     const consumer = new EventConsumer<RefundCompletedPayload, TransactionClient>(
       new OrderRefundSettlementHandler(to, { settlement, logger: silent }),
@@ -262,6 +269,58 @@ describe.runIf(Boolean(databaseUrl))("refund request settlement in the worker (P
       consumerFor("done")(orderId, refundKey),
     ]);
     expect(await read()).toEqual(["done", 10, 1]);
+  });
+
+  it("shipped units go back to their shelf once, even when two paid events arrive at once", async () => {
+    const { orderId, refundKey, read } = await seed();
+    const request = await prisma.orderRefundRequest.findFirstOrThrow({
+      where: { tenantId: TENANT, orderId },
+      include: { lines: true },
+    });
+    const item = await prisma.orderItem.findFirstOrThrow({ where: { tenantId: TENANT, orderId } });
+    const shelf = await prisma.inventoryItem.findFirstOrThrow({
+      where: { tenantId: TENANT, productRef: item.productRef },
+    });
+    await prisma.inventoryAdjustment.create({
+      data: {
+        id: crypto.randomUUID(),
+        tenantId: TENANT,
+        itemId: shelf.id,
+        productRef: shelf.productRef,
+        variantRef: shelf.variantRef,
+        warehouseId: shelf.warehouseId,
+        kind: "order_shipment",
+        delta: -2,
+        onHandAfter: 10,
+        reservedAfter: 3,
+        orderRef: orderId,
+        fulfillmentOrderId: crypto.randomUUID(),
+      },
+    });
+    await prisma.orderRefundRequestLine.updateMany({
+      where: { tenantId: TENANT, requestId: request.id },
+      data: {
+        source: "fulfilled",
+        restockItemId: shelf.id,
+        restockWarehouseId: shelf.warehouseId,
+      },
+    });
+    await Promise.all([
+      consumerFor("done")(orderId, refundKey),
+      consumerFor("done")(orderId, refundKey),
+    ]);
+    await consumerFor("done")(orderId, refundKey);
+    expect(await read()).toEqual(["done", 12, 3]);
+    const [line] = await prisma.orderRefundRequestLine.findMany({
+      where: { tenantId: TENANT, requestId: request.id },
+    });
+    expect(line?.restockedQuantity).toBe(2);
+    expect(
+      await prisma.inventoryAdjustment.findMany({
+        where: { tenantId: TENANT, kind: "order_refund", orderRef: orderId },
+        select: { delta: true, refundRequestId: true, actorId: true },
+      }),
+    ).toEqual([{ delta: 2, refundRequestId: request.id, actorId: "staff-1" }]);
   });
 
   it("acknowledges refunds made elsewhere: no key, another key, an order that is not a uuid", async () => {

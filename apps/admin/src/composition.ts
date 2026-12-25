@@ -201,6 +201,7 @@ import {
   RefundSettlingOrderLines,
 } from "./infrastructure/cross-context/fulfillment-order-lines.adapter";
 import { OrderRefundRequests } from "./infrastructure/cross-context/order-refund-requests";
+import { OrderRefundRestock } from "./infrastructure/cross-context/order-refund-restock";
 import { OrderRefundSettlement } from "./infrastructure/cross-context/order-refund-settlement";
 import { OrderRefundPageAdminController } from "./interfaces/order-refund-page.admin-controller";
 import { UnannouncedOrders } from "./infrastructure/cross-context/notification-trigger";
@@ -1628,6 +1629,27 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
     release: inventory.releaseOrderReservations,
     lockOrder,
   });
+  const returnsSettlement = new OrderShipmentSettlement({
+    fulfilments: fulfillment.fulfillmentOrders,
+    settlement:
+      deps.prisma !== undefined
+        ? new PrismaOrderShipmentSettlementReader()
+        : new LedgerOnlySettlementReader(inventory.adjustmentLog),
+  });
+  const orderRefAliases =
+    deps.prisma !== undefined ? new PrismaOrderRefAliasReader() : new CanonicalOnlyAliasReader();
+  // Tenant warehouse names for the preview and the location refusal: one bulk read in the caller's transaction (Prisma),
+  // its twin over the in-memory registry otherwise.
+  const returnsWarehouseNames: WarehouseNameReader =
+    deps.prisma !== undefined
+      ? new PrismaWarehouseNameReader()
+      : new InMemoryWarehouseNameReader(inventory.warehouseRepository);
+  const refundRestock = new OrderRefundRestock({
+    restock: inventory.restockReturnedItems,
+    shipments: returnsSettlement,
+    aliases: orderRefAliases,
+    warehouseNames: returnsWarehouseNames,
+  });
   // Wave 3b-2b: closes a refund staff asked for once its money is decided, and puts unshipped units back on sale.
   const refundSettlement = new OrderRefundSettlement({
     requests: orders.refundRequestRepository,
@@ -1635,6 +1657,7 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
     fulfilments: fulfillment.fulfillmentOrders,
     ledger: inventory.adjustmentLog,
     release: inventory.releaseOrderUnits,
+    restock: refundRestock,
     lockOrder,
   });
   const realStockCleanupRunner = createStockCleanupRunner({
@@ -1659,19 +1682,6 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
   // order lock) the return itself is saved in. There is no acceptance stub: a Prisma graph without it does not boot.
   const returnsRestock = inventory.restockReturnedItems;
   const returnsOrderReads = orders.orderRepository;
-  const returnsSettlement = new OrderShipmentSettlement({
-    fulfilments: fulfillment.fulfillmentOrders,
-    settlement:
-      deps.prisma !== undefined
-        ? new PrismaOrderShipmentSettlementReader()
-        : new LedgerOnlySettlementReader(inventory.adjustmentLog),
-  });
-  // Tenant warehouse names for the preview and the location refusal: one bulk read in the caller's transaction (Prisma),
-  // its twin over the in-memory registry otherwise.
-  const returnsWarehouseNames: WarehouseNameReader =
-    deps.prisma !== undefined
-      ? new PrismaWarehouseNameReader()
-      : new InMemoryWarehouseNameReader(inventory.warehouseRepository);
   const realReturnStock = new ReturnRestockCoordinator({
     lockOrder,
     restock: returnsRestock,
@@ -2011,18 +2021,17 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
       payments: payments.payments,
       requests: new OrderRefundRequests({
         settlement: refundSettlement,
+        restock: refundRestock,
         requests: orders.refundRequestRepository,
         orders: orders.orderRepository,
         fulfilments: fulfillment.fulfillmentOrders,
-        aliases:
-          deps.prisma !== undefined
-            ? new PrismaOrderRefAliasReader()
-            : new CanonicalOnlyAliasReader(),
+        aliases: orderRefAliases,
         returns: returns.repository,
       }),
       settlement: refundSettlement,
       stored: orders.refundRequestRepository,
       staff: staffDirectory,
+      warehouseNames: returnsWarehouseNames,
       tenantUnitOfWork: inventory.tenantUnitOfWork,
       guard,
       clock: deps.clock,

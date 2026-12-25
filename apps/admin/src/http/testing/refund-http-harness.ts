@@ -216,7 +216,15 @@ export async function refundHttpHarness(provider = new ScriptedRefundProvider())
   /** A paid order of 1000 EGP linked to a captured payment. */
   async function paidOrder(
     method: "stripe" | "cod" = "stripe",
-    { quantity = 1, shippingMinor = 0 }: { quantity?: number; shippingMinor?: number } = {},
+    {
+      quantity = 1,
+      shippingMinor = 0,
+      item = { productId: "p-1" },
+    }: {
+      quantity?: number;
+      shippingMinor?: number;
+      item?: { readonly productId: string; readonly variantRef?: string };
+    } = {},
   ): Promise<{ readonly orderId: string; readonly paymentIntentId: string }> {
     checkouts += 1;
     const subtotalMinor = TOTAL_MINOR * quantity;
@@ -228,7 +236,7 @@ export async function refundHttpHarness(provider = new ScriptedRefundProvider())
       checkoutRef: `checkout-${checkouts}`,
       customerRef: "customer-1",
       currency: "EGP",
-      items: [{ productId: "p-1", name: "Toy", unitPriceAmountMinor: TOTAL_MINOR, quantity }],
+      items: [{ ...item, name: "Toy", unitPriceAmountMinor: TOTAL_MINOR, quantity }],
       billingAddress: address,
       shippingAddress: address,
       totals: {
