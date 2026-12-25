@@ -67,9 +67,14 @@ export const KIND_CHECK_FIVE_KINDS =
 export const KIND_CHECK_SIX_KINDS =
   "CHECK ((kind = ANY (ARRAY['receive'::text, 'adjust'::text, 'transfer_out'::text, " +
   "'transfer_in'::text, 'order_shipment'::text, 'order_return'::text])))";
+/** Wave 3b-2b-2 adds `order_refund`. Known here first, so the worker of 3b-2b-1 is the bridge for that migration. */
+export const KIND_CHECK_SEVEN_KINDS =
+  "CHECK ((kind = ANY (ARRAY['receive'::text, 'adjust'::text, 'transfer_out'::text, " +
+  "'transfer_in'::text, 'order_shipment'::text, 'order_return'::text, 'order_refund'::text])))";
 export const SUPPORTED_KIND_CHECK_DEFINITIONS: readonly string[] = [
   KIND_CHECK_FIVE_KINDS,
   KIND_CHECK_SIX_KINDS,
+  KIND_CHECK_SEVEN_KINDS,
 ];
 
 export const SUPPORTED_ORDER_SHIPMENT_CHECK_DEFINITIONS: readonly string[] = [

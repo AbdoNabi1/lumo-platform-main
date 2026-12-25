@@ -1,10 +1,11 @@
-import type {
-  OffSessionCharge,
-  OffSessionChargeRequest,
-  OffSessionCharger,
-  PaymentIntentRequest,
-  PaymentProvider,
-  ProviderIntent,
+import {
+  RefundRefusedError,
+  type OffSessionCharge,
+  type OffSessionChargeRequest,
+  type OffSessionCharger,
+  type PaymentIntentRequest,
+  type PaymentProvider,
+  type ProviderIntent,
 } from "@platform/contracts";
 import type { Logger } from "@platform/utils";
 import { verifyPaymobSignature } from "./webhook-signature";
@@ -66,13 +67,22 @@ export interface PaymobPaymentProviderOptions {
 /** Raised for any non-2xx Paymob response, or a 2xx one that reports failure / lacks what we need. */
 export class PaymobApiError extends Error {
   readonly status: number;
+  /** The provider answered with a JSON object (not an error page, not nothing). */
+  readonly jsonBody: boolean;
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, jsonBody = false) {
     super(message);
     this.name = "PaymobApiError";
     this.status = status;
+    this.jsonBody = jsonBody;
   }
 }
+
+/** The only statuses that prove a refund was refused, and only with a JSON object body (M1). */
+const REFUND_REFUSAL_STATUSES: ReadonlySet<number> = new Set([400, 401, 403, 404, 422]);
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
 
 /**
  * Raised for a `PaymentProvider` operation Paymob's API has no faithful equivalent for. Thrown
@@ -232,21 +242,41 @@ export class PaymobPaymentProvider implements PaymentProvider, OffSessionCharger
   ): Promise<void> {
     // `_idempotencyKey` is unusable: Paymob's refund call accepts none (see class doc).
     if (!/^\d+$/.test(providerTransactionRef)) {
-      throw new Error(
+      // Nothing is sent, so this is a proven refusal.
+      throw new RefundRefusedError(
         "Paymob refund needs the numeric Paymob transaction id (from the signed callback), " +
           "not an intention or order reference",
       );
     }
-    const body = await this.post("/api/acceptance/void_refund/refund", {
-      transaction_id: Number(providerTransactionRef),
-      amount_cents: amountMinor,
-    });
-    // The legacy transaction endpoints answer HTTP 200 with the resulting transaction object, whose
-    // `success` flag carries the outcome. The docs do not publish this response, so it is treated
-    // defensively: an explicit `success: false` is a failed refund, never a silent success.
-    if ((body as { success?: unknown }).success === false) {
-      throw new PaymobApiError(200, "Paymob refund was rejected (success=false)");
+    let body: unknown;
+    try {
+      body = await this.post("/api/acceptance/void_refund/refund", {
+        transaction_id: Number(providerTransactionRef),
+        amount_cents: amountMinor,
+      });
+    } catch (error) {
+      if (
+        error instanceof PaymobApiError &&
+        error.jsonBody &&
+        REFUND_REFUSAL_STATUSES.has(error.status)
+      ) {
+        throw new RefundRefusedError(error.message, { cause: error });
+      }
+      throw error;
     }
+    // The legacy transaction endpoints answer HTTP 200 with the resulting transaction object, whose
+    // `success` flag carries the outcome. The docs do not publish this response, so it is read
+    // defensively: only a clear, non-pending boolean decides; anything else is not confirmed.
+    const answer = isObject(body) ? body : {};
+    if (answer["success"] === true && answer["pending"] !== true) return;
+    if (answer["success"] === false && answer["pending"] !== true) {
+      throw new RefundRefusedError("Paymob refund was rejected (success=false)");
+    }
+    throw new PaymobApiError(
+      200,
+      "Paymob refund is not confirmed (pending or no clear result)",
+      true,
+    );
   }
 
   /**
@@ -378,11 +408,15 @@ export class PaymobPaymentProvider implements PaymentProvider, OffSessionCharger
         );
       }
       if (response.status < 200 || response.status >= 300) {
-        const detail = (parsed as { detail?: unknown }).detail;
+        const detail = isObject(parsed) ? parsed["detail"] : undefined;
+        // `detail` is Paymob's text: the secret key is cut out in case it is echoed back.
         throw new PaymobApiError(
           response.status,
           `Paymob API request failed with status ${response.status}` +
-            (typeof detail === "string" ? `: ${detail}` : ""),
+            (typeof detail === "string"
+              ? `: ${detail.replaceAll(this.options.secretKey, "[redacted]")}`
+              : ""),
+          raw.length > 0 && isObject(parsed),
         );
       }
       return parsed;

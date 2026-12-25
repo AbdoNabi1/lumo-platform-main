@@ -193,8 +193,24 @@ const REFUSED: Readonly<Record<ReturnOperation, ListedRefusals>> = {
     "RETURN_REVIEW_REQUIRED",
   ]),
   "reject-items": listed(["BUSINESS_RULE", "RETURN_STALE"]),
-  close: listed(["BUSINESS_RULE"]),
-  resolution: listed(["BUSINESS_RULE"]),
+  close: listed(["BUSINESS_RULE", "RETURN_REFUND_NOT_COMPLETED", "REFUND_UNCONFIRMED"]),
+  // only the refusal given BEFORE anything was decided; REFUND_UNCONFIRMED, REFUND_REFUSED and
+  // RETURN_REFUND_NOT_POSSIBLE follow a stored decision
+  resolution: listed(["BUSINESS_RULE", "RETURN_REFUND_BLOCKED"]),
+  // each says what this call did not do; the refund itself is found again by its own key, not by the request's
+  "finish-refund": listed([
+    "BUSINESS_RULE",
+    "REFUND_REFUSED",
+    "REFUND_UNCONFIRMED",
+    "RETURN_REFUND_NOT_DECIDED",
+    "RETURN_REFUND_NOT_POSSIBLE",
+    "RETURN_REFUND_UNPROVEN",
+  ]),
+  "close-without-refund": listed([
+    "BUSINESS_RULE",
+    "RETURN_REFUND_NOT_COMPLETED",
+    "REFUND_UNCONFIRMED",
+  ]),
 };
 
 export function settlementOf(

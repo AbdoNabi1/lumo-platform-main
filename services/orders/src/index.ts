@@ -27,6 +27,8 @@ export { OrderController } from "./interfaces/order.controller";
 export type { ControllerResponse } from "./interfaces/presenter";
 export { Order } from "./domain/order";
 export type { OrderStatus } from "./domain/order";
+export type { RefundedUnits } from "./domain/order-item";
+export { netLinesOf } from "./domain/order-net-lines";
 export type {
   OrderLinesQuery,
   OrderLineSummary,
@@ -125,6 +127,32 @@ export type {
   OrderRefundInsert,
   OrderRefundSource,
 } from "./domain/order-refund-record";
+export {
+  netLineAmounts,
+  unitsAmount,
+  type QuoteLine,
+  type QuoteTotals,
+} from "./domain/refund-quote";
+export {
+  assertNewRefundRequest,
+  REFUND_LINE_SOURCES,
+  REFUND_REASON_MAX,
+  refundedUnitsOf,
+  refundRequestMayMove,
+  sameRefundRequest,
+} from "./domain/order-refund-request";
+export type {
+  OrderRefundRequest,
+  OrderRefundRequestLine,
+  RefundLineSource,
+  RefundRequestState,
+} from "./domain/order-refund-request";
+export type { OrderRefundRequestRepository } from "./domain/order-refund-request-repository";
+export { InMemoryOrderRefundRequestRepository } from "./infrastructure/in-memory-order-refund-request-repository";
+export {
+  PrismaOrderRefundRequestRepository,
+  type PrismaOrderRefundRequestRepositoryDeps,
+} from "./infrastructure/prisma-order-refund-request-repository";
 export type { OrderRefundRepository } from "./domain/order-refund-repository";
 export { InMemoryOrderRefundRepository } from "./infrastructure/in-memory-order-refund-repository";
 export {

@@ -300,3 +300,42 @@ describe("Arabic", () => {
     expect(screen.getByText(ar.orderPage.orderedItems)).toBeInTheDocument();
   });
 });
+
+describe("refunded units (wave 3b-2b)", () => {
+  const withRefund = (over: Partial<typeof LINE_A>, facts = untouchedFacts()) =>
+    newApiOrder({ partial: true, facts, items: [{ ...LINE_A, ...over }, LINE_B] });
+  const fold = () => screen.getByText(en.orderPage.orderedItems).closest("details");
+
+  it.each([
+    ["en", en, "2 refunded", "1 waiting on an unconfirmed refund"],
+    ["ar", ar, "اترد 2", "1 مستني استرداد لسه مش متأكد"],
+  ] as const)(
+    "are said beside what was ordered, and the list is open: %s",
+    (locale, t, done, held) => {
+      show(withRefund({ refundedQuantity: 2, refundPendingQuantity: 1 }), t, locale);
+      const row = within(screen.getByText(done).closest("li") as HTMLElement);
+      expect(row.getByText(/× 5/)).toBeInTheDocument();
+      expect(row.getByText(held)).toBeInTheDocument();
+      expect(screen.getAllByText(done)).toHaveLength(1);
+      expect(screen.getByText(t.orderPage.orderedItems).closest("details")).toHaveAttribute("open");
+    },
+  );
+
+  it("none, or an older API: nothing is said and the list stays folded", () => {
+    show(withRefund({ refundedQuantity: 0, refundPendingQuantity: 0 }));
+    expect(screen.queryByText(/refunded$|unconfirmed refund/)).toBeNull();
+    expect(fold()).not.toHaveAttribute("open");
+  });
+
+  it("every unit gone before it shipped: nothing is left, instead of 'in a fulfillment'", () => {
+    const { totals } = untouchedFacts();
+    const facts = untouchedFacts({
+      lines: [],
+      totals: { ...totals, orderedUnits: 0, remainingToAllocate: 0, knownRemainingToAllocate: 0 },
+      canCreate: { allowed: false, reason: "NOTHING_REMAINING" },
+    });
+    show(withRefund({ refundedQuantity: 5 }, facts));
+    expect(screen.getByText(en.orderPage.nothingLeftToFulfill)).toBeInTheDocument();
+    expect(screen.queryByText(en.orderPage.allFulfilledNote)).toBeNull();
+  });
+});

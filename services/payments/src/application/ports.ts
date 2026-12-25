@@ -43,6 +43,8 @@ export interface PaymentNotificationEvent {
   readonly refundId: string;
   readonly amountMinor: number;
   readonly currency: string;
+  /** The refund's own key: what the asker stored its choices under (whether to tell the customer). */
+  readonly refundKey?: string;
 }
 
 /** Replay-safe webhook dedup — unique per `(tenant, provider, event)`, backing `RecordWebhook`'s idempotency. ADR-0014 (WP-10, T10.3): `tenantId` is an explicit per-call parameter. */

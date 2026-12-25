@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { Card, CardContent, CardHeader, CardTitle } from "@platform/ui";
-import type { OrderHistoryEntryDto, TimelineEntryDto } from "@/lib/api/orders";
+import type { ReactNode } from "react";
+import type { OrderHistoryEntryDto, OrderRefundDto, TimelineEntryDto } from "@/lib/api/orders";
 import { formatCalendarDay, formatCurrency, formatDateTime } from "@/lib/format";
 import type { Locale } from "@/lib/i18n";
 import {
@@ -9,6 +10,12 @@ import {
   isolateName,
   mergeTimeline,
 } from "@/lib/orders/order-timeline";
+import {
+  refundLines,
+  refundTitle,
+  timelineRefunds,
+  type RefundedItem,
+} from "@/lib/orders/refund-line";
 import { paymentMethodLabel } from "@/lib/payment-method-label";
 import type { Dictionary } from "@/messages/en";
 import { OrderCommentComposer } from "./order-comment-composer";
@@ -44,6 +51,7 @@ function Line({
   locale,
   author,
   href,
+  children,
 }: {
   readonly label: string;
   /** An activity line that opens something (the draft an order came from). */
@@ -53,6 +61,8 @@ function Line({
   readonly author?: string;
   readonly newest: boolean;
   readonly locale: Locale;
+  /** More about it, between the line and its time. */
+  readonly children?: ReactNode;
 }) {
   return (
     <li className="flex items-start gap-3">
@@ -74,6 +84,7 @@ function Line({
             </Link>
           )}
         </p>
+        {children}
         <p className="text-muted-foreground text-xs">
           {author === undefined
             ? formatDateTime(locale, at)
@@ -101,6 +112,8 @@ export function OrderTimeline({
   timeZone = "UTC",
   orderId,
   canComment = false,
+  refunds = [],
+  items = [],
 }: {
   readonly history: readonly OrderHistoryEntryDto[];
   readonly totalMinor: number;
@@ -114,9 +127,13 @@ export function OrderTimeline({
   readonly orderId?: string;
   /** `orders:comment`, decided on the server. */
   readonly canComment?: boolean;
+  /** Wave 3b-2b: the order's recorded refunds, built here from the money record; no copy of them is stored. */
+  readonly refunds?: readonly OrderRefundDto[];
+  /** The order's lines, to name what a refund was for. */
+  readonly items?: readonly RefundedItem[];
 }) {
   const context = { total: formatCurrency(locale, totalMinor, currency), paymentProvider };
-  const days = mergeTimeline(history, entries, timeZone);
+  const days = mergeTimeline(history, entries, timeZone, timelineRefunds(refunds, history));
   const newest = days[0]?.items[0];
   return (
     <Card>
@@ -141,6 +158,30 @@ export function OrderTimeline({
                         newest={item === newest}
                         locale={locale}
                       />
+                    );
+                  }
+                  if (item.kind === "refund") {
+                    const { refund } = item;
+                    const amount = formatCurrency(locale, refund.amountMinor, refund.currency);
+                    return (
+                      <Line
+                        key={refund.id}
+                        label={refundTitle(refund, amount, t)}
+                        at={item.at}
+                        newest={item === newest}
+                        locale={locale}
+                      >
+                        {refundLines(refund, items).map((line) => (
+                          <p key={line} className="break-words text-sm">
+                            <bdi dir="auto">{line}</bdi>
+                          </p>
+                        ))}
+                        {refund.detail?.reason != null && (
+                          <p dir="auto" className="whitespace-pre-wrap break-words text-sm">
+                            {refund.detail.reason}
+                          </p>
+                        )}
+                      </Line>
                     );
                   }
                   const entry = item.entry;

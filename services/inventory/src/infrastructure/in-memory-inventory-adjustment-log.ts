@@ -1,7 +1,8 @@
 import type { Clock } from "@platform/contracts";
-import type {
-  InventoryAdjustmentLog,
-  InventoryAdjustmentQuery,
+import {
+  listedAdjustmentKinds,
+  type InventoryAdjustmentLog,
+  type InventoryAdjustmentQuery,
 } from "../domain/inventory-adjustment-log";
 import {
   assertAdjustmentAppend,
@@ -201,13 +202,13 @@ export class InMemoryInventoryAdjustmentLog implements InventoryAdjustmentLog {
     tenantId: string,
   ): readonly InventoryAdjustmentEntry[] {
     const after = query.after;
+    const kinds = listedAdjustmentKinds(query);
     const afterTime = after === undefined ? 0 : new Date(after.createdAt).getTime();
     return (
       this.rows
         .filter((row) => row.tenantId === tenantId)
-        // independent opt-ins, applied BEFORE the slice so a page is always `first` visible rows
-        .filter((row) => row.kind !== "order_shipment" || query.includeOrderShipments === true)
-        .filter((row) => row.kind !== "order_return" || query.includeOrderReturns === true)
+        // applied BEFORE the slice so a page is always `first` visible rows
+        .filter((row) => kinds.includes(row.kind))
         .filter((row) => query.productId === undefined || row.productRef === query.productId)
         .filter((row) => {
           if (query.variantId === undefined) return true;

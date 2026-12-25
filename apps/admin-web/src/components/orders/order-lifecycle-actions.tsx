@@ -1,6 +1,7 @@
 "use client";
 
 import { useActionState, useId } from "react";
+import Link from "next/link";
 import { Button, Input, Label } from "@platform/ui";
 import {
   advanceOrderAction,
@@ -12,6 +13,7 @@ import type { FormState } from "@/lib/api/mutation";
 import { advanceableStatusesFrom, canRefundFrom } from "@/lib/order-lifecycle";
 import type { Dictionary } from "@/messages/en";
 import { OrderRefundDialog } from "./order-refund-dialog";
+import type { ReturnIdentity } from "./returns/operation-types";
 
 const INITIAL_STATE: FormState = { status: "idle" };
 
@@ -165,6 +167,9 @@ export function OrderLifecycleActions({
   orderId,
   status,
   canRefund,
+  identity,
+  balanceMinor,
+  refundHref,
   t,
 }: {
   readonly orderId: string;
@@ -175,6 +180,10 @@ export function OrderLifecycleActions({
    * refuses. Absent: the status allowlist, as before.
    */
   readonly canRefund?: boolean | undefined;
+  readonly identity?: ReturnIdentity;
+  readonly balanceMinor?: number | undefined;
+  /** Wave 3b-2b: the refund page, for an order with a linked payment; without it the confirm dialog stays. */
+  readonly refundHref?: string | undefined;
   readonly t: Dictionary;
 }) {
   const advanceTargets = advanceableStatusesFrom(status);
@@ -188,13 +197,20 @@ export function OrderLifecycleActions({
           <AdvanceOrderForm orderId={orderId} statuses={advanceTargets} t={t} />
         )}
         <MarkPaidForm orderId={orderId} t={t} />
-        {showRefund && (
+        {showRefund && refundHref !== undefined && (
+          <Button asChild size="sm" variant="destructive">
+            <Link href={refundHref}>{t.orderLifecycle.refund}</Link>
+          </Button>
+        )}
+        {showRefund && refundHref === undefined && (
           <OrderRefundDialog
             orderId={orderId}
             description={t.orderLifecycle.confirmRefund}
             triggerLabel={t.orderLifecycle.refund}
             triggerVariant="destructive"
             triggerSize="sm"
+            {...(identity === undefined ? {} : { identity })}
+            balanceMinor={balanceMinor}
             t={t}
           />
         )}

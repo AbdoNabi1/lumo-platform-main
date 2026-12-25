@@ -6,8 +6,11 @@ import { formatClockTime, formatCurrency, formatLongDate } from "@/lib/format";
 import type { Locale } from "@/lib/i18n";
 import { canCancelFrom } from "@/lib/order-lifecycle";
 import type { Dictionary } from "@/messages/en";
+import { refundHref } from "@/lib/orders/refund-href";
+import { ORDER_TITLE_ID } from "./order-focus";
 import { OrderMoreActions, OrderRefundButton } from "./order-header-actions";
 import { OrderFulfillmentStatusBadge, OrderPaymentStatusBadge } from "./order-status-badge";
+import type { ReturnIdentity } from "./returns/operation-types";
 
 /**
  * The order page header, like Shopify's: a back arrow, the short number, the payment and fulfillment
@@ -22,12 +25,18 @@ export function OrderHeader({
   t,
   locale,
   canArchive = false,
+  mayRefund = true,
+  identity,
 }: {
   readonly order: OrderDetailDto;
   readonly t: Dictionary;
   readonly locale: Locale;
   /** `orders:archive`, from the session's role on the server; no Archive / Unarchive when false. */
   readonly canArchive?: boolean;
+  /** `orders:refund`, from the session's role on the server; no Refund at all when false. */
+  readonly mayRefund?: boolean;
+  /** The account the page was opened with: a refund is sent only under it. */
+  readonly identity?: ReturnIdentity;
 }) {
   const placedAt = new Date(order.createdAt);
   const placed = t.orderPage.placedFromStore
@@ -63,7 +72,9 @@ export function OrderHeader({
           </Link>
         </Button>
         <div className="flex flex-wrap items-center gap-3">
-          <h1 className="text-2xl font-semibold tracking-tight">#{order.orderNumber}</h1>
+          <h1 id={ORDER_TITLE_ID} tabIndex={-1} className="text-2xl font-semibold tracking-tight">
+            #{order.orderNumber}
+          </h1>
           <OrderPaymentStatusBadge status={order.paymentStatus} t={t} />
           <OrderFulfillmentStatusBadge status={order.fulfillmentStatus} t={t} />
           {order.archivedAt ? <Badge variant="neutral">{t.ordersPage.archivedBadge}</Badge> : null}
@@ -71,12 +82,18 @@ export function OrderHeader({
         <p className="text-muted-foreground mt-1 text-sm">{placed}</p>
       </div>
       <div className="flex flex-wrap items-start gap-2">
-        <OrderRefundButton
-          orderId={order.id}
-          enabled={order.canRefund ?? order.refundable}
-          confirmMessage={confirmRefund}
-          t={t}
-        />
+        {mayRefund && (
+          <OrderRefundButton
+            orderId={order.id}
+            enabled={order.canRefund ?? order.refundable}
+            confirmMessage={confirmRefund}
+            href={refundHref(order)}
+            {...(identity === undefined ? {} : { identity })}
+            balanceMinor={order.refundableBalanceMinor}
+            blocked={order.unconfirmedRefund !== undefined}
+            t={t}
+          />
+        )}
         <OrderMoreActions
           orderId={order.id}
           canArchive={canArchive}

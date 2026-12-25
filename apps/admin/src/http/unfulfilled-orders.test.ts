@@ -30,6 +30,7 @@ function order(
       id: { toString: () => line.ref },
       snapshot: { productId: line.product },
       quantity: line.quantity,
+      netQuantity: line.quantity,
     })),
   } as unknown as Order;
 }

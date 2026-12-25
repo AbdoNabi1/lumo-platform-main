@@ -15,6 +15,7 @@ import type * as InventoryModule from "@platform/inventory";
 import type { WiredInventory } from "@platform/inventory";
 import type * as ReturnsModule from "@platform/returns";
 import type { ReturnStockPort, WiredReturns } from "@platform/returns";
+import { readNoRefunds, ScriptedPaymentsPort } from "@platform/returns/testing";
 import type * as CompositionModule from "../composition";
 import type { AdminWiringDeps, WiredAdmin } from "../composition";
 import { InMemoryAuditTrail } from "../infrastructure/in-memory-audit-trail";
@@ -666,9 +667,10 @@ async function accepted() {
   const refunds: unknown[][] = [];
   const h = await boot({
     paymentsPort: {
+      readRefunds: readNoRefunds,
       requestRefund: (...args) => {
         refunds.push(args);
-        return Promise.resolve();
+        return Promise.resolve({ state: "completed" });
       },
     },
   });
@@ -747,5 +749,198 @@ describe("POST /returns/:returnId/resolution: live refund authority, off the res
     expect(foreign.status).toBe(404);
     expect(refunds).toEqual([]);
     expect(await stored(h, f.orderId)).toMatchObject({ status: "items_accepted" });
+  });
+});
+
+/** The same return with its refund decided and answered "not confirmed", over a scripted Payments port. */
+async function refundDecided() {
+  const payments = new ScriptedPaymentsPort();
+  const h = await boot({ paymentsPort: payments });
+  const f = await inspected(h);
+  expect((await accept(h, f.returnId, decide(f.line, "discard"))).status).toBe(200);
+  payments.answer = { state: "unconfirmed", refundId: "refund-1" };
+  const resolved = await h.send("POST", `/returns/${f.returnId}/resolution`, REFUND, {
+    token: "admin",
+  });
+  expect(resolved).toMatchObject({ status: 409, body: { code: "REFUND_UNCONFIRMED" } });
+  payments.requests.length = 0;
+  payments.reads.length = 0;
+  const finish = (body?: unknown, options: SendOptions = { token: "admin" }) =>
+    h.send("POST", `/returns/${f.returnId}/refund/finish`, body, options);
+  return { h, f, payments, finish };
+}
+
+describe("POST /returns/:returnId/refund/finish", () => {
+  it("answers 202 while nobody knows, 200 once it is paid, and never from the response cache", async () => {
+    const { f, payments, finish } = await refundDecided();
+    const answer = { returnId: f.returnId, amountMinor: 1000, currency: "EGP" };
+    expect(await finish(undefined, { token: "admin", key: "k-1" })).toEqual({
+      status: 202,
+      body: { ...answer, state: "unconfirmed", refundId: "refund-1" },
+    });
+    payments.answer = { state: "completed" };
+    expect(await finish(undefined, { token: "admin", key: "k-1" })).toEqual({
+      status: 200,
+      body: { ...answer, state: "completed" },
+    });
+    expect(payments.requests).toHaveLength(2);
+  });
+
+  it.each([
+    ["refused", "REFUND_REFUSED"],
+    ["blocked", "REFUND_UNCONFIRMED"],
+    ["not_possible", "RETURN_REFUND_NOT_POSSIBLE"],
+  ] as const)("%s is 409 %s", async (state, code) => {
+    const { payments, finish } = await refundDecided();
+    payments.answer = { state };
+    expect(await finish()).toMatchObject({ status: 409, body: { code } });
+  });
+
+  it.each(["operator", "viewer"] as const)(
+    "a %s is 403 and Payments is never asked",
+    async (token) => {
+      const { payments, finish } = await refundDecided();
+      expect((await finish(undefined, { token })).status).toBe(403);
+      expect(payments.reads).toEqual([]);
+      expect(payments.requests).toEqual([]);
+    },
+  );
+
+  it("another tenant's return is 404", async () => {
+    const { payments, finish } = await refundDecided();
+    expect((await finish(undefined, { token: "admin", tenant: "shop-b" })).status).toBe(404);
+    expect(payments.requests).toEqual([]);
+  });
+
+  it("an unproven failure needs staff's word, kept under the signed-in person", async () => {
+    const { h, f, payments, finish } = await refundDecided();
+    payments.refunds = { settlement: "refused", attempts: 1, unproven: true };
+    payments.answer = { state: "completed" };
+    expect(await finish({})).toMatchObject({
+      status: 409,
+      body: { code: "RETURN_REFUND_UNPROVEN" },
+    });
+    expect(payments.requests).toEqual([]);
+    expect((await finish({ previousNotPaid: true, note: " not on the dashboard " })).status).toBe(
+      200,
+    );
+    expect(payments.requests.map((r) => r.idempotencyKey)).toEqual([`${f.returnId}:refund:1`]);
+    const kept = await wiring.returns.repository.findById(f.returnId, HARNESS_TENANT);
+    expect(kept?.storedDecision["refundNotPaid"]).toEqual([
+      { actorId: "staff-admin", at: clock.now().toISOString(), note: "not on the dashboard" },
+    ]);
+    expect(h.auditTrail.snapshot().at(-1)).toMatchObject({
+      permission: "payments:refund",
+      principalId: "staff-admin",
+    });
+  });
+
+  it.each([
+    { amountMinor: 1, currency: "USD" },
+    { actorId: "someone-else" },
+    { previousNotPaid: true },
+    { note: "no confirmation" },
+    { previousNotPaid: false, note: "x" },
+    { previousNotPaid: true, note: "   " },
+    { previousNotPaid: true, note: "x".repeat(501) },
+  ])("refuses the body %j and sends nothing", async (body) => {
+    const { payments, finish } = await refundDecided();
+    expect((await finish(body)).status).toBe(422);
+    expect(payments.requests).toEqual([]);
+  });
+});
+
+describe("POST /returns/:returnId/transitions: closing a return with a decided refund", () => {
+  const closing = (h: Harness, returnId: string) => (body: object, options: SendOptions) =>
+    h.send("POST", `/returns/${returnId}/transitions`, { toStatus: "closed", ...body }, options);
+  const WITHOUT = { withoutRefund: true, note: " cash given " };
+
+  it("an operator closes it once it is paid; until then 409, and the refusal is not replayed", async () => {
+    const { h, f, payments } = await refundDecided();
+    const close = closing(h, f.returnId);
+    const operator = { token: "operator", key: "k-close" } as const;
+    expect(await close({}, operator)).toMatchObject({
+      status: 409,
+      body: { code: "RETURN_REFUND_NOT_COMPLETED" },
+    });
+    payments.refunds = { settlement: "completed", attempts: 1 };
+    expect(await close({}, operator)).toEqual({
+      status: 200,
+      body: { returnId: f.returnId, status: "closed" },
+    });
+    // N12: a repeat gets the state as it is now, not a stored answer
+    expect(await close({}, operator)).toMatchObject({
+      status: 409,
+      body: { code: "BUSINESS_RULE" },
+    });
+  });
+
+  it("closing it without a refund needs payments:refund; the signed-in person and the note are kept", async () => {
+    const { h, f, payments } = await refundDecided();
+    payments.refunds = { settlement: "refused", attempts: 1 };
+    const close = closing(h, f.returnId);
+    const denied = await close(WITHOUT, { token: "operator" });
+    expect(denied.status).toBe(403);
+    expect(await stored(h, f.orderId)).toMatchObject({ status: "refund_requested" });
+    const claimed = { ...WITHOUT, actorId: "someone-else" };
+    expect((await close(claimed, { token: "admin" })).status).toBe(200);
+    const kept = await wiring.returns.repository.findById(f.returnId, HARNESS_TENANT);
+    expect(kept?.storedDecision["closedWithoutRefund"]).toEqual({
+      actorId: "staff-admin",
+      note: "cash given",
+      at: clock.now().toISOString(),
+    });
+  });
+
+  it.each([
+    { withoutRefund: true },
+    { withoutRefund: true, note: "" },
+    { withoutRefund: true, note: "   " },
+    { withoutRefund: true, note: "x".repeat(501) },
+    { withoutRefund: "true", note: "x" },
+    { withoutRefund: false, note: "x" },
+    { withoutRefund: false },
+    { note: "no flag" },
+  ])("refuses %j before Payments is asked", async (body) => {
+    const { h, f, payments } = await refundDecided();
+    expect((await closing(h, f.returnId)(body, { token: "admin" })).status).toBe(422);
+    expect(payments.reads).toEqual([]);
+  });
+});
+
+describe("GET /orders/:orderId/returns: what became of a decided refund", () => {
+  const item = async (h: Harness, orderId: string) => {
+    const listed = await h.send("GET", `/orders/${orderId}/returns`, undefined, {
+      token: "viewer",
+    });
+    expect(listed.status).toBe(200);
+    return (listed.body["items"] as Record<string, unknown>[])[0] ?? {};
+  };
+
+  it.each(["completed", "unconfirmed", "refused", "not_started"] as const)(
+    "%s, with the payment that holds it",
+    async (settlement) => {
+      const { h, f, payments } = await refundDecided();
+      const paymentIntentId = settlement === "not_started" ? null : "intent-1";
+      payments.refunds = { settlement, paymentIntentId };
+      expect(await item(h, f.orderId)).toMatchObject({
+        refundSettlement: settlement,
+        refundPaymentIntentId: paymentIntentId,
+      });
+    },
+  );
+
+  it("both fields are absent when Payments cannot be read, never not_started", async () => {
+    const { h, f, payments } = await refundDecided();
+    payments.refunds = new Error("payments are down");
+    const read = await item(h, f.orderId);
+    expect(read).toMatchObject({ status: "refund_requested", refundOutcome: "refund" });
+    expect(read).not.toHaveProperty("refundSettlement");
+    expect(read).not.toHaveProperty("refundPaymentIntentId");
+  });
+
+  it("both fields are absent on a return with no refund decision", async () => {
+    const { h, f } = await accepted();
+    expect(await item(h, f.orderId)).not.toHaveProperty("refundSettlement");
   });
 });

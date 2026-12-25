@@ -49,6 +49,23 @@ describe("order refund record", () => {
       expect(classifyRefundSource(item.key, refundKeyOrderId)).toBe(item.live);
     }
   });
+  it.each([
+    [`${otherId}:refund:1`, "returns"],
+    [`${otherId.toUpperCase()}:refund:12`, "returns"],
+    [`${otherId}:refund:0`, "payments_route"],
+    [`${otherId}:refund:01`, "payments_route"],
+    [`${otherId}:refund:`, "payments_route"],
+    [`${otherId}:refund:x`, "payments_route"],
+    [`${otherId}:refund:-1`, "payments_route"],
+    [`${otherId}:refund:1:2`, "payments_route"],
+    [`${otherId}:refund:1\n`, "payments_route"],
+    [`x${otherId}:refund:1`, "payments_route"],
+    [`${orderId}:refund:1`, "payments_route"],
+    [`${orderId}:order-refund:${otherId}`, "order_route"],
+  ])("a later attempt of a return's refund is still the return's: %j is %s", (key, source) => {
+    expect.hasAssertions();
+    expect(classifyRefundSource(key, orderId)).toBe(source);
+  });
   it("classifies keys with SQL-equivalent UUID and case semantics", () => {
     expect.hasAssertions();
     expect(classifyRefundSource(`${orderId}:order-refund`, orderId)).toBe("order_route");

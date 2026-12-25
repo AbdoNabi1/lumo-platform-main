@@ -102,6 +102,7 @@ import {
   type StockReleasePort as OrdersStockReleasePort,
   type PaymentVerificationPort,
   type ShippingPort as OrdersShippingPort,
+  InMemoryStaffDirectory,
   type StaffDirectoryPort,
 } from "@platform/orders";
 import { wirePages } from "@platform/pages";
@@ -195,7 +196,13 @@ import { StoreProfileAdapter } from "./infrastructure/cross-context/store-profil
 import { CustomerRecipientResolver } from "./infrastructure/cross-context/customer-recipient.adapter";
 import { DraftInvoiceNotificationAdapter } from "./infrastructure/cross-context/draft-invoice-notification.adapter";
 import { FulfillmentNotificationAdapter } from "./infrastructure/cross-context/fulfillment-notification.adapter";
-import { OrdersTxLinesAdapter } from "./infrastructure/cross-context/fulfillment-order-lines.adapter";
+import {
+  OrdersTxLinesAdapter,
+  RefundSettlingOrderLines,
+} from "./infrastructure/cross-context/fulfillment-order-lines.adapter";
+import { OrderRefundRequests } from "./infrastructure/cross-context/order-refund-requests";
+import { OrderRefundSettlement } from "./infrastructure/cross-context/order-refund-settlement";
+import { OrderRefundPageAdminController } from "./interfaces/order-refund-page.admin-controller";
 import { UnannouncedOrders } from "./infrastructure/cross-context/notification-trigger";
 import { OrderPlacedNotificationAdapter } from "./infrastructure/cross-context/order-placed-notification.adapter";
 import { OrdersNotificationAdapter } from "./infrastructure/cross-context/orders-notification.adapter";
@@ -761,6 +768,8 @@ export interface AdminWiringDeps {
 }
 
 export interface WiredAdmin {
+  /** The one clock of this graph, for a read whose answer depends on the time (what a refund still holds). */
+  readonly now: () => Date;
   /** Wave 3b-1b-2: whether partial-quantity fulfilment is active (`PARTIAL_FULFILLMENT_ENABLED`). */
   readonly partialFulfillmentEnabled: boolean;
   /** Products screen → Catalog. */
@@ -776,6 +785,8 @@ export interface WiredAdmin {
   readonly orderNumbers: OrderNumberReader;
   /** Orders screen → Orders. */
   readonly orders: OrdersAdminController;
+  /** Orders → an order → Refund. */
+  readonly orderRefundPage: OrderRefundPageAdminController;
   /** Order operations Part 4: Orders → Drafts. */
   readonly draftOrders: DraftOrdersAdminController;
   /** Customers screen → Identity. */
@@ -1356,6 +1367,11 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
       return fulfillmentControllerCell.controller.advance(input);
     },
   };
+  const staffDirectory: StaffDirectoryPort =
+    deps.staffDirectory ??
+    (deps.prisma === undefined
+      ? new InMemoryStaffDirectory()
+      : new PrismaStaffDirectoryAdapter({ prisma: deps.prisma }));
   const ordersDeps = {
     ...deps,
     inventoryPort:
@@ -1406,9 +1422,7 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
           ? (sessionResponse.body as CheckoutSession).paymentSelection?.provider
           : undefined;
       }),
-    ...(deps.staffDirectory === undefined && deps.prisma !== undefined
-      ? { staffDirectory: new PrismaStaffDirectoryAdapter({ prisma: deps.prisma }) }
-      : {}),
+    staffDirectory,
   };
   const orders = wireOrders(ordersDeps);
   ordersControllerCell.controller = orders.orders;
@@ -1563,7 +1577,11 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
     ordersPort: deps.ordersPort ?? new PaymentsOrdersAdapter(orders.orders),
     paymentsNotifications:
       deps.paymentsNotifications ??
-      new PaymentsNotificationAdapter(notifications.notifier, orders.orders),
+      new PaymentsNotificationAdapter(
+        notifications.notifier,
+        orders.orders,
+        orders.refundRequestRepository,
+      ),
   };
   const payments = wirePayments(paymentsDeps);
   // Populates `paymentsControllerCell` (see its declaration above, alongside `ordersDeps`) — from
@@ -1577,7 +1595,17 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
       deps.fulfillmentNotifications ??
       new FulfillmentNotificationAdapter(notifications.notifier, orders.orders),
     // Wave 3b-1b-2: the lines are read INSIDE the locked create transaction, from the Orders repository.
-    orderLines: deps.fulfillmentOrderLines ?? new OrdersTxLinesAdapter(orders.orderRepository),
+    orderLines:
+      deps.fulfillmentOrderLines ??
+      new RefundSettlingOrderLines({
+        lines: new OrdersTxLinesAdapter(orders.orderRepository),
+        requests: orders.refundRequestRepository,
+        orders: orders.orderRepository,
+        intents: payments.intents,
+        // Built below: it reads the fulfilments wired here.
+        settlement: { reconcile: (input, tx) => refundSettlement.reconcile(input, tx) },
+        clock: deps.clock,
+      }),
     partialFulfillmentEnabled: deps.partialFulfillmentEnabled === true,
   });
   fulfillmentControllerCell.controller = fulfillment.fulfillment;
@@ -1598,6 +1626,15 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
     ledger: inventory.adjustmentLog,
     commit: inventory.commitFulfillmentStock,
     release: inventory.releaseOrderReservations,
+    lockOrder,
+  });
+  // Wave 3b-2b: closes a refund staff asked for once its money is decided, and puts unshipped units back on sale.
+  const refundSettlement = new OrderRefundSettlement({
+    requests: orders.refundRequestRepository,
+    orders: orders.orderRepository,
+    fulfilments: fulfillment.fulfillmentOrders,
+    ledger: inventory.adjustmentLog,
+    release: inventory.releaseOrderUnits,
     lockOrder,
   });
   const realStockCleanupRunner = createStockCleanupRunner({
@@ -1929,6 +1966,7 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
           logger: adminLogger,
         }));
   return {
+    now: () => deps.clock.now(),
     partialFulfillmentEnabled: deps.partialFulfillmentEnabled === true,
     collections: new CollectionsAdminController({
       collections: catalog.collections,
@@ -1966,6 +2004,28 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
       fulfillment: fulfillment.fulfillment,
       payments: payments.payments,
       guard,
+      clock: deps.clock,
+    }),
+    orderRefundPage: new OrderRefundPageAdminController({
+      orders: orders.orders,
+      payments: payments.payments,
+      requests: new OrderRefundRequests({
+        settlement: refundSettlement,
+        requests: orders.refundRequestRepository,
+        orders: orders.orderRepository,
+        fulfilments: fulfillment.fulfillmentOrders,
+        aliases:
+          deps.prisma !== undefined
+            ? new PrismaOrderRefAliasReader()
+            : new CanonicalOnlyAliasReader(),
+        returns: returns.repository,
+      }),
+      settlement: refundSettlement,
+      stored: orders.refundRequestRepository,
+      staff: staffDirectory,
+      tenantUnitOfWork: inventory.tenantUnitOfWork,
+      guard,
+      clock: deps.clock,
     }),
     draftOrders: new DraftOrdersAdminController({ orders: orders.orders, guard }),
     customers: new CustomersAdminController({ customers: identity.customers, guard }),

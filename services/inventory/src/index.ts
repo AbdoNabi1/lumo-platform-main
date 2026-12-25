@@ -2,6 +2,7 @@ export {
   wireCommitFulfillmentStock,
   wireInventory,
   wireReleaseOrderReservations,
+  wireReleaseOrderUnits,
 } from "./composition";
 export type { InventoryWiringDeps, WiredInventory } from "./composition";
 export { InventoryController } from "./interfaces/inventory.controller";
@@ -90,6 +91,12 @@ export {
   type ReleaseOrderReservationsInput,
   type ReleaseOrderReservationsResult,
 } from "./application/release-order-reservations.use-case";
+export {
+  ReleaseOrderUnits,
+  type OrderUnits,
+  type ReleaseOrderUnitsDeps,
+  type ReleaseOrderUnitsInput,
+} from "./application/release-order-units.use-case";
 export { isRetryableTransactionError, withTransactionRetry } from "./application/transaction-retry";
 export {
   RestockReturnedItems,

@@ -1,4 +1,4 @@
-import { canonicalRef, count, flag, isRecord, uuid } from "./check";
+import { canonicalRef, count, filled, flag, isRecord, uuid } from "./check";
 import {
   selectOwnReturn,
   isReturnStatus,
@@ -61,6 +61,11 @@ export interface SubmittedCreateLine {
   readonly reasonCode: string;
   readonly reasonNote?: string;
 }
+
+/** The decided refund, sent (again). `unconfirmed` = nobody knows yet whether it was paid: NOT success. */
+export type FinishRefundAnswer = { readonly returnId: string } & (
+  { readonly state: "completed" } | { readonly state: "unconfirmed"; readonly refundId: string }
+);
 
 type Guard<T> = (value: unknown) => value is T;
 
@@ -125,6 +130,13 @@ export function createdReturnMatches(
 
 export function statusAnswer(returnId: string, status: string): Guard<StatusAnswer> {
   return (value): value is StatusAnswer => names(value, returnId) && value["status"] === status;
+}
+
+export function finishRefundAnswer(returnId: string): Guard<FinishRefundAnswer> {
+  return (value): value is FinishRefundAnswer =>
+    names(value, returnId) &&
+    (value["state"] === "completed" ||
+      (value["state"] === "unconfirmed" && filled(value["refundId"])));
 }
 
 export function markReceivedAnswer(returnId: string): Guard<MarkReceivedAnswer> {

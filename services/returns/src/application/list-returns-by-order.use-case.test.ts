@@ -1,11 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
-import { walkToInspectionCompleted } from "../testing/accepted-return-fixture";
+import { acceptAll, walkToInspectionCompleted } from "../testing/accepted-return-fixture";
+import { ScriptedPaymentsPort } from "../testing/scripted-payments-port";
 import type { Clock, IdGenerator } from "@platform/contracts";
 import { ProductRef, UniqueEntityId } from "@platform/domain";
 import { InMemoryEventSerializer } from "@platform/domain-events/testing";
 import { InMemoryOutboxStore, OutboxWriter, rootEventContext } from "@platform/messaging";
 import { NotFoundError } from "@platform/utils";
 import { ReturnRequest } from "../domain/return-request";
+import { RefundDecision } from "../domain/value-objects/refund-decision";
 import { ReturnItem } from "../domain/value-objects/return-item";
 import { ReturnReason } from "../domain/value-objects/return-reason";
 import { InMemoryReturnOrders } from "../infrastructure/in-memory-return-orders";
@@ -14,6 +16,7 @@ import { InMemoryTenantScopedUnitOfWork } from "../infrastructure/in-memory-unit
 import { ReturnsEventTranslator } from "../infrastructure/returns-event-translator";
 import { GetReturnByOrder } from "./get-return-by-order.use-case";
 import { ListReturnsByOrder } from "./list-returns-by-order.use-case";
+import { NO_RETURN_REFUNDS } from "./ports";
 
 const TENANT = "tenant-a";
 const ORDER = "00000000-0000-4000-8000-000000000001";
@@ -417,5 +420,89 @@ describe("GetReturnByOrder", () => {
     await repo.save(aReturn(1), TENANT);
     const foreign = await get.execute({ tenantId: "tenant-b", orderRef: ORDER });
     expect(!foreign.ok && foreign.error).toBeInstanceOf(NotFoundError);
+  });
+});
+
+describe("ListReturnsByOrder - what became of each decided refund", () => {
+  /** An order with a refund return (1), a replacement (2), an undecided one (3) and a second refund return (4). */
+  async function listed() {
+    const { repo, orders } = build();
+    let n = 910;
+    const ids = { generate: () => rid((n += 1)) };
+    for (const [id, outcome] of [
+      [1, "refund"],
+      [2, "replacement"],
+      [3, undefined],
+      [4, "refund"],
+    ] as const) {
+      const rr = aReturn(id, { createdAt: new Date(T0.getTime() + id) });
+      walkToInspectionCompleted(rr, ids, clock);
+      if (outcome !== undefined) {
+        acceptAll(rr, [{ orderItemRef: LINE, disposition: "discard" }], ids, clock);
+        const decision = RefundDecision.create(outcome, 400, "EGP");
+        if (!decision.ok) throw new Error("test setup");
+        rr.decideResolution(decision.value, ids.generate(), clock.now());
+      }
+      await repo.save(rr, TENANT);
+    }
+    let open = 0;
+    const payments = new ScriptedPaymentsPort();
+    const list = new ListReturnsByOrder({
+      returns: repo,
+      orders,
+      paymentsPort: payments,
+      unitOfWork: {
+        run: async (_tenantId, work) => {
+          open += 1;
+          try {
+            return await work(undefined);
+          } finally {
+            open -= 1;
+          }
+        },
+      },
+    });
+    const read = async () => {
+      const result = await list.execute({ tenantId: TENANT, orderRef: ORDER });
+      if (!result.ok) throw result.error;
+      return result.value;
+    };
+    return { payments, read, openTransactions: () => open };
+  }
+
+  it("reads the refund returns once, together, with no transaction open, and never crosses them", async () => {
+    expect.hasAssertions();
+    const { payments, read, openTransactions } = await listed();
+    let openAtRead = -1;
+    payments.readRefunds = (orderRef, returnIds, tenantId) => {
+      openAtRead = openTransactions();
+      payments.reads.push({ orderRef, returnIds, tenantId });
+      return Promise.resolve(
+        new Map([
+          [rid(4), { ...NO_RETURN_REFUNDS, settlement: "completed", paymentIntentId: "intent-2" }],
+          [
+            rid(1),
+            { ...NO_RETURN_REFUNDS, settlement: "unconfirmed", paymentIntentId: "intent-1" },
+          ],
+        ]),
+      );
+    };
+    expect((await read()).refunds).toEqual({
+      [rid(1)]: { settlement: "unconfirmed", paymentIntentId: "intent-1" },
+      [rid(4)]: { settlement: "completed", paymentIntentId: "intent-2" },
+    });
+    expect(payments.reads).toEqual([
+      { orderRef: ORDER, returnIds: [rid(1), rid(4)], tenantId: TENANT },
+    ]);
+    expect(openAtRead).toBe(0);
+  });
+
+  it("says nothing when Payments cannot be read; the list itself is still answered", async () => {
+    expect.hasAssertions();
+    const { payments, read } = await listed();
+    payments.refunds = new Error("payments are down");
+    const result = await read();
+    expect(result.refunds).toEqual({});
+    expect(result.returns).toHaveLength(4);
   });
 });

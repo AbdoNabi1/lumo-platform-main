@@ -10,7 +10,7 @@ import { OrderPlaced } from "./events/order-placed.event";
 import { OrderRefunded } from "./events/order-refunded.event";
 import { OrderTransitioned } from "./events/order-transitioned.event";
 import { canTransition, OrderEvent, type OrderEventType } from "./order-event";
-import type { OrderItem } from "./order-item";
+import { OrderItem, type RefundedUnits } from "./order-item";
 import type { RefundPolicy } from "./refund-policy";
 import type { AddressSnapshot } from "./value-objects/address-snapshot";
 import type { OrderNumber } from "./value-objects/order-number";
@@ -165,6 +165,31 @@ export class Order extends AggregateRoot<OrderProps> {
       },
       id,
       version,
+    );
+  }
+
+  /**
+   * This order with the units its refunds took, by line id. They are stored beside the order, never on its
+   * lines, so a repository REPLACES them on every read; the order itself when there is nothing to change.
+   */
+  withRefundedUnits(units: ReadonlyMap<string, RefundedUnits>): Order {
+    const { items, history } = this.props;
+    if (
+      units.size === 0 &&
+      items.every((item) => item.refunded.unfulfilled + item.refunded.fulfilled === 0)
+    ) {
+      return this;
+    }
+    return new Order(
+      {
+        ...this.props,
+        history: [...history],
+        items: items.map((item) =>
+          OrderItem.create(item.id, item.snapshot, item.quantity, units.get(item.id.toString())),
+        ),
+      },
+      this.id,
+      this.version,
     );
   }
 

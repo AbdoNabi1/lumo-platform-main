@@ -141,6 +141,47 @@ describe("InventoryItem", () => {
     expect(inventory.stockLevel.available).toBe(3);
   });
 
+  it("releases part of a reservation: the units are for sale again and the rest stays held", () => {
+    const inventory = item();
+    inventory.receive(qty(10), "e1", new Date(0));
+    inventory.reserve(UniqueEntityId.from("res-1"), qty(5), "order-1", "e2", new Date(0));
+    inventory.reserve(UniqueEntityId.from("res-2"), qty(1), "order-2", "e3", new Date(0));
+    inventory.pullDomainEvents();
+
+    inventory.releaseReservationQuantity("res-1", 2, "e4", new Date(0));
+
+    const { onHand, reserved, available } = inventory.stockLevel;
+    expect([onHand, reserved, available]).toEqual([10, 4, 6]);
+    expect(
+      inventory.reservations.map((r) => [r.id.toString(), r.quantity.value, r.reference]),
+    ).toEqual([
+      ["res-1", 3, "order-1"],
+      ["res-2", 1, "order-2"],
+    ]);
+    const events = inventory.pullDomainEvents() as InventoryAdjusted[];
+    expect(events.map((event) => event.data.reason)).toEqual(["released"]);
+
+    inventory.releaseReservationQuantity("res-1", 3, "e5", new Date(0));
+    expect(inventory.reservations.map((r) => r.id.toString())).toEqual(["res-2"]);
+    expect(inventory.stockLevel.available).toBe(9);
+  });
+
+  it.each([6, 0, -1, 1.5, Number.NaN])(
+    "rejects releasing %s units of a 5-unit reservation without mutation",
+    (amount) => {
+      const inventory = item();
+      inventory.receive(qty(10), "e1", new Date(0));
+      inventory.reserve(UniqueEntityId.from("res-1"), qty(5), "order-1", "e2", new Date(0));
+      inventory.pullDomainEvents();
+      expect(() =>
+        inventory.releaseReservationQuantity("res-1", amount, "e3", new Date(0)),
+      ).toThrow(BusinessRuleError);
+      expect(inventory.stockLevel.reserved).toBe(5);
+      expect(inventory.reservations[0]?.quantity.value).toBe(5);
+      expect(inventory.pullDomainEvents()).toHaveLength(0);
+    },
+  );
+
   it("rejects an unknown reservation id without mutation or events", () => {
     const inventory = item();
     inventory.receive(qty(10), "e1", new Date(0));

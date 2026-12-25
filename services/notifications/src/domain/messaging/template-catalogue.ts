@@ -91,11 +91,11 @@ export const TEMPLATE_CATALOGUE: Readonly<Record<TemplateKey, TemplateDefinition
     defaults: {
       en: {
         subject: "Refund for order {{order_number}}",
-        body: "Hi {{customer_name}},\n\nWe refunded {{refund_amount}} for your order {{order_number}} from {{store_name}}. It can take a few days to show on your statement.",
+        body: "Hi {{customer_name}},\n\nWe refunded {{refund_amount}} for your order {{order_number}} from {{store_name}}. If you paid by card, it can take a few days to show on your statement.",
       },
       ar: {
         subject: "استرداد مبلغ للطلب {{order_number}}",
-        body: "أهلاً {{customer_name}}،\n\nقمنا باسترداد مبلغ {{refund_amount}} لطلبك رقم {{order_number}} من {{store_name}}. قد يستغرق ظهوره في كشف حسابك بضعة أيام.",
+        body: "أهلاً {{customer_name}}،\n\nقمنا باسترداد مبلغ {{refund_amount}} لطلبك رقم {{order_number}} من {{store_name}}. لو دفعت بالبطاقة، قد يستغرق ظهوره في كشف حسابك بضعة أيام.",
       },
     },
   },

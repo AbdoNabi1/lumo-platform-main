@@ -69,12 +69,34 @@ const acceptDecisionBody = z.object({
     .max(100),
   expectedVersion: z.number().int().min(0).optional(),
 });
-const advanceBody = z.object({ toStatus: z.string().min(1) });
+/** `withoutRefund` closes a return whose decided refund was never paid; it always comes with a reason. */
+const advanceBody = z
+  .object({
+    toStatus: z.string().min(1),
+    withoutRefund: z.literal(true).optional(),
+    note: z.string().trim().min(1).max(500).optional(),
+  })
+  .refine((body) => (body.withoutRefund === undefined) === (body.note === undefined), {
+    message: "withoutRefund and note go together",
+    path: ["note"],
+  });
 const resolutionBody = z.object({
   outcome: z.enum(["refund", "replacement", "repair"]),
   amountMinor: z.number().int().positive().optional(),
   currency: z.string().length(3).optional(),
 });
+/** No body, or staff's word that an earlier unproven failure paid nothing. Never an amount: it is the decided one. */
+const finishRefundBody = z
+  .object({
+    previousNotPaid: z.literal(true).optional(),
+    note: z.string().trim().min(1).max(500).optional(),
+  })
+  .strict()
+  .refine((body) => (body.previousNotPaid === undefined) === (body.note === undefined), {
+    message: "previousNotPaid and note go together",
+    path: ["note"],
+  })
+  .optional();
 const returnByOrderParams = z.object({ orderId: z.string().min(1) });
 
 /** `ReturnRequest` (`@platform/returns`) is an `Entity` — same DTO discipline as {@link toOrderListItemDto}. */
@@ -135,6 +157,12 @@ export interface ReturnDetailDto {
   readonly refundOutcome: string | null;
   readonly refundAmountMinor: number | null;
   readonly refundCurrency: string | null;
+  /**
+   * Additive (wave 3b-2a), on the plural read only: what became of the decided refund, and the payment that holds it.
+   * Absent = no refund was decided, or Payments could not be read; absence never means "not started".
+   */
+  readonly refundSettlement?: ReturnListResult["refunds"][string]["settlement"];
+  readonly refundPaymentIntentId?: string | null;
   /**
    * Additive (T3b): present ONLY while the return is `inspection_completed` — the candidates and advisory facts shown
    * before the irreversible accept. `{ unavailable: true }` when it was not or could not be read, never an empty answer.
@@ -249,6 +277,7 @@ function toReturnDetailDto(
   returnRequest: ReturnRequest,
   acceptPreviews?: ReturnListResult["acceptPreviews"],
   names: StaffNames = new Map(),
+  refund?: ReturnListResult["refunds"][string],
 ): ReturnDetailDto {
   const receipt = returnRequest.receipt;
   const rejection = returnRequest.rejection;
@@ -340,6 +369,9 @@ function toReturnDetailDto(
     refundOutcome: returnRequest.refundDecision?.outcome ?? null,
     refundAmountMinor: returnRequest.refundDecision?.amountMinor ?? null,
     refundCurrency: returnRequest.refundDecision?.currency ?? null,
+    ...(refund === undefined
+      ? {}
+      : { refundSettlement: refund.settlement, refundPaymentIntentId: refund.paymentIntentId }),
     ...(returnRequest.status.value === "inspection_completed"
       ? {
           acceptPreview: acceptPreviews?.[returnRequest.id.toString()] ?? {
@@ -377,7 +409,9 @@ function toReturnListDto(result: ReturnListResult, names: StaffNames): ReturnLis
   return {
     returnsUiVersion: "w3b1b3",
     orderRef: result.orderRef,
-    items: result.returns.map((r) => toReturnDetailDto(r, result.acceptPreviews, names)),
+    items: result.returns.map((r) =>
+      toReturnDetailDto(r, result.acceptPreviews, names, result.refunds[r.id.toString()]),
+    ),
     returnable: result.returnable.map((line) => ({
       orderItemRef: line.orderItemRef,
       productRef: line.productRef,
@@ -575,15 +609,17 @@ export function returnsRoutes(admin: WiredAdmin): readonly RouteDefinition[] {
       path: "/returns/:returnId/transitions",
       version: 1,
       permission: "returns:advance",
-      idempotent: true,
+      // Not transport-idempotent (N12): whether it may close depends on what became of the refund by now, and the
+      // response cache would answer before `payments:refund` is checked.
       summary:
-        "Close a return request; every other transition is a named action (409 USE_NAMED_ACTION names it)",
+        "Close a return request (withoutRefund also needs payments:refund); every other transition is a named action (409 USE_NAMED_ACTION names it)",
       schema: { params: returnIdParams, body: advanceBody },
       handle: ({ params, body, context }) =>
         admin.returns.advance(context.principal, {
           returnId: params.returnId,
           tenantId: context.tenantId,
           toStatus: body.toStatus as Parameters<typeof admin.returns.advance>[1]["toStatus"],
+          ...(body.note === undefined ? {} : { withoutRefund: { note: body.note } }),
         }),
     }),
     defineRoute({
@@ -640,6 +676,22 @@ export function returnsRoutes(admin: WiredAdmin): readonly RouteDefinition[] {
           returnId: params.returnId,
           ...body,
           tenantId: context.tenantId,
+        }),
+    }),
+    defineRoute({
+      method: "POST",
+      path: "/returns/:returnId/refund/finish",
+      version: 1,
+      permission: "payments:refund",
+      // Not transport-idempotent: a stored answer would hide what became of an unconfirmed refund. The key of the
+      // attempt, kept by Payments, is what makes a repeat safe.
+      summary: "Send a decided refund that was never paid (safe to repeat; 202 = not confirmed)",
+      schema: { params: returnIdParams, body: finishRefundBody },
+      handle: ({ params, body, context }) =>
+        admin.returns.finishRefund(context.principal, {
+          returnId: params.returnId,
+          tenantId: context.tenantId,
+          ...(body?.note === undefined ? {} : { previousNotPaid: { note: body.note } }),
         }),
     }),
   ] as readonly RouteDefinition[];

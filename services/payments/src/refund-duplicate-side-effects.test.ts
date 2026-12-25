@@ -233,10 +233,8 @@ describe("Task 2 — RefundPaymentLifecycle duplicate side-effect exploit (Phase
   it("EXPLOIT Scenario A: two concurrent full-request retries with the SAME idempotency key both race reserve() then settle() — must notify exactly once", async () => {
     const repo = new PostgresLikePaymentIntentRepository();
     seedCapturedIntent(repo, "pi-dup-a", 1000);
-    // A real PSP round-trip has latency — both callers' reserve() phases resolve (neither sees the
-    // other's settle() yet) before either's PSP call returns, exactly like the genuine
-    // `refund-concurrency.test.ts` race but with a SHARED idempotencyKey so both resolve to the
-    // SAME logical refund reservation instead of two independent ones.
+    // A real PSP round-trip has latency — the second caller arrives while the first's refund is still
+    // open. It shares the idempotencyKey, so it finds the same reservation and never sends it.
     const provider = new RecordingPaymentProvider(30);
     const notifications = new RecordingNotificationPort();
     const finance = new RecordingFinancePort();
@@ -303,8 +301,20 @@ describe("Task 2 — RefundPaymentLifecycle duplicate side-effect exploit (Phase
     const final = await repo.findById("pi-evt", "tenant-a");
     const [one, two] = final?.refunds ?? [];
     expect(notifications.events).toEqual([
-      { kind: "refund_completed", refundId: one?.id.toString(), amountMinor: 400, currency: "USD" },
-      { kind: "refund_completed", refundId: two?.id.toString(), amountMinor: 100, currency: "USD" },
+      {
+        kind: "refund_completed",
+        refundId: one?.id.toString(),
+        amountMinor: 400,
+        currency: "USD",
+        refundKey: "evt-1:refund",
+      },
+      {
+        kind: "refund_completed",
+        refundId: two?.id.toString(),
+        amountMinor: 100,
+        currency: "USD",
+        refundKey: "evt-2:refund",
+      },
     ]);
     // Two partial refunds are two events even though both leave the intent "partially_refunded".
     expect(one?.id.toString()).not.toBe(two?.id.toString());

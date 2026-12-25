@@ -10,6 +10,7 @@ import type {
 import { InMemoryEventSerializer } from "@platform/domain-events/testing";
 import type { RouteDefinition } from "@platform/http";
 import type { PaymentController } from "@platform/payments";
+import { RefundRefusedError } from "@platform/contracts";
 import { wireAdmin, type AdminWiringDeps, type WiredAdmin } from "../composition";
 import { paymentsRoutes } from "./payments-routes";
 
@@ -440,10 +441,29 @@ describe("Phase A.6 — Task 6/7: fixed HTTP contract (Idempotency-Key header, f
       call(refundRoute, staff, { paymentIntentId }, { amountMinor: 500, currency: "USD" }, headers),
     ]);
 
-    expect(a.status).toBe(200);
-    expect(b.status).toBe(200);
-    expect(new Set(provider.calls.map((c) => c.idempotencyKey)).size).toBe(1);
+    // Only the caller that claimed the send calls the PSP. The other one is told the refund is not
+    // confirmed yet (409 on this route, never a success) or, arriving later, that it is done.
+    const statuses = [a.status, b.status].sort();
+    expect(statuses[0]).toBe(200);
+    expect([200, 409]).toContain(statuses[1]);
+    for (const response of [a, b]) {
+      if (response.status === 409) {
+        expect(response.body).toMatchObject({ code: "REFUND_UNCONFIRMED" });
+      }
+    }
+    expect(provider.calls).toHaveLength(1);
     expect(provider.realEffects).toBe(1);
+
+    // Asking again once it is settled answers success without another call.
+    const later = await call(
+      refundRoute,
+      staff,
+      { paymentIntentId },
+      { amountMinor: 500, currency: "USD" },
+      headers,
+    );
+    expect(later.status).toBe(200);
+    expect(provider.calls).toHaveLength(1);
 
     const intent = unwrap<{ refunds: readonly unknown[] }>(
       await admin.payments.getPaymentIntent(staff, { tenantId: "tenant-local", paymentIntentId }),
@@ -486,7 +506,7 @@ describe("Phase A.6 — Task 6/7: fixed HTTP contract (Idempotency-Key header, f
       ): Promise<void> {
         if (shouldFail) {
           this.calls.push({ providerIntentId, amountMinor, idempotencyKey });
-          throw new Error("simulated PSP failure");
+          throw new RefundRefusedError("simulated PSP refusal");
         }
         return super.refund(providerIntentId, amountMinor, idempotencyKey);
       }
@@ -501,12 +521,16 @@ describe("Phase A.6 — Task 6/7: fixed HTTP contract (Idempotency-Key header, f
     );
     const headers = { "idempotency-key": "failed-key" };
 
-    // First attempt: PSP fails. RefundPaymentLifecycle re-throws (matches A.5's lifecycle contract);
-    // the route layer surfaces it as a 500 (unmapped exception), and the underlying Refund is left
-    // `failed` — exactly the state A.5 already proved for the lifecycle directly.
-    await expect(
-      call(refundRoute, staff, { paymentIntentId }, { amountMinor: 300, currency: "USD" }, headers),
-    ).rejects.toThrow(/simulated PSP failure/);
+    // First attempt: the PSP PROVABLY refuses. The refund is left `failed` and the route says so.
+    const refused = await call(
+      refundRoute,
+      staff,
+      { paymentIntentId },
+      { amountMinor: 300, currency: "USD" },
+      headers,
+    );
+    expect(refused.status).toBe(409);
+    expect(refused.body).toMatchObject({ code: "REFUND_REFUSED" });
 
     // Reusing the SAME key is rejected outright (A.5 semantics preserved).
     shouldFail = false;
@@ -518,6 +542,7 @@ describe("Phase A.6 — Task 6/7: fixed HTTP contract (Idempotency-Key header, f
       headers,
     );
     expect(reused.status).toBe(409);
+    expect(reused.body).toMatchObject({ code: "REFUND_REFUSED" });
 
     // A fresh key is a legitimate new attempt and succeeds.
     const fresh = await call(

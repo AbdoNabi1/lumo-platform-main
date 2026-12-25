@@ -3,10 +3,12 @@ import { ChevronDownIcon } from "lucide-react";
 import { Card, CardContent } from "@platform/ui";
 import type { OrderDetailDto } from "@/lib/api/orders";
 import type { Locale } from "@/lib/i18n";
+import { refundHref } from "@/lib/orders/refund-href";
 import type { Dictionary } from "@/messages/en";
 import { OrderLifecycleActions } from "./order-lifecycle-actions";
 import { OrderReturnsCard, OrderReturnsCardSkeleton } from "./order-returns-card";
 import { OrderShippingCard, OrderShippingCardSkeleton } from "./order-shipping-card";
+import type { ReturnIdentity } from "./returns/operation-types";
 
 /**
  * The developer-ish controls the order page used to lead with, collapsed under "Advanced": the
@@ -19,10 +21,15 @@ export function OrderAdvancedSection({
   order,
   t,
   locale,
+  identity,
+  mayRefund = true,
 }: {
   readonly order: OrderDetailDto;
   readonly t: Dictionary;
   readonly locale: Locale;
+  readonly identity?: ReturnIdentity;
+  /** `orders:refund`, from the session's role on the server. */
+  readonly mayRefund?: boolean;
 }) {
   return (
     <details className="border-border bg-card group rounded-2xl border">
@@ -42,7 +49,10 @@ export function OrderAdvancedSection({
             <OrderLifecycleActions
               orderId={order.id}
               status={order.status}
-              canRefund={order.canRefund ?? order.refundable}
+              canRefund={mayRefund && (order.canRefund ?? order.refundable)}
+              {...(identity === undefined ? {} : { identity })}
+              balanceMinor={order.refundableBalanceMinor}
+              refundHref={refundHref(order)}
               t={t}
             />
           </CardContent>

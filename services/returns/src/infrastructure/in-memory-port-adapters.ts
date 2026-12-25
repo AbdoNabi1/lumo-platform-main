@@ -1,8 +1,11 @@
-import type {
-  NotificationPort,
-  OrdersPort,
-  PaymentsPort,
-  RefundVerificationPort,
+import {
+  NO_RETURN_REFUNDS,
+  type NotificationPort,
+  type OrdersPort,
+  type PaymentsPort,
+  type RefundRequestResult,
+  type RefundVerificationPort,
+  type ReturnRefundAttempts,
 } from "../application/ports";
 
 /**
@@ -23,9 +26,39 @@ export class InMemoryNotificationAdapter implements NotificationPort {
   }
 }
 
+/**
+ * Offline stub: every refund is paid at once, and remembered, so a return refunded through it reads as
+ * refunded. Production swaps this for the Payments adapter.
+ */
 export class InMemoryPaymentsAdapter implements PaymentsPort {
-  async requestRefund(): Promise<void> {
-    // Offline stub: no-op. Production swaps this for the Payments adapter.
+  private readonly paid = new Set<string>();
+
+  readRefunds(
+    _orderRef: string,
+    returnIds: readonly string[],
+    tenantId: string,
+  ): Promise<ReadonlyMap<string, ReturnRefundAttempts>> {
+    return Promise.resolve(
+      new Map<string, ReturnRefundAttempts>(
+        returnIds.map((id) => [
+          id,
+          this.paid.has(`${tenantId}|${id}`)
+            ? { ...NO_RETURN_REFUNDS, settlement: "completed", attempts: 1 }
+            : NO_RETURN_REFUNDS,
+        ]),
+      ),
+    );
+  }
+
+  requestRefund(
+    _orderRef: string,
+    _amountMinor: number,
+    _currency: string,
+    idempotencyKey: string,
+    tenantId: string,
+  ): Promise<RefundRequestResult> {
+    this.paid.add(`${tenantId}|${idempotencyKey.replace(/:refund(:\d+)?$/, "")}`);
+    return Promise.resolve({ state: "completed" });
   }
 }
 

@@ -109,7 +109,10 @@ describe.runIf(Boolean(databaseUrl))("PrismaSalesSummaryQuery net sales (integra
   });
 
   afterAll(async () => {
-    await prisma.orderRefund.deleteMany({ where: { tenantId: { in: [tenantA, tenantB] } } });
+    const where = { tenantId: { in: [tenantA, tenantB] } };
+    await prisma.orderRefundRequestLine.deleteMany({ where });
+    await prisma.orderRefundRequest.deleteMany({ where });
+    await prisma.orderRefund.deleteMany({ where });
     await prisma.$disconnect();
   });
 
@@ -136,7 +139,7 @@ describe.runIf(Boolean(databaseUrl))("PrismaSalesSummaryQuery net sales (integra
     expect(b.totalSalesMinor).toBe(26_500);
   });
 
-  it("top products stay gross of recorded refunds (D10: regression, follow-up 3b-2)", async () => {
+  it("an amount refunded without units leaves the top products alone", async () => {
     expect.hasAssertions();
     // 2026-10-10 holds only `fullRefundViaRecord` (placed on day index 9): fully covered by records.
     const day = await sales.summarize({
@@ -150,5 +153,69 @@ describe.runIf(Boolean(databaseUrl))("PrismaSalesSummaryQuery net sales (integra
     expect(day.topProducts).toHaveLength(1);
     expect(day.topProducts[0]?.quantity).toBe(1);
     expect(day.topProducts[0]?.salesMinor).toBe(1000);
+  });
+
+  it("only units of this shop's paid refund requests leave the top products (wave 3b-2b)", async () => {
+    expect.hasAssertions();
+    const { order: sold } = fixtureA.find((one) => one.key === "fullRefundViaRecord") ?? {};
+    await prisma.orderItem.updateMany({
+      where: { tenantId: tenantA, orderId: sold?.id.toString() ?? "" },
+      data: { quantity: 3 },
+    });
+    const request = async (
+      key: ListFixtureKey,
+      state: "open" | "done" | "void",
+      tenantId = tenantA,
+      quantity = 3,
+    ) => {
+      const { order } = fixtureA.find((entry) => entry.key === key) ?? {};
+      if (order === undefined) throw new Error(`no fixture order ${key}`);
+      const id = nextId();
+      const at = new Date();
+      await prisma.orderRefundRequest.create({
+        data: {
+          tenantId,
+          id,
+          orderId: order.id.toString(),
+          refundKey: `key-${id}`,
+          state,
+          amountMinor: 1000,
+          shippingMinor: 0,
+          currency: "EGP",
+          notifyCustomer: true,
+          actorId: "staff-1",
+          createdAt: at,
+          settledAt: state === "open" ? null : at,
+          lines: {
+            create: order.items.map((item) => ({
+              orderItemId: item.id.toString(),
+              source: "unfulfilled",
+              quantity,
+              amountMinor: 1000,
+            })),
+          },
+        },
+      });
+    };
+    // 2026-10-10 holds only `fullRefundViaRecord`, now three units at 10.00
+    const top = async () =>
+      (
+        await sales.summarize({
+          tenantId: tenantA,
+          from: "2026-10-10",
+          to: "2026-10-11",
+          timezone: "UTC",
+          currency: "EGP",
+        })
+      ).topProducts.map((row) => [row.quantity, row.salesMinor]);
+
+    await request("fullRefundViaRecord", "open");
+    await request("fullRefundViaRecord", "void");
+    await request("fullRefundViaRecord", "done", tenantB);
+    expect(await top()).toEqual([[3, 3000]]);
+    await request("fullRefundViaRecord", "done", tenantA, 1);
+    expect(await top()).toEqual([[2, 2000]]);
+    await request("fullRefundViaRecord", "done", tenantA, 2);
+    expect(await top()).toEqual([]);
   });
 });

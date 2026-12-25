@@ -35,6 +35,45 @@ describe("PaymentsNotificationAdapter", () => {
     });
   });
 
+  const keyed = { ...refund("rf-1", 100), refundKey: "order-7:order-refund:a" };
+  const asked = (answer: () => Promise<{ readonly notifyCustomer: boolean } | null>) => {
+    const reads: unknown[] = [];
+    return { reads, findByKey: (...args: unknown[]) => (reads.push(args), answer()) };
+  };
+
+  it.each([
+    ["staff chose not to tell the customer", { notifyCustomer: false }, 0],
+    ["staff chose to tell the customer", { notifyCustomer: true }, 1],
+    ["nobody chose: a return, or an older page", null, 1],
+  ])("%s", async (_name, request, mails) => {
+    expect.hasAssertions();
+    const { notifier, requests } = fakeNotifier();
+    const choices = asked(() => Promise.resolve(request));
+    const adapter = new PaymentsNotificationAdapter(
+      notifier,
+      ordersReturning(fakeOrder()),
+      choices,
+    );
+    await adapter.notify("order-7", "refunded", "t1", keyed);
+    expect(requests).toHaveLength(mails);
+    expect(choices.reads).toEqual([["order-7:order-refund:a", "t1"]]);
+  });
+
+  it("sends the mail, and says so in the log, when the choice cannot be read", async () => {
+    expect.hasAssertions();
+    log = spyLogger();
+    const { notifier, requests } = fakeNotifier();
+    const choices = asked(() => Promise.reject(new Error("database away")));
+    const adapter = new PaymentsNotificationAdapter(
+      notifier,
+      ordersReturning(fakeOrder()),
+      choices,
+    );
+    await adapter.notify("order-7", "refunded", "t1", keyed);
+    expect(requests).toHaveLength(1);
+    expect(log.dumped()).toContain("database away");
+  });
+
   it("two partial refunds are two events, each with its own key", async () => {
     expect.hasAssertions();
     const { notifier, requests } = fakeNotifier();

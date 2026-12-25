@@ -24,6 +24,26 @@ function line(overrides: Partial<TimelineEntryDto> = {}): TimelineEntryDto {
 }
 
 describe("mergeTimeline", () => {
+  it("puts a refund at its own time, above an event of the same instant", () => {
+    const refund = {
+      id: "r-1",
+      amountMinor: 100,
+      currency: "EGP",
+      source: "order_route" as const,
+      refundedAt: "2026-10-18T10:00:00.000Z",
+    };
+    const days = mergeTimeline(
+      [
+        { type: "created", occurredAt: "2026-10-18T09:00:00.000Z" },
+        { type: "confirmed", occurredAt: "2026-10-18T10:00:00.000Z" },
+      ],
+      [line({ createdAt: "2026-10-18T11:00:00.000Z" })],
+      "UTC",
+      [refund],
+    );
+    expect(days[0]?.items.map((item) => item.kind)).toEqual(["entry", "refund", "event", "event"]);
+  });
+
   it("lists lifecycle events and staff lines newest first, grouped by the shop's calendar day", () => {
     const days = mergeTimeline(
       [
@@ -50,7 +70,13 @@ describe("mergeTimeline", () => {
       "UTC",
     );
     expect(
-      day?.items.map((item) => (item.kind === "event" ? item.event.type : item.entry.kind)),
+      day?.items.map((item) =>
+        item.kind === "event"
+          ? item.event.type
+          : item.kind === "entry"
+            ? item.entry.kind
+            : item.kind,
+      ),
     ).toEqual(["comment", "confirmed", "created"]);
   });
 });

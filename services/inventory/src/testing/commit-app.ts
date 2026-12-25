@@ -159,6 +159,8 @@ export function buildCommitApp(
 
   return {
     app,
+    /** The recording item store, for a use case built in the test. */
+    items,
     commit,
     restock,
     calls,

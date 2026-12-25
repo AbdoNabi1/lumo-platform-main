@@ -6,7 +6,7 @@ import { CarrierOrderAdapter } from "./carrier-order.adapter";
 beforeEach(() => {
   expect.hasAssertions();
 });
-it("derives order payment history and resolves line images in the order tenant", async () => {
+it("derives order payment history, reads lines net of refunds, and resolves their images in the order tenant", async () => {
   const getOrder = vi.fn().mockResolvedValue({
     status: 200,
     body: {
@@ -21,7 +21,14 @@ it("derives order payment history and resolves line images in the order tenant",
         {
           id: { toString: () => "oi-1" },
           snapshot: { productId: "p-1", variantRef: "v-1", name: "Shirt", variantTitle: "Blue" },
-          quantity: 2,
+          quantity: 5,
+          netQuantity: 2,
+        },
+        {
+          id: { toString: () => "oi-2" },
+          snapshot: { productId: "p-2", name: "Refunded cap" },
+          quantity: 1,
+          netQuantity: 0,
         },
       ],
     },
@@ -65,7 +72,12 @@ it("carries the order line id and a null variant for a variant-less line", async
     currency: "EGP",
     shippingAddress: { line1: "Street", city: "Cairo", country: "EG" },
     items: [
-      { id: { toString: () => "oi-9" }, snapshot: { productId: "p-9", name: "Cap" }, quantity: 1 },
+      {
+        id: { toString: () => "oi-9" },
+        snapshot: { productId: "p-9", name: "Cap" },
+        quantity: 1,
+        netQuantity: 1,
+      },
     ],
   };
   const adapter = new CarrierOrderAdapter({

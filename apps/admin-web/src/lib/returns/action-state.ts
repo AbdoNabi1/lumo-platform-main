@@ -24,7 +24,14 @@ export type ReturnActionResult =
     }
   | {
       readonly operation:
-        "decision" | "rma" | "mark-received" | "inspection" | "reject-items" | "close";
+        | "decision"
+        | "rma"
+        | "mark-received"
+        | "inspection"
+        | "reject-items"
+        | "close"
+        | "finish-refund"
+        | "close-without-refund";
       readonly returnId: string;
     };
 

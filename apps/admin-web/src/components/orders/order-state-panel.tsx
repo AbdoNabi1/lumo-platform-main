@@ -7,11 +7,14 @@ import { Button, Card, CardContent } from "@platform/ui";
 export function OrderStatePanel({
   icon,
   message,
+  note,
   backLabel,
   backHref = "/orders",
 }: {
   readonly icon: ReactNode;
   readonly message: string;
+  /** Said under it: what to check when the screen that held a warning is gone. */
+  readonly note?: string | undefined;
   readonly backLabel: string;
   readonly backHref?: string;
 }) {
@@ -21,6 +24,7 @@ export function OrderStatePanel({
         <CardContent className="text-muted-foreground flex flex-col items-center gap-4 px-4 py-12 text-center sm:px-5">
           {icon}
           <p role="note">{message}</p>
+          {note !== undefined && <p>{note}</p>}
           <Button variant="outline" asChild>
             <Link href={backHref}>
               <ArrowLeftIcon aria-hidden="true" className="rtl:-scale-x-100" />

@@ -402,6 +402,33 @@ describe("proven writes (wave 3b-1b-3): success is only what the server proved",
       { outcome: "refund", amountMinor: 500, currency: "EGP" },
       { returnId: RETURN_ID, status: "refund_requested" },
     ],
+    [
+      "finish-refund",
+      (w: Writes) => w.finishReturnRefund(RETURN_ID, undefined, "key-1"),
+      `/returns/${RETURN_ID}/refund/finish`,
+      {},
+      { returnId: RETURN_ID, state: "completed", amountMinor: 500, currency: "EGP" },
+    ],
+    [
+      "finish-refund after an unproven failure",
+      (w: Writes) => w.finishReturnRefund(RETURN_ID, "not on the dashboard", "key-1"),
+      `/returns/${RETURN_ID}/refund/finish`,
+      { previousNotPaid: true, note: "not on the dashboard" },
+      {
+        returnId: RETURN_ID,
+        state: "unconfirmed",
+        refundId: "refund-1",
+        amountMinor: 500,
+        currency: "EGP",
+      },
+    ],
+    [
+      "close-without-refund",
+      (w: Writes) => w.submitCloseWithoutRefund(RETURN_ID, "cash given", "key-1"),
+      `/returns/${RETURN_ID}/transitions`,
+      { toStatus: "closed", withoutRefund: true, note: "cash given" },
+      { returnId: RETURN_ID, status: "closed" },
+    ],
   ] as const;
 
   function answer(status: number, body: unknown): ReturnType<typeof vi.fn> {
@@ -528,5 +555,39 @@ describe("the retired legacy routes", () => {
     const source = readFileSync(`${process.cwd()}/src/lib/api/returns.ts`, "utf8");
     expect(source).not.toMatch(/["'`]\/(accept|receive)["'`]/);
     expect(source).toMatch(/"\/accept-decision"/);
+  });
+});
+
+describe("writes that may wait for the payment provider", () => {
+  const api = () => import("./returns");
+  type Writes = Awaited<ReturnType<typeof api>>;
+
+  it.each([
+    ["resolution", (w: Writes) => w.submitResolution(RETURN_ID, { outcome: "repair" }, "key-1")],
+    ["finish", (w: Writes) => w.finishReturnRefund(RETURN_ID, undefined, "key-1")],
+    [
+      "close without refund",
+      (w: Writes) => w.submitCloseWithoutRefund(RETURN_ID, "cash given", "key-1"),
+    ],
+    ["close", (w: Writes) => w.submitClose(RETURN_ID, "key-1")],
+  ])("%s waits 30 seconds", async (_name, run) => {
+    expect.hasAssertions();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse(500, {})));
+    const timer = vi.spyOn(globalThis, "setTimeout");
+    await run(await api());
+    expect(timer).toHaveBeenCalledWith(expect.any(Function), 30_000);
+    timer.mockRestore();
+  });
+
+  it("a finish answer that says neither paid nor not confirmed is unknown", async () => {
+    expect.hasAssertions();
+    const base = { returnId: RETURN_ID, amountMinor: 500, currency: "EGP" };
+    for (const body of [base, { ...base, state: "sent" }, { ...base, state: "unconfirmed" }]) {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse(200, body)));
+      const writes = await api();
+      expect(await writes.finishReturnRefund(RETURN_ID, undefined, "key-1")).toEqual({
+        outcome: "unknown",
+      });
+    }
   });
 });

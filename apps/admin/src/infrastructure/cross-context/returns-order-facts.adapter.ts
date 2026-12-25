@@ -150,7 +150,9 @@ export class ReturnOrderFactsAdapter implements ReturnOrdersPort {
         orderItemRef: item.id.toString().toLowerCase(),
         productRef: item.snapshot.productId,
         variantRef: item.snapshot.variantRef ?? null,
-        quantity: item.quantity,
+        // What a return may claim: not units refunded before they shipped, nor shipped ones already paid back.
+        // A line with none left stays, so an older return of it still finds its line.
+        quantity: item.returnableQuantity,
       })),
     };
   }

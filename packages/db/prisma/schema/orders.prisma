@@ -193,3 +193,44 @@ model OrderRefund {
   @@map("order_refunds")
   @@schema("orders")
 }
+
+/// Wave 3b-2b: what staff chose for one refund, stored before any money moves. `id` is the client's attempt id;
+/// `refund_key` is the Payments refund's idempotency key. Paid money is `OrderRefund`, never this.
+model OrderRefundRequest {
+  tenantId       String    @map("tenant_id")
+  id             String    @db.Uuid
+  orderId        String    @map("order_id") @db.Uuid
+  refundKey      String    @map("refund_key")
+  state          String
+  amountMinor    Int       @map("amount_minor")
+  shippingMinor  Int       @map("shipping_minor")
+  currency       String
+  reason         String?
+  notifyCustomer Boolean   @map("notify_customer")
+  actorId        String    @map("actor_id")
+  createdAt      DateTime  @map("created_at")
+  settledAt      DateTime? @map("settled_at")
+
+  lines OrderRefundRequestLine[]
+
+  @@id([tenantId, id])
+  @@unique([tenantId, refundKey], map: "order_refund_requests_tenant_key")
+  @@index([tenantId, orderId, createdAt], map: "order_refund_requests_tenant_order_idx")
+  @@map("order_refund_requests")
+  @@schema("orders")
+}
+
+model OrderRefundRequestLine {
+  tenantId    String @map("tenant_id")
+  requestId   String @map("request_id") @db.Uuid
+  orderItemId String @map("order_item_id") @db.Uuid
+  source      String
+  quantity    Int
+  amountMinor Int    @map("amount_minor")
+
+  request OrderRefundRequest @relation(fields: [tenantId, requestId], references: [tenantId, id], onDelete: Restrict, map: "order_refund_request_lines_request_fkey")
+
+  @@id([tenantId, requestId, orderItemId, source])
+  @@map("order_refund_request_lines")
+  @@schema("orders")
+}

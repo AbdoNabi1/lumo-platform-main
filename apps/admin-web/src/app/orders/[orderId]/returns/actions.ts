@@ -3,8 +3,10 @@
 import { cookies } from "next/headers";
 import { revalidatePath } from "next/cache";
 import {
+  finishReturnRefund,
   submitAcceptDecision,
   submitClose,
+  submitCloseWithoutRefund,
   submitCreateReturn,
   submitDecision,
   submitInspection,
@@ -14,8 +16,8 @@ import {
   submitRma,
   type ReturnWriteResult,
 } from "@/lib/api/returns";
-import { readSession } from "@/lib/auth/session";
 import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE } from "@/lib/i18n";
+import { accountRefusal } from "@/lib/returns/account-guard";
 import type { ReturnActionResult, ReturnActionState } from "@/lib/returns/action-state";
 import { canonicalRef } from "@/lib/returns/check";
 import {
@@ -32,7 +34,6 @@ import {
   type ReturnOperation,
 } from "@/lib/returns/pending-operation";
 import { isFinalAcceptConflict, unconfirmedMessage } from "@/lib/returns/open-attempt";
-import { PAGE_PRINCIPAL_FIELD, PAGE_TENANT_FIELD } from "@/lib/returns/page-account";
 import { parseRefusalDetails, refusalMessage, settlementOf } from "@/lib/returns/refusals";
 import {
   guardReturnWrite,
@@ -245,36 +246,19 @@ async function asTold(
   return { ...state, message: unconfirmedMessage(operation, state.message, t.returnGuard) };
 }
 
-/**
- * Not the security control: the API authorises the real session whatever is posted. It is there so that a decision is
- * recorded under the person who read it: a page opened under one account sends nothing once another, or none, is signed
- * in. The posted ids are only compared; they are never echoed, logged or put in a URL.
- */
-async function accountRefusal(formData: FormData): Promise<ErrorState | null> {
-  const t = await dictionary();
-  const tenantId = stringField(formData, PAGE_TENANT_FIELD);
-  const principalId = stringField(formData, PAGE_PRINCIPAL_FIELD);
-  if (tenantId === "" || principalId === "") return reloadState(t);
-  const session = await readSession();
-  if (session?.tenantId === tenantId && session.principalId === principalId) return null;
-  return {
-    status: "error",
-    message: session === null ? t.formErrors.unauthorized : t.returnGuard.accountChanged,
-    fieldErrors: {},
-    kind: "blocked",
-    sent: false,
-    pending: "keep",
-    notThisAccount: true,
-  };
-}
-
 /** Every action answers through here: the account first, before its own reads and writes, then the reused-key wording. */
 async function answer(
   operation: ReturnOperation,
   formData: FormData,
   run: () => Promise<ReturnActionState>,
 ): Promise<ReturnActionState> {
-  return asTold(operation, formData, (await accountRefusal(formData)) ?? (await run()));
+  const t = await dictionary();
+  const refusal = await accountRefusal(formData, t);
+  return asTold(
+    operation,
+    formData,
+    refusal === "unnamed" ? reloadState(t) : (refusal ?? (await run())),
+  );
 }
 
 /** Opens a return: see {@link openReturn}. */
@@ -552,6 +536,65 @@ async function close(formData: FormData): Promise<ReturnActionState> {
   );
 }
 
+/** A reason or a confirmation as the API takes it: trimmed, at most this long. */
+const REFUND_NOTE_MAX = 500;
+
+/** Closes a return although its decided refund was never paid. The reason is kept with who gave it. */
+export async function closeWithoutRefundAction(
+  _previous: ReturnActionState,
+  formData: FormData,
+): Promise<ReturnActionState> {
+  return answer("close-without-refund", formData, async () => {
+    const context = await targeted(formData);
+    if (isError(context)) return context;
+    const { note } = optionalNote(formData);
+    if (note === undefined || note.length > REFUND_NOTE_MAX) return inputState(context.t, ["note"]);
+    return write(
+      context,
+      "close-without-refund",
+      (r) => submitCloseWithoutRefund(r.id, note, context.key),
+      (_data, returnId) => ({ operation: "close-without-refund", returnId }),
+    );
+  });
+}
+
+/**
+ * Sends a decided refund that was never paid. The amount is the stored decision's: none is posted. A note is staff's word
+ * that an earlier, unproven failure paid nothing. "Not confirmed" is an answer, not a success: the refund is then settled
+ * on the order.
+ */
+export async function finishRefundAction(
+  _previous: ReturnActionState,
+  formData: FormData,
+): Promise<ReturnActionState> {
+  return answer("finish-refund", formData, async () => {
+    const context = await targeted(formData);
+    if (isError(context)) return context;
+    const { note } = optionalNote(formData);
+    if (note !== undefined && note.length > REFUND_NOTE_MAX) return inputState(context.t, ["note"]);
+    let unconfirmed = false;
+    const state = await write(
+      context,
+      "finish-refund",
+      async (r) => {
+        const result = await finishReturnRefund(r.id, note, context.key);
+        unconfirmed = result.outcome === "ok" && result.data.state === "unconfirmed";
+        return result;
+      },
+      (_data, returnId) => ({ operation: "finish-refund", returnId }),
+    );
+    if (!unconfirmed) return state;
+    return {
+      status: "error",
+      message: context.t.returnRefund.unconfirmed,
+      fieldErrors: {},
+      kind: "check_payments",
+      sent: true,
+      pending: "clear",
+    };
+  });
+}
+
 type StoredDecision = NonNullable<ErrorState["decision"]>;
 
 /** The refund decision a return carries, `null` when it has none. */
@@ -603,6 +646,13 @@ export async function resolveReturnAction(
   return answer("resolution", formData, () => resolve(formData));
 }
 
+/** What a refund that was decided and not paid answers. */
+const AFTER_DECISION: ReadonlySet<string> = new Set([
+  "REFUND_REFUSED",
+  "REFUND_UNCONFIRMED",
+  "RETURN_REFUND_NOT_POSSIBLE",
+]);
+
 async function resolve(formData: FormData): Promise<ReturnActionState> {
   const context = await targeted(formData);
   if (isError(context)) return context;
@@ -651,6 +701,11 @@ async function resolve(formData: FormData): Promise<ReturnActionState> {
     const stored = await readRefundDecision(orderId, returnRequest.id);
     if (stored !== null) {
       const state = checkPaymentsState(t, stored, true);
+      // decided, and the API said what became of the money
+      const told = result.outcome === "conflict" ? result.code : undefined;
+      if (stored !== "unread" && told !== undefined && AFTER_DECISION.has(told)) {
+        return { ...state, message: refusalMessage(told, t.returnGuard) };
+      }
       const denied = result.outcome === "unauthorized" || result.outcome === "forbidden";
       // a denial with nothing readable: say both, and that an earlier attempt may have been decided
       return denied && stored === "unread"

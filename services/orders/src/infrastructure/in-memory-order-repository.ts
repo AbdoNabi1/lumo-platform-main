@@ -2,6 +2,8 @@ import type { EventContext, OutboxWriter } from "@platform/messaging";
 import { buildPaginatedPage, decodeCursor } from "@platform/repository";
 import type { Paginated } from "@platform/types";
 import type { Order } from "../domain/order";
+import type { RefundedUnits } from "../domain/order-item";
+import { netLinesOf } from "../domain/order-net-lines";
 import type {
   CheckoutOrderLookup,
   OrderLinesQuery,
@@ -18,6 +20,10 @@ export interface InMemoryOrderRepositoryDeps {
   readonly outbox: OutboxWriter;
   readonly context: EventContext;
   readonly refundSumFor?: (tenantId: string, orderId: string) => number;
+  readonly refundedUnitsFor?: (
+    tenantId: string,
+    orderId: string,
+  ) => ReadonlyMap<string, RefundedUnits>;
 }
 
 interface StoredTag extends OrderTag {
@@ -51,11 +57,13 @@ export class InMemoryOrderRepository
   private readonly outbox: OutboxWriter;
   private readonly context: EventContext;
   private readonly refundSumFor: (tenantId: string, orderId: string) => number;
+  private readonly refundedUnitsFor: NonNullable<InMemoryOrderRepositoryDeps["refundedUnitsFor"]>;
 
   constructor(deps: InMemoryOrderRepositoryDeps) {
     this.outbox = deps.outbox;
     this.context = deps.context;
     this.refundSumFor = deps.refundSumFor ?? (() => 0);
+    this.refundedUnitsFor = deps.refundedUnitsFor ?? (() => new Map());
   }
 
   async save(order: Order, tenantId: string, tx?: unknown): Promise<void> {
@@ -70,7 +78,13 @@ export class InMemoryOrderRepository
 
   /** Every order of one shop: the source of the offline sales read model (`InMemorySalesSummaryQuery`). */
   ordersOf(tenantId: string): readonly Order[] {
-    return [...(this.store.get(tenantId)?.values() ?? [])];
+    return [...(this.store.get(tenantId)?.values() ?? [])].map((order) =>
+      this.withUnits(order, tenantId),
+    );
+  }
+
+  private withUnits(order: Order, tenantId: string): Order {
+    return order.withRefundedUnits(this.refundedUnitsFor(tenantId, order.id.toString()));
   }
 
   hasOrder(orderId: string, tenantId: string): boolean {
@@ -139,7 +153,8 @@ export class InMemoryOrderRepository
   }
 
   async findById(id: string, tenantId: string): Promise<Order | null> {
-    return this.store.get(tenantId)?.get(id) ?? null;
+    const order = this.store.get(tenantId)?.get(id);
+    return order === undefined ? null : this.withUnits(order, tenantId);
   }
 
   findLiveByCheckoutRef(checkoutRef: string, tenantId: string): Promise<Order | null> {
@@ -158,15 +173,7 @@ export class InMemoryOrderRepository
     for (const id of new Set(orderIds)) {
       const order = this.store.get(tenantId)?.get(id);
       if (order === undefined) continue;
-      grouped.set(
-        id,
-        order.items.map((item) => ({
-          orderItemRef: item.id.toString(),
-          productRef: item.snapshot.productId,
-          variantRef: item.snapshot.variantRef ?? null,
-          quantity: item.quantity,
-        })),
-      );
+      grouped.set(id, netLinesOf(this.withUnits(order, tenantId)));
     }
     return Promise.resolve(grouped);
   }

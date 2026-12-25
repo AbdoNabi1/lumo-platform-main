@@ -34,4 +34,7 @@ export type {
   PaymentIntentRequest,
   PaymentProvider,
   ProviderIntent,
+  RefundRequestContext,
 } from "./payment-provider";
+export { RefundRefusedError, isRefundOutcomeReader } from "./refund-outcome";
+export type { RefundOutcome, RefundOutcomeQuery, RefundOutcomeReader } from "./refund-outcome";

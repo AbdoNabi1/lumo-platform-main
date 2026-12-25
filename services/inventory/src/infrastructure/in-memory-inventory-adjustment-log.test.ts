@@ -563,4 +563,16 @@ describe("InMemoryInventoryAdjustmentLog order_return", () => {
       ),
     ).toEqual([fid(0x304), fid(0x303), fid(0x302), fid(0x301)]);
   });
+
+  it("a kind a later version writes is never listed and does not shorten a page", async () => {
+    const { log, setNow } = build();
+    await log.record([append(1), append(2)], TENANT_A, {});
+    setNow(new Date(FIXED_NOW.getTime() + 1000));
+    const later = "order_refund" as InventoryAdjustmentAppend["kind"];
+    await log.record([append(3, { kind: later }), append(4, { kind: later })], TENANT_A, {});
+    for (const flags of [{}, { includeOrderShipments: true, includeOrderReturns: true }]) {
+      const rows = await log.list({ first: 2, ...flags }, TENANT_A);
+      expect(rows.map((row) => row.id)).toEqual([fid(0x302), fid(0x301)]);
+    }
+  });
 });

@@ -1,7 +1,11 @@
 import { z } from "zod";
 import { defineRoute, type RouteDefinition } from "@platform/http";
 import type { Order } from "@platform/orders";
-import { isWellFormedProviderKey, type PaymentIntent } from "@platform/payments";
+import {
+  isWellFormedProviderKey,
+  RefundUnconfirmedError,
+  type PaymentIntent,
+} from "@platform/payments";
 import { ValidationError, toErrorEnvelope } from "@platform/utils";
 import type { WiredAdmin } from "../composition";
 import type { AdminResponse } from "../interfaces/admin-response";
@@ -69,6 +73,15 @@ const refundBody = z.object({
   amountMinor: z.number().int().positive(),
   currency: z.string().length(3),
 });
+/** uuid here, unlike the older routes: a malformed id is a 422 and never reaches a query. */
+const refundOfIntentParams = z.object({
+  paymentIntentId: z.string().uuid(),
+  refundId: z.string().uuid(),
+});
+/** Strict: who decided is the signed-in person, so a body that names someone is refused. */
+const refundSettlementBody = z
+  .object({ outcome: z.enum(["paid", "not_paid"]), note: z.string().trim().min(1).max(500) })
+  .strict();
 
 /**
  * `PaymentIntent` (`@platform/payments`) is an `Entity`: `props`/`_id` are only TS-`protected`,
@@ -87,18 +100,19 @@ export interface PaymentIntentDto {
   readonly amountMinor: number;
   readonly authorizedAmountMinor: number | null;
   readonly capturedAmountMinor: number;
+  /** Completed refunds only: a failed or unconfirmed one is not known to have been paid. */
   readonly refundedAmountMinor: number;
   readonly pspReference: string | null;
   /** The first charge's own timestamp — real, derived from `charges`, never fabricated. */
   readonly capturedAt: string | null;
-  /** The most recent refund's own timestamp — real, derived from `refunds`, never fabricated. */
+  /** The most recent COMPLETED refund's own timestamp — real, derived from `refunds`, never fabricated. */
   readonly refundedAt: string | null;
 }
 
 function toPaymentIntentDto(intent: PaymentIntent): PaymentIntentDto {
-  const refunds = [...intent.refunds].sort(
-    (a, b) => a.occurredAt.getTime() - b.occurredAt.getTime(),
-  );
+  const refunds = intent.refunds
+    .filter((refund) => refund.status === "completed")
+    .sort((a, b) => a.occurredAt.getTime() - b.occurredAt.getTime());
   return {
     id: intent.id.toString(),
     orderRef: intent.orderRef,
@@ -108,10 +122,31 @@ function toPaymentIntentDto(intent: PaymentIntent): PaymentIntentDto {
     amountMinor: intent.amount.amountMinor,
     authorizedAmountMinor: intent.authorizedAmount?.amountMinor ?? null,
     capturedAmountMinor: intent.charges.reduce((sum, charge) => sum + charge.amount.amountMinor, 0),
-    refundedAmountMinor: intent.refunds.reduce((sum, refund) => sum + refund.amount.amountMinor, 0),
+    refundedAmountMinor: refunds.reduce((sum, refund) => sum + refund.amount.amountMinor, 0),
     pspReference: intent.pspReference?.value ?? null,
     capturedAt: intent.charges[0]?.occurredAt.toISOString() ?? null,
     refundedAt: refunds[refunds.length - 1]?.occurredAt.toISOString() ?? null,
+  };
+}
+
+/**
+ * A 202 (the provider did not confirm) leaves this route as 409: it has no `attemptId`, and its callers
+ * read any 2xx as a paid refund (M8, N9).
+ */
+function refundUnconfirmedConflict(body: unknown): AdminResponse {
+  const { refundId, amountMinor, currency } = body as {
+    readonly refundId?: string;
+    readonly amountMinor?: number;
+    readonly currency?: string;
+  };
+  return {
+    status: 409,
+    body: {
+      ...toErrorEnvelope(new RefundUnconfirmedError()),
+      refundId,
+      amountMinor,
+      currency,
+    },
   };
 }
 
@@ -252,13 +287,42 @@ export function paymentsRoutes(admin: WiredAdmin): readonly RouteDefinition[] {
             ),
           });
         }
-        return admin.payments.refund(context.principal, {
-          paymentIntentId: params.paymentIntentId,
-          ...body,
-          idempotencyKey,
-          tenantId: context.tenantId,
-        });
+        return admin.payments
+          .refund(context.principal, {
+            paymentIntentId: params.paymentIntentId,
+            ...body,
+            idempotencyKey,
+            tenantId: context.tenantId,
+          })
+          .then((response) =>
+            response.status === 202 ? refundUnconfirmedConflict(response.body) : response,
+          );
       },
+    }),
+    // Neither is `idempotent`: a stored answer would hide what became of the refund since.
+    defineRoute({
+      method: "POST",
+      path: "/payment-intents/:paymentIntentId/refunds/:refundId/settlement",
+      version: 1,
+      permission: "payments:refund",
+      summary: "Say whether a refund the provider did not confirm was paid",
+      schema: { params: refundOfIntentParams, body: refundSettlementBody },
+      handle: ({ params, body, context }) =>
+        admin.payments.settleRefund(context.principal, {
+          ...params,
+          ...body,
+          tenantId: context.tenantId,
+        }),
+    }),
+    defineRoute({
+      method: "POST",
+      path: "/payment-intents/:paymentIntentId/refunds/:refundId/check",
+      version: 1,
+      permission: "payments:refund",
+      summary: "Ask the provider again about an unconfirmed refund (never sends money)",
+      schema: { params: refundOfIntentParams },
+      handle: ({ params, context }) =>
+        admin.payments.checkRefund(context.principal, { ...params, tenantId: context.tenantId }),
     }),
     defineRoute({
       method: "GET",

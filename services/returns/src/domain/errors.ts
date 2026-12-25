@@ -26,6 +26,18 @@ export const RETURN_REFUSAL_STATUS = {
   RESTOCK_REVIEW_REQUIRED: 409,
   SHIPMENT_STOCK_PENDING: 409,
   RESTOCK_UNAVAILABLE: 409,
+  // the resolution was NOT decided: another refund on the order is sent and unconfirmed
+  RETURN_REFUND_BLOCKED: 409,
+  // Close: the decided refund is not paid
+  RETURN_REFUND_NOT_COMPLETED: 409,
+  // Finish: the return has no refund decision to finish
+  RETURN_REFUND_NOT_DECIDED: 409,
+  // Finish: an old failed refund does not prove that nothing was paid; staff must say so first
+  RETURN_REFUND_UNPROVEN: 409,
+  // these three come after the decision was stored: what happened to its money
+  REFUND_UNCONFIRMED: 409,
+  REFUND_REFUSED: 409,
+  RETURN_REFUND_NOT_POSSIBLE: 409,
 } as const;
 export type ReturnRefusalCode = keyof typeof RETURN_REFUSAL_STATUS;
 

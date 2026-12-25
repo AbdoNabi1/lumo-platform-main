@@ -62,6 +62,28 @@ function ItemIdentity({ item, t }: { readonly item: OrderDetailItemDto; readonly
   );
 }
 
+const refundedOf = (item: OrderDetailItemDto) => item.refundedQuantity ?? 0;
+const refundPendingOf = (item: OrderDetailItemDto) => item.refundPendingQuantity ?? 0;
+
+/** "2 refunded" under the ordered quantity, which never changes. */
+function RefundedUnits({ item, t }: { readonly item: OrderDetailItemDto; readonly t: Dictionary }) {
+  const [done, held] = [refundedOf(item), refundPendingOf(item)];
+  return (
+    <>
+      {done > 0 && (
+        <span className="text-foreground block">
+          {t.orderPage.unitsRefunded.replace("{count}", String(done))}
+        </span>
+      )}
+      {held > 0 && (
+        <span className="text-foreground block">
+          {t.orderPage.unitsRefundPending.replace("{count}", String(held))}
+        </span>
+      )}
+    </>
+  );
+}
+
 /** The full-order lines, each with "price × quantity" and its full-line total. */
 function FullOrderLines({
   order,
@@ -81,6 +103,7 @@ function FullOrderLines({
             {t.orderPage.unitTimesQuantity
               .replace("{price}", formatCurrency(locale, item.unitPriceMinor, order.currency))
               .replace("{quantity}", String(item.quantity))}
+            <RefundedUnits item={item} t={t} />
           </p>
           <p className="w-24 text-end font-medium tabular-nums">
             {formatCurrency(locale, item.lineTotalMinor, order.currency)}
@@ -327,7 +350,12 @@ function FactsItemsCard({
         )}
 
         {remainingLines.length === 0 && reviewLines.length === 0 && facts.exact && (
-          <p className="text-muted-foreground text-sm">{t.orderPage.allFulfilledNote}</p>
+          <p className="text-muted-foreground text-sm">
+            {/* a line whose every unit was refunded before it shipped is not in the facts at all */}
+            {facts.lines.length === 0
+              ? t.orderPage.nothingLeftToFulfill
+              : t.orderPage.allFulfilledNote}
+          </p>
         )}
 
         {(reviewLines.length > 0 || warningCodes.length > 0) && (
@@ -391,7 +419,11 @@ function FactsItemsCard({
             </p>
           )}
 
-        <details className="group">
+        <details
+          className="group"
+          // what is left above is less than what was ordered: say why without a click
+          open={order.items.some((item) => refundedOf(item) + refundPendingOf(item) > 0)}
+        >
           <summary className="text-muted-foreground hover:text-foreground cursor-pointer text-sm font-medium">
             {t.orderPage.orderedItems}
           </summary>

@@ -34,7 +34,9 @@ export type ReturnOperation =
   | "reject-items"
   | "accept-decision"
   | "close"
-  | "resolution";
+  | "resolution"
+  | "finish-refund"
+  | "close-without-refund";
 
 export interface PendingScope {
   readonly tenantId: string;
@@ -42,7 +44,8 @@ export interface PendingScope {
   readonly orderId: string;
   /** `null` for a create: there is no return yet. */
   readonly returnId: string | null;
-  readonly operation: ReturnOperation;
+  /** Refunding an order keeps its attempt the same way; there the key is the `attemptId`, not a request key. */
+  readonly operation: ReturnOperation | "order-refund";
   /** The line of a per-line operation (inspection), else `null`. */
   readonly lineRef: string | null;
 }

@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
+import { RefundRefusedError } from "@platform/contracts";
 import type { Logger } from "@platform/utils";
 import createIntentResponse from "./__fixtures__/create-intention.response.json";
 import callbackFixture from "./__fixtures__/transaction-processed-callback.json";
@@ -163,14 +164,14 @@ describe("PaymobPaymentProvider — refund", () => {
   it("treats an HTTP-200 body reporting success:false as a failed refund, never a silent success", async () => {
     const fetch = vi.fn<HttpFetch>().mockResolvedValue(json(200, { success: false }));
     await expect(provider(fetch).refund("192036465", 500, "k")).rejects.toBeInstanceOf(
-      PaymobApiError,
+      RefundRefusedError,
     );
   });
 
   it("throws on a non-2xx refund", async () => {
     const fetch = vi.fn<HttpFetch>().mockResolvedValue(json(400, { detail: "nope" }));
     await expect(provider(fetch).refund("192036465", 500, "k")).rejects.toBeInstanceOf(
-      PaymobApiError,
+      RefundRefusedError,
     );
   });
 });

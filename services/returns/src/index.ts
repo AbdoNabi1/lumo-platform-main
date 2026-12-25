@@ -1,5 +1,5 @@
 export { wireReturns } from "./composition";
-export { ReturnStockRefusedError } from "./application/ports";
+export { NO_RETURN_REFUNDS, ReturnStockRefusedError } from "./application/ports";
 export type {
   AcceptDecisionInput,
   AcceptDecisionOutput,
@@ -14,7 +14,10 @@ export type { ReturnDispositionValue } from "./domain/value-objects/return-dispo
 export type { ReturnsWiringDeps, WiredReturns } from "./composition";
 export type {
   PaymentsPort,
+  RefundRequestResult,
+  RefundSettlement,
   RefundVerificationPort,
+  ReturnRefundAttempts,
   ReturnOrderFacts,
   ReturnOrderLine,
   ReturnOrdersPort,

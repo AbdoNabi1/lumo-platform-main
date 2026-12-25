@@ -2,7 +2,7 @@
   "name": "@platform/contracts",
   "version": "0.0.0",
   "private": true,
-  "description": "Outbound service contracts (interfaces only): IdGenerator, Clock. No implementations, no DI, no framework code, no runtime dependencies.",
+  "description": "Outbound service contracts: interfaces (IdGenerator, Clock, PaymentProvider and others) plus the two runtime exports a provider outcome needs (RefundRefusedError, isRefundOutcomeReader). No adapters, no DI, no framework code, no runtime dependencies.",
   "type": "module",
   "sideEffects": false,
   "exports": {

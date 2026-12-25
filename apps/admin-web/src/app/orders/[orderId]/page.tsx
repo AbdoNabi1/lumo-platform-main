@@ -23,6 +23,7 @@ import { OrderNotesCard } from "@/components/orders/order-notes-card";
 import { OrderPaymentCard, OrderPaymentCardSkeleton } from "@/components/orders/order-payment-card";
 import { OrderTagsCard } from "@/components/orders/order-tags-card";
 import { OrderTimeline } from "@/components/orders/order-timeline";
+import { UnconfirmedRefundSlot } from "@/components/orders/unconfirmed-refund-slot";
 import { fetchOrderCarrierShipment } from "@/lib/api/carrier-shipments";
 import { fetchOrder, type OrderDetailDto } from "@/lib/api/orders";
 import { storeSettingsOrDefaults } from "@/lib/api/store-settings";
@@ -90,6 +91,8 @@ export default async function OrderDetailPage({ params }: OrderDetailPageProps) 
         <StatePanel
           icon={<AlertTriangleIcon aria-hidden="true" className="size-5" />}
           message={t.orderDetail.error}
+          // the re-read after a lost refund can land here, without the button that said it was lost
+          note={t.returnScreen.refundUnread}
           backLabel={t.orderDetail.back}
         />
       </AppShell>
@@ -98,15 +101,38 @@ export default async function OrderDetailPage({ params }: OrderDetailPageProps) 
 
   const order = result.order;
   // Archive, note and tag controls are operator/admin: a viewer sees none the API would refuse.
-  const permissions = orderActionPermissionsFor(highestRole((await readSession())?.roles ?? []));
+  const session = await readSession();
+  const permissions = orderActionPermissionsFor(highestRole(session?.roles ?? []));
+  const identity = {
+    tenantId: session?.tenantId ?? null,
+    principalId: session?.principalId ?? null,
+  };
 
   return (
     <AppShell t={t} locale={locale} activeNavId="orders" user={user}>
       <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
-        <OrderHeader order={order} t={t} locale={locale} canArchive={permissions.canArchive} />
+        <OrderHeader
+          order={order}
+          t={t}
+          locale={locale}
+          canArchive={permissions.canArchive}
+          mayRefund={permissions.canRefund}
+          identity={identity}
+        />
 
         <div className="grid gap-6 xl:grid-cols-3 [&>*]:min-w-0">
           <div className="flex flex-col gap-6 xl:col-span-2">
+            <UnconfirmedRefundSlot
+              orderId={order.id}
+              paymentIntentId={order.paymentRef}
+              refund={order.unconfirmedRefund}
+              refundedMinor={order.refundedMinor}
+              canSettle={permissions.canSettleRefund}
+              identity={identity}
+              locale={locale}
+              timeZone={settings.timezone}
+              t={t}
+            />
             <OrderItemsCard
               order={order}
               t={t}
@@ -167,9 +193,17 @@ export default async function OrderDetailPage({ params }: OrderDetailPageProps) 
               timeZone={settings.timezone}
               orderId={order.id}
               canComment={permissions.canComment}
+              refunds={order.refunds ?? []}
+              items={order.items}
             />
 
-            <OrderAdvancedSection order={order} t={t} locale={locale} />
+            <OrderAdvancedSection
+              order={order}
+              t={t}
+              locale={locale}
+              identity={identity}
+              mayRefund={permissions.canRefund}
+            />
           </div>
 
           <div className="flex flex-col gap-6">
@@ -233,10 +267,12 @@ async function OrderCarrierSection({
 function StatePanel({
   icon,
   message,
+  note,
   backLabel,
 }: {
   readonly icon: ReactNode;
   readonly message: string;
+  readonly note?: string;
   readonly backLabel: string;
 }) {
   return (
@@ -245,6 +281,7 @@ function StatePanel({
         <CardContent className="text-muted-foreground flex flex-col items-center gap-4 px-4 py-12 text-center sm:px-5">
           {icon}
           <p role="note">{message}</p>
+          {note !== undefined && <p>{note}</p>}
           <Button variant="outline" asChild>
             <Link href="/orders">
               <ArrowLeftIcon aria-hidden="true" className="rtl:-scale-x-100" />

@@ -11,7 +11,8 @@ import { variantOf } from "./variant-of";
 interface OrderLinesBody {
   readonly items: readonly {
     readonly snapshot: { readonly productId: string; readonly variantRef?: string | null };
-    readonly quantity: number;
+    /** Units refunded before they shipped are not reserved. */
+    readonly netQuantity: number;
   }[];
 }
 
@@ -126,6 +127,7 @@ export class OrdersInventoryAdapter implements InventoryPort {
     );
 
     for (const item of items) {
+      if (item.netQuantity === 0) continue;
       const productId = item.snapshot.productId;
       const productResponse = await this.products.get({ productId, tenantId });
       if (productResponse.status !== 200) {
@@ -176,7 +178,7 @@ export class OrdersInventoryAdapter implements InventoryPort {
       }
       if (alreadyReserved) continue;
 
-      const chosen = pickLocation(levels, item.quantity);
+      const chosen = pickLocation(levels, item.netQuantity);
       const continueSelling = variant.attributes.inventoryPolicy === "continue";
 
       // "Continue selling": reserve what is in stock, never fail for the rest. "Deny": all of it —
@@ -184,11 +186,13 @@ export class OrdersInventoryAdapter implements InventoryPort {
       if (chosen === null || (!continueSelling && !chosen.covers)) {
         throw new Error(
           `OrdersInventoryAdapter: no active location can supply product "${productId}" ` +
-            `on order "${orderId}" (requested ${item.quantity}, ` +
+            `on order "${orderId}" (requested ${item.netQuantity}, ` +
             `${chosen === null ? "no active location" : `${chosen.available} at best`})`,
         );
       }
-      const quantity = continueSelling ? Math.min(item.quantity, chosen.available) : item.quantity;
+      const quantity = continueSelling
+        ? Math.min(item.netQuantity, chosen.available)
+        : item.netQuantity;
       if (quantity === 0) continue;
 
       const response = await this.inventory.reserve({

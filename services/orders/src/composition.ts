@@ -103,6 +103,9 @@ import { GetOrderRefundTotals } from "./application/get-order-refund-totals.use-
 import { ListOrderRefunds } from "./application/list-order-refunds.use-case";
 import { RecordOrderRefund } from "./application/record-order-refund.use-case";
 import type { OrderRefundRepository } from "./domain/order-refund-repository";
+import type { OrderRefundRequestRepository } from "./domain/order-refund-request-repository";
+import { InMemoryOrderRefundRequestRepository } from "./infrastructure/in-memory-order-refund-request-repository";
+import { PrismaOrderRefundRequestRepository } from "./infrastructure/prisma-order-refund-request-repository";
 import { InMemoryOrderRefundRepository } from "./infrastructure/in-memory-order-refund-repository";
 import { PrismaOrderRefundRepository } from "./infrastructure/prisma-order-refund-repository";
 import { OrderController } from "./interfaces/order.controller";
@@ -160,6 +163,8 @@ export interface WiredOrders {
    * going through the controller.
    */
   readonly orderRepository: OrderRepository;
+  /** What staff chose for each refund. The order repository reads the same rows, so its lines are net of them. */
+  readonly refundRequestRepository: OrderRefundRequestRepository;
   readonly drainOutbox: () => Promise<number>;
   readonly deliveredEventTypes: readonly string[];
 }
@@ -328,6 +333,7 @@ export function wireOrders(deps: OrdersWiringDeps): WiredOrders {
 
     return {
       orderRepository: orders,
+      refundRequestRepository: new PrismaOrderRefundRequestRepository({ prisma: deps.prisma }),
       orders: buildController(
         orders,
         unitOfWork,
@@ -357,7 +363,13 @@ export function wireOrders(deps: OrdersWiringDeps): WiredOrders {
 
   const refunds = new InMemoryOrderRefundRepository({ clock: deps.clock });
   const refundSumFor = (tenantId: string, orderId: string) => refunds.sumFor(tenantId, orderId);
-  const orders = new InMemoryOrderRepository({ outbox: outboxWriter, context, refundSumFor });
+  const refundRequests = new InMemoryOrderRefundRequestRepository();
+  const orders = new InMemoryOrderRepository({
+    outbox: outboxWriter,
+    context,
+    refundSumFor,
+    refundedUnitsFor: (tenantId, orderId) => refundRequests.unitsFor(tenantId, orderId),
+  });
   const unitOfWork = new InMemoryUnitOfWork();
   const controller = buildController(
     orders,
@@ -366,6 +378,7 @@ export function wireOrders(deps: OrdersWiringDeps): WiredOrders {
     new InMemorySalesSummaryQuery({
       ordersOf: (tenantId) => orders.ordersOf(tenantId),
       refundSumFor,
+      refundedUnitsFor: (tenantId, orderId) => refundRequests.unitsFor(tenantId, orderId, ["done"]),
       isArchived: (orderId, tenantId) => orders.archivedAtOf(orderId, tenantId) !== null,
     }),
     new InMemoryOrderAnnotationRepository({ orders }),
@@ -394,6 +407,7 @@ export function wireOrders(deps: OrdersWiringDeps): WiredOrders {
   return {
     orders: controller,
     orderRepository: orders,
+    refundRequestRepository: refundRequests,
     drainOutbox: () => relay.drainOnce(),
     deliveredEventTypes: delivered,
   };

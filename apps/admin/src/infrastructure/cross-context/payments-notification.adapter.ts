@@ -1,7 +1,16 @@
-import type { Order, OrderController } from "@platform/orders";
+import type { Order, OrderController, OrderRefundRequest } from "@platform/orders";
 import type { NotificationPort, PaymentNotificationEvent } from "@platform/payments";
+import { logger } from "@platform/utils";
 import { orderMailVariables } from "./notification-mail-data";
 import { guardedTrigger, type MailNotifier } from "./notification-trigger";
+
+/** What staff chose when they asked for a refund, by the refund's key. `null`: nobody was asked. */
+export interface RefundChoiceReader {
+  findByKey(
+    refundKey: string,
+    tenantId: string,
+  ): Promise<Pick<OrderRefundRequest, "notifyCustomer"> | null>;
+}
 
 /**
  * Wave 2b: Payments' `NotificationPort` over the templated notifier. It replaces the generic "Payment
@@ -15,10 +24,33 @@ import { guardedTrigger, type MailNotifier } from "./notification-trigger";
 export class PaymentsNotificationAdapter implements NotificationPort {
   private readonly notifier: MailNotifier;
   private readonly orders: Pick<OrderController, "getOrder">;
+  private readonly choices: RefundChoiceReader | undefined;
 
-  constructor(notifier: MailNotifier, orders: Pick<OrderController, "getOrder">) {
+  constructor(
+    notifier: MailNotifier,
+    orders: Pick<OrderController, "getOrder">,
+    choices?: RefundChoiceReader,
+  ) {
     this.notifier = notifier;
     this.orders = orders;
+    this.choices = choices;
+  }
+
+  /**
+   * Read from what staff asked for, so it holds however and whenever the refund is settled. When it cannot be
+   * read the mail is sent: silence about money is worse than one mail too many.
+   */
+  private async mayTell(refundKey: string | undefined, tenantId: string): Promise<boolean> {
+    if (refundKey === undefined || this.choices === undefined) return true;
+    try {
+      return (await this.choices.findByKey(refundKey, tenantId))?.notifyCustomer !== false;
+    } catch (error) {
+      logger.warn("refund mail: the staff's choice could not be read, sending", {
+        tenantId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return true;
+    }
   }
 
   async notify(
@@ -28,6 +60,7 @@ export class PaymentsNotificationAdapter implements NotificationPort {
     event?: PaymentNotificationEvent,
   ): Promise<void> {
     if (event?.kind !== "refund_completed") return;
+    if (!(await this.mayTell(event.refundKey, tenantId))) return;
     await guardedTrigger("order_refunded", { tenantId, orderRef }, async () => {
       const response = await this.orders.getOrder({ tenantId, orderId: orderRef });
       if (response.status !== 200) return { ok: false, error: { code: "ORDER_NOT_FOUND" } };

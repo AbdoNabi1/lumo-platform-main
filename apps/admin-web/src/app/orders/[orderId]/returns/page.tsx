@@ -88,6 +88,7 @@ export default async function OrderReturnsPage({ params }: OrderReturnsPageProps
         orderId={orderId}
         list={read.outcome === "ok" ? read.list : null}
         currency={order.currency}
+        refundedMinor={order.refundedMinor}
         orderLines={orderLines}
         permissions={returnActionPermissionsFor(highestRole(session?.roles ?? []))}
         identity={{

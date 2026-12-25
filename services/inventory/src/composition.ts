@@ -30,6 +30,7 @@ import type { StockVariantSource } from "./application/ports/stock-variant-sourc
 import { ReceiveStock } from "./application/receive-stock.use-case";
 import type { TenantUnitOfWork } from "./application/ports/tenant-unit-of-work";
 import { ReleaseOrderReservations } from "./application/release-order-reservations.use-case";
+import { ReleaseOrderUnits } from "./application/release-order-units.use-case";
 import { ReleaseReservation } from "./application/release-reservation.use-case";
 import { RestockReturnedItems } from "./application/restock-returned-items.use-case";
 import { ReserveStock } from "./application/reserve-stock.use-case";
@@ -131,6 +132,8 @@ export interface WiredInventory {
   readonly commitFulfillmentStock: CommitFulfillmentStock;
   /** Releases an order's remaining reservations inside the caller's (locked) transaction; cancel cleanup only. */
   readonly releaseOrderReservations: ReleaseOrderReservations;
+  /** Gives back the units a refund took off an order, inside the caller's (locked) transaction. */
+  readonly releaseOrderUnits: ReleaseOrderUnits;
   /**
    * Puts the units of an accepted return back on the rows the order's ledger took them from: `executeIn` /
    * `previewIn` run inside the caller's tenant transaction, which must already hold the order lock (the Returns
@@ -162,6 +165,7 @@ function buildControllers(
   warehouse: WarehouseController;
   commitFulfillmentStock: CommitFulfillmentStock;
   releaseOrderReservations: ReleaseOrderReservations;
+  releaseOrderUnits: ReleaseOrderUnits;
   restockReturnedItems: RestockReturnedItems;
 } {
   // The three STAFF stock writes (receive/adjust/transfer) run in a tenant-scoped transaction with the history
@@ -179,6 +183,11 @@ function buildControllers(
     ...(lockOrder !== undefined ? { lockOrder } : {}),
   });
   const releaseOrderReservations = new ReleaseOrderReservations({
+    items,
+    idGenerator: deps.idGenerator,
+    clock: deps.clock,
+  });
+  const releaseOrderUnits = new ReleaseOrderUnits({
     items,
     idGenerator: deps.idGenerator,
     clock: deps.clock,
@@ -245,6 +254,7 @@ function buildControllers(
     warehouse: warehouseController,
     commitFulfillmentStock,
     releaseOrderReservations,
+    releaseOrderUnits,
     restockReturnedItems,
   };
 }
@@ -306,6 +316,12 @@ export function wireReleaseOrderReservations(
   return new ReleaseOrderReservations({ items, idGenerator: deps.idGenerator, clock: deps.clock });
 }
 
+/** Worker/consumer factory for `ReleaseOrderUnits` over the same Prisma stores. */
+export function wireReleaseOrderUnits(deps: PrismaStockWiringDeps): ReleaseOrderUnits {
+  const { items } = buildPrismaStockStores(deps);
+  return new ReleaseOrderUnits({ items, idGenerator: deps.idGenerator, clock: deps.clock });
+}
+
 /**
  * Composition root for the Inventory context. Prisma slice (`PrismaInventoryItemRepository` +
  * `PrismaWarehouseRepository` + `PrismaUnitOfWork`) when `prisma` is present; else in-memory.
@@ -334,6 +350,7 @@ export function wireInventory(deps: InventoryWiringDeps): WiredInventory {
       warehouse,
       commitFulfillmentStock,
       releaseOrderReservations,
+      releaseOrderUnits,
       restockReturnedItems,
     } = buildControllers(
       items,
@@ -354,6 +371,7 @@ export function wireInventory(deps: InventoryWiringDeps): WiredInventory {
       stockLevelReader: items,
       commitFulfillmentStock,
       releaseOrderReservations,
+      releaseOrderUnits,
       restockReturnedItems,
       orderLedger: adjustments,
       tenantUnitOfWork,
@@ -384,6 +402,7 @@ export function wireInventory(deps: InventoryWiringDeps): WiredInventory {
     warehouse,
     commitFulfillmentStock,
     releaseOrderReservations,
+    releaseOrderUnits,
     restockReturnedItems,
   } = buildControllers(items, warehouses, unitOfWork, tenantUnitOfWork, adjustments, deps);
 
@@ -411,6 +430,7 @@ export function wireInventory(deps: InventoryWiringDeps): WiredInventory {
     stockLevelReader: items,
     commitFulfillmentStock,
     releaseOrderReservations,
+    releaseOrderUnits,
     restockReturnedItems,
     orderLedger: adjustments,
     tenantUnitOfWork,

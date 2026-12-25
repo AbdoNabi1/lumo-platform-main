@@ -1,19 +1,21 @@
 "use client";
 
 import { useActionState } from "react";
+import Link from "next/link";
 import { ChevronDownIcon } from "lucide-react";
 import { Button } from "@platform/ui";
 import { advanceOrderAction, archiveOrderAction, unarchiveOrderAction } from "@/app/orders/actions";
 import type { FormState } from "@/lib/api/mutation";
 import type { Dictionary } from "@/messages/en";
 import { OrderRefundDialog } from "./order-refund-dialog";
+import type { ReturnIdentity } from "./returns/operation-types";
 
 const INITIAL_STATE: FormState = { status: "idle" };
 
 /**
- * "Refund" in the order page header — the existing refund flow (`refundOrderAction`) behind the real
- * confirm `Dialog` (`OrderRefundDialog`) that names the amount ("Refund $39.98 to the customer?"). The money moves through
- * Payments on the backend; this button only asks. `enabled` is the backend's own answer
+ * "Refund" in the order page header. Wave 3b-2b: an order with a linked payment goes to its refund page (`href`), where
+ * units, shipping and the amount are chosen. Only an order without one keeps the older flow (`refundOrderAction`) behind the
+ * confirm `Dialog` (`OrderRefundDialog`), which records that the whole order was refunded. `enabled` is the backend's own answer
  * (`order.canRefund ?? order.refundable`); otherwise the button is shown but disabled, with the reason as its tooltip, so
  * it is never a button that can only fail.
  */
@@ -21,14 +23,31 @@ export function OrderRefundButton({
   orderId,
   enabled,
   confirmMessage,
+  href,
+  identity,
+  balanceMinor,
+  blocked = false,
   t,
 }: {
   readonly orderId: string;
   readonly enabled: boolean;
   /** What the confirm dialog describes, built by the page (amount, and the cash line for cash on delivery). */
   readonly confirmMessage: string;
+  /** The refund page, for an order with a linked payment. */
+  readonly href?: string | undefined;
+  readonly identity?: ReturnIdentity;
+  readonly balanceMinor?: number | undefined;
+  readonly blocked?: boolean;
   readonly t: Dictionary;
 }) {
+  if (href !== undefined && enabled) {
+    if (blocked) return null;
+    return (
+      <Button asChild variant="outline">
+        <Link href={href}>{t.orderPage.refund}</Link>
+      </Button>
+    );
+  }
   return (
     <OrderRefundDialog
       orderId={orderId}
@@ -36,6 +55,9 @@ export function OrderRefundButton({
       enabled={enabled}
       triggerLabel={t.orderPage.refund}
       disabledReason={t.orderPage.refundUnavailable}
+      {...(identity === undefined ? {} : { identity })}
+      balanceMinor={balanceMinor}
+      blocked={blocked}
       t={t}
     />
   );

@@ -448,6 +448,8 @@ describe("GET /orders/:orderId (detail)", () => {
         unitPriceMinor: 1999,
         quantity: 2,
         lineTotalMinor: 3998,
+        refundedQuantity: 0,
+        refundPendingQuantity: 0,
         // Plan 2C-3: no picture for a line whose product has none.
         imageUrl: null,
       },

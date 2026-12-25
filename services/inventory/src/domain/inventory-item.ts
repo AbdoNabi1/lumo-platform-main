@@ -108,16 +108,40 @@ export class InventoryItem extends AggregateRoot<InventoryItemProps> {
     eventId: string,
     occurredAt: Date,
   ): void {
+    this.takeFromReservation(reservationId, quantity, "Commit", (level) => level.commit(quantity));
+    this.recordAdjustment("committed", eventId, occurredAt);
+  }
+
+  /** Give back part or all of a reservation: the units are for sale again; any remainder keeps its identity. */
+  releaseReservationQuantity(
+    reservationId: string,
+    quantity: number,
+    eventId: string,
+    occurredAt: Date,
+  ): void {
+    this.takeFromReservation(reservationId, quantity, "Release", (level) =>
+      level.release(quantity),
+    );
+    this.recordAdjustment("released", eventId, occurredAt);
+  }
+
+  /** Validates and computes everything before the first mutation, so a refusal changes nothing. */
+  private takeFromReservation(
+    reservationId: string,
+    quantity: number,
+    verb: "Commit" | "Release",
+    next: (level: StockLevel) => StockLevel,
+  ): void {
     const index = this.props.reservations.findIndex((r) => r.id.toString() === reservationId);
     const reservation = this.props.reservations[index];
     if (reservation === undefined) throw new BusinessRuleError("Reservation not found");
     if (!Number.isInteger(quantity) || quantity < 1) {
-      throw new BusinessRuleError("Commit quantity must be a positive integer");
+      throw new BusinessRuleError(`${verb} quantity must be a positive integer`);
     }
     if (quantity > reservation.quantity.value) {
-      throw new BusinessRuleError("Cannot commit more than the reservation holds");
+      throw new BusinessRuleError(`Cannot ${verb.toLowerCase()} more than the reservation holds`);
     }
-    const level = this.props.stockLevel.commit(quantity);
+    const level = next(this.props.stockLevel);
     if (quantity === reservation.quantity.value) {
       this.props.reservations.splice(index, 1);
     } else {
@@ -130,7 +154,6 @@ export class InventoryItem extends AggregateRoot<InventoryItemProps> {
       );
     }
     this.props.stockLevel = level;
-    this.recordAdjustment("committed", eventId, occurredAt);
   }
 
   /** The out-leg of a warehouse-to-warehouse transfer — removes unreserved on-hand stock from this item. */

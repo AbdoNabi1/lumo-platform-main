@@ -62,6 +62,7 @@ function fakeTx(rows: readonly unknown[], orders: readonly Order[]) {
         return rows;
       },
     },
+    orderRefundRequest: { findMany: async () => [] },
     orderShippingAddress: {
       findMany: async (args: unknown) => {
         calls.push({ model: "orderShippingAddress", method: "findMany", args });

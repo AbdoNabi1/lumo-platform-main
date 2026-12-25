@@ -50,30 +50,36 @@ export function PackingSlip({
           <div>{[to.postalCode, to.country].filter((part) => part.length > 0).join(" ")}</div>
         </address>
       </section>
-      <table className="w-full text-sm">
-        <thead>
-          <tr className="border-border border-b">
-            <th className="py-1 text-start font-semibold">{p.items}</th>
-            <th className="py-1 text-end font-semibold">{p.quantity}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {slip.lines.map((line, index) => (
-            <tr key={`${line.title}-${index}`} className="border-border border-b">
-              <td className="py-1">
-                <div>{line.title}</div>
-                {line.variantTitle !== null && (
-                  <div className="text-muted-foreground">{line.variantTitle}</div>
-                )}
-                {line.sku !== null && (
-                  <div className="text-muted-foreground">{p.sku.replace("{sku}", line.sku)}</div>
-                )}
-              </td>
-              <td className="py-1 text-end tabular-nums">{formatNumber(locale, line.quantity)}</td>
+      {slip.lines.length === 0 ? (
+        <p className="text-sm">{p.nothingToPack}</p>
+      ) : (
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="border-border border-b">
+              <th className="py-1 text-start font-semibold">{p.items}</th>
+              <th className="py-1 text-end font-semibold">{p.quantity}</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
+          </thead>
+          <tbody>
+            {slip.lines.map((line, index) => (
+              <tr key={`${line.title}-${index}`} className="border-border border-b">
+                <td className="py-1">
+                  <div>{line.title}</div>
+                  {line.variantTitle !== null && (
+                    <div className="text-muted-foreground">{line.variantTitle}</div>
+                  )}
+                  {line.sku !== null && (
+                    <div className="text-muted-foreground">{p.sku.replace("{sku}", line.sku)}</div>
+                  )}
+                </td>
+                <td className="py-1 text-end tabular-nums">
+                  {formatNumber(locale, line.quantity)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
       {slip.note !== null && (
         <section>
           <h3 className="mb-1 text-sm font-semibold">{p.note}</h3>

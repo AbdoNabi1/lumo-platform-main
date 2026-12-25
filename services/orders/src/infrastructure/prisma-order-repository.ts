@@ -5,6 +5,13 @@ import type { Paginated } from "@platform/types";
 import { ConcurrencyError, logger, UnexpectedError } from "@platform/utils";
 import { Prisma } from "@prisma/client";
 import type { Order } from "../domain/order";
+import type { RefundedUnits } from "../domain/order-item";
+import {
+  REFUND_STATES_HOLDING_UNITS,
+  refundedUnitsOf,
+  type RefundLineSource,
+  type RefundRequestState,
+} from "../domain/order-refund-request";
 import type {
   CheckoutOrderLookup,
   OrderLinesQuery,
@@ -38,6 +45,8 @@ import { OrderMapper } from "./order.mapper";
  * before a full page of matches is found.
  */
 const STATUS_FILTER_SCAN_CAP = 500;
+
+const NO_UNITS: ReadonlyMap<string, RefundedUnits> = new Map();
 
 export interface PrismaOrderRepositoryDeps {
   readonly prisma: Database;
@@ -142,6 +151,7 @@ export class PrismaOrderRepository
         `Corrupt orders data: order ${id} is missing its shipping-address row`,
       );
     }
+    const refunded = await this.refundedUnits(client, tenantId, [row.id]);
     return OrderMapper.toDomain(
       {
         ...row,
@@ -151,7 +161,45 @@ export class PrismaOrderRepository
       row.items,
       row.events,
       address,
-    );
+    ).withRefundedUnits(refunded.get(row.id) ?? NO_UNITS);
+  }
+
+  /**
+   * The units refunds took from each of these orders, in one read. A required fact: when it cannot be read
+   * the order read fails, because an order shown without it would offer refunded units to be shipped.
+   */
+  private async refundedUnits(
+    client: Database | TransactionClient,
+    tenantId: string,
+    orderIds: readonly string[],
+  ): Promise<ReadonlyMap<string, ReadonlyMap<string, RefundedUnits>>> {
+    const rows = await client.orderRefundRequest.findMany({
+      where: {
+        tenantId,
+        orderId: { in: [...orderIds] },
+        state: { in: [...REFUND_STATES_HOLDING_UNITS] },
+      },
+      select: {
+        orderId: true,
+        state: true,
+        lines: { select: { orderItemId: true, source: true, quantity: true } },
+      },
+    });
+    const byOrder = new Map<string, Parameters<typeof refundedUnitsOf>[0][number][]>();
+    for (const { orderId, state, lines } of rows) {
+      const requests = byOrder.get(orderId) ?? [];
+      byOrder.set(orderId, requests);
+      requests.push({
+        // Both columns are pinned by the tables' CHECKs.
+        state: state as RefundRequestState,
+        lines: lines.map(({ orderItemId, source, quantity }) => ({
+          orderItemId,
+          from: source as RefundLineSource,
+          quantity,
+        })),
+      });
+    }
+    return new Map([...byOrder].map(([orderId, requests]) => [orderId, refundedUnitsOf(requests)]));
   }
 
   /**
@@ -168,23 +216,26 @@ export class PrismaOrderRepository
     const wanted = uuidsOf(orderIds);
     const grouped = new Map<string, OrderLineSummary[]>();
     if (wanted.length === 0) return grouped;
-    const rows = await this.scoped(tenantId, tx, (client) =>
-      client.orderItem.findMany({
+    const { rows, refunded } = await this.scoped(tenantId, tx, async (client) => ({
+      rows: await client.orderItem.findMany({
         where: { tenantId, orderId: { in: wanted } },
         select: { id: true, orderId: true, productRef: true, variantRef: true, quantity: true },
         orderBy: [{ orderId: "asc" }, { id: "asc" }],
       }),
-    );
+      refunded: await this.refundedUnits(client, tenantId, wanted),
+    }));
     for (const row of rows) {
-      const line: OrderLineSummary = {
+      // An order with no units left still answers, with no lines: absent means "not this tenant's order".
+      const bucket = grouped.get(row.orderId) ?? [];
+      grouped.set(row.orderId, bucket);
+      const removed = refunded.get(row.orderId)?.get(row.id)?.unfulfilled ?? 0;
+      if (row.quantity <= removed) continue;
+      bucket.push({
         orderItemRef: row.id,
         productRef: row.productRef,
         variantRef: row.variantRef,
-        quantity: row.quantity,
-      };
-      const bucket = grouped.get(row.orderId);
-      if (bucket === undefined) grouped.set(row.orderId, [line]);
-      else bucket.push(line);
+        quantity: row.quantity - removed,
+      });
     }
     return grouped;
   }
@@ -446,6 +497,11 @@ export class PrismaOrderRepository
       where: { orderId: { in: rows.map((row) => row.id) }, tenantId },
     });
     const addressByOrderId = new Map(addresses.map((address) => [address.orderId, address]));
+    const refunded = await this.refundedUnits(
+      client,
+      tenantId,
+      rows.map((row) => row.id),
+    );
 
     return rows.map((row) => {
       const address = addressByOrderId.get(row.id);
@@ -463,7 +519,7 @@ export class PrismaOrderRepository
         row.items,
         row.events,
         address,
-      );
+      ).withRefundedUnits(refunded.get(row.id) ?? NO_UNITS);
     });
   }
 

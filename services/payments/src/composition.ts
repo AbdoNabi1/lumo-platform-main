@@ -120,6 +120,8 @@ export interface PaymentsWiringDeps {
 
 export interface WiredPayments {
   readonly payments: PaymentController;
+  /** For a read inside a caller's own transaction; every write goes through the controller. */
+  readonly intents: Pick<PaymentIntentRepository, "findById">;
   /**
    * The per-request provider resolver (ADR-0014). Exposed for the production boot guard
    * (`assertProductionPaymentProviderConfigured`), which asks it what really backs each method.
@@ -260,6 +262,7 @@ export function wirePayments(deps: PaymentsWiringDeps): WiredPayments {
 
     return {
       payments: built.controller,
+      intents,
       providers: built.providers,
       drainOutbox: async () => 0,
       deliveredEventTypes: [],
@@ -304,6 +307,7 @@ export function wirePayments(deps: PaymentsWiringDeps): WiredPayments {
 
   return {
     payments: built.controller,
+    intents,
     providers: built.providers,
     drainOutbox: () => relay.drainOnce(),
     deliveredEventTypes: delivered,

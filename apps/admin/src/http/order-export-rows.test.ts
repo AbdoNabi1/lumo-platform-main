@@ -32,11 +32,13 @@ function stubOrder(overrides: Record<string, unknown> = {}): Order {
       {
         snapshot: { name: "T-shirt", variantTitle: "L", sku: "SKU-1" },
         quantity: 2,
+        netQuantity: 2,
         lineTotal: { amountMinor: 40000 },
       },
       {
         snapshot: { name: "Cap", variantTitle: undefined, sku: undefined },
         quantity: 1,
+        netQuantity: 1,
         lineTotal: { amountMinor: 5000 },
       },
     ],
@@ -249,6 +251,31 @@ describe("tags and note (order operations Part 2)", () => {
       completedMinor: 0,
     });
     expect(slip.note).toBe("Ring twice");
+  });
+});
+
+describe("units refunded before they shipped (wave 3b-2b)", () => {
+  it("are not packed, while the export keeps what was ordered", () => {
+    const [shirt, cap] = stubOrder().items;
+    const order = stubOrder({
+      items: [
+        { ...shirt, netQuantity: 1 },
+        { ...cap, netQuantity: 0 },
+      ],
+    });
+    const facts = {
+      fulfillmentStatus: "unfulfilled" as const,
+      contact,
+      customerLabels: new Map<string, string>(),
+      intent: undefined,
+      annotations: undefined,
+      completedMinor: 0,
+    };
+    expect(toPackingSlipDto(order, facts).lines).toMatchObject([{ title: "T-shirt", quantity: 1 }]);
+    expect(toOrderExportRowDto(order, facts).items).toMatchObject([
+      { quantity: 2 },
+      { quantity: 1 },
+    ]);
   });
 });
 

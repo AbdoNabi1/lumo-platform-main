@@ -26,6 +26,7 @@ import {
   type ShipmentCommitSchemaStatus,
 } from "./inventory/shipment-commit-schema";
 import { buildOrdersPaidConsumerRuntimes } from "./consumers/orders-paid.consumers";
+import { buildOrderRefundSettlementConsumerRuntimes } from "./consumers/order-refund-settlement.consumers";
 import { buildOrdersRefundCompletedConsumerRuntimes } from "./consumers/orders-refund-completed.consumers";
 import { buildTrackingBusinessConsumerRuntimes } from "./consumers/tracking-business.consumers";
 import { buildUsageRecordedConsumerRuntimes } from "./consumers/usage-recorded.consumers";
@@ -90,6 +91,9 @@ export function buildAlwaysOnConsumerRuntimes(runtime: RuntimeCore): readonly Su
 
     // Record completed refunds atomically with the consumer inbox.
     ...buildOrdersRefundCompletedConsumerRuntimes(runtime, runtime.metrics),
+
+    // Close the refund staff asked for once its money is known, and put unshipped units back on sale.
+    ...buildOrderRefundSettlementConsumerRuntimes(runtime, runtime.metrics),
 
     // G-79 (usage metering, link 2): `platform.usage.recorded` had a producer path (`CreateProduct`) and a
     // writer (`RecordUsage`) with nothing between them, so `GET /usage-counters` could never return a

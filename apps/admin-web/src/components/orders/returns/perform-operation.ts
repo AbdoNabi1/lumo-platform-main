@@ -227,7 +227,7 @@ export async function performOperation(
     }
     setNotice({
       tone: "error",
-      text: answerMessage(at.operation, answer, settled, t.returnGuard),
+      text: answerMessage(options.operation, answer, settled, t.returnGuard),
       state: answer,
     });
     if (vanished) readAgain();

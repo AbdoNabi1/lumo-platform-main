@@ -12,6 +12,7 @@ import {
 } from "@platform/messaging";
 import { AcceptItems } from "./application/accept-items.use-case";
 import { CreateReturnRequest } from "./application/create-return-request.use-case";
+import { FinishReturnRefund } from "./application/finish-return-refund.use-case";
 import { GetReturnByOrder } from "./application/get-return-by-order.use-case";
 import { InspectItems } from "./application/inspect-items.use-case";
 import { ListReturnsByOrder } from "./application/list-returns-by-order.use-case";
@@ -157,10 +158,17 @@ function buildController(
     inspectItems: new InspectItems(lifecycleDeps),
     rejectItems: new RejectItems(lifecycleDeps),
     acceptItems: new AcceptItems({ ...lifecycleDeps, orders, stock }),
-    advanceReturn: new AdvanceReturn(lifecycleDeps),
+    advanceReturn: new AdvanceReturn({ ...lifecycleDeps, paymentsPort }),
     decideResolution: new DecideResolution({ ...lifecycleDeps, paymentsPort, refundVerification }),
+    finishReturnRefund: new FinishReturnRefund({ ...lifecycleDeps, paymentsPort }),
     getReturnByOrder: new GetReturnByOrder({ returnRequests: returns, unitOfWork, orders }),
-    listReturnsByOrder: new ListReturnsByOrder({ returns, unitOfWork, orders, stock }),
+    listReturnsByOrder: new ListReturnsByOrder({
+      returns,
+      unitOfWork,
+      orders,
+      stock,
+      paymentsPort,
+    }),
   });
 }
 
