@@ -1,104 +1,47 @@
 import { describe, expect, it, vi } from "vitest";
-import type { PaymentController } from "@platform/payments";
 import type { Logger } from "@platform/utils";
 import { OrdersPaymentVoidAdapter } from "./orders-payment-void.adapter";
 
-type Payments = Pick<PaymentController, "getPaymentIntent" | "advance">;
-
-function logger() {
+function setup(voidIntent: ReturnType<typeof vi.fn>) {
   const log = { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), child: vi.fn() };
-  log.child.mockReturnValue(log);
-  return log as unknown as Logger & { warn: ReturnType<typeof vi.fn> };
+  const adapter = new OrdersPaymentVoidAdapter({ voidIntent }, log as unknown as Logger);
+  return { warn: log.warn, run: () => adapter.voidPayment("intent-1", "tenant-a") };
 }
 
-/** `getPaymentIntent` answers with the intent entity: its status is a value object with `.value`. */
-function paymentsWith(status: string, advance = vi.fn().mockResolvedValue({ status: 200 })) {
-  const payments: Payments = {
-    getPaymentIntent: vi.fn().mockResolvedValue({
-      status: 200,
-      body: { id: { toString: () => "intent-1" }, status: { value: status }, provider: "cod" },
-    }),
-    advance,
-  };
-  return { payments, advance };
-}
-
-describe("OrdersPaymentVoidAdapter (G-126: cancel an unpaid order's payment intent)", () => {
-  it("cancels an intent that is still only created, through Payments' own transition", async () => {
-    const { payments, advance } = paymentsWith("created");
-
-    await new OrdersPaymentVoidAdapter(payments, logger()).voidPayment("intent-1", "tenant-a");
-
-    expect(advance).toHaveBeenCalledTimes(1);
-    expect(advance).toHaveBeenCalledWith({
-      tenantId: "tenant-a",
-      paymentIntentId: "intent-1",
-      toStatus: "cancelled",
-    });
-  });
-
-  it.each(["captured", "refunded", "partially_refunded", "closed", "cancelled", "failed"])(
-    "leaves an intent that is already %s alone",
+describe("OrdersPaymentVoidAdapter (cancel an unpaid order's payment)", () => {
+  it.each(["cancelled", "captured", "refunded"])(
+    "hands the payment to Payments; %s is nothing to report",
     async (status) => {
-      const { payments, advance } = paymentsWith(status);
+      const voidIntent = vi.fn().mockResolvedValue({ status: 200, body: { status } });
+      const { run, warn } = setup(voidIntent);
 
-      await new OrdersPaymentVoidAdapter(payments, logger()).voidPayment("intent-1", "tenant-a");
+      await run();
 
-      expect(advance).not.toHaveBeenCalled();
+      expect(voidIntent).toHaveBeenCalledExactlyOnceWith({
+        tenantId: "tenant-a",
+        paymentIntentId: "intent-1",
+      });
+      expect(warn).not.toHaveBeenCalled();
     },
   );
 
-  it("does not cancel an authorized intent: nothing here releases the hold at the PSP, so it says so", async () => {
-    const { payments, advance } = paymentsWith("authorized");
-    const log = logger();
+  it.each([
+    [
+      "a card that is still held",
+      vi.fn().mockResolvedValue({ status: 200, body: { status: "authorized" } }),
+    ],
+    [
+      "a refusal",
+      vi.fn().mockResolvedValue({ status: 409, body: { message: "No for guest@x.com" } }),
+    ],
+    ["a failure", vi.fn().mockRejectedValue(new Error("guest@x.com"))],
+  ])("logs %s with ids only, and never throws", async (_what, voidIntent) => {
+    const { run, warn } = setup(voidIntent);
 
-    await new OrdersPaymentVoidAdapter(payments, log).voidPayment("intent-1", "tenant-a");
+    await expect(run()).resolves.toBeUndefined();
 
-    expect(advance).not.toHaveBeenCalled();
-    expect(log.warn).toHaveBeenCalledTimes(1);
-  });
-
-  it("logs and carries on when the intent cannot be read", async () => {
-    const payments: Payments = {
-      getPaymentIntent: vi.fn().mockResolvedValue({ status: 404, body: {} }),
-      advance: vi.fn(),
-    };
-    const log = logger();
-
-    await expect(
-      new OrdersPaymentVoidAdapter(payments, log).voidPayment("intent-1", "tenant-a"),
-    ).resolves.toBeUndefined();
-
-    expect(payments.advance).not.toHaveBeenCalled();
-    expect(log.warn).toHaveBeenCalledTimes(1);
-  });
-
-  it("logs and carries on when Payments refuses or fails the cancellation, with ids only", async () => {
-    const advance = vi
-      .fn()
-      .mockResolvedValue({ status: 409, body: { message: "Cannot cancel for guest@x.com" } });
-    const { payments } = paymentsWith("created", advance);
-    const log = logger();
-
-    await expect(
-      new OrdersPaymentVoidAdapter(payments, log).voidPayment("intent-1", "tenant-a"),
-    ).resolves.toBeUndefined();
-
-    expect(log.warn).toHaveBeenCalledTimes(1);
-    expect(JSON.stringify(log.warn.mock.calls)).not.toContain("guest@x.com");
-  });
-
-  it("never throws, even when Payments throws", async () => {
-    const payments: Payments = {
-      getPaymentIntent: vi.fn().mockRejectedValue(new Error("boom")),
-      advance: vi.fn(),
-    };
-    const log = logger();
-
-    await expect(
-      new OrdersPaymentVoidAdapter(payments, log).voidPayment("intent-1", "tenant-a"),
-    ).resolves.toBeUndefined();
-
-    expect(log.warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(warn.mock.calls)).toContain("intent-1");
+    expect(JSON.stringify(warn.mock.calls)).not.toContain("guest@x.com");
   });
 });

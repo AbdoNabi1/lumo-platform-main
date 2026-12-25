@@ -115,7 +115,7 @@ export async function withConcurrencyRetry<T>(
   throw new Error("unreachable");
 }
 
-async function notifyBestEffort(
+export async function notifyBestEffort(
   deps: PaymentLifecycleDeps,
   intent: PaymentIntent,
   tenantId: string,

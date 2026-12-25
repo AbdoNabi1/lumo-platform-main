@@ -192,9 +192,12 @@ export class RecordWebhook implements UseCase<
           // production (`deferToCaptureSettlement` is always wired), but `authorized`/`failed`/
           // `cancelled`/`expired` do. A genuinely illegal cross-status webhook (current status differs
           // from `toStatus` and the transition table forbids it) is unaffected and still rejected below.
-          if (deferToCaptureSettlement && capabilities.value.settlesAtPayTime) {
+          const closedByUs =
+            intent.status.value === "cancelled" || intent.status.value === "expired";
+          if (deferToCaptureSettlement && (capabilities.value.settlesAtPayTime || closedByUs)) {
             // Paymob (WP-13): the signed callback IS the capture — there was no capture request. Bring
-            // the intent to the one status `settle()` may follow, in this same transaction.
+            // the intent to the one status `settle()` may follow, in this same transaction. The same
+            // for any provider that took the money of a payment we had closed (wave 3b-3b).
             intent.prepareProviderCapture(
               () => this.deps.idGenerator.generate(),
               this.deps.clock.now(),

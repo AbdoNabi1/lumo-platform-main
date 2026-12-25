@@ -42,7 +42,7 @@ const sessions: Record<string, AuthenticatedContext> = {
 
 interface Call {
   readonly provider: string;
-  readonly op: "createIntent" | "refund" | "capture";
+  readonly op: "createIntent" | "refund" | "capture" | "cancel";
   readonly tenantId?: string;
   readonly secretKey?: string;
   readonly reference?: string;
@@ -62,7 +62,10 @@ function stripeDouble(): PaymentProvider {
       calls.push({ provider: "stripe", op: "capture", reference });
       return Promise.resolve();
     },
-    cancel: () => Promise.resolve(),
+    cancel: (reference: string) => {
+      calls.push({ provider: "stripe", op: "cancel", reference });
+      return Promise.resolve();
+    },
     refund: (reference: string) => {
       calls.push({ provider: "stripe", op: "refund", reference });
       return Promise.resolve();
@@ -791,6 +794,36 @@ describe("merchant payments through the real HTTP pipeline (WP-13)", () => {
       expect(collected.statusCode).not.toBe(200);
       expect((await intentOf("tok-a", id)).status).toBe("cancelled");
     });
+
+    // G-129. The customer's card page must not stay open for an order that is gone.
+    it.each(["advance", "cancel"])(
+      "cancelling a card order through /%s cancels its payment at the provider, once",
+      async (route) => {
+        await seedProduct("tok-a");
+        await enableAll("tok-a");
+        const { opened } = await paid("tenant-a", `sess-card-${route}`, "stripe");
+        const { items } = ok<{ items: { id: string }[] }>(
+          await get("/orders", admin("tok-a")),
+          "list orders",
+        );
+        const body =
+          route === "advance"
+            ? { toStatus: "cancelled" }
+            : {
+                attemptId: "0d000000-0000-4000-8000-00000000000e",
+                reason: "customer",
+                notifyCustomer: false,
+                refund: "none",
+              };
+        const url = `/orders/${items[0]?.id ?? ""}/${route}`;
+        ok(await post(url, admin("tok-a"), body), "cancel");
+
+        expect(calls.filter((call) => call.op === "cancel")).toEqual([
+          { provider: "stripe", op: "cancel", reference: "pi_stripe_1" },
+        ]);
+        expect((await intentOf("tok-a", opened.paymentIntentId)).status).toBe("cancelled");
+      },
+    );
 
     // G-130. Cancelling an order must not leave its fulfillment order open nor its stock held.
     it("cancelling an order with an open fulfillment cancels the fulfillment and puts the held stock back", async () => {

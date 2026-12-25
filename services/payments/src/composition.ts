@@ -31,6 +31,7 @@ import {
 } from "./application/payment-lifecycle.use-cases";
 import { RecordWebhook } from "./application/record-webhook.use-case";
 import { RefundPayment } from "./application/refund-payment.use-case";
+import { VoidPayment } from "./application/void-payment.use-case";
 import type {
   FinancePort,
   NotificationPort,
@@ -189,6 +190,7 @@ function buildController(
     }),
     createPaymentIntentLifecycle: new CreatePaymentIntentLifecycle(lifecycleDeps),
     advancePayment: new AdvancePayment(lifecycleDeps),
+    voidPayment: new VoidPayment(lifecycleDeps),
     authorizePayment: new AuthorizePayment(lifecycleDeps),
     capturePaymentLifecycle,
     refundPaymentLifecycle: new RefundPaymentLifecycle(lifecycleDeps),
