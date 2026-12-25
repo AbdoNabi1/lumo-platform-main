@@ -173,9 +173,9 @@ export function RefundGroup({
         <p className="text-muted-foreground text-xs">
           {group === "unfulfilled"
             ? k.unfulfilledHint
-            : shown.some((line) => line.restock !== undefined)
-              ? k.fulfilledHintRestock
-              : k.fulfilledHint}
+            : shown.some((line) => line.fulfilled > 0 && line.restock === undefined)
+              ? k.fulfilledHint
+              : k.fulfilledHintRestock}
         </p>
         {group === "fulfilled" && (
           <Button asChild variant="outline" size="sm" className="self-start">

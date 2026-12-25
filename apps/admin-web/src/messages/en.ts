@@ -1018,7 +1018,7 @@ export const en = {
     restockUntracked: "Stock isn't tracked for this item, so it can't be restocked here.",
     restockReview: "We can't tell which stock this item came from. Adjust its stock by hand.",
     restockPending:
-      "This item just shipped and its stock isn't updated yet. To restock it, reload in a minute.",
+      "This item just shipped and its stock isn't updated yet. To restock it, reload in a few minutes.",
     createReturn: "Go to returns",
     review: "Needs a review",
     reviewHint:

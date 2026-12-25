@@ -447,6 +447,12 @@ describe("units the customer sends back (wave 3b-2b-2)", () => {
     expect(sentLines(1)).toEqual([{ orderItemId: REFUND_LINE_ID, from: "fulfilled", quantity: 1 }]);
   });
 
+  it("all of them are on a return: does not say what stock does, as nothing can be chosen", async () => {
+    await show({ lines: [refundLine({ fulfilled: 0, onReturn: 1 })] });
+    expect(screen.getByText(en.refundPage.fulfilledHintRestock)).toBeInTheDocument();
+    expect(screen.queryByText(en.refundPage.fulfilledHint)).toBeNull();
+  });
+
   it("an older server says nothing about stock: the page keeps its earlier words", async () => {
     await show();
     expect(screen.getByText(en.refundPage.fulfilledHint)).toBeInTheDocument();
