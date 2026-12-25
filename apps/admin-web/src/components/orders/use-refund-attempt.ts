@@ -21,9 +21,12 @@ interface RefundAttempt {
   settle(answer: RefundActionState): void;
 }
 
+type AttemptOperation = "order-refund" | "order-cancel";
+
 function attemptScope(
   orderId: string,
   { tenantId, principalId }: ReturnIdentity,
+  operation: AttemptOperation = "order-refund",
 ): PendingScope | null {
   if (!tenantId || !principalId) return null;
   return {
@@ -31,7 +34,7 @@ function attemptScope(
     principalId,
     orderId,
     returnId: null,
-    operation: "order-refund",
+    operation,
     lineRef: null,
   };
 }
@@ -64,13 +67,17 @@ export async function forgetRefundAttempt(
  * Where nothing can be saved (the browser refuses, no account, an unreadable record) the refund is not blocked: the id
  * lives as long as the page does. After a reload it is then a new one, and the API still refuses it while an earlier
  * refund of that payment is not confirmed.
+ *
+ * Wave 3b-3: cancelling an order keeps its attempt here too (`operation`), apart from the refunds' own.
  */
 export function useRefundAttempt({
   orderId,
   identity: { tenantId, principalId },
+  operation = "order-refund",
 }: {
   readonly orderId: string;
   readonly identity: ReturnIdentity;
+  readonly operation?: AttemptOperation;
 }): { begin(content: unknown): Promise<RefundAttempt> } {
   /** The id that could not be saved, for the refund it was made for. */
   const unsaved = useRef<{ readonly intent: string; readonly id: string } | null>(null);
@@ -78,8 +85,8 @@ export function useRefundAttempt({
   return {
     async begin(content) {
       const storage = tabStorage();
-      const intent = ["order-refund", orderId, content ?? null];
-      const scope = attemptScope(orderId, { tenantId, principalId });
+      const intent = [operation, orderId, content ?? null];
+      const scope = attemptScope(orderId, { tenantId, principalId }, operation);
       if (scope !== null) {
         const begun = await beginPending(storage, scope, await intentFingerprint(intent));
         if (begun.status === "ready") {

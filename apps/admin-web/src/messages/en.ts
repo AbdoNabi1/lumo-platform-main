@@ -995,6 +995,56 @@ export const en = {
     confirm: "Refund",
   },
   /** Wave 3b-2b: the refund page, like Shopify's. */
+  orderCancel: {
+    title: "Cancel this order?",
+    description: "Items that haven't shipped go back on sale. This can't be undone.",
+    keep: "Keep order",
+    shippedUnpaid:
+      "This order already shipped. Cancelling doesn't call the parcel back, and its items don't go back in stock.",
+    reason: "Reason",
+    chooseReason: "Choose a reason",
+    reasons: {
+      customer: "Customer changed or cancelled the order",
+      inventory: "Items unavailable",
+      fraud: "Fraudulent order",
+      declined: "Payment declined",
+      staff: "Staff error",
+      other: "Other",
+    },
+    money: "Refund",
+    now: "Refund {amount} now",
+    later: "Refund later",
+    onlineRefund: "The money goes back through {provider}.",
+    moneyNone: "No payment was received, so there's nothing to refund.",
+    moneyNothingLeft: "There's nothing left to refund on this order.",
+    moneyUnconfirmed:
+      "An earlier refund isn't confirmed yet. Cancelling sends no money. Settle that refund on the order page.",
+    moneyUnlinked:
+      "This payment isn't linked, so cancelling sends no money. Refund it from the order page.",
+    note: "Note",
+    notify: "Send a notification to the customer",
+    done: "The order was cancelled.",
+    doneLater: "The order was cancelled. Its money hasn't been returned yet.",
+    doneRefunded: "The order was cancelled and {amount} was refunded.",
+    doneUnconfirmed:
+      "The order was cancelled. We don't know yet if the refund was paid. Don't refund it again.",
+    doneRefused: "The order was cancelled, but the refund was refused. No money was returned.",
+    blockedShipped: "Part of this paid order has shipped. Create a return or a refund instead.",
+    blockedLabel: "This order has a shipping label. Cancel the shipment first.",
+    alreadyCancelled: "This order is already cancelled.",
+    notCancellable: "This order can no longer be cancelled.",
+    amountChanged:
+      "The money on this order changed. Nothing was cancelled. Close this and check it.",
+    refundUnconfirmed:
+      "An earlier refund isn't confirmed yet. Nothing was cancelled. Settle it first, or refund later.",
+    unavailable: "The order couldn't be cancelled right now. Try again in a moment.",
+    outdated: "The server needs an update before you can cancel from here. Nothing was cancelled.",
+    lost: "We couldn't confirm what happened. You can press Cancel order again: nothing is refunded twice.",
+    cardTitle: "Order cancelled",
+    cancelledBy: "{name} cancelled this order on {date}.",
+    cancelledOn: "Cancelled on {date}.",
+    owed: "{amount} hasn't been returned to the customer yet. Use Refund to return it.",
+  },
   refundPage: {
     title: "Refund",
     back: "Back to order",

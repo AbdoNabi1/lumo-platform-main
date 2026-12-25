@@ -44,8 +44,8 @@ export interface PendingScope {
   readonly orderId: string;
   /** `null` for a create: there is no return yet. */
   readonly returnId: string | null;
-  /** Refunding an order keeps its attempt the same way; there the key is the `attemptId`, not a request key. */
-  readonly operation: ReturnOperation | "order-refund";
+  /** Refunding or cancelling an order keeps its attempt the same way; there the key is the `attemptId`, not a request key. */
+  readonly operation: ReturnOperation | "order-refund" | "order-cancel";
   /** The line of a per-line operation (inspection), else `null`. */
   readonly lineRef: string | null;
 }

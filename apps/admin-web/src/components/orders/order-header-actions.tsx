@@ -1,16 +1,20 @@
 "use client";
 
-import { useActionState } from "react";
+import { useActionState, useRef, type ReactNode } from "react";
 import Link from "next/link";
 import { ChevronDownIcon } from "lucide-react";
 import { Button } from "@platform/ui";
 import { advanceOrderAction, archiveOrderAction, unarchiveOrderAction } from "@/app/orders/actions";
 import type { FormState } from "@/lib/api/mutation";
+import type { Locale } from "@/lib/i18n";
+import type { OrderCancelFacts } from "@/lib/orders/cancel";
 import type { Dictionary } from "@/messages/en";
+import { OrderCancel } from "./order-cancel";
 import { OrderRefundDialog } from "./order-refund-dialog";
 import type { ReturnIdentity } from "./returns/operation-types";
 
 const INITIAL_STATE: FormState = { status: "idle" };
+const NOBODY: ReturnIdentity = { tenantId: null, principalId: null };
 
 /**
  * "Refund" in the order page header. Wave 3b-2b: an order with a linked payment goes to its refund page (`href`), where
@@ -64,60 +68,50 @@ export function OrderRefundButton({
 }
 
 /**
- * "More actions ▾": Cancel order (behind a confirm, offered only when the lifecycle's transition table
- * allows it — `canCancel` — through the same `advanceOrderAction` the Advanced section uses), Archive /
+ * "More actions ▾": Cancel order, Archive /
  * Unarchive (order operations Part 1) and Print packing slip (a link to the print page, in a new tab). A native `<details>` menu: it needs no script to open and every
  * item is reachable by keyboard.
+ *
+ * Cancel order is the dialog of `OrderCancel` (wave 3b-3), decided by the API (`cancel`). An older API sends no `cancel`:
+ * then it stays the plain confirm through `advanceOrderAction`, offered when the lifecycle's transition table allows it
+ * (`canCancel`).
  */
 export function OrderMoreActions({
   orderId,
   canArchive,
   canCancel,
+  cancel,
   archived,
+  identity = NOBODY,
+  locale = "en",
   t,
 }: {
   readonly orderId: string;
   /** `orders:archive` (operator, admin), decided on the server: a viewer gets no Archive / Unarchive. */
   readonly canArchive: boolean;
+  /** Only for an API that sends no `cancel`. */
   readonly canCancel: boolean;
+  readonly cancel?: OrderCancelFacts | undefined;
   /** Whether the order is archived: offers Unarchive instead of Archive. */
   readonly archived: boolean;
+  /** The account the page was opened with. */
+  readonly identity?: ReturnIdentity;
+  readonly locale?: Locale;
   readonly t: Dictionary;
 }) {
-  const [state, formAction, isPending] = useActionState(advanceOrderAction, INITIAL_STATE);
-  return (
-    <details className="relative">
-      <summary className="border-input bg-card text-foreground hover:border-foreground/40 focus-visible:ring-ring inline-flex h-10 cursor-pointer list-none items-center gap-2 rounded-xl border px-4 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 [&::-webkit-details-marker]:hidden">
+  const menu = useRef<HTMLDetailsElement>(null);
+  const summary = useRef<HTMLElement>(null);
+  const draw = (cancelItem: ReactNode) => (
+    <details ref={menu} className="relative">
+      <summary
+        ref={summary}
+        className="border-input bg-card text-foreground hover:border-foreground/40 focus-visible:ring-ring inline-flex h-10 cursor-pointer list-none items-center gap-2 rounded-xl border px-4 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 [&::-webkit-details-marker]:hidden"
+      >
         {t.orderPage.moreActions}
         <ChevronDownIcon aria-hidden="true" className="size-4" />
       </summary>
       <div className="border-border bg-card absolute end-0 z-20 mt-2 flex min-w-56 flex-col gap-1 rounded-xl border p-2 shadow-lg">
-        {canCancel && (
-          <form
-            action={formAction}
-            onSubmit={(event) => {
-              if (!window.confirm(t.orderPage.confirmCancelOrder)) event.preventDefault();
-            }}
-            className="flex flex-col items-start gap-1"
-          >
-            <input type="hidden" name="orderId" value={orderId} />
-            <input type="hidden" name="toStatus" value="cancelled" />
-            <Button
-              type="submit"
-              variant="ghost"
-              className="text-destructive w-full justify-start"
-              loading={isPending}
-              disabled={isPending}
-            >
-              {isPending ? t.orderPage.cancellingOrder : t.orderPage.cancelOrder}
-            </Button>
-            {state.status === "error" && (
-              <p role="alert" className="text-destructive px-3 text-xs">
-                {state.message}
-              </p>
-            )}
-          </form>
-        )}
+        {cancelItem}
         {!canArchive ? null : archived ? (
           <OrderArchiveForm
             orderId={orderId}
@@ -144,6 +138,55 @@ export function OrderMoreActions({
         </Button>
       </div>
     </details>
+  );
+
+  if (cancel === undefined) {
+    return draw(canCancel ? <OldCancelForm orderId={orderId} t={t} /> : null);
+  }
+  return (
+    <OrderCancel
+      orderId={orderId}
+      facts={cancel}
+      identity={identity}
+      locale={locale}
+      onAsk={() => {
+        if (menu.current !== null) menu.current.open = false;
+      }}
+      onClosed={() => summary.current?.focus()}
+      t={t}
+    >
+      {draw}
+    </OrderCancel>
+  );
+}
+
+function OldCancelForm({ orderId, t }: { readonly orderId: string; readonly t: Dictionary }) {
+  const [state, formAction, isPending] = useActionState(advanceOrderAction, INITIAL_STATE);
+  return (
+    <form
+      action={formAction}
+      onSubmit={(event) => {
+        if (!window.confirm(t.orderPage.confirmCancelOrder)) event.preventDefault();
+      }}
+      className="flex flex-col items-start gap-1"
+    >
+      <input type="hidden" name="orderId" value={orderId} />
+      <input type="hidden" name="toStatus" value="cancelled" />
+      <Button
+        type="submit"
+        variant="ghost"
+        className="text-destructive w-full justify-start"
+        loading={isPending}
+        disabled={isPending}
+      >
+        {isPending ? t.orderPage.cancellingOrder : t.orderPage.cancelOrder}
+      </Button>
+      {state.status === "error" && (
+        <p role="alert" className="text-destructive px-3 text-xs">
+          {state.message}
+        </p>
+      )}
+    </form>
   );
 }
 
