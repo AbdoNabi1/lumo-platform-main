@@ -63,6 +63,15 @@ export const MANUAL_DISPATCH_START_STATUSES: readonly FulfillmentStatusValue[] =
   "packing_completed",
 ];
 
+/**
+ * The statuses staff may cancel work in when they cancel its whole order: everything before a carrier label. Not edges
+ * of the table above, so nothing else (a carrier message, a generic step) can cancel work that was already started.
+ */
+export const ORDER_CANCEL_START_STATUSES: readonly FulfillmentStatusValue[] = [
+  ...MANUAL_DISPATCH_START_STATUSES,
+  "failed",
+];
+
 /** Whether a transition from `from` to `to` is allowed by the fulfillment lifecycle's transition table. */
 export function canTransitionFulfillment(
   from: FulfillmentStatusValue,
