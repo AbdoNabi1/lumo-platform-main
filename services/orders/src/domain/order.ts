@@ -473,8 +473,14 @@ export class Order extends AggregateRoot<OrderProps> {
     );
   }
 
+  /**
+   * Dated at least 1 ms after the last row: storage sorts the history by time alone and the LAST row is the status, so
+   * two rows of one instant (opening a payment writes three) could be read back in either order.
+   */
   private record(type: OrderEventType, eventId: string, occurredAt: Date): void {
-    this.props.history.push(OrderEvent.create(UniqueEntityId.from(eventId), type, occurredAt));
+    const last = this.props.history.at(-1)?.occurredAt.getTime() ?? -Infinity;
+    const at = new Date(Math.max(occurredAt.getTime(), last + 1));
+    this.props.history.push(OrderEvent.create(UniqueEntityId.from(eventId), type, at));
   }
 }
 
