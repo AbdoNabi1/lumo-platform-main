@@ -20,12 +20,23 @@ export type RefundLineSource = (typeof REFUND_LINE_SOURCES)[number];
 
 export const REFUND_REASON_MAX = 500;
 
+/** Where units the customer sends back are put, and how many really went back. */
+export interface RefundLineRestock {
+  /** The stock row they left from (Inventory's id). */
+  readonly itemId: string;
+  readonly warehouseId: string;
+  /** `null` until the refund is paid; 0 = the stock could not take them, staff adjust it by hand. */
+  readonly quantity: number | null;
+}
+
 export interface OrderRefundRequestLine {
   readonly orderItemId: string;
   readonly from: RefundLineSource;
   readonly quantity: number;
   /** The suggested share of the amount; the money that moves is the request's `amountMinor`. */
   readonly amountMinor: number;
+  /** Absent: the units are not put back in stock. Only for units already with the customer. */
+  readonly restock?: RefundLineRestock | undefined;
 }
 
 /**
@@ -53,6 +64,13 @@ export interface OrderRefundRequest {
 const lineKey = (line: OrderRefundRequestLine): string =>
   JSON.stringify([line.orderItemId.toLowerCase(), line.from]);
 
+const restockIsNew = ({ from, restock }: OrderRefundRequestLine): boolean =>
+  restock === undefined ||
+  (from === "fulfilled" &&
+    isOrderRefundUuid(restock.itemId) &&
+    restock.warehouseId.length > 0 &&
+    restock.quantity === null);
+
 const wholeFrom = (value: number, least: number): boolean =>
   Number.isSafeInteger(value) && value >= least;
 
@@ -75,7 +93,8 @@ export function assertNewRefundRequest(request: OrderRefundRequest): void {
         !isOrderRefundUuid(line.orderItemId) ||
         !REFUND_LINE_SOURCES.includes(line.from) ||
         !wholeFrom(line.quantity, 1) ||
-        !wholeFrom(line.amountMinor, 0),
+        !wholeFrom(line.amountMinor, 0) ||
+        !restockIsNew(line),
     ) ||
     new Set(lines.map(lineKey)).size !== lines.length
   ) {
@@ -96,7 +115,12 @@ export function sameRefundRequest(a: OrderRefundRequest, b: OrderRefundRequest):
       request.currency,
       request.reason,
       request.notifyCustomer,
-      request.lines.map((line) => `${lineKey(line)}:${String(line.quantity)}`).sort(),
+      request.lines
+        .map((line) => {
+          const back = line.restock?.itemId.toLowerCase() ?? "";
+          return `${lineKey(line)}:${String(line.quantity)}:${back}`;
+        })
+        .sort(),
     ]);
   return content(a) === content(b);
 }

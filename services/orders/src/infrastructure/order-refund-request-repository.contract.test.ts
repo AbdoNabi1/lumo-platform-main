@@ -121,6 +121,43 @@ describe.each(layers)("order refund requests: %s", (_name, make) => {
     expect(await settle(2, "done")).toBe(false);
   });
 
+  it("keeps where a line goes back to, then how many units really went", async () => {
+    const [first] = refundRequest(1).lines;
+    if (first === undefined) throw new Error("the fixture has lines");
+    const restock = { itemId: id(70), warehouseId: "main shelf", quantity: null };
+    const fulfilled = { ...first, from: "fulfilled" as const, quantity: 2, restock };
+    const unshipped = { ...first, from: "unfulfilled" as const, quantity: 1 };
+    const request = refundRequest(1, { lines: [fulfilled, unshipped] });
+    await insert(request);
+    expect(await layer.repo.findById(id(1), tenant)).toEqual(request);
+
+    const record = (quantity: number, of = tenant) =>
+      layer.write((tx) =>
+        layer.repo.recordRestocked(id(1), [{ orderItemId: first.orderItemId, quantity }], of, tx),
+      );
+    await expect(record(1, `${tenant}-b`)).rejects.toThrow("restock");
+    await record(1);
+    expect((await layer.repo.findById(id(1), tenant))?.lines).toEqual([
+      { ...fulfilled, restock: { ...restock, quantity: 1 } },
+      unshipped,
+    ]);
+  });
+
+  it("refuses a count for a line that does not go back", async () => {
+    await insert(refundRequest(1));
+    const [line] = refundRequest(1).lines;
+    await expect(
+      layer.write((tx) =>
+        layer.repo.recordRestocked(
+          id(1),
+          [{ orderItemId: line?.orderItemId ?? "", quantity: 1 }],
+          tenant,
+          tx,
+        ),
+      ),
+    ).rejects.toThrow("restock");
+  });
+
   it("an id that is not a uuid names nothing", async () => {
     expect(await layer.repo.findById("nope", tenant)).toBeNull();
     expect(await layer.repo.listByOrder("nope", tenant)).toEqual([]);

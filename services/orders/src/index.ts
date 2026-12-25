@@ -144,6 +144,7 @@ export {
 export type {
   OrderRefundRequest,
   OrderRefundRequestLine,
+  RefundLineRestock,
   RefundLineSource,
   RefundRequestState,
 } from "./domain/order-refund-request";

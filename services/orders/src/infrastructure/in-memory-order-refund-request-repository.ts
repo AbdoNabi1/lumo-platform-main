@@ -61,6 +61,29 @@ export class InMemoryOrderRefundRequestRepository implements OrderRefundRequestR
     return Promise.resolve(true);
   }
 
+  async recordRestocked(
+    id: string,
+    lines: readonly { readonly orderItemId: string; readonly quantity: number }[],
+    tenantId: string,
+  ): Promise<void> {
+    await Promise.resolve();
+    for (const { orderItemId, quantity } of lines) {
+      const row = this.of(tenantId).find((one) => one.id === id);
+      const asked = row?.lines.find(
+        (line) => line.orderItemId === orderItemId && line.restock !== undefined,
+      );
+      if (row === undefined || asked?.restock === undefined) {
+        throw new Error("the refund line has no restock to record");
+      }
+      const done = { ...asked, restock: { ...asked.restock, quantity } };
+      const changed = { ...row, lines: row.lines.map((line) => (line === asked ? done : line)) };
+      this.rows.set(
+        tenantId,
+        this.of(tenantId).map((one) => (one === row ? changed : one)),
+      );
+    }
+  }
+
   private of(tenantId: string): readonly OrderRefundRequest[] {
     return this.rows.get(tenantId) ?? [];
   }

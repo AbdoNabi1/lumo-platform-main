@@ -20,4 +20,11 @@ export interface OrderRefundRequestRepository {
     tenantId: string,
     tx: unknown,
   ): Promise<boolean>;
+  /** How many units of each line really went back in stock. Throws for a line that was not asked to. */
+  recordRestocked(
+    id: string,
+    lines: readonly { readonly orderItemId: string; readonly quantity: number }[],
+    tenantId: string,
+    tx: unknown,
+  ): Promise<void>;
 }
