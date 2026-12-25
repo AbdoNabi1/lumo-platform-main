@@ -359,6 +359,22 @@ describe("cash on delivery is never paid before an explicit collection confirmat
     expect(forged.status).toBe(409);
   });
 
+  it("a collection cannot be confirmed for a payment that was cancelled with its order", async () => {
+    const { app, id } = await codIntent();
+    const ref = { tenantId: "tenant-a", paymentIntentId: id };
+    await app.payments.advance({ ...ref, toStatus: "cancelled" });
+
+    const collected = await app.payments.confirmCodCollection({
+      ...ref,
+      collectedAmountMinor: 5000,
+      currency: "EGP",
+    });
+
+    expect(collected.status).toBe(409);
+    expect(await status(app, id)).toBe("cancelled");
+    expect(await capturedEvents(app)).toEqual([]);
+  });
+
   it("a collection of the wrong amount is refused, not settled as paid", async () => {
     const { app, id } = await codIntent();
 
@@ -637,6 +653,83 @@ describe("Paymob webhooks reuse RecordWebhook's idempotency", () => {
     expect(calls.filter((c) => c.op === "refund")).toEqual([
       expect.objectContaining({ provider: "paymob", reference: "192036465" }),
     ]);
+  });
+
+  describe("the customer pays on Paymob's page after we cancelled the payment (wave 3b-3b)", () => {
+    const statusOf = async (app: Wired, id: string) =>
+      (
+        (await app.payments.getPaymentIntent({ tenantId: "tenant-a", paymentIntentId: id }))
+          .body as { status: { value: string } }
+      ).status.value;
+    const cancelledByUs = async () => {
+      const paid = await paidByPaymob();
+      const cancelled = await paid.app.payments.advance({
+        tenantId: "tenant-a",
+        paymentIntentId: paid.id,
+        toStatus: "cancelled",
+      });
+      expect(cancelled.status).toBe(200);
+      return paid;
+    };
+
+    it("records the money, says so once, and can give it back by the transaction id", async () => {
+      const { app, calls, id, orderId } = await cancelledByUs();
+
+      const first = await app.payments.recordWebhook(callback(orderId, "192036465:captured"));
+      const again = await app.payments.recordWebhook(callback(orderId, "192036465:captured"));
+
+      expect(first.status).toBe(200);
+      expect((again.body as { duplicate: boolean }).duplicate).toBe(true);
+      expect(await statusOf(app, id)).toBe("captured");
+      await app.drainOutbox();
+      expect(
+        app.deliveredEventTypes.filter((t) => t === "payments.payment_intent.captured"),
+      ).toHaveLength(1);
+
+      const refund = await app.payments.refundLifecycle({
+        tenantId: "tenant-a",
+        paymentIntentId: id,
+        amountMinor: 5000,
+        currency: "EGP",
+      });
+      expect(refund.status).toBe(200);
+      expect(await statusOf(app, id)).toBe("refunded");
+      expect(calls.filter((c) => c.op === "refund")).toEqual([
+        expect.objectContaining({ provider: "paymob", reference: "192036465" }),
+      ]);
+    });
+
+    it.each([
+      ["another amount", { amountMinor: 100 }],
+      ["another currency", { currency: "USD" }],
+      ["another provider", { provider: "stripe" }],
+    ])("still refuses %s", async (_name, wrong) => {
+      const { app, id, orderId } = await cancelledByUs();
+
+      const response = await app.payments.recordWebhook(callback(orderId, "txn-1", wrong));
+
+      expect(response.status).toBe(409);
+      expect(await statusOf(app, id)).toBe("cancelled");
+    });
+
+    it("a declined attempt on that page leaves it cancelled", async () => {
+      const { app, id, orderId } = await cancelledByUs();
+
+      await app.payments.recordWebhook(callback(orderId, "txn-1", { kind: "attempt_failed" }));
+
+      expect(await statusOf(app, id)).toBe("cancelled");
+    });
+
+    it("nothing but the provider's word revives it: not a capture request, not a status change", async () => {
+      const { app, id } = await cancelledByUs();
+      const ref = { tenantId: "tenant-a", paymentIntentId: id };
+
+      expect((await app.payments.captureLifecycle(ref)).status).toBe(409);
+      for (const toStatus of ["processing", "capture_requested", "captured"] as const) {
+        expect((await app.payments.advance({ ...ref, toStatus })).status, toStatus).toBe(409);
+      }
+      expect(await statusOf(app, id)).toBe("cancelled");
+    });
   });
 
   it("a generic capture request cannot capture a Paymob payment", async () => {

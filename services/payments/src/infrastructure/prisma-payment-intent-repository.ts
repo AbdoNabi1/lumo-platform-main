@@ -107,6 +107,9 @@ export class PrismaPaymentIntentRepository
 
   /** ADR-0014: `tenantId` is an explicit parameter; reuse the caller's `tx` if given, else scope via `runReadScoped`. */
   async findById(id: string, tenantId: string, tx?: unknown): Promise<PaymentIntent | null> {
+    // A provider's callback asks with the provider's own reference first (`RecordWebhook`): not a UUID, so not an id
+    // of ours, and Postgres refuses to compare the two.
+    if (!UUID_PATTERN.test(id)) return null;
     return this.findOne({ id, tenantId }, tenantId, tx);
   }
 

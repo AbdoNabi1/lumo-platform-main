@@ -1,5 +1,6 @@
 import type { OrderHistoryEntryDto, OrderRefundDto, TimelineEntryDto } from "@/lib/api/orders";
 import type { Dictionary } from "@/messages/en";
+import { latePaymentOf } from "./late-payment";
 import { zonedDay } from "./zoned-time";
 
 /** One line of the merged timeline: a lifecycle event from `history`, a staff entry, or a recorded refund. */
@@ -25,12 +26,14 @@ export function mergeTimeline(
   timeZone: string,
   refunds: readonly OrderRefundDto[] = [],
 ): readonly TimelineDay[] {
+  const repeated = latePaymentOf(history)?.repeated;
   const items: TimelineItem[] = [
     ...entries.map((entry): TimelineItem => ({ kind: "entry", at: entry.createdAt, entry })),
     ...[...refunds]
       .reverse()
       .map((refund): TimelineItem => ({ kind: "refund", at: refund.refundedAt, refund })),
-    ...[...history]
+    ...history
+      .filter((event) => event !== repeated)
       .reverse()
       .map((event): TimelineItem => ({ kind: "event", at: event.occurredAt, event })),
   ];

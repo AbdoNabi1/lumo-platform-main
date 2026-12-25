@@ -13,6 +13,11 @@ export interface MarkOrderPaidInput {
   readonly tenantId: string;
   readonly orderId: string;
   readonly paymentRef: string;
+  /**
+   * Set only by the consumer of the payment's own captured event: the money WAS taken, so a cancelled order records it
+   * and stays cancelled (wave 3b-3b). Never set for staff: they cannot mark a cancelled order paid.
+   */
+  readonly moneyWasTaken?: true;
 }
 
 export interface MarkOrderPaidOutput {
@@ -81,6 +86,15 @@ export class MarkOrderPaid implements UseCase<
       }
 
       try {
+        if (input.moneyWasTaken === true && order.wasCancelled) {
+          const recorded = order.recordLatePayment(
+            input.paymentRef,
+            () => this.deps.idGenerator.generate(),
+            this.deps.clock.now(),
+          );
+          if (recorded) await this.deps.orders.save(order, input.tenantId, tx);
+          return ok({ orderId: order.id.toString(), status: order.status });
+        }
         order.completePayment(
           input.paymentRef,
           this.deps.idGenerator.generate(),

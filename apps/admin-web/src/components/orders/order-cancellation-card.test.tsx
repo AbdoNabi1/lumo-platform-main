@@ -77,4 +77,33 @@ describe("OrderCancellationCard", () => {
   ])("%s: no card", (_what, over) => {
     expect(show({ cancellation: undefined, ...over } as never)).toBeNull();
   });
+
+  describe("the customer paid after the order was cancelled (wave 3b-3b)", () => {
+    const history = [
+      { type: "cancelled", occurredAt: "2026-12-01T10:00:00.000Z" },
+      { type: "payment_received", occurredAt: "2026-12-03T10:00:00.000Z" },
+      { type: "cancelled", occurredAt: "2026-12-03T10:00:00.001Z" },
+    ];
+    const LATE = "The customer paid on December 3, 2026, after this order was cancelled.";
+
+    it("says so, with what is owed", () => {
+      const card = show({ ...owed, history });
+      expect(card).toHaveTextContent(LATE);
+      expect(card).toHaveTextContent("25.00");
+      expect(card).toHaveTextContent(k.owedHint);
+    });
+    it("still says so once the money went back, also when nobody is known to have cancelled it", () => {
+      const card = show({ cancellation: undefined, history } as never);
+      expect(card).toHaveTextContent(LATE);
+      expect(card).not.toHaveTextContent("25.00");
+    });
+    it("an order closed since still owes the money", () => {
+      const card = show({ status: "closed", cancellation: undefined, ...owed, history } as never);
+      expect(card).toHaveTextContent("25.00");
+    });
+    it("is not said of an order that was paid first", () => {
+      const paidFirst = [history[1], history[0]] as never;
+      expect(show({ ...owed, history: paidFirst })).not.toHaveTextContent(/after this order/);
+    });
+  });
 });

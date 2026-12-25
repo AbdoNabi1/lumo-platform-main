@@ -1297,7 +1297,7 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
       | "captureLifecycle"
       | "getMerchantPaymentSettings"
       | "getPaymentIntent"
-      | "advance"
+      | "voidIntent"
     >;
   } = {};
   const lazyPaymentsController: Pick<
@@ -1306,7 +1306,7 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
     | "captureLifecycle"
     | "getMerchantPaymentSettings"
     | "getPaymentIntent"
-    | "advance"
+    | "voidIntent"
   > = {
     getMerchantPaymentSettings: (input) => {
       if (paymentsControllerCell.controller === undefined) {
@@ -1320,11 +1320,11 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
       }
       return paymentsControllerCell.controller.getPaymentIntent(input);
     },
-    advance: (input) => {
+    voidIntent: (input) => {
       if (paymentsControllerCell.controller === undefined) {
         throw new Error("PaymentController requested before wirePayments() completed");
       }
-      return paymentsControllerCell.controller.advance(input);
+      return paymentsControllerCell.controller.voidIntent(input);
     },
     createIntentLifecycle: (input) => {
       if (paymentsControllerCell.controller === undefined) {

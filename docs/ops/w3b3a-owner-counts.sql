@@ -61,7 +61,7 @@ SELECT i.tenant_id, o.order_number, i.provider, i.status AS payment, round(i.amo
   e.cancelled_at, c.order_id IS NOT NULL AS cancelled_from_page, c.reason
 FROM payments.payment_intents i
 JOIN orders.orders o ON o.id::text = i.order_ref AND o.tenant_id = i.tenant_id
-JOIN (SELECT tenant_id, order_id, max(occurred_at) AS cancelled_at FROM orders.order_events
+JOIN (SELECT tenant_id, order_id, min(occurred_at) AS cancelled_at FROM orders.order_events
       WHERE type = 'cancelled' GROUP BY tenant_id, order_id) e ON e.order_id = o.id AND e.tenant_id = o.tenant_id
 LEFT JOIN orders.order_cancellations c ON c.order_id = o.id AND c.tenant_id = o.tenant_id
 WHERE i.status IN ('captured', 'partially_refunded')
@@ -76,7 +76,7 @@ SELECT i.tenant_id, o.order_number, i.provider, i.psp_reference AS look_for, rou
   i.currency, i.created_at AS opened_at, e.cancelled_at
 FROM payments.payment_intents i
 JOIN orders.orders o ON o.id::text = i.order_ref AND o.tenant_id = i.tenant_id
-JOIN (SELECT tenant_id, order_id, max(occurred_at) AS cancelled_at FROM orders.order_events
+JOIN (SELECT tenant_id, order_id, min(occurred_at) AS cancelled_at FROM orders.order_events
       WHERE type = 'cancelled' GROUP BY tenant_id, order_id) e ON e.order_id = o.id AND e.tenant_id = o.tenant_id
 WHERE i.provider NOT IN ('cod', 'manual') AND i.psp_reference IS NOT NULL
   AND i.status NOT IN ('captured', 'partially_refunded', 'refunded')

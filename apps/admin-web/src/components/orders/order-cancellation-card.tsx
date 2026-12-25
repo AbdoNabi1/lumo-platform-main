@@ -2,6 +2,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@platform/ui";
 import type { OrderDetailDto } from "@/lib/api/orders";
 import { formatCurrency, formatLongDate } from "@/lib/format";
 import type { Locale } from "@/lib/i18n";
+import { latePaymentOf } from "@/lib/orders/late-payment";
 import type { Dictionary } from "@/messages/en";
 import { sentence } from "./returns/sentence";
 
@@ -9,7 +10,7 @@ const TITLE_ID = "order-cancellation-title";
 
 /**
  * Wave 3b-3 — a cancelled order: who cancelled it, when and why (for staff only), and the money that still has to go
- * back. Without a record of who did it, it is there for the money alone.
+ * back or that came after the cancellation. Without a record of who did it, it is there for the money alone.
  */
 export function OrderCancellationCard({
   order,
@@ -27,13 +28,16 @@ export function OrderCancellationCard({
 }) {
   const k = t.orderCancel;
   const { cancellation, currency } = order;
-  const cancelled = cancellation !== undefined || order.status === "cancelled";
+  // `history` is missing only in an answer this build does not know
+  const late = latePaymentOf(order.history ?? []);
+  const cancelled =
+    cancellation !== undefined || order.status === "cancelled" || late !== undefined;
   // while a refund is not confirmed nobody knows what is owed, and its own card says so
   const owedMinor =
     cancelled && order.unconfirmedRefund === undefined && (order.canRefund ?? order.refundable)
       ? (order.refundableBalanceMinor ?? 0)
       : 0;
-  if (cancellation === undefined && owedMinor === 0) return null;
+  if (cancellation === undefined && owedMinor === 0 && late === undefined) return null;
   return (
     <Card role="region" aria-labelledby={TITLE_ID}>
       <CardHeader>
@@ -64,6 +68,13 @@ export function OrderCancellationCard({
               </p>
             )}
           </>
+        )}
+        {late !== undefined && (
+          <p>
+            {sentence(k.paidLate, {
+              date: <time dateTime={late.at}>{formatLongDate(locale, late.at, timeZone)}</time>,
+            })}
+          </p>
         )}
         {owedMinor > 0 && (
           <p className="font-medium">

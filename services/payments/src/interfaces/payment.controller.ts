@@ -42,6 +42,7 @@ import type {
   VerifyPaymentWebhookInput,
 } from "../application/verify-payment-webhook";
 import type { RefundPayment, RefundPaymentInput } from "../application/refund-payment.use-case";
+import type { VoidPayment } from "../application/void-payment.use-case";
 import { type ControllerResponse, present } from "./presenter";
 
 export interface PaymentControllerDeps {
@@ -51,6 +52,7 @@ export interface PaymentControllerDeps {
   readonly refundPayment: RefundPayment;
   readonly createPaymentIntentLifecycle: CreatePaymentIntentLifecycle;
   readonly advancePayment: AdvancePayment;
+  readonly voidPayment: VoidPayment;
   readonly authorizePayment: AuthorizePayment;
   readonly capturePaymentLifecycle: CapturePaymentLifecycle;
   readonly refundPaymentLifecycle: RefundPaymentLifecycle;
@@ -95,6 +97,11 @@ export class PaymentController {
 
   async advance(input: AdvancePaymentInput): Promise<ControllerResponse> {
     return present(await this.deps.advancePayment.execute(input), 200);
+  }
+
+  /** Cancels a payment nobody collected, at the provider too (G-129). 200 also when it was left as it is. */
+  async voidIntent(input: PaymentIntentIdInput): Promise<ControllerResponse> {
+    return present(await this.deps.voidPayment.execute(input), 200);
   }
 
   async authorize(input: AuthorizePaymentInput): Promise<ControllerResponse> {

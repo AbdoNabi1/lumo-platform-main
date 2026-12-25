@@ -1043,6 +1043,7 @@ export const en = {
     cardTitle: "Order cancelled",
     cancelledBy: "{name} cancelled this order on {date}.",
     cancelledOn: "Cancelled on {date}.",
+    paidLate: "The customer paid on {date}, after this order was cancelled.",
     owed: "{amount} hasn't been returned to the customer yet.",
     owedHint: "Use Refund to return it.",
   },

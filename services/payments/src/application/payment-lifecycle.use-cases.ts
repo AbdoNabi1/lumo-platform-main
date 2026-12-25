@@ -99,7 +99,10 @@ export interface PaymentLifecycleDeps {
  * against the now-current row. Any other error (including a Result-channel domain rejection, which
  * is returned not thrown) propagates immediately — this never masks a genuine business rejection.
  */
-async function withConcurrencyRetry<T>(maxAttempts: number, attempt: () => Promise<T>): Promise<T> {
+export async function withConcurrencyRetry<T>(
+  maxAttempts: number,
+  attempt: () => Promise<T>,
+): Promise<T> {
   for (let i = 1; i <= maxAttempts; i += 1) {
     try {
       return await attempt();
@@ -112,7 +115,7 @@ async function withConcurrencyRetry<T>(maxAttempts: number, attempt: () => Promi
   throw new Error("unreachable");
 }
 
-async function notifyBestEffort(
+export async function notifyBestEffort(
   deps: PaymentLifecycleDeps,
   intent: PaymentIntent,
   tenantId: string,
