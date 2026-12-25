@@ -307,12 +307,15 @@ export function paymentsRoutes(admin: WiredAdmin): readonly RouteDefinition[] {
       permission: "payments:refund",
       summary: "Say whether a refund the provider did not confirm was paid",
       schema: { params: refundOfIntentParams, body: refundSettlementBody },
-      handle: ({ params, body, context }) =>
-        admin.payments.settleRefund(context.principal, {
+      handle: async ({ params, body, context: { principal, tenantId } }) => {
+        const answer = await admin.payments.settleRefund(principal, {
           ...params,
           ...body,
-          tenantId: context.tenantId,
-        }),
+          tenantId,
+        });
+        await admin.orderRefundPage.tellOrder(tenantId, params.paymentIntentId, answer);
+        return answer;
+      },
     }),
     defineRoute({
       method: "POST",
@@ -321,8 +324,11 @@ export function paymentsRoutes(admin: WiredAdmin): readonly RouteDefinition[] {
       permission: "payments:refund",
       summary: "Ask the provider again about an unconfirmed refund (never sends money)",
       schema: { params: refundOfIntentParams },
-      handle: ({ params, context }) =>
-        admin.payments.checkRefund(context.principal, { ...params, tenantId: context.tenantId }),
+      handle: async ({ params, context: { principal, tenantId } }) => {
+        const answer = await admin.payments.checkRefund(principal, { ...params, tenantId });
+        await admin.orderRefundPage.tellOrder(tenantId, params.paymentIntentId, answer);
+        return answer;
+      },
     }),
     defineRoute({
       method: "GET",

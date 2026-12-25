@@ -207,6 +207,11 @@ describe("refunding units the customer sends back", () => {
       { body: { outcome: "paid", note: "seen in the provider's dashboard" } },
     );
     expect(settled.status).toBe(200);
+    // at once: the settlement tells the order, whose next page must already say it
+    expect((await shelf()).onHand).toBe(9);
+    expect((await refundsOnOrder())[0]?.detail?.lines[0]).toMatchObject({
+      restocked: { quantity: 1 },
+    });
     expect((await press({ restockItemId: itemId })).status).toBe(200);
     expect((await shelf()).onHand).toBe(9);
   });

@@ -30,6 +30,7 @@ import {
   REFUND_REFUSED,
   refundNotRecorded,
   type IntentForRefund,
+  type OrderForRefund,
   type OrderMoney,
   type RefundPayments,
   type UnconfirmedRefund,
@@ -217,6 +218,42 @@ export class OrderRefundPageAdminController {
         error: error instanceof Error ? error.message : String(error),
       });
       return null;
+    }
+  }
+
+  /**
+   * An unconfirmed refund was just settled or found out (`answer` is what Payments said): the order is told now, so that
+   * the page read next already shows it. Never fails: the money is decided, and the worker does the same from its event.
+   */
+  async tellOrder(tenantId: string, paymentIntentId: string, answer: AdminResponse): Promise<void> {
+    if (answer.status !== 200) return;
+    const { refundId, state } = answer.body as {
+      readonly refundId?: string;
+      readonly state?: string;
+    };
+    if (state !== "completed" && state !== "refused") return;
+    try {
+      const read = await this.deps.payments.getPaymentIntent({ tenantId, paymentIntentId });
+      if (read.status !== 200) return;
+      const { orderRef: orderId, refunds } = read.body as IntentForRefund;
+      const refund = refunds.find((one) => one.id.toString() === refundId);
+      if (refund === undefined) return;
+      const { idempotencyKey: refundKey } = refund;
+      if (refundKey !== undefined) {
+        await this.close(tenantId, { orderId, refundKey }, state === "completed" ? "done" : "void");
+      }
+      if (state !== "completed" || refund.status !== "completed") return;
+      const found = await this.deps.orders.getOrder({ tenantId, orderId });
+      if (found.status !== 200) return;
+      const order = found.body as OrderForRefund;
+      if (order.paymentRef !== paymentIntentId) return;
+      await recordCompletedRefund(this.deps.orders, { tenantId, orderId }, order, refund);
+    } catch (error) {
+      logger.warn("order refund: telling the order failed, the worker will do it", {
+        tenantId,
+        paymentIntentId,
+        error: error instanceof Error ? error.message : String(error),
+      });
     }
   }
 
@@ -408,7 +445,7 @@ export class OrderRefundPageAdminController {
   /** Never fails the answer: the money is already decided, and the worker closes the request from its event. */
   private async close(
     tenantId: string,
-    { orderId, refundKey }: OrderRefundRequest,
+    { orderId, refundKey }: Pick<OrderRefundRequest, "orderId" | "refundKey">,
     to: "done" | "void",
   ): Promise<void> {
     const at = this.deps.clock.now();
