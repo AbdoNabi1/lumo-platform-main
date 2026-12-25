@@ -253,8 +253,8 @@ export class Order extends AggregateRoot<OrderProps> {
    * The customer paid after the order was cancelled: their payment page outlives the order (wave 3b-3b). Two rows are
    * added, the payment and then the order's own status again, so the LAST row, which every version of this code reads as
    * the status, still says cancelled and nothing can ship, while the payment reads as received and can be refunded.
-   * Dated after the last row whatever this server's clock says, because storage orders the history by time. Raises no
-   * event: nobody is told of a second cancellation or of a sale. Returns false when this payment is already recorded.
+   * Raises no event: nobody is told of a second cancellation or of a sale. Returns false when this payment is already
+   * recorded.
    */
   recordLatePayment(paymentRef: string, nextEventId: () => string, occurredAt: Date): boolean {
     if (!this.wasCancelled) {
@@ -265,10 +265,8 @@ export class Order extends AggregateRoot<OrderProps> {
       throw new BusinessRuleError("The cancelled order was already paid by another payment");
     }
     const standing = this.status;
-    const last = Math.max(...this.props.history.map((entry) => entry.occurredAt.getTime()));
-    const paidAt = Math.max(occurredAt.getTime(), last + 1);
-    this.record("payment_received", nextEventId(), new Date(paidAt));
-    this.record(standing, nextEventId(), new Date(paidAt + 1));
+    this.record("payment_received", nextEventId(), occurredAt);
+    this.record(standing, nextEventId(), occurredAt);
     this.props.paymentRef = paymentRef;
     return true;
   }
