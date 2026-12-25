@@ -1,5 +1,10 @@
 import type { OrderLedgerReader } from "./order-ledger-reader";
-import type { InventoryAdjustmentAppend, InventoryAdjustmentEntry } from "./stock-adjustment";
+import {
+  STOCK_ADJUSTMENT_KINDS,
+  type InventoryAdjustmentAppend,
+  type InventoryAdjustmentEntry,
+  type StockAdjustmentKind,
+} from "./stock-adjustment";
 
 /** Decoded history cursor; the wire form (base64url JSON) is built by the T3 read path. */
 export interface HistoryCursor {
@@ -36,6 +41,24 @@ export interface InventoryAdjustmentQuery {
   /** Already normalised to 1..100. */
   readonly first: number;
   readonly after?: HistoryCursor;
+}
+
+/**
+ * The kinds a history page lists, by name: a row of a kind only a later version writes is never read, because a client
+ * refuses a page with a kind it does not know. A new kind does not compile until it is decided here.
+ */
+export function listedAdjustmentKinds(
+  query: Pick<InventoryAdjustmentQuery, "includeOrderShipments" | "includeOrderReturns">,
+): readonly StockAdjustmentKind[] {
+  const listed: Readonly<Record<StockAdjustmentKind, boolean>> = {
+    receive: true,
+    adjust: true,
+    transfer_out: true,
+    transfer_in: true,
+    order_shipment: query.includeOrderShipments === true,
+    order_return: query.includeOrderReturns === true,
+  };
+  return STOCK_ADJUSTMENT_KINDS.filter((kind) => listed[kind]);
 }
 
 /**

@@ -31,7 +31,8 @@ function append(
 }
 
 /** The SQL-level exclusion every default / old-client history read carries (R9): BOTH system kinds. */
-const SHIPMENT_EXCLUDED = { notIn: ["order_shipment", "order_return"] } as const;
+const STAFF_KINDS = ["receive", "adjust", "transfer_out", "transfer_in"] as const;
+const STAFF_ONLY = { in: [...STAFF_KINDS] };
 
 function row(n: number) {
   return { ...append(n), createdAt: FIXED_NOW };
@@ -119,7 +120,7 @@ describe("PrismaInventoryAdjustmentLog.list", () => {
     const recorder = createRecordingPrisma();
     const log = new PrismaInventoryAdjustmentLog({ prisma: recorder.prisma });
     await log.list({ first: 10 }, TENANT_A, recorder.prisma);
-    expect(findManyArgs(recorder).where).toEqual({ tenantId: TENANT_A, kind: SHIPMENT_EXCLUDED });
+    expect(findManyArgs(recorder).where).toEqual({ tenantId: TENANT_A, kind: STAFF_ONLY });
 
     const filtered = createRecordingPrisma();
     await new PrismaInventoryAdjustmentLog({ prisma: filtered.prisma }).list(
@@ -129,25 +130,27 @@ describe("PrismaInventoryAdjustmentLog.list", () => {
     );
     expect(findManyArgs(filtered).where).toEqual({
       tenantId: TENANT_A,
-      kind: SHIPMENT_EXCLUDED,
+      kind: STAFF_ONLY,
       productRef: P1,
       variantRef: V1,
       warehouseId: W1,
     });
   });
 
-  it("the two opt-in flags are independent: each drops only ITS kind from the exclusion, in the same top-level where as take", async () => {
-    const both = ["order_shipment", "order_return"];
-    for (const [query, excluded] of [
-      [{ first: 10 }, both],
-      [{ first: 10, includeOrderShipments: false }, both],
-      [{ first: 10, includeOrderReturns: false }, both],
-      [{ first: 10, includeOrderShipments: false, includeOrderReturns: false }, both],
-      [{ first: 10, includeOrderShipments: true }, ["order_return"]],
-      [{ first: 10, includeOrderShipments: true, includeOrderReturns: false }, ["order_return"]],
-      [{ first: 10, includeOrderReturns: true }, ["order_shipment"]],
-      [{ first: 10, includeOrderShipments: false, includeOrderReturns: true }, ["order_shipment"]],
-      [{ first: 10, includeOrderShipments: true, includeOrderReturns: true }, []],
+  it("the query names the kinds it lists, so a kind this version does not know is never read; each opt-in adds only ITS kind", async () => {
+    for (const [query, added] of [
+      [{ first: 10 }, []],
+      [{ first: 10, includeOrderShipments: false }, []],
+      [{ first: 10, includeOrderReturns: false }, []],
+      [{ first: 10, includeOrderShipments: false, includeOrderReturns: false }, []],
+      [{ first: 10, includeOrderShipments: true }, ["order_shipment"]],
+      [{ first: 10, includeOrderShipments: true, includeOrderReturns: false }, ["order_shipment"]],
+      [{ first: 10, includeOrderReturns: true }, ["order_return"]],
+      [{ first: 10, includeOrderShipments: false, includeOrderReturns: true }, ["order_return"]],
+      [
+        { first: 10, includeOrderShipments: true, includeOrderReturns: true },
+        ["order_shipment", "order_return"],
+      ],
     ] as const) {
       const recorder = createRecordingPrisma();
       await new PrismaInventoryAdjustmentLog({ prisma: recorder.prisma }).list(
@@ -156,16 +159,15 @@ describe("PrismaInventoryAdjustmentLog.list", () => {
         recorder.prisma,
       );
       const args = findManyArgs(recorder);
-      expect(args.where).toEqual(
-        excluded.length === 0
-          ? { tenantId: TENANT_A }
-          : { tenantId: TENANT_A, kind: { notIn: excluded } },
-      );
+      expect(args.where).toEqual({
+        tenantId: TENANT_A,
+        kind: { in: [...STAFF_KINDS, ...added] },
+      });
       expect(args.take).toBe(11);
     }
   });
 
-  it("the kind exclusion composes with the filters and the keyset cursor in ONE where (SQL-level, before pagination)", async () => {
+  it("the kind filter composes with the filters and the keyset cursor in ONE where (SQL-level, before pagination)", async () => {
     const recorder = createRecordingPrisma();
     await new PrismaInventoryAdjustmentLog({ prisma: recorder.prisma }).list(
       {
@@ -182,7 +184,7 @@ describe("PrismaInventoryAdjustmentLog.list", () => {
     const args = findManyArgs(recorder);
     expect(args.where).toMatchObject({
       tenantId: TENANT_A,
-      kind: SHIPMENT_EXCLUDED,
+      kind: STAFF_ONLY,
       productRef: P1,
       warehouseId: W1,
     });
@@ -233,7 +235,7 @@ describe("PrismaInventoryAdjustmentLog.list", () => {
     );
     expect(findManyArgs(recorder).where).toEqual({
       tenantId: TENANT_A,
-      kind: SHIPMENT_EXCLUDED,
+      kind: STAFF_ONLY,
       AND: [
         {
           OR: [{ createdAt: { lt: FIXED_NOW } }, { createdAt: FIXED_NOW, id: { lt: fid(0x305) } }],
@@ -252,7 +254,7 @@ describe("PrismaInventoryAdjustmentLog.list", () => {
     );
     expect(findManyArgs(recorder).where).toEqual({
       tenantId: TENANT_A,
-      kind: SHIPMENT_EXCLUDED,
+      kind: STAFF_ONLY,
       productRef: P1,
       AND: [
         {

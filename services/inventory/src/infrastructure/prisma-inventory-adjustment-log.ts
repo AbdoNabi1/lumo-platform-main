@@ -1,7 +1,8 @@
 import { runReadScoped, type Database, type Prisma, type TransactionClient } from "@platform/db";
-import type {
-  InventoryAdjustmentLog,
-  InventoryAdjustmentQuery,
+import {
+  listedAdjustmentKinds,
+  type InventoryAdjustmentLog,
+  type InventoryAdjustmentQuery,
 } from "../domain/inventory-adjustment-log";
 import {
   assertAdjustmentAppend,
@@ -252,14 +253,9 @@ function filterClauses(query: InventoryAdjustmentQuery): Prisma.InventoryAdjustm
       OR: [{ createdAt: { lt: createdAt } }, { createdAt, id: { lt: query.after.id } }],
     });
   }
-  // R9, per kind and independently: without ITS opt-in a system kind never reaches the page (excluded here, in the
-  // same where as `take` and the cursor). `includeOrderShipments` never implies `includeOrderReturns`.
-  const excludedKinds = [
-    ...(query.includeOrderShipments === true ? [] : ["order_shipment"]),
-    ...(query.includeOrderReturns === true ? [] : ["order_return"]),
-  ];
   return {
-    ...(excludedKinds.length === 0 ? {} : { kind: { notIn: excludedKinds } }),
+    // in the same where as `take` and the cursor, so a page is always `first` visible rows (R9)
+    kind: { in: [...listedAdjustmentKinds(query)] },
     ...(query.productId !== undefined ? { productRef: query.productId } : {}),
     ...(query.variantId !== undefined && query.legacyItemIds === undefined
       ? { variantRef: query.variantId }
