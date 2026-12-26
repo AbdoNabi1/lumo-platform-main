@@ -6,6 +6,7 @@ import { formatClockTime, formatCurrency, formatLongDate } from "@/lib/format";
 import type { Locale } from "@/lib/i18n";
 import { canCancelFrom } from "@/lib/order-lifecycle";
 import { orderCancelFacts } from "@/lib/orders/cancel";
+import { orderEditBlockOf } from "@/lib/orders/order-edit";
 import type { Dictionary } from "@/messages/en";
 import { refundHref } from "@/lib/orders/refund-href";
 import { ORDER_TITLE_ID } from "./order-focus";
@@ -28,6 +29,7 @@ export function OrderHeader({
   canArchive = false,
   mayRefund = true,
   mayCancel = true,
+  mayEdit = false,
   identity,
 }: {
   readonly order: OrderDetailDto;
@@ -39,6 +41,8 @@ export function OrderHeader({
   readonly mayRefund?: boolean;
   /** `orders:cancel`, from the session's role on the server; no Cancel order at all when false. */
   readonly mayCancel?: boolean;
+  /** `orders:edit`, from the session's role on the server; neither Edit nor why not when false. */
+  readonly mayEdit?: boolean;
   /** The account the page was opened with: a refund or a cancellation is sent only under it. */
   readonly identity?: ReturnIdentity;
 }) {
@@ -66,6 +70,14 @@ export function OrderHeader({
     ...(order.paymentProvider === "manual" ? [t.orderPage.confirmRefundManual] : []),
   ].join("\n\n");
 
+  // Wave 3b-4a: an order that is closed, has no totals, or an API that says nothing is offered nothing at all.
+  const edit = mayEdit ? order.edit : undefined;
+  const blockedBy = edit?.allowed === false ? orderEditBlockOf(edit.blockedBy) : undefined;
+  const editBlocked =
+    blockedBy === undefined || blockedBy === "closed" || blockedBy === "unsupported"
+      ? undefined
+      : t.orderEdit.blocked[blockedBy];
+
   return (
     <header className="flex flex-wrap items-start justify-between gap-4">
       <div className="min-w-0">
@@ -86,6 +98,11 @@ export function OrderHeader({
         <p className="text-muted-foreground mt-1 text-sm">{placed}</p>
       </div>
       <div className="flex flex-wrap items-start gap-2">
+        {edit?.allowed === true && (
+          <Button asChild variant="outline">
+            <Link href={`/orders/${order.id}/edit`}>{t.orderEdit.action}</Link>
+          </Button>
+        )}
         {mayRefund && (
           <OrderRefundButton
             orderId={order.id}
@@ -104,6 +121,7 @@ export function OrderHeader({
           canCancel={mayCancel && canCancelFrom(order.status)}
           cancel={mayCancel ? orderCancelFacts(order) : undefined}
           archived={Boolean(order.archivedAt)}
+          {...(editBlocked === undefined ? {} : { editBlocked })}
           {...(identity === undefined ? {} : { identity })}
           locale={locale}
           t={t}

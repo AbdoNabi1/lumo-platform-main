@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useRef, type ReactNode } from "react";
+import { useActionState, useId, useRef, type ReactNode } from "react";
 import Link from "next/link";
 import { ChevronDownIcon } from "lucide-react";
 import { Button } from "@platform/ui";
@@ -82,6 +82,7 @@ export function OrderMoreActions({
   canCancel,
   cancel,
   archived,
+  editBlocked,
   identity = NOBODY,
   locale = "en",
   t,
@@ -94,6 +95,8 @@ export function OrderMoreActions({
   readonly cancel?: OrderCancelFacts | undefined;
   /** Whether the order is archived: offers Unarchive instead of Archive. */
   readonly archived: boolean;
+  /** Why this order cannot be edited, for staff who otherwise could. */
+  readonly editBlocked?: string;
   /** The account the page was opened with. */
   readonly identity?: ReturnIdentity;
   readonly locale?: Locale;
@@ -101,6 +104,7 @@ export function OrderMoreActions({
 }) {
   const menu = useRef<HTMLDetailsElement>(null);
   const summary = useRef<HTMLElement>(null);
+  const editReason = useId();
   const draw = (cancelItem: ReactNode) => (
     <details ref={menu} className="relative">
       <summary
@@ -111,6 +115,22 @@ export function OrderMoreActions({
         <ChevronDownIcon aria-hidden="true" className="size-4" />
       </summary>
       <div className="border-border bg-card absolute end-0 z-20 mt-2 flex min-w-56 flex-col gap-1 rounded-xl border p-2 shadow-lg">
+        {editBlocked === undefined ? null : (
+          <>
+            <Button
+              type="button"
+              variant="ghost"
+              className="w-full justify-start"
+              disabled
+              aria-describedby={editReason}
+            >
+              {t.orderEdit.menuAction}
+            </Button>
+            <p id={editReason} className="text-muted-foreground max-w-64 px-3 pb-1 text-xs">
+              {editBlocked}
+            </p>
+          </>
+        )}
         {cancelItem}
         {!canArchive ? null : archived ? (
           <OrderArchiveForm

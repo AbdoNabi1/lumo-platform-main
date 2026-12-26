@@ -98,6 +98,8 @@ export interface OrderActionPermissions {
   readonly canCancel: boolean;
   /** `orders:refund` (operator, admin): the refund page. */
   readonly canRefund: boolean;
+  /** `orders:edit` (operator, admin): the edit page of an unpaid cash order. */
+  readonly canEdit: boolean;
   /** `payments:refund` (admin only — money): checks and settles a refund that is not confirmed. */
   readonly canSettleRefund: boolean;
   /** `orders:edit_note` (operator, admin): the Notes card's pencil. */
@@ -117,6 +119,7 @@ export const NO_ORDER_ACTIONS: OrderActionPermissions = {
   canMarkCashReceived: false,
   canCancel: false,
   canRefund: false,
+  canEdit: false,
   canSettleRefund: false,
   canEditNote: false,
   canTag: false,
@@ -134,6 +137,7 @@ export function orderActionPermissionsFor(role: string | undefined): OrderAction
     canMarkCashReceived: role === "admin",
     canCancel: true,
     canRefund: true,
+    canEdit: true,
     canSettleRefund: role === "admin",
     canEditNote: true,
     canTag: true,

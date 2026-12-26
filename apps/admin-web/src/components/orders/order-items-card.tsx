@@ -65,7 +65,10 @@ function ItemIdentity({ item, t }: { readonly item: OrderDetailItemDto; readonly
 const refundedOf = (item: OrderDetailItemDto) => item.refundedQuantity ?? 0;
 const refundPendingOf = (item: OrderDetailItemDto) => item.refundPendingQuantity ?? 0;
 
-/** "2 refunded" under the ordered quantity, which never changes. */
+/**
+ * "2 refunded" under the ordered quantity. Only an edit of an unpaid order changes that quantity, and such an order has
+ * no refunds.
+ */
 function RefundedUnits({ item, t }: { readonly item: OrderDetailItemDto; readonly t: Dictionary }) {
   const [done, held] = [refundedOf(item), refundPendingOf(item)];
   return (

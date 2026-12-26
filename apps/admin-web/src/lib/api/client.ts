@@ -72,6 +72,8 @@ export type MutationResult<T> =
       readonly code?: string;
       /** The envelope's additive `details` object, only when the reply carried one. */
       readonly details?: unknown;
+      /** The whole reply, only when the caller asked for it (`readBodyOn409`). */
+      readonly body?: unknown;
     }
   | {
       readonly outcome: "invalid";
@@ -228,6 +230,8 @@ export async function mutateAdminApi<T>(
      * needs the caller to tell the two apart.
      */
     readonly readCodeOn401?: boolean;
+    /** Report the whole body of a 409, for a route whose refusal carries facts beside its `code`. */
+    readonly readBodyOn409?: boolean;
   },
   isValid: (value: unknown) => value is T,
 ): Promise<MutationResult<T>> {
@@ -285,6 +289,7 @@ export async function mutateAdminApi<T>(
       message: typeof envelope?.message === "string" ? envelope.message : "Conflict",
       ...code,
       ...details,
+      ...(init.readBodyOn409 === true ? { body: parsed } : {}),
     };
   }
   if (response.status === 422) {

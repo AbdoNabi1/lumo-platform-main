@@ -426,3 +426,60 @@ describe("OrderHeader — the money record (wave 3b-1a)", () => {
     });
   });
 });
+
+describe("Edit in the header (wave 3b-4a)", () => {
+  const link = (t: Dictionary = en) => screen.queryByRole("link", { name: t.orderEdit.action });
+  const item = (t: Dictionary = en) =>
+    screen.queryByRole("button", { name: t.orderEdit.menuAction });
+  const show = (over: Partial<OrderDetailDto>, mayEdit = true, t: Dictionary = en) =>
+    render(
+      <OrderHeader order={order(over)} t={t} locale={t === en ? "en" : "ar"} mayEdit={mayEdit} />,
+    );
+
+  it("an editable order: a link to its edit page, and nothing in the menu", () => {
+    expect.hasAssertions();
+    show({ edit: { allowed: true, orderVersion: 3 } });
+    expect(link()).toHaveAttribute("href", "/orders/order-1/edit");
+    expect(item()).toBeNull();
+  });
+
+  it.each(["payment", "shipped", "label", "records"] as const)(
+    "blocked by %s: the menu says why in one line",
+    (blockedBy) => {
+      expect.hasAssertions();
+      show({ edit: { allowed: false, blockedBy } });
+      expect(link()).toBeNull();
+      expect(item()).toBeDisabled();
+      expect(item()).toHaveAccessibleDescription(en.orderEdit.blocked[blockedBy]);
+    },
+  );
+
+  it.each([
+    ["closed", { allowed: false, blockedBy: "closed" }],
+    ["unsupported", { allowed: false, blockedBy: "unsupported" }],
+    ["not said why", { allowed: false }],
+    ["a block this build does not know", { allowed: false, blockedBy: "moon" }],
+    ["an older API", undefined],
+  ])("%s: nothing at all", (_name, edit) => {
+    expect.hasAssertions();
+    show(edit === undefined ? {} : { edit });
+    expect(link()).toBeNull();
+    expect(item()).toBeNull();
+  });
+
+  it.each([
+    { allowed: true, orderVersion: 3 },
+    { allowed: false, blockedBy: "label" },
+  ])("without orders:edit: neither the link nor the reason (%o)", (edit) => {
+    expect.hasAssertions();
+    show({ edit }, false);
+    expect(link()).toBeNull();
+    expect(item()).toBeNull();
+  });
+
+  it("in Arabic", () => {
+    expect.hasAssertions();
+    show({ edit: { allowed: false, blockedBy: "shipped" } }, true, ar);
+    expect(item(ar)).toHaveAccessibleDescription(ar.orderEdit.blocked.shipped);
+  });
+});
