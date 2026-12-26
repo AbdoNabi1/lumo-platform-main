@@ -582,6 +582,39 @@ describe("DraftOrderEditor", () => {
     expect(saveDraftOrderAction.mock.calls[0]?.[2]).toMatchObject({ lines: [{ quantity: 4 }] });
   });
 
+  /** A mouse press as a browser does it: the focused box is left first, unless the press is cancelled. */
+  const press = async (button: HTMLElement, focused: HTMLElement) => {
+    if (fireEvent.mouseDown(button)) fireEvent.blur(focused);
+    await act(async () => {
+      fireEvent.click(button);
+    });
+  };
+
+  // Backspacing 35 leaves "3" behind on the way to empty; a press on Save must not send that 3.
+  it.each(["Save", "Send invoice"])(
+    "pressing %s with an emptied box sends nothing and leaves the box empty",
+    async (name) => {
+      render(<DraftOrderEditor draft={DTO} canEdit canMarkPaid t={en} locale="en" />);
+      const box = () => screen.getByLabelText("Quantity of Tee");
+      fireEvent.change(box(), { target: { value: "35" } });
+      fireEvent.change(box(), { target: { value: "3" } });
+      fireEvent.change(box(), { target: { value: "" } });
+
+      await press(screen.getByRole("button", { name }), box());
+
+      expect(saveDraftOrderAction).not.toHaveBeenCalled();
+      expect(sendDraftInvoiceAction).not.toHaveBeenCalled();
+      expect(box()).toHaveValue("");
+    },
+  );
+
+  it("a press with nothing held still leaves the box", async () => {
+    render(<DraftOrderEditor draft={DTO} canEdit canMarkPaid t={en} locale="en" />);
+    typeNote("a");
+
+    expect(fireEvent.mouseDown(screen.getByRole("button", { name: "Save" }))).toBe(true);
+  });
+
   it("an emptied box says nothing, holds Save, and takes its last quantity back on blur", async () => {
     saveDraftOrderAction.mockResolvedValue({ ok: true, draft: DTO });
     render(<DraftOrderEditor draft={DTO} canEdit canMarkPaid t={en} locale="en" />);
