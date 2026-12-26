@@ -161,6 +161,8 @@ describe("what goes stale", () => {
       "the API said it saved nothing",
       () => Promise.resolve({ outcome: "error", status: 503, code: "ORDER_EDIT_UNAVAILABLE" }),
     ],
+    ["the session ended", () => Promise.resolve({ outcome: "unauthorized" })],
+    ["no permission", () => Promise.resolve({ outcome: "forbidden" })],
   ])("%s: nothing is read again", async (_name, answer) => {
     mocks.saveOrderEdit.mockImplementation(answer);
     await saveOrderEditAction(form());

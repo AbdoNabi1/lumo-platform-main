@@ -143,9 +143,16 @@ export async function previewOrderEditAction(
     : { status: "refused", ...refusal };
 }
 
+/** Refusals that say nothing about the order: nothing was saved, and it is still what the page shows. */
+const ORDER_UNTOUCHED: ReadonlySet<string> = new Set([
+  "ORDER_EDIT_UNAVAILABLE",
+  "SESSION",
+  "FORBIDDEN",
+]);
+
 /**
  * Only after an answer that says something about the order. Revalidating reads the edit page again in the same
- * response: with the API away, that read fails and takes the form, and its "Try again", with it.
+ * response: with the API away or the session over, that read fails and takes the form, and what was typed, with it.
  */
 function orderMoved(orderId: string): void {
   revalidatePath("/orders");
@@ -171,6 +178,6 @@ export async function saveOrderEditAction(formData: FormData): Promise<OrderEdit
   }
   const refusal = refusalOf(result);
   if (refusal === null) return { status: "lost" };
-  if (refusal.code !== "ORDER_EDIT_UNAVAILABLE") orderMoved(orderId);
+  if (!ORDER_UNTOUCHED.has(refusal.code)) orderMoved(orderId);
   return { status: "refused", ...refusal };
 }
