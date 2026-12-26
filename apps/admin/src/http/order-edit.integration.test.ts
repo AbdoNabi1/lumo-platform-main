@@ -8,11 +8,12 @@ import { PrismaOrderEditRepository } from "@platform/orders";
 import { InMemoryCarrierCredentialVault, type ShippingController } from "@platform/shipping";
 import { fakeRegistration } from "@platform/shipping/testing";
 import { logger } from "@platform/utils";
-import { adminStaff, HARNESS_TENANT as tenantId } from "./testing/orders-harness";
+import { adminStaff } from "./testing/orders-harness";
 import {
   refundHttpHarness,
   type HttpAnswer,
   type RefundHttpHarness,
+  type SentRequest,
 } from "./testing/refund-http-harness";
 import { controllerDriver, seedSingleVariantProduct } from "./testing/seed-catalog";
 
@@ -47,6 +48,8 @@ async function race(
 const BOTH = new Set([true, false]);
 const UNIT = 1_000;
 const TOTAL = 2 * UNIT;
+/** A shop of this run's own: the other suites write the harness shop's settings at the same time. */
+const tenantId = `shop-edit-${crypto.randomUUID().slice(0, 8)}`;
 
 const inner = <T>(facade: unknown, name: string): T => (facade as Record<string, T>)[name] as T;
 
@@ -59,6 +62,8 @@ describe.runIf(Boolean(databaseUrl))("editing an order on a real database", () =
   let products: ProductController;
   let warehouseId: string;
   const carrier = fakeRegistration();
+  const send = (method: "GET" | "POST", path: string, sent: SentRequest = {}) =>
+    h.send(method, path, { tenant: tenantId, ...sent });
 
   beforeAll(async () => {
     prisma = createTestPrismaClient(databaseUrl);
@@ -78,6 +83,11 @@ describe.runIf(Boolean(databaseUrl))("editing an order on a real database", () =
     fulfillment = inner(h.admin.fulfillment, "fulfillment");
     shipping = inner(h.admin.shipping, "shipping");
     products = h.admin.publicReads.products;
+    const methods = await h.payments.updateMerchantPaymentSettings({
+      tenantId,
+      enabledMethods: ["cod"],
+    });
+    expect(methods.status).toBe(200);
     // One location for the whole file: the hold goes to the one with most of the product.
     const registered = await h.admin.inventory.registerWarehouse(adminStaff, {
       tenantId,
@@ -127,15 +137,50 @@ describe.runIf(Boolean(databaseUrl))("editing an order on a real database", () =
     readonly lineId: string;
     readonly fulfillmentOrderId: string;
   }
+  /** A checkout order of two units whose cash is still to be collected. */
+  async function cashOrder({ productId, variantId }: Product) {
+    const address = { line1: "1 Main St", city: "Cairo", postalCode: "11511", country: "EG" };
+    const item = { productId, variantRef: variantId, sku: "sku", variantTitle: null, name: "Toy" };
+    const created = await h.orders.createFromCheckout({
+      tenantId,
+      checkoutRef: crypto.randomUUID(),
+      customerRef: "customer-1",
+      currency: "EGP",
+      items: [{ ...item, unitPriceAmountMinor: UNIT, quantity: 2 }],
+      billingAddress: address,
+      shippingAddress: address,
+      totals: {
+        subtotalMinor: TOTAL,
+        taxMinor: 0,
+        shippingMinor: 0,
+        discountMinor: 0,
+        totalMinor: TOTAL,
+      },
+    });
+    const { orderId } = created.body as { readonly orderId: string };
+    const opened = await h.payments.createIntentLifecycle({
+      tenantId,
+      orderRef: orderId,
+      provider: "cod",
+      amountMinor: TOTAL,
+      currency: "EGP",
+      allowStaffRecorded: false,
+    });
+    const { paymentIntentId } = opened.body as { readonly paymentIntentId: string };
+    const linked = await h.orders.recordCheckoutPayment({
+      tenantId,
+      orderId,
+      paymentRef: paymentIntentId,
+    });
+    expect(linked.status).toBe(200);
+    return { orderId, paymentIntentId };
+  }
+
   /** Two units, held in stock, on one fulfilment that has not shipped. */
   async function place(onHand = 5): Promise<Placed> {
     const bought = await product(onHand);
     const { productId, variantId } = bought;
-    const { orderId, paymentIntentId } = await h.paidOrder("cod", {
-      quantity: 2,
-      item: { productId, variantRef: variantId },
-      unpaid: true,
-    });
+    const { orderId, paymentIntentId } = await cashOrder(bought);
     const reserved = await stock.reserve({
       tenantId,
       ...bought,
@@ -166,7 +211,7 @@ describe.runIf(Boolean(databaseUrl))("editing an order on a real database", () =
   /** Previews the change now and answers the save of exactly that preview, not yet sent. */
   async function prepared(order: Placed, changes: Changes) {
     const body = { lines: [], add: [], ...changes };
-    const preview = await h.send("POST", `/orders/${order.orderId}/edits/preview`, { body });
+    const preview = await send("POST", `/orders/${order.orderId}/edits/preview`, { body });
     expect(preview.status).toBe(200);
     const seen = preview.body as {
       readonly orderVersion: number;
@@ -174,7 +219,7 @@ describe.runIf(Boolean(databaseUrl))("editing an order on a real database", () =
     };
     const attemptId = crypto.randomUUID();
     return (): Promise<HttpAnswer> =>
-      h.send("POST", `/orders/${order.orderId}/edits`, {
+      send("POST", `/orders/${order.orderId}/edits`, {
         body: {
           ...body,
           attemptId,
@@ -369,7 +414,7 @@ describe.runIf(Boolean(databaseUrl))("editing an order on a real database", () =
       const [answer, cancelled] = await Promise.all([
         first(save),
         after(() =>
-          h.send("POST", `/orders/${order.orderId}/cancel`, {
+          send("POST", `/orders/${order.orderId}/cancel`, {
             body: {
               attemptId: crypto.randomUUID(),
               reason: "customer",
@@ -402,17 +447,16 @@ describe.runIf(Boolean(databaseUrl))("editing an order on a real database", () =
         first(save),
         // Refused, or beaten to the payment's row: either way the old sum is not collected.
         after(() =>
-          h
-            .send("POST", `/payment-intents/${order.paymentIntentId}/cod-collection`, {
-              body: { collectedAmountMinor: TOTAL, currency: "EGP" },
-              headers: { "idempotency-key": crypto.randomUUID() },
-            })
-            .catch(() => ({ status: 409 })),
+          send("POST", `/payment-intents/${order.paymentIntentId}/cod-collection`, {
+            body: { collectedAmountMinor: TOTAL, currency: "EGP" },
+            headers: { "idempotency-key": crypto.randomUUID() },
+          }).catch(() => ({ status: 409 })),
         ),
       ]);
       const facts = await consistent(order);
       if (answer.status === 200) {
-        expect(collected.status).not.toBe(200);
+        // Refused by the payment, not lost on the way to it.
+        expect([200, 404]).not.toContain(collected.status);
         expect(facts).toMatchObject({ total: UNIT, payment: "created", edits: 1 });
       } else {
         expect(answer.body).toMatchObject({ code: "ORDER_NOT_EDITABLE", blockedBy: "payment" });
