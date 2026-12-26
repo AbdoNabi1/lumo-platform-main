@@ -226,6 +226,7 @@ describe("templates", () => {
     const result = await list.execute({ tenantId: TENANT });
     expect(result.ok && result.value.templates.map((t) => t.key)).toEqual([
       "order_confirmation",
+      "order_updated",
       "order_canceled",
       "order_refunded",
       "shipping_confirmation",

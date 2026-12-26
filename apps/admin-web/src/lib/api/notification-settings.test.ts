@@ -82,6 +82,30 @@ describe("reads", () => {
     expect(request(fetchMock).url).toBe("http://runtime.test/api/v1/notifications/templates");
   });
 
+  // Wave 3b-4b (D14): a newer API may list a template this page does not know yet.
+  it("leaves out a template whose key it does not know, and keeps the rest", async () => {
+    expect.hasAssertions();
+    const newer = { ...TEMPLATES[0]!, key: "something_new", variables: "not even read" };
+    stubFetch(jsonResponse(200, { templates: [TEMPLATES[0], newer, ...TEMPLATES.slice(1)] }));
+
+    expect(await api.fetchNotificationTemplates()).toEqual({
+      outcome: "ok",
+      templates: TEMPLATES,
+    });
+  });
+
+  it.each([
+    ["a known key with a bad shape", { ...TEMPLATES[0]!, enabled: "yes" }],
+    ["an unknown key that is not text", { ...TEMPLATES[0]!, key: 7 }],
+    ["an item without a key", { enabled: true }],
+    ["an item that is not an object", "order_updated"],
+  ])("still refuses the list for %s", async (_name, bad) => {
+    expect.hasAssertions();
+    stubFetch(jsonResponse(200, { templates: [...TEMPLATES, bad] }));
+
+    expect((await api.fetchNotificationTemplates()).outcome).toBe("error");
+  });
+
   it("reads the settings of a store with no email account (not_connected)", async () => {
     expect.hasAssertions();
     stubFetch(jsonResponse(200, SETTINGS_NOT_CONNECTED));

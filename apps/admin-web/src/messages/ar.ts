@@ -3515,6 +3515,7 @@ export const ar: Dictionary = {
     staffHint: "الإيميلات اللي فريقك بيستلمها.",
     templateNames: {
       order_confirmation: "تأكيد الطلب",
+      order_updated: "تعديل الطلب",
       order_canceled: "إلغاء الطلب",
       order_refunded: "استرداد الطلب",
       shipping_confirmation: "تأكيد الشحن",
@@ -3523,6 +3524,7 @@ export const ar: Dictionary = {
     },
     templateHints: {
       order_confirmation: "بتتبعت لما العميل يعمل طلب.",
+      order_updated: "بتتبعت لما تعدّل طلب وتختار تبلّغ العميل.",
       order_canceled: "بتتبعت لما الطلب يتلغي.",
       order_refunded: "بتتبعت لما يتم استرداد مبلغ.",
       shipping_confirmation: "بتتبعت لما الطلب يتشحن، ومعاها الأصناف المشحونة وبيانات التتبع.",

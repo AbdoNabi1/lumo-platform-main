@@ -3743,6 +3743,7 @@ export const en = {
     staffHint: "The emails your team gets.",
     templateNames: {
       order_confirmation: "Order confirmation",
+      order_updated: "Order updated",
       order_canceled: "Order canceled",
       order_refunded: "Order refunded",
       shipping_confirmation: "Shipping confirmation",
@@ -3751,6 +3752,7 @@ export const en = {
     },
     templateHints: {
       order_confirmation: "Sent when a customer places an order.",
+      order_updated: "Sent when you edit an order and choose to tell the customer.",
       order_canceled: "Sent when an order is canceled.",
       order_refunded: "Sent when a refund is issued.",
       shipping_confirmation:
