@@ -99,13 +99,15 @@ function bodyFrom(formData: FormData): OrderEditBody | null {
   const version = field(formData, "orderVersion");
   const total = field(formData, "expectedTotalMinor");
   const reason = field(formData, "reason").trim();
+  const notify = formData.get("notifyCustomer");
   if (
     changes === null ||
     !uuid(attemptId) ||
     !/^\d{1,15}$/.test(version) ||
     !/^\d{1,10}$/.test(total) ||
     Number(total) > MAX_AMOUNT_MINOR ||
-    reason.length > ORDER_EDIT_REASON_MAX
+    reason.length > ORDER_EDIT_REASON_MAX ||
+    (notify !== null && notify !== "true" && notify !== "false")
   ) {
     return null;
   }
@@ -115,6 +117,7 @@ function bodyFrom(formData: FormData): OrderEditBody | null {
     orderVersion: Number(version),
     expectedTotalMinor: Number(total),
     ...(reason === "" ? {} : { reason }),
+    ...(notify === null ? {} : { notifyCustomer: notify === "true" }),
   };
 }
 

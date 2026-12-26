@@ -14,8 +14,8 @@ import { ar } from "@/messages/ar";
 import { en, type Dictionary } from "@/messages/en";
 
 /**
- * Wave 3b-4b: the custom discount on the edit page, through the real page, form, dialog and server actions; only the API
- * calls and the session are stand-ins. Every test waits for the settled result on screen.
+ * Wave 3b-4b: the custom discount and the choice of telling the customer, through the real edit page, form, dialog and
+ * server actions; only the API calls and the session are stand-ins. Every test waits for the settled result on screen.
  */
 const mocks = vi.hoisted(() => ({
   fetchOrder: vi.fn(),
@@ -307,6 +307,7 @@ describe("adding and changing", () => {
       attemptId: expect.stringMatching(/^[0-9a-f-]{36}$/) as string,
       orderVersion: 3,
       expectedTotalMinor: 95_000,
+      notifyCustomer: true,
     });
   });
 
@@ -653,5 +654,102 @@ describe("in Arabic", () => {
     await pressSave(ar);
     expect(await screen.findByText(ar.orderEdit.saved)).toBeInTheDocument();
     expect(sent().discount).toEqual({ valueType: "percentage", value: 10, reason: null });
+  });
+});
+
+describe("the updated order for the customer", () => {
+  const box = (t: Dictionary = en) =>
+    screen.getByRole<HTMLInputElement>("checkbox", { name: t.orderEdit.notify });
+  const raise = async () => {
+    type(screen.getByLabelText(fill(k.quantity, { item: "Tee" })), "3");
+    await toCollect(155_000);
+  };
+  const unavailable = {
+    outcome: "error",
+    message: "x",
+    status: 503,
+    code: "ORDER_EDIT_UNAVAILABLE",
+  };
+
+  it("an API that says nothing of a discount: no box, and no choice is sent", async () => {
+    await show("older");
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    await raise();
+    await pressSave();
+    expect(await screen.findByText(k.saved)).toBeInTheDocument();
+    expect(sent()).not.toHaveProperty("notifyCustomer");
+  });
+
+  it("is ticked, says what it does, and goes with the save and never with the preview", async () => {
+    await show(null);
+    expect(box()).toBeChecked();
+    expect(why(box())).toBe(k.notifyHint);
+    await raise();
+    await pressSave();
+    expect(await screen.findByText(k.saved)).toBeInTheDocument();
+    expect(sent().notifyCustomer).toBe(true);
+    for (const [, changes] of mocks.previewOrderEdit.mock.calls) {
+      expect(changes).not.toHaveProperty("notifyCustomer");
+    }
+  });
+
+  it("unticked is sent as no", async () => {
+    await show(null);
+    fireEvent.click(box());
+    await raise();
+    await pressSave();
+    expect(await screen.findByText(k.saved)).toBeInTheDocument();
+    expect(sent().notifyCustomer).toBe(false);
+  });
+
+  it("is not a change: alone it saves nothing and asks nothing", async () => {
+    await show(null);
+    fireEvent.click(box());
+    blockedSave();
+    expect(why(save())).toBe(k.nothing);
+    await pressSave();
+    await settle();
+    expect(mocks.previewOrderEdit).not.toHaveBeenCalled();
+    expect(mocks.saveOrderEdit).not.toHaveBeenCalled();
+  });
+
+  it("belongs to the attempt: another choice is another attempt, and needs no new preview", async () => {
+    await show(null);
+    await raise();
+    mocks.saveOrderEdit.mockResolvedValue(unavailable);
+    await pressSave();
+    await pressSave();
+    expect(sent(1).attemptId).toBe(sent(0).attemptId);
+    fireEvent.click(box());
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(save()).not.toHaveAttribute("aria-disabled");
+    await pressSave();
+    expect(sent(2).notifyCustomer).toBe(false);
+    expect(sent(2).attemptId).not.toBe(sent(0).attemptId);
+    expect(mocks.previewOrderEdit).toHaveBeenCalledTimes(1);
+  });
+
+  it("after a lost answer the box is locked, and Try again sends the same choice", async () => {
+    await show(null);
+    fireEvent.click(box());
+    await raise();
+    mocks.saveOrderEdit.mockResolvedValueOnce({ outcome: "error", message: "down" });
+    await pressSave();
+    expect(await screen.findByRole("alert")).toHaveTextContent(k.lost);
+    expect(box()).toBeDisabled();
+    expect(box()).not.toBeChecked();
+    await act(async () => {
+      fireEvent.click(button(k.retry));
+    });
+    expect(await screen.findByText(k.saved)).toBeInTheDocument();
+    expect(sent(1)).toEqual(sent(0));
+    expect(sent(1).notifyCustomer).toBe(false);
+  });
+
+  it("in Arabic", async () => {
+    mocks.locale = "ar";
+    await show(null);
+    expect(box(ar)).toBeChecked();
+    expect(why(box(ar))).toBe(ar.orderEdit.notifyHint);
   });
 });

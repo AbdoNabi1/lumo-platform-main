@@ -15,6 +15,7 @@ import { Button, Card, CardContent, CardHeader, CardTitle, Input, Label } from "
 import { previewOrderEditAction, saveOrderEditAction } from "@/app/orders/edit-actions";
 import { DraftProductPicker } from "@/components/draft-orders/draft-product-picker";
 import { MAX_QUANTITY } from "@/components/draft-orders/product-line";
+import { CheckboxRow } from "@/components/products/editor/field";
 import type { Locale } from "@/lib/i18n";
 import { newItemId } from "@/lib/online-store/new-item-id";
 import {
@@ -101,6 +102,7 @@ export function OrderEditForm({
     feeError: `${id}-fee-error`,
     discount: `${id}-discount`,
     discountError: `${id}-discount-error`,
+    notifyHint: `${id}-notify-hint`,
     reason: `${id}-reason`,
     reasonHint: `${id}-reason-hint`,
     status: `${id}-status`,
@@ -110,10 +112,11 @@ export function OrderEditForm({
   const [lines, setLines] = useState(facts.lines);
   const [feeText, setFeeText] = useState(() => fromMinorUnits(shippingMinor, currency));
   const [reason, setReason] = useState("");
-  // absent from an older API: none is shown, and none is ever sent
-  const offersDiscount = facts.customDiscount !== undefined;
+  // the discount and the mail came with the same API: from an older one neither is shown, nor ever sent
+  const offered = facts.customDiscount !== undefined;
   const onOrder = termsOf(facts.customDiscount ?? null);
   const [discount, setDiscount] = useState(onOrder);
+  const [notify, setNotify] = useState(true);
   const [shown, setShown] = useState<Shown | null>(null);
   const [retries, setRetries] = useState(0);
   const [lock, setLock] = useState<Lock | null>(null);
@@ -321,7 +324,9 @@ export function OrderEditForm({
     if (why !== null || sending.current || basis === null || preview === undefined) return;
     const staffReason = reason.trim();
     const total = preview.after.totalMinor;
-    const asked = JSON.stringify([basis, staffReason, total]);
+    // not a change of the order, but part of what this attempt asks
+    const tell = offered ? String(notify) : null;
+    const asked = JSON.stringify([basis, staffReason, total, tell]);
     if (attempt.current?.basis !== asked) attempt.current = { basis: asked, id: newItemId() };
     const data = new FormData();
     data.set("orderId", orderId);
@@ -330,6 +335,7 @@ export function OrderEditForm({
     data.set("expectedTotalMinor", String(total));
     data.set("changes", basis);
     data.set("reason", staffReason);
+    if (tell !== null) data.set("notifyCustomer", tell);
     data.set(PAGE_TENANT_FIELD, identity.tenantId ?? "");
     data.set(PAGE_PRINCIPAL_FIELD, identity.principalId ?? "");
     send({ data, basis });
@@ -418,7 +424,7 @@ export function OrderEditForm({
           </CardContent>
         </Card>
 
-        {offersDiscount && (
+        {offered && (
           <OrderEditDiscountCard
             discount={discount}
             onOrder={onOrder}
@@ -556,6 +562,23 @@ export function OrderEditForm({
           <p id={ids.status} role="status" tabIndex={-1} className={saved ? "text-sm" : "sr-only"}>
             {saved ? k.saved : ""}
           </p>
+          {offered && (
+            <div className="flex flex-col gap-1">
+              <CheckboxRow
+                label={k.notify}
+                checked={notify}
+                disabled={locked}
+                aria-describedby={ids.notifyHint}
+                onChange={(event) => {
+                  setNotify(event.target.checked);
+                  touch();
+                }}
+              />
+              <p id={ids.notifyHint} className="text-muted-foreground text-xs">
+                {k.notifyHint}
+              </p>
+            </div>
+          )}
           <Button
             id={ids.save}
             type="submit"

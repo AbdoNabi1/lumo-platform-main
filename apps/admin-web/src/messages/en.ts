@@ -1044,6 +1044,8 @@ export const en = {
     retry: "Try again",
     promotions:
       "Promotions aren't checked again. Each line keeps its discount, and it shrinks if you lower the quantity.",
+    notify: "Send the customer the updated order",
+    notifyHint: "Sent by email, if the customer has one. Your reasons aren't in it.",
     /** Wave 3b-4b: a discount staff give by hand. */
     custom: {
       title: "Discount",

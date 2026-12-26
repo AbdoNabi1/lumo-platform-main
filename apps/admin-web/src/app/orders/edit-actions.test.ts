@@ -113,6 +113,8 @@ describe("the posted edit", () => {
     ["expectedTotalMinor", "1e3"],
     ["expectedTotalMinor", "2147483648"],
     ["reason", "x".repeat(501)],
+    ["notifyCustomer", "yes"],
+    ["notifyCustomer", ""],
   ])("%s = %s: not sent", async (name, value) => {
     expect(await saveOrderEditAction(form({ [name]: value }))).toEqual({
       status: "refused",
@@ -127,6 +129,21 @@ describe("the posted edit", () => {
     await saveOrderEditAction(form({ changes: JSON.stringify(changes) }));
     expect(mocks.previewOrderEdit).toHaveBeenCalledWith(ORDER, changes);
     expect(mocks.saveOrderEdit).toHaveBeenCalledWith(ORDER, expect.objectContaining(changes));
+  });
+
+  it.each([true, false])("the choice to tell the customer (%s) is sent", async (notify) => {
+    await saveOrderEditAction(form({ notifyCustomer: String(notify) }));
+    expect(mocks.saveOrderEdit).toHaveBeenCalledWith(
+      ORDER,
+      expect.objectContaining({ notifyCustomer: notify }),
+    );
+  });
+
+  it("a preview takes no choice to tell the customer", async () => {
+    expect(await previewOrderEditAction(ORDER, { ...good, notifyCustomer: true })).toMatchObject({
+      status: "refused",
+    });
+    expect(mocks.previewOrderEdit).not.toHaveBeenCalled();
   });
 
   it("sends exactly the edit, the reason trimmed", async () => {

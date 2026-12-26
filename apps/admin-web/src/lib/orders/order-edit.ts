@@ -137,6 +137,8 @@ export interface OrderEditBody extends OrderEditChanges {
   readonly orderVersion: number;
   readonly expectedTotalMinor: number;
   readonly reason?: string;
+  /** Whether the customer is mailed the updated order; absent is no. */
+  readonly notifyCustomer?: boolean;
 }
 
 export interface OrderEditTotals {
