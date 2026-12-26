@@ -212,3 +212,47 @@ describe("HoldOrderUnits", () => {
     expect(t.saveCount()).toBe(0);
   });
 });
+
+describe("HoldOrderUnits.shortagesIn: what a hold would refuse, without holding anything", () => {
+  const ask = async (t: App, asked: readonly HoldUnits[]) => {
+    const result = await new HoldOrderUnits({
+      items: t.items,
+      idGenerator: t.app.deps.idGenerator,
+      clock: t.app.deps.clock,
+    }).shortagesIn(
+      { tenantId: TENANT_A, orderRef: ORDER, locationIds: [W1, W2], units: asked },
+      undefined,
+    );
+    if (!result.ok) throw result.error;
+    return result.value;
+  };
+
+  it("names the lines a hold would name, and writes nothing", async () => {
+    const t = buildCommitApp();
+    const held = await seed(t, 1, V1, W1, 3, { [ORDER]: 2 });
+    const free = await seed(t, 2, V2A, W1, 9, {}, P2);
+    const versions = [(await t.row(held))?.version, (await t.row(free))?.version];
+    expect(await ask(t, [units(P1, V1, 2), units(P2, V2A, 4)])).toEqual([
+      { productId: P1, variantId: V1, requested: 2, available: 1 },
+    ]);
+    expect(t.saveCount()).toBe(0);
+    expect([(await t.row(held))?.version, (await t.row(free))?.version]).toEqual(versions);
+    expect([await on(t, held), await on(t, free)]).toEqual([
+      [2, 2, 1],
+      [0, 0, 0],
+    ]);
+  });
+
+  it("answers nothing when every line fits", async () => {
+    const t = buildCommitApp();
+    await seed(t, 1, V1, W1, 3);
+    expect(await ask(t, [units(P1, V1, 3)])).toEqual([]);
+    expect(t.saveCount()).toBe(0);
+  });
+
+  it("refuses a bad input as the hold does", async () => {
+    const t = buildCommitApp();
+    await seed(t, 1, V1, W1, 5);
+    await expect(ask(t, [units(P1, V1, 0)])).rejects.toBeInstanceOf(ValidationError);
+  });
+});

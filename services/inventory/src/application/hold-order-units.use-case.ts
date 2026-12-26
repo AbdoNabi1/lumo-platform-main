@@ -51,6 +51,13 @@ export interface HoldOrderUnitsDeps {
   readonly clock: Clock;
 }
 
+interface Plan {
+  /** The rows to save, already holding the units. */
+  readonly changed: ReadonlySet<InventoryItem>;
+  readonly shortages: readonly StockShortage[];
+  readonly held: number;
+}
+
 const byId = (a: InventoryItem, b: InventoryItem): number =>
   a.id.toString() < b.id.toString() ? -1 : a.id.toString() > b.id.toString() ? 1 : 0;
 
@@ -71,6 +78,25 @@ export class HoldOrderUnits {
     input: HoldOrderUnitsInput,
     tx: unknown,
   ): Promise<Result<{ readonly held: number }, DomainError>> {
+    const planned = await this.plan(input, tx);
+    if (!planned.ok) return err(planned.error);
+    const { changed, shortages, held } = planned.value;
+    if (shortages.length > 0) return err(new StockShortageError(shortages));
+    for (const row of [...changed].sort(byId)) await this.deps.items.save(row, input.tenantId, tx);
+    return ok({ held });
+  }
+
+  /** The lines `executeIn` would refuse as short now. Reads only: nothing is saved. */
+  async shortagesIn(
+    input: HoldOrderUnitsInput,
+    tx: unknown,
+  ): Promise<Result<readonly StockShortage[], DomainError>> {
+    const planned = await this.plan(input, tx);
+    return planned.ok ? ok(planned.value.shortages) : err(planned.error);
+  }
+
+  /** The hold worked out on this call's own copies of the rows; saving them is the caller's step. */
+  private async plan(input: HoldOrderUnitsInput, tx: unknown): Promise<Result<Plan, DomainError>> {
     const invalid = validate(input);
     if (invalid !== null) return err(invalid);
 
@@ -98,9 +124,7 @@ export class HoldOrderUnits {
       changed.add(row);
       held += taken;
     }
-    if (shortages.length > 0) return err(new StockShortageError(shortages));
-    for (const row of [...changed].sort(byId)) await this.deps.items.save(row, input.tenantId, tx);
-    return ok({ held });
+    return ok({ changed, shortages, held });
   }
 
   private holdOn(row: InventoryItem, orderRef: string, units: number): void {
