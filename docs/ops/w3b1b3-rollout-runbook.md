@@ -1,6 +1,14 @@
 # Wave 3b-1b-3 rollout runbook
 
-Code references are to `8471c6c8`. **UNVERIFIED** marks what was not checked against a running system.
+Code references are to `8471c6c8`; the `page.tsx` line numbers are those of `morbeh/w3b1b3-review-fixes`.
+**UNVERIFIED** marks what was not checked against a running system.
+
+**Release commit.** PR #42 is already merged: `10eae9fe` (tree `565819648264c95d9df4fee8217d73dfe7e76dd2`, the same tree as
+its head `4e79553c`). The catch-up review held that tree, so it does **not** ship. The merge of
+`morbeh/w3b1b3-review-fixes` into `main` **replaces** it and is the only commit deployed after the bridge:
+
+> `<RELEASE_SHA>` = `____________________` (fill in after that merge)
+
 Owner queries: `w3b1b3-owner-counts.sql` (blocks 1–9). Rehearsed by the lead on 2026-12-23 on a disposable local Postgres 16 holding the
 92 earlier migrations: blocks 1–5 before and after, the apply script, a blocked apply (it gave up on `lock timeout` and changed nothing), a
 second apply ("already exists", nothing changed), and blocks 6–8 on a copy with a fault planted for each (each one listed it). Supabase
@@ -18,8 +26,8 @@ What ships: returns that match the order (checked lines, several returns per ord
 
 **Order (the only supported one):**
 gates → owner checks → hold `runtime-api` + `admin-web` + `storefront` → **bridge worker** → verify → **migration** →
-verify + restart bridge → merge → **full worker** → **runtime-api** → old API instances REMOVED → **admin-web** →
-storefront → after-checks.
+verify + restart bridge → verify the pinned release tree → **full worker** → **runtime-api** → old API instances REMOVED →
+**admin-web** → storefront → after-checks.
 
 A failed or unexpected result **stops** the release. Nothing is improvised.
 
@@ -42,21 +50,26 @@ against production.
 
 ## 2. Gates (all true before anything)
 
-- [ ] CI on the pinned head of PR #42 is fully green. (`8471c6c8` was 13 of 13; the final head needs its own run.)
-- [ ] The head contains the React patch (`patches/`, PR #44, in `main` since `ac4eb69a`): without it a saved action may not show until a reload.
+- [ ] `morbeh/w3b1b3-review-fixes` is reviewed, merged into `main`, and `<RELEASE_SHA>` is written above. **Nothing is
+      deployed from any other commit:** not the tip of `main`, which moves, and not a branch tip.
+- [ ] `git rev-parse <RELEASE_SHA>^{tree}` equals the tree that was reviewed (record both). A difference → stop.
+- [ ] CI on `<RELEASE_SHA>` is fully green.
+- [ ] `<RELEASE_SHA>` contains the React patch (`patches/`, PR #44, in `main` since `ac4eb69a`): without it a saved action may
+      not show until a reload.
 - [ ] The DB Integration job log shows these files **executed** (non-zero counts, none skipped). Record each count:
       `apps/admin/src/infrastructure/cross-context/{return-restock-coordinator,returns-create,returns-order-facts.adapter}.integration.test.ts`,
       `apps/runtime/src/consumers/inventory-shipment-commit.consumers.integration.test.ts`,
       `services/inventory/src/infrastructure/{prisma-inventory-adjustment-log,prisma-restock-returned-items,prisma-stock-write}.integration.test.ts`,
       `services/returns/src/infrastructure/{prisma-return-request-repository,prisma-return-request-repository.scoped}.integration.test.ts`.
-- [ ] Final full-range review approved; browser acceptance passed on a build that contains the final admin-web code and the
-      React patch; this runbook committed; PR #42 out of draft.
-- [ ] Opus records the **release-head SHA** and the migration blob id
-      (`git rev-parse <SHA>:packages/db/prisma/schema/migrations/20261214000000_returns_restock/migration.sql`; at `8471c6c8`
-      it is `62d4bc03721e9f43164a80184207e654ff4b7fca`). Nothing is pushed to the branch after that.
-- [ ] Bridge commit `8f003d4c` is still a fast-forward of the deploy branch, and an ancestor of the release head
-      (`git merge-base --is-ancestor`). Today the deploy branch `morbeh/w0-w17-w12` is at `0d772ea2`.
-      `0d772ea2..8f003d4c` changes only the worker's schema probe and tests. **The bridge is not on `main` and not deployed.**
+- [ ] Final full-range review approved, and the browser paths the fixes changed (a lost refund answer; then a returns list,
+      and an order, that cannot be read) rerun on a build of `<RELEASE_SHA>`; this runbook committed.
+- [ ] Migration blob:
+      `git rev-parse <RELEASE_SHA>:packages/db/prisma/schema/migrations/20261214000000_returns_restock/migration.sql`
+      is `62d4bc03721e9f43164a80184207e654ff4b7fca`, as at `10eae9fe`. Anything else → stop.
+- [ ] Bridge commit `8f003d4c` is still a fast-forward of the deploy branch, and an ancestor of `<RELEASE_SHA>`
+      (`git merge-base --is-ancestor`). At last record the deploy branch `morbeh/w0-w17-w12` is at `0d772ea2`.
+      `0d772ea2..8f003d4c` changes only the worker's schema probe and tests. **The bridge is an ancestor of `main`** (it is
+      inside `10eae9fe`) and, at last record, not deployed (**UNVERIFIED**).
 
 ## 3. Owner steps before the release
 
@@ -94,20 +107,24 @@ Read and screenshot, before any push:
 
 1. Source repo, branch and trigger of **every** service. Last record (2026-12-20): `runtime-api`, `worker`, `admin-web`
    **and `storefront`** all deploy from `morbeh/w0-w17-w12`. **UNVERIFIED today, in particular `admin-web`.** If
-   `admin-web` builds another branch (for example `main`), then the merge in step 7 is what would deploy it: the hold below
-   must be in place either way.
+   `admin-web` (or any other service) builds `main`, **stop** and report before going on: `main` already carries this wave
+   (`10eae9fe`), so that service may already be running it.
 2. ACTIVE deployment id and SHA of every service (the rollback targets).
 3. **Pre-deploy command** on `runtime-api` must be empty. `infrastructure/railway/runtime-api.railway.json:8` still records
    `prisma migrate deploy`; the dashboard is what counts. If it is set, clear it or stop.
 4. `RAILWAY_DEPLOYMENT_OVERLAP_SECONDS=0` on API and worker; `RAILWAY_DEPLOYMENT_DRAINING_SECONDS` 30 (API), 90 (worker).
-5. `AUTH_MODE` on `runtime-api` (section 10), and `PARTIAL_FULFILLMENT_ENABLED` (record it; this release does not touch it).
+5. `AUTH_MODE` on `runtime-api` **and** `admin-web`: both `native` (section 10). And `PARTIAL_FULFILLMENT_ENABLED` (record
+   it; this release does not touch it).
 6. The public hostnames of the admin site and the API (`<ADMIN_HOST>`, `<API_HOST>` below).
 
 **Hold** `runtime-api`, `admin-web` and `storefront`: disconnect the branch trigger or turn automatic deployments off,
 reload the page and confirm. If Railway offers neither, stop. `worker` stays connected.
 
+**Before every move of the deploy branch** (steps 5.1 and 7.3), read every service's trigger and hold again. Anything not
+as recorded → stop: the push is what deploys.
+
 Railway stages every change until **Apply changes → Deploy**. Reconnecting a source builds the branch tip, and its branch
-list defaults to `main`: always pick `morbeh/w0-w17-w12`.
+list defaults to `main`: always pick `morbeh/w0-w17-w12`, and check the deployment's SHA. Never point a service at `main`.
 
 **If a build fails.** PR #44 changed the dependency stage of all five Dockerfiles. CI built only the runtime image; admin-web, storefront,
 platform-admin and collector were never built in full on Linux, so the first deploy build of each is the proof. A failed build replaces nothing: the
@@ -119,7 +136,8 @@ running version keeps serving. Do not start the next service. Read the build log
 The bridge accepts both the old and the new shape of the stock ledger. A worker without it, restarted after the migration,
 stops processing shipments and cancellations (`shipment-commit-schema.ts:62-69`).
 
-1. Fast-forward `morbeh/w0-w17-w12` from `0d772ea2` to `8f003d4c` (no force). Only the worker deploys.
+1. Read the triggers and holds again (section 4). Then fast-forward `morbeh/w0-w17-w12` from `0d772ea2` to `8f003d4c` (no
+   force). Only the worker deploys.
 2. **Smoke (no money):**
    - `worker` has exactly one ACTIVE deployment at `8f003d4c`; the previous one is **REMOVED** (every replica).
    - Log `worker.consumers_registered` (`worker.ts:141`), `transport: postgres`, `delivery: direct`, listing
@@ -208,17 +226,19 @@ The old API keeps working on the new database (the new columns are optional to i
 
 ## 7. Full worker — Opus
 
-1. Merge PR #42 to `main`; record the **merge SHA**. Check the migration blob at the merge SHA equals the pinned one.
-2. Confirm no held service started a deployment.
-3. Fast-forward `morbeh/w0-w17-w12` to the merge SHA (no force). The worker deploys.
-4. **Smoke:** the same list as step 5 at the merge SHA, old deployment REMOVED. This worker also requires the column
+1. Nothing is merged now. Check `<RELEASE_SHA>` once more: its tree is the reviewed one and its migration blob is the
+   pinned one (section 2).
+2. Read every trigger and hold again (section 4) and confirm that no held service started a deployment.
+3. Fast-forward `morbeh/w0-w17-w12` to exactly `<RELEASE_SHA>` (no force), never to whatever `main` is by now. The worker
+   deploys.
+4. **Smoke:** the same list as step 5 at `<RELEASE_SHA>`, old deployment REMOVED. This worker also requires the column
    `return_request_id` (`shipment-commit-schema.ts:27-37`); a `schema_missing` line means stop.
 
 The worker does not check the new constraints, indexes or row security. BLOCK 4 is the only proof of those.
 
 ## 8. runtime-api, and draining the old one — Opus
 
-1. Deploy the merge SHA on `runtime-api` (reconnect the source, or deploy that exact commit).
+1. Deploy `<RELEASE_SHA>` on `runtime-api` (reconnect the source, or deploy that exact commit).
 2. **Smoke, no money, no writes.** All `GET`:
 
    | Request on `https://<API_HOST>`                                               | Expected                                                                                      |
@@ -228,10 +248,11 @@ The worker does not check the new constraints, indexes or row security. BLOCK 4 
    | `/api/v1/no-such-route` (control)                                             | 404                                                                                           |
    | `/api/v1/orders/00000000-0000-4000-8000-000000000000/returns` without sign-in | **401** (404 = old build still serving). If the control is also 401, this test proves nothing |
 
-3. **Drain:** exactly one ACTIVE `runtime-api` deployment at the merge SHA, every earlier one **REMOVED**. A new ACTIVE row
+3. **Drain:** exactly one ACTIVE `runtime-api` deployment at `<RELEASE_SHA>`, every earlier one **REMOVED**. A new ACTIVE row
    alone, or the configured draining seconds, is not proof.
-   _Fallback if the old one does not reach REMOVED:_ remove it by hand, wait for REMOVED, check `/healthz` no longer
-   answers 200, then deploy. This is the only case with downtime.
+   _Fallback if the old one does not reach REMOVED:_ stop **all** serving `runtime-api` deployments, the new one included
+   (remove each by hand), wait until every one is REMOVED, check `/healthz` no longer answers 200, then deploy
+   `<RELEASE_SHA>` again. While the new one is serving, health cannot go dark. This is the only case with downtime.
 4. **Signed-in reads** (if Opus has a signed-in session that can read the API; otherwise check through the screens in step 9):
    - `GET /api/v1/orders/<order with a return>/returns` → 200, `"returnsUiVersion":"w3b1b3"` (`returns-routes.ts:376-378`).
    - No `actorLabel` contains `@` or equals its `actorId` (`returns-routes.ts:231-237`).
@@ -247,9 +268,10 @@ inspection is refused (quantity now required, `:44`), old "receive" records some
 
 ## 9. admin-web, storefront — Opus
 
-1. Only after step 8.3. Deploy the merge SHA on `admin-web`; one ACTIVE, old REMOVED; reconnect its trigger.
+1. Only after step 8.3. Deploy `<RELEASE_SHA>` on `admin-web`; one ACTIVE, old REMOVED; reconnect its trigger.
 2. **Web health:** `curl -sS -i https://<ADMIN_HOST>/api/healthz` must be a direct **200**, `content-type: application/json`,
-   body `{"status":"ok"}`, **no `Location` header**, and not served from a cache (no `Age` above 0, no cache `HIT` header).
+   body exactly `{"status":"ok"}` (the screens accept nothing else), **no `Location` header**, and not served from a cache
+   (no `Age` above 0, no cache `HIT` header).
    The screens rely on this before refreshing after a lost answer (`when-reachable.ts`); the route calls nothing else
    (`apps/admin-web/src/app/api/healthz/route.ts`), so it says **nothing** about orders, the API or Payments. If an edge
    redirects it or returns HTML, fix the routing before reopening returns.
@@ -262,7 +284,9 @@ inspection is refused (quantity now required, `:44`), old "receive" records some
    two hostnames (Workers, load-balancer retry or hedging rules). The repo has no automatic write retry
    (`apps/admin-web/src/lib/api/client.ts`) and no retry rule in `infrastructure/caddy/Caddyfile`. Live settings
    **UNVERIFIED**.
-5. Reconnect `storefront` (this wave changes only its tests); check the shop's home page and cart load.
+5. Deploy `<RELEASE_SHA>` on `storefront`; one ACTIVE, old REMOVED; reconnect its trigger. Its source changes are tests
+   only, but it **runs the patched React runtime** (`patches/`, copied in by `web.Dockerfile`): check the shop's home page
+   loads and adding to and removing from the cart shows without a reload.
 6. Tell staff to **reload** every open admin page, then lift the freeze (O8).
 
 **Write test (optional, moves real stock, no money).** Only on a test order the owner designates, already shipped, with the
@@ -299,15 +323,13 @@ No new permission names. New routes reuse existing ones (`returns.admin-controll
 **Never switch `AUTH_MODE` to `ory` as a rollback.** Browser tests on 2026-12-23 showed that sign-in then loops (the middleware gates `/icon.svg`) and
 the returns screen turns every change off (Ory tokens carry no `tenant_id`), although `infrastructure/railway/README.md:347` still documents that switch.
 
-Where the rights come from depends on `AUTH_MODE` on `runtime-api` (`composition.ts:344-401`):
+**Before rollout, confirm `AUTH_MODE=native` on both `runtime-api` (`composition.ts:344-401`) and `admin-web`
+(`lib/auth/native.ts:12`).** The ledger indicates it; **UNVERIFIED**. If either is not `native`, this is a no-go.
 
-- **`native`** (the ledger indicates this; **UNVERIFIED**): the table in `packages/auth/src/role-table-access-control.ts:42-53`,
-  narrowed by the member's current role. Nothing to seed; existing roles already work.
-- **`ory` with `KETO_READ_URL`:** grants are stored in Ory. `scripts/ops/seed-ory-network.mjs:99-100` grants only
-  `returns:create` and `returns:read`. Before release, check the admin account holds the other return grants **and
-  `payments:refund`**; if not, stop — Opus prepares the grants and the owner approves running them.
-- **`ory` without `KETO_READ_URL`** (only boots with `APP_ENV=local`): the API allows every signed-in user everything; only
-  the screens hide buttons. Raise this with the owner; do not treat the table as enforced.
+- **`native`:** rights come from the table in `packages/auth/src/role-table-access-control.ts:42-53`, narrowed by the
+  member's current role. Nothing to seed; existing roles already work.
+- **`ory`:** checking or adding Ory grants does **not** make it releasable. Sign-in loops (the middleware gates `/icon.svg`)
+  and the returns screen turns every change off (no `tenant_id` in the token), whatever the grants are.
 
 ## 11. A refund decision with no confirmed money
 
@@ -355,9 +377,9 @@ reconcile marker (`return-restock-coordinator.ts:93-100`, `order-shipment-settle
 
 | Situation                                                         | What happens                                                                                                                                                                               | What to conclude                                                                                         |
 | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------- |
-| New web, order loads, new list route 404                          | treated as an old API: one return, **read-only** (`page.tsx:76-77`, `api/returns.ts:90-106`)                                                                                               | no changes until the API is updated                                                                      |
-| New web, list answer malformed, another version, or another order | "couldn't load this order's returns"                                                                                                                                                       | unavailable, not "old server"                                                                            |
-| New web, order itself does not load                               | error page with "check Payments" note (`page.tsx:58`)                                                                                                                                      | reconnect, retry                                                                                         |
+| New web, order loads, new list route 404                          | treated as an old API: one return, **read-only** (`page.tsx:80-81`, `api/returns.ts:90-106`)                                                                                               | no changes until the API is updated                                                                      |
+| New web, list answer malformed, another version, or another order | "couldn't load this order's returns", with the "check Payments" sentence on a fresh load                                                                                                   | unavailable, not "old server"                                                                            |
+| New web, order itself does not load, or its body is cut off       | error page with "check Payments" note (`page.tsx:62`)                                                                                                                                      | reconnect, retry                                                                                         |
 | **Old API**, history                                              | it ignores `includeOrderReturns`. At `0d772ea2` it filters **only** shipment rows, so after a restock it sends return rows anyway, and an **old web** then fails to load the whole history | an empty, partial or failed history is **not** evidence that no stock changed. Read the ledger (BLOCK 9) |
 | **Old API**, staff names                                          | may send an email or a staff id as the name; the new web hides emails but cannot recognise an id without the actor id                                                                      | do not trust such a "name"; keep API before web                                                          |
 | **Old API**, accept                                               | answers "accepted / restock" and moves **no stock**                                                                                                                                        | no returns writes against an old API, ever                                                               |
@@ -383,11 +405,14 @@ reconcile marker (`return-restock-coordinator.ts:93-100`, `order-shipment-settle
 
 ## 16. Go / no-go
 
-**Go** only if all are true: section 2 gates · O2, O3 answered as expected · holds confirmed · bridge verified · quiet check
+**Go** only if all are true: section 2 gates · `AUTH_MODE=native` on web and API · O2, O3 answered as expected · holds
+confirmed · bridge verified · quiet check
 0/0 · `migration_ok` and 0/0 data · bridge restarted and verified · full worker verified · API verified and old instances
 REMOVED · permissions settled (section 10).
 
-**No-go / stop:** a skipped or missing gated test file; an active pre-deploy migration command; no way to hold a service;
+**No-go / stop:** `<RELEASE_SHA>` not filled in, or a deployment at any other commit after the bridge; `AUTH_MODE` not
+`native`; a service that builds `main`; a skipped or missing gated test file; an active pre-deploy migration command; no
+way to hold a service;
 `schema_missing` or `delivery_withheld`; any unexpected SQL result; old API not REMOVED.
 
 **Stays off or unreleased:** carrier return-to-origin restock; customer notices about returns; exchanges and replacements
@@ -398,7 +423,7 @@ Finance postings for restock; alerts on reconcile failures; `PARTIAL_FULFILLMENT
 
 | Item                                                             | Value |
 | ---------------------------------------------------------------- | ----- |
-| Release-head SHA / merge SHA / migration blob                    |       |
+| `<RELEASE_SHA>`, its tree, migration blob                        |       |
 | CI run URLs and gated counts                                     |       |
 | BLOCK 1, BLOCK 2 (and 6, 7 if run)                               |       |
 | Services: source, previous deployment ids, variables, holds      |       |

@@ -91,7 +91,15 @@ export function ReturnsBoard({
     </Card>
   );
 
-  if (shown === null) return notice(copy.unavailable);
+  if (shown === null) {
+    // no owner is mounted to say anything of a saved attempt: a lost refund must still be checked first
+    return (
+      <>
+        {notice(copy.unavailable)}
+        <p className="text-muted-foreground text-sm">{copy.refundUnread}</p>
+      </>
+    );
+  }
 
   const names = Object.fromEntries(orderLines.map((line) => [canonicalRef(line.ref), line]));
   const lines: readonly CreateLine[] = shown.returnable.map((line) => {

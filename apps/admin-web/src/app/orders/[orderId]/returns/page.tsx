@@ -32,7 +32,11 @@ export default async function OrderReturnsPage({ params }: OrderReturnsPageProps
   const user = await getCurrentUser();
   const { orderId } = await params;
 
-  const orderResult = await fetchOrder(orderId);
+  // a body cut off on the way rejects instead of answering: the same panel, with its Payments note
+  const orderResult = await fetchOrder(orderId).catch(() => ({
+    outcome: "error" as const,
+    message: t.orderDetail.error,
+  }));
 
   if (orderResult.outcome !== "ok") {
     const icon =

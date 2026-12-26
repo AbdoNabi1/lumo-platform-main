@@ -23,6 +23,7 @@ import {
   returnJson,
   returnListJson,
 } from "@/lib/returns/test-fixtures";
+import type * as Orders from "@/lib/api/orders";
 import type * as Pending from "@/lib/returns/pending-operation";
 import type * as Actions from "./actions";
 import { ar } from "@/messages/ar";
@@ -212,6 +213,7 @@ beforeEach(() => {
   api.submitResolution.mockResolvedValue({ outcome: "unknown" });
 });
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -748,6 +750,8 @@ describe("the answer of the action itself is lost", () => {
     await answeredWith(guard.refundCheckPayments);
     const { key } = onlyRecord(storage);
     expect(panel()).not.toHaveTextContent(copy.ifRefund);
+    // the notice already says it: once on the page
+    expect(document.body.textContent!.match(/Payments/g)).toHaveLength(1);
     await press(button(ops.dismiss));
     expect(panel()).toHaveTextContent(copy.ifRefund);
     view.unmount();
@@ -882,44 +886,71 @@ describe("an order that cannot be read after a lost refund", () => {
     await send();
     await answeredWith(guard.refundCheckPayments);
     await act(() => refreshed);
+    await digestsSettled();
+    expect(posts()).toHaveLength(1);
+    expect(storage.data.size).toBe(1);
+    expect(mocks.refresh).toHaveBeenCalledTimes(1);
     return view;
   }
 
-  it.each<["en" | "ar", "the refresh after the loss" | "Check again"]>([
-    ["en", "the refresh after the loss"],
-    ["ar", "the refresh after the loss"],
-    ["en", "Check again"],
-    ["ar", "Check again"],
-  ])("keeps the Payments guidance in %s on %s, and the attempt", async (locale, path) => {
-    const t = locale === "ar" ? ar : en;
-    const view = await lose();
-    const kept = [...storage.data.entries()];
-    if (path === "Check again") {
-      const again = nextRefresh();
-      await press(within(panel()!).getByRole("button", { name: ops.checkAgain }));
-      await act(() => again);
-    }
-    mocks.locale = locale;
-    mocks.fetchOrder.mockResolvedValueOnce(down);
-    await reread(view);
-    expect(screen.getByText(t.returnScreen.refundUnread)).toBeInTheDocument();
-    expect(screen.getByText(t.orderDetail.error)).toBeInTheDocument();
-    // nothing of the order, no amount, and no claim that anything was sent
-    expect(document.body).not.toHaveTextContent(ORDER.orderNumber);
-    expect(document.body).not.toHaveTextContent("12.50");
-    await digestsSettled();
-    expect([...storage.data.entries()]).toEqual(kept);
-    expect(posts()).toHaveLength(1);
+  /** The real order read, given a 200 whose body stops half way. */
+  async function cutOffOrderRead() {
+    const real = await vi.importActual<typeof Orders>("@/lib/api/orders");
+    vi.stubEnv("RUNTIME_API_URL", "http://api.test");
+    vi.stubEnv("TENANT_DEFAULT_ID", "tenant-1");
+    vi.stubGlobal("fetch", async () => new Response('{"id":"'));
+    mocks.fetchOrder.mockImplementationOnce(real.fetchOrder);
+  }
 
-    mocks.locale = "en";
-    await reread(view);
-    expect(said()).toBeNull();
-    await screen.findByRole("region", { name: ops.recoveryTitle });
-    expect(panel()).toHaveTextContent(copy.ifRefund);
-    await digestsSettled();
-    expect([...storage.data.entries()]).toEqual(kept);
-    expect(posts()).toHaveLength(1);
-  });
+  it.each<
+    ["en" | "ar", "the refresh after the loss" | "Check again", "answers error" | "is cut off"]
+  >([
+    ["en", "the refresh after the loss", "answers error"],
+    ["ar", "the refresh after the loss", "answers error"],
+    ["en", "Check again", "answers error"],
+    ["ar", "Check again", "answers error"],
+    ["en", "the refresh after the loss", "is cut off"],
+    ["ar", "the refresh after the loss", "is cut off"],
+    ["en", "Check again", "is cut off"],
+    ["ar", "Check again", "is cut off"],
+  ])(
+    "keeps the Payments guidance in %s on %s when the order read %s",
+    async (locale, path, how) => {
+      const t = locale === "ar" ? ar : en;
+      const view = await lose();
+      const kept = [...storage.data.entries()];
+      if (path === "Check again") {
+        const again = nextRefresh();
+        await press(within(panel()!).getByRole("button", { name: ops.checkAgain }));
+        await act(() => again);
+        await digestsSettled();
+        expect(mocks.refresh).toHaveBeenCalledTimes(2);
+      }
+      mocks.locale = locale;
+      if (how === "is cut off") await cutOffOrderRead();
+      else mocks.fetchOrder.mockResolvedValueOnce(down);
+      await reread(view);
+      expect(screen.getByText(t.returnScreen.refundUnread)).toBeInTheDocument();
+      expect(screen.getByText(t.orderDetail.error)).toBeInTheDocument();
+      // nothing of the order, no amount, and no claim that anything was sent
+      expect(document.body).not.toHaveTextContent(ORDER.orderNumber);
+      expect(document.body).not.toHaveTextContent("12.50");
+      await digestsSettled();
+      expect([...storage.data.entries()]).toEqual(kept);
+      expect(posts()).toHaveLength(1);
+
+      mocks.locale = "en";
+      await reread(view);
+      expect(said()).toBeNull();
+      await screen.findByRole("region", { name: ops.recoveryTitle });
+      expect(panel()).toHaveTextContent(copy.ifRefund);
+      await digestsSettled();
+      expect([...storage.data.entries()]).toEqual(kept);
+      expect(posts()).toHaveLength(1);
+      // the loss and each Check again, nothing more
+      expect(mocks.refresh).toHaveBeenCalledTimes(path === "Check again" ? 2 : 1);
+    },
+  );
 
   it.each([
     ["unauthorized", en.orderDetail.unauthorized],
@@ -1118,6 +1149,78 @@ describe("a lost or refused refund is never sent again by itself", () => {
     await digestsSettled();
     expect(posts()).toHaveLength(1);
   });
+
+  it("keeps the Payments guidance after an unconfirmed answer, once the confirm is closed", async () => {
+    await show();
+    await send();
+    await answeredWith(guard.unknownResult);
+    const kept = [...storage.data.entries()];
+    expect(screen.getByRole("alert")).toHaveTextContent(guard.unknownResult);
+    expect(panel()).toHaveTextContent(copy.ifRefund);
+    await digestsSettled();
+    expect([...storage.data.entries()]).toEqual(kept);
+    expect(onlyRecord(storage)).toMatchObject({ key: posts()[0]![2], starts: 1 });
+    expect(posts()).toHaveLength(1);
+  });
+
+  it("keeps the Payments guidance when the second confirm finds no one signed in", async () => {
+    api.submitResolution.mockResolvedValue({ outcome: "ok", data: {} });
+    drop.answer = true;
+    const view = await show();
+    await send();
+    await answeredWith(guard.refundCheckPayments);
+    view.unmount();
+    drop.answer = false;
+    const kept = [...storage.data.entries()];
+    await show();
+    await screen.findByRole("region", { name: ops.recoveryTitle });
+    expect(panel()).toHaveTextContent(copy.ifRefund);
+    await fillRefund();
+    await press(submit());
+    mocks.readSession.mockResolvedValue(null);
+    await press(inDialog(ops.sendAgain));
+    await answeredWith(en.formErrors.unauthorized);
+    expect(panel()).toHaveTextContent(copy.ifRefund);
+    await digestsSettled();
+    expect([...storage.data.entries()]).toEqual(kept);
+    expect(posts()).toHaveLength(1);
+  });
+
+  it.each(["en", "ar"] as const)(
+    "keeps the Payments guidance in %s while the returns list cannot be read after a reload",
+    async (locale) => {
+      const t = locale === "ar" ? ar : en;
+      api.submitResolution.mockResolvedValue({ outcome: "ok", data: {} });
+      drop.answer = true;
+      const view = await show();
+      await send();
+      await answeredWith(guard.refundCheckPayments);
+      view.unmount();
+      drop.answer = false;
+      const kept = [...storage.data.entries()];
+      const { key } = onlyRecord(storage);
+
+      mocks.locale = locale;
+      api.fetchReturnsByOrder.mockResolvedValueOnce({ outcome: "error", message: "down" });
+      const reloaded = await show();
+      expect(screen.getByText(t.returnScreen.unavailable)).toBeInTheDocument();
+      expect(screen.getByText(t.returnScreen.refundUnread)).toBeInTheDocument();
+      expect(document.body).not.toHaveTextContent("12.50");
+      await digestsSettled();
+      expect([...storage.data.entries()]).toEqual(kept);
+      expect(posts()).toHaveLength(1);
+
+      mocks.locale = "en";
+      await reread(reloaded);
+      await screen.findByRole("region", { name: ops.recoveryTitle });
+      expect(panel()).toHaveTextContent(copy.ifRefund);
+      expect(screen.queryByText(en.returnScreen.refundUnread)).toBeNull();
+      await digestsSettled();
+      expect(onlyRecord(storage).key).toBe(key);
+      expect([...storage.data.entries()]).toEqual(kept);
+      expect(posts()).toHaveLength(1);
+    },
+  );
 
   it("holds a stored decision whose record stays, and clears it without a second post", async () => {
     api.submitResolution.mockImplementation(async () => {
