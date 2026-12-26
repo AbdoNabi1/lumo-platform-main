@@ -23,6 +23,7 @@ import {
   changesOf,
   feeMinorOf,
   ORDER_EDIT_REASON_MAX,
+  termsOf,
   type OrderEditFacts,
   type OrderEditLine,
   type OrderEditPreview,
@@ -36,7 +37,8 @@ import type { Dictionary } from "@/messages/en";
 import { ORDER_TITLE_ID } from "../order-focus";
 import { Problem, fill } from "../refund/refund-field";
 import type { ReturnIdentity } from "../returns/operation-types";
-import { orderEditSentence } from "./order-edit-copy";
+import { orderEditSentence, refusesDiscount } from "./order-edit-copy";
+import { OrderEditDiscountCard } from "./order-edit-discount-card";
 import { OrderEditLines } from "./order-edit-lines";
 import { OrderEditSummaryTable } from "./order-edit-summary";
 
@@ -97,6 +99,8 @@ export function OrderEditForm({
     add: `${id}-add`,
     fee: `${id}-fee`,
     feeError: `${id}-fee-error`,
+    discount: `${id}-discount`,
+    discountError: `${id}-discount-error`,
     reason: `${id}-reason`,
     reasonHint: `${id}-reason-hint`,
     status: `${id}-status`,
@@ -106,6 +110,10 @@ export function OrderEditForm({
   const [lines, setLines] = useState(facts.lines);
   const [feeText, setFeeText] = useState(() => fromMinorUnits(shippingMinor, currency));
   const [reason, setReason] = useState("");
+  // absent from an older API: none is shown, and none is ever sent
+  const offersDiscount = facts.customDiscount !== undefined;
+  const onOrder = termsOf(facts.customDiscount ?? null);
+  const [discount, setDiscount] = useState(onOrder);
   const [shown, setShown] = useState<Shown | null>(null);
   const [retries, setRetries] = useState(0);
   const [lock, setLock] = useState<Lock | null>(null);
@@ -135,10 +143,11 @@ export function OrderEditForm({
   );
 
   const feeMinor = feeMinorOf(feeText, currency);
-  const changes = feeMinor === null ? null : changesOf(lines, feeMinor, shippingMinor);
+  const changes =
+    feeMinor === null ? null : changesOf(lines, feeMinor, shippingMinor, discount, onOrder);
   const basis = changes === null || asksNothing(changes) ? null : JSON.stringify(changes);
   const stopped = lock !== null;
-  const { message: messageId, reload: reloadId } = ids;
+  const { message: messageId, reload: reloadId, discount: discountId } = ids;
 
   useEffect(() => {
     if (basis === null || stopped) return;
@@ -166,11 +175,12 @@ export function OrderEditForm({
             setShown({ basis, status: "nothing" });
           } else {
             setShown({ basis, status: "failed", refusal: answer });
+            if (refusesDiscount(answer)) setFocusOn({ id: discountId });
           }
         });
     }, PREVIEW_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [basis, stopped, retries, orderId, orderVersion, messageId, reloadId]);
+  }, [basis, stopped, retries, orderId, orderVersion, messageId, reloadId, discountId]);
 
   const { answer } = outcome;
   const saved = answer.status === "saved";
@@ -218,6 +228,7 @@ export function OrderEditForm({
     }
     if (said.fields?.includes("shippingMinor")) target = feeId;
     if (said.fields?.includes("reason")) target = reasonFieldId;
+    if (refusesDiscount(said)) target = discountId;
     setFocusOn({ id: target });
   }, [
     outcome,
@@ -230,6 +241,7 @@ export function OrderEditForm({
     retryId,
     feeId,
     reasonFieldId,
+    discountId,
   ]);
 
   // Enter in a field must not save a number that is still being typed.
@@ -250,12 +262,21 @@ export function OrderEditForm({
   const current = basis !== null && shown?.basis === basis ? shown : null;
   const preview = current?.status === "ok" ? current.preview : undefined;
   const shortages = preview?.shortages ?? [];
+  const discounted = discount !== null;
+  const discountRefused =
+    refusesDiscount(refusal) || (current?.status === "failed" && refusesDiscount(current.refusal));
   // a lock never takes the place of "we don't know", nor of its "Try again"
   const lostSentence = lost ? k.lost : null;
   const lockSentence =
-    lock === null ? null : lock.said === "moved" ? k.moved : orderEditSentence(lock.said, t);
+    lock === null
+      ? null
+      : lock.said === "moved"
+        ? k.moved
+        : orderEditSentence(lock.said, t, discounted);
   const message =
-    lostSentence ?? lockSentence ?? (refusal === null ? null : orderEditSentence(refusal, t));
+    lostSentence ??
+    lockSentence ??
+    (refusal === null ? null : orderEditSentence(refusal, t, discounted));
   /** Why Save is off; `null` when it is on. */
   const why = busy
     ? k.saving
@@ -397,6 +418,26 @@ export function OrderEditForm({
           </CardContent>
         </Card>
 
+        {offersDiscount && (
+          <OrderEditDiscountCard
+            discount={discount}
+            onOrder={onOrder}
+            // never beside a lock, whose order is another one
+            amountMinor={stopped && !lost ? undefined : preview?.customDiscount?.amountMinor}
+            currency={currency}
+            buttonId={ids.discount}
+            errorId={ids.discountError}
+            refused={discountRefused}
+            onChange={(next) => {
+              setDiscount(next);
+              touch();
+            }}
+            onFocus={() => setFocusOn({ id: ids.discount })}
+            t={t}
+            locale={locale}
+          />
+        )}
+
         <Card>
           <CardContent className="flex flex-col gap-1 pt-4 sm:pt-5">
             <Label htmlFor={ids.reason}>{k.reason}</Label>
@@ -444,9 +485,9 @@ export function OrderEditForm({
             ) : current.status === "failed" ? (
               <>
                 <p className="text-destructive text-sm">
-                  {current.refusal === null
+                  {current.refusal === null || refusesDiscount(current.refusal)
                     ? k.previewFailed
-                    : orderEditSentence(current.refusal, t)}
+                    : orderEditSentence(current.refusal, t, discounted)}
                 </p>
                 <Button
                   type="button"
@@ -467,6 +508,7 @@ export function OrderEditForm({
               <>
                 <OrderEditSummaryTable preview={current.preview} t={t} locale={locale} />
                 <p className="text-muted-foreground text-xs">{k.promotions}</p>
+                {discounted && <p className="text-muted-foreground text-xs">{k.custom.follows}</p>}
                 {current.preview.stopsFulfilment && (
                   <p role="note" className="text-sm">
                     {k.stopsFulfilment}

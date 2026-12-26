@@ -68,7 +68,30 @@ const BAD_CHANGES: readonly (readonly [string, unknown])[] = [
   ["a negative fee", { lines: [], add: [], shippingMinor: -1 }],
   ["a fee past INT4", { lines: [], add: [], shippingMinor: 2_147_483_648 }],
   ["101 lines", { lines: Array(101).fill({ orderItemId: ITEM, quantity: 1 }), add: [] }],
+  ...(
+    [
+      ["an extra key", { valueType: "fixed", value: 1, reason: null, amountMinor: 1 }],
+      ["no reason key", { valueType: "fixed", value: 1 }],
+      ["another type", { valueType: "free", value: 1, reason: null }],
+      ["no amount", { valueType: "fixed", value: 0, reason: null }],
+      ["half a piaster", { valueType: "fixed", value: 1.5, reason: null }],
+      ["too large an amount", { valueType: "fixed", value: 10_000_001, reason: null }],
+      ["0 percent", { valueType: "percentage", value: 0, reason: null }],
+      ["101 percent", { valueType: "percentage", value: 101, reason: null }],
+      ["a blank reason", { valueType: "fixed", value: 1, reason: "" }],
+      ["an untrimmed reason", { valueType: "fixed", value: 1, reason: " x " }],
+      ["a long reason", { valueType: "fixed", value: 1, reason: "x".repeat(256) }],
+      ["a reason that is no text", { valueType: "fixed", value: 1, reason: 1 }],
+      ["not terms at all", "10%"],
+    ] as const
+  ).map(([name, discount]) => [`a discount with ${name}`, { ...good, discount }] as const),
 ];
+
+const GOOD_DISCOUNTS = [
+  null,
+  { valueType: "fixed", value: 10_000_000, reason: "x".repeat(255) },
+  { valueType: "percentage", value: 100, reason: null },
+] as const;
 
 describe("the posted edit", () => {
   it.each(BAD_CHANGES)("%s: neither previewed nor saved", async (_name, changes) => {
@@ -96,6 +119,14 @@ describe("the posted edit", () => {
       code: "VALIDATION",
     });
     expect(mocks.saveOrderEdit).not.toHaveBeenCalled();
+  });
+
+  it.each(GOOD_DISCOUNTS)("a discount of %j alone is previewed and saved", async (discount) => {
+    const changes = { lines: [], add: [], discount };
+    await previewOrderEditAction(ORDER, changes);
+    await saveOrderEditAction(form({ changes: JSON.stringify(changes) }));
+    expect(mocks.previewOrderEdit).toHaveBeenCalledWith(ORDER, changes);
+    expect(mocks.saveOrderEdit).toHaveBeenCalledWith(ORDER, expect.objectContaining(changes));
   });
 
   it("sends exactly the edit, the reason trimmed", async () => {

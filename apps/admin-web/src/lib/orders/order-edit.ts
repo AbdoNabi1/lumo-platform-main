@@ -1,11 +1,25 @@
 import type { OrderDetailDto } from "@/lib/api/orders";
+import { MAX_DRAFT_AMOUNT_MINOR } from "@/lib/orders/draft-orders";
 import { typedMinorUnits } from "@/lib/products/money";
-import { count, filled, flag, listOf, nullable, optional, shape, text } from "@/lib/returns/check";
+import {
+  count,
+  filled,
+  flag,
+  listOf,
+  nullable,
+  oneOf,
+  optional,
+  shape,
+  text,
+} from "@/lib/returns/check";
 
 /** Wave 3b-4a — editing an unpaid cash order: what the API says, what staff change, and what is sent. Client-safe. */
 
 export const ORDER_EDIT_REASON_MAX = 500;
 export const ORDER_EDIT_MAX_LINES = 100;
+/** Wave 3b-4b: the bounds of a discount staff give by hand; a fixed one is bounded as a draft's is. */
+export const CUSTOM_DISCOUNT_MAX_MINOR = MAX_DRAFT_AMOUNT_MINOR;
+export const CUSTOM_DISCOUNT_REASON_MAX = 255;
 /** A fee is kept in an INT4 column. */
 const MAX_AMOUNT_MINOR = 2_147_483_647;
 
@@ -21,6 +35,18 @@ export type OrderEditBlock = (typeof ORDER_EDIT_BLOCKS)[number];
 export const orderEditBlockOf = (value: unknown): OrderEditBlock | undefined =>
   ORDER_EDIT_BLOCKS.find((block) => block === value);
 
+/** A discount given by hand: an amount in minor units, or a whole percentage. */
+export interface CustomDiscountTerms {
+  readonly valueType: "fixed" | "percentage";
+  readonly value: number;
+  readonly reason: string | null;
+}
+
+/** The terms, and what they take off. */
+export interface CustomDiscountDto extends CustomDiscountTerms {
+  readonly amountMinor: number;
+}
+
 /** Whether staff may edit the order now. Absent from an older API. */
 export interface OrderEditBlockDto {
   readonly allowed: boolean;
@@ -28,6 +54,8 @@ export interface OrderEditBlockDto {
   readonly blockedBy?: string;
   /** Present when allowed. */
   readonly orderVersion?: number;
+  /** The one on the order, when allowed. Absent from an API that knows no such discount. */
+  readonly customDiscount?: CustomDiscountDto | null;
 }
 
 export interface OrderEditedLineDto {
@@ -54,10 +82,17 @@ export interface OrderEditRecordDto {
   readonly afterTotalMinor: number;
 }
 
+const customDiscountDto = shape({
+  valueType: oneOf("fixed", "percentage"),
+  value: count,
+  reason: nullable(text),
+  amountMinor: count,
+});
 const blockDto = shape({
   allowed: flag,
   blockedBy: optional(filled),
   orderVersion: optional(count),
+  customDiscount: optional(nullable(customDiscountDto)),
 });
 const editedLine = shape({
   name: text,
@@ -92,6 +127,8 @@ export interface OrderEditChanges {
   }[];
   /** Absent: the order's fee stays. */
   readonly shippingMinor?: number;
+  /** Absent: the order's discount stays. `null`: it is removed. */
+  readonly discount?: CustomDiscountTerms | null;
 }
 
 export interface OrderEditBody extends OrderEditChanges {
@@ -141,6 +178,8 @@ export interface OrderEditPreview {
   readonly lines: readonly OrderEditPreviewLine[];
   readonly before: OrderEditTotals;
   readonly after: OrderEditTotals;
+  /** Absent from an API that knows no such discount. */
+  readonly customDiscount?: CustomDiscountDto | null;
   readonly differenceMinor: number;
   readonly stopsFulfilment: boolean;
   readonly shortages: readonly OrderEditShortage[];
@@ -181,6 +220,7 @@ const previewDto = shape({
   ),
   before: totalsDto,
   after: totalsDto,
+  customDiscount: optional(nullable(customDiscountDto)),
   differenceMinor: (value) => Number.isSafeInteger(value),
   stopsFulfilment: flag,
   shortages: listOf(shortageDto),
@@ -261,6 +301,8 @@ export interface OrderEditFacts {
   readonly orderVersion: number;
   readonly shippingMinor: number;
   readonly lines: readonly OrderEditLine[];
+  /** Absent: the API knows no discount given by hand, so none is shown or sent. */
+  readonly customDiscount?: CustomDiscountDto | null;
 }
 
 /** `null`: the API does not offer an edit of this order, or did not say which version it offers it for. */
@@ -272,6 +314,7 @@ export function orderEditFactsOf(order: OrderDetailDto): OrderEditFacts | null {
     currency: order.currency,
     orderVersion: edit.orderVersion,
     shippingMinor: totals.shippingMinor,
+    ...(edit.customDiscount === undefined ? {} : { customDiscount: edit.customDiscount }),
     lines: order.items.map((item) => ({
       key: item.id,
       orderItemId: item.id,
@@ -312,10 +355,24 @@ export function feeMinorOf(typed: string, currency: string): number | null {
   return minor === null || minor > MAX_AMOUNT_MINOR ? null : minor;
 }
 
+/** The terms alone: what is sent, and what two discounts are compared by. */
+export const termsOf = (discount: CustomDiscountTerms | null): CustomDiscountTerms | null =>
+  discount === null
+    ? null
+    : { valueType: discount.valueType, value: discount.value, reason: discount.reason };
+
+const sameTerms = (a: CustomDiscountTerms | null, b: CustomDiscountTerms | null): boolean =>
+  a === null || b === null
+    ? a === b
+    : a.valueType === b.valueType && a.value === b.value && a.reason === b.reason;
+
 export function changesOf(
   lines: readonly OrderEditLine[],
   feeMinor: number,
   shippingMinor: number,
+  discount: CustomDiscountTerms | null,
+  /** The one on the order. */
+  was: CustomDiscountTerms | null,
 ): OrderEditChanges {
   return {
     lines: lines.flatMap(({ orderItemId, was, quantity, removed }) => {
@@ -326,11 +383,12 @@ export function changesOf(
       orderItemId === null && variantId !== null ? [{ productId, variantId, quantity }] : [],
     ),
     ...(feeMinor === shippingMinor ? {} : { shippingMinor: feeMinor }),
+    ...(sameTerms(discount, was) ? {} : { discount: termsOf(discount) }),
   };
 }
 
-export const asksNothing = ({ lines, add, shippingMinor }: OrderEditChanges): boolean =>
-  lines.length === 0 && add.length === 0 && shippingMinor === undefined;
+export const asksNothing = ({ lines, add, shippingMinor, discount }: OrderEditChanges): boolean =>
+  lines.length === 0 && add.length === 0 && shippingMinor === undefined && discount === undefined;
 
 export interface PickedVariant {
   readonly productId: string;

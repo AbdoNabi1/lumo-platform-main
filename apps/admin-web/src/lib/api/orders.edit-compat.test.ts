@@ -102,3 +102,27 @@ describe("the edit blocks of an order", () => {
     },
   );
 });
+
+describe("the custom discount of the edit block (wave 3b-4b)", () => {
+  const terms = { valueType: "percentage", value: 10, reason: null, amountMinor: 100 };
+
+  it.each([null, terms, { ...terms, valueType: "fixed", reason: "Loyal" }])(
+    "%j passes",
+    async (customDiscount) => {
+      const edit = { allowed: true, orderVersion: 3, customDiscount };
+      expect((await read({ edit })).edit).toEqual(edit);
+    },
+  );
+
+  it.each([
+    "10%",
+    {},
+    { ...terms, valueType: "free" },
+    { ...terms, value: "10" },
+    { ...terms, reason: 1 },
+    { ...terms, amountMinor: undefined },
+  ])("a malformed one (%j) offers no edit", async (customDiscount) => {
+    const edit = { allowed: true, orderVersion: 3, customDiscount };
+    expect("edit" in (await read({ edit }))).toBe(false);
+  });
+});

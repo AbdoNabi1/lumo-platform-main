@@ -7,6 +7,8 @@ import { previewOrderEdit, saveOrderEdit } from "@/lib/api/order-edit";
 import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE } from "@/lib/i18n";
 import {
   asksNothing,
+  CUSTOM_DISCOUNT_MAX_MINOR,
+  CUSTOM_DISCOUNT_REASON_MAX,
   isOrderEditPreview,
   isOrderEditShortages,
   ORDER_EDIT_MAX_LINES,
@@ -29,10 +31,31 @@ const onlyKeys = (value: Readonly<Record<string, unknown>>, ...keys: readonly st
 const units = (value: unknown, min: number): value is number =>
   count(value) && (value as number) >= min && (value as number) <= MAX_QUANTITY;
 
+/** Exactly the terms of a discount: its three keys, a whole value in range and a reason that is trimmed. */
+function goodDiscount(terms: unknown): boolean {
+  if (terms === undefined || terms === null) return true;
+  if (!isRecord(terms) || !onlyKeys(terms, "valueType", "value", "reason")) return false;
+  const { valueType, value, reason } = terms;
+  const max =
+    valueType === "fixed" ? CUSTOM_DISCOUNT_MAX_MINOR : valueType === "percentage" ? 100 : 0;
+  return (
+    count(value) &&
+    (value as number) >= 1 &&
+    (value as number) <= max &&
+    (reason === null ||
+      (typeof reason === "string" &&
+        reason !== "" &&
+        reason === reason.trim() &&
+        reason.length <= CUSTOM_DISCOUNT_REASON_MAX))
+  );
+}
+
 /** What the page asked, or `null`: nothing that is not exactly an edit is sent. */
 function changesFrom(asked: unknown): OrderEditChanges | null {
-  if (!isRecord(asked) || !onlyKeys(asked, "lines", "add", "shippingMinor")) return null;
-  const { lines, add, shippingMinor } = asked;
+  if (!isRecord(asked) || !onlyKeys(asked, "lines", "add", "shippingMinor", "discount")) {
+    return null;
+  }
+  const { lines, add, shippingMinor, discount } = asked;
   if (!Array.isArray(lines) || !Array.isArray(add)) return null;
   const goodLine = (line: unknown) =>
     isRecord(line) &&
@@ -49,6 +72,7 @@ function changesFrom(asked: unknown): OrderEditChanges | null {
     !lines.every(goodLine) ||
     !add.every(goodAdd) ||
     lines.length + add.length > ORDER_EDIT_MAX_LINES ||
+    !goodDiscount(discount) ||
     (shippingMinor !== undefined &&
       !(count(shippingMinor) && (shippingMinor as number) <= MAX_AMOUNT_MINOR))
   ) {

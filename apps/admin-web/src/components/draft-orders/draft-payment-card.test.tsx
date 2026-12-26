@@ -145,6 +145,24 @@ describe("DraftPaymentCard", () => {
     expect(screen.getByRole("button", { name: d.apply })).toBeDisabled();
   });
 
+  // wave 3b-4b: the dialog is shared with the edit of an order, which asks more; a draft is asked what it was before
+  it("a draft's dialog keeps its rules: 0 is taken, the reason goes as typed, Apply is only off", () => {
+    const props = renderCard({}, { ...DTO, discount: null });
+    fireEvent.click(screen.getByRole("button", { name: p.addDiscount }));
+    const d = en.draftOrders.editor.discountDialog;
+    const apply = screen.getByRole("button", { name: d.apply });
+    expect(apply).toBeDisabled();
+    expect(screen.getByLabelText(d.value)).not.toHaveAttribute("aria-invalid");
+    fireEvent.change(screen.getByLabelText(d.value), { target: { value: "0" } });
+    fireEvent.change(screen.getByLabelText(d.reason), { target: { value: "  VIP " } });
+    fireEvent.click(apply);
+    expect(props.onDiscount).toHaveBeenCalledWith({
+      valueType: "fixed",
+      value: 0,
+      reason: "  VIP ",
+    });
+  });
+
   it("a fixed discount is typed in money and sent in minor units, Arabic digits too", () => {
     const props = renderCard({}, { ...DTO, discount: null });
     fireEvent.click(screen.getByRole("button", { name: p.addDiscount }));
