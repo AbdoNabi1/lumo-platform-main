@@ -456,8 +456,9 @@ export class OrderEditAdminController {
         quantity: line.quantity,
       });
     }
-    const items = editedLines(order, { lines: input.lines, add });
-    if (typeof items === "string") return refuse(items);
+    const edited = editedLines(order, { lines: input.lines, add });
+    if (typeof edited === "string") return refuse(edited);
+    const { items, custom } = edited;
     const shippingMinor = input.shippingMinor ?? old.shippingMinor;
     const kept = new Map(order.items.map((item) => [item.id.toString(), item.quantity]));
     if (
@@ -469,7 +470,7 @@ export class OrderEditAdminController {
     }
     const tax = await this.taxOf(tenantId, order, items, shippingMinor);
     if (tax === null) return refuse("TOTAL_OUT_OF_RANGE");
-    const totals = editedTotals(order, items, { shippingMinor, tax });
+    const totals = editedTotals(order, items, { shippingMinor, tax, custom });
     if (totals === "TOTAL_OUT_OF_RANGE") return refuse(totals);
     const hold = await this.holdOf(tenantId, stockChangesOf(order.items, items).raise);
     if (hold === null) return refuse("PRODUCT_UNAVAILABLE");

@@ -72,6 +72,42 @@ describe("parseOrderEditSnapshot", () => {
   });
 });
 
+describe("the custom discount of a snapshot (wave 3b-4b)", () => {
+  const good = orderEditSnapshotFixture();
+  const terms = { valueType: "percentage", value: 10, reason: null, amountMinor: 10_000 };
+
+  it("is taken from the order's marker", () => {
+    const order = editableOrder([orderEditLine(1, snapshotOf("tee", 50_000), 2, 10_000)], {
+      discounts: [
+        {
+          title: "Custom discount",
+          discountClass: "order",
+          amountMinor: 10_000,
+          custom: { valueType: "percentage", value: 10, reason: null, lines: { [id(1)]: 10_000 } },
+        },
+      ],
+    });
+    const snapshot = orderEditSnapshot(order.items, order.totals!);
+    expect(snapshot.customDiscount).toEqual(terms);
+    expect(parseOrderEditSnapshot(JSON.parse(JSON.stringify(snapshot)))).toEqual(snapshot);
+  });
+
+  it("an older row without the key has none", () => {
+    const { customDiscount: _none, ...older } = good;
+    expect(parseOrderEditSnapshot(older).customDiscount).toBeNull();
+  });
+
+  it.each([
+    ["not an object", "x"],
+    ["terms out of range", { ...terms, value: 101 }],
+    ["no amount", { ...terms, amountMinor: undefined }],
+    ["an amount of nothing", { ...terms, amountMinor: 0 }],
+    ["a missing reason", { ...terms, reason: undefined }],
+  ])("throws on %s", (_name, customDiscount) => {
+    expect(() => parseOrderEditSnapshot({ ...good, customDiscount })).toThrow(/Corrupt order edit/);
+  });
+});
+
 describe("assertNewOrderEdit", () => {
   it("accepts a reason of 500 and none at all", () => {
     expect(() => assertNewOrderEdit(orderEdit({ reason: "x".repeat(500) }))).not.toThrow();

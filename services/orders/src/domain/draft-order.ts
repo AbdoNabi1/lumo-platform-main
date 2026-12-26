@@ -26,7 +26,8 @@ export const DRAFT_SEARCH_MAX_LENGTH = 100;
 /** Ruling 13: the API's own fallback title; admin-web always sends a localized reason. */
 export const DEFAULT_DRAFT_DISCOUNT_TITLE = "Custom discount";
 export const FREE_SHIPPING_TITLE = "Free shipping";
-const MAX_REASON_LENGTH = 255;
+/** A discount's reason, counted in characters. */
+export const MAX_DRAFT_DISCOUNT_REASON_LENGTH = 255;
 const MAX_SHIPPING_TITLE_LENGTH = 100;
 const MAX_EMAIL_LENGTH = 254;
 const MAX_PHONE_LENGTH = 32;
@@ -292,8 +293,11 @@ function normalizeDiscount(raw: DraftDiscount | null, issues: FieldIssue[]): Dra
       : Number.isInteger(raw.value) && raw.value >= 0 && raw.value <= 100;
   if (!valid) issues.push({ field: "discount.value", message: "out of range" });
   const reason = blankToNull(raw.reason);
-  if (reason !== null && characterCount(reason) > MAX_REASON_LENGTH) {
-    issues.push({ field: "discount.reason", message: `at most ${MAX_REASON_LENGTH} characters` });
+  if (reason !== null && characterCount(reason) > MAX_DRAFT_DISCOUNT_REASON_LENGTH) {
+    issues.push({
+      field: "discount.reason",
+      message: `at most ${MAX_DRAFT_DISCOUNT_REASON_LENGTH} characters`,
+    });
   }
   if (raw.value === 0) return null;
   return { valueType: raw.valueType, value: raw.value, reason };

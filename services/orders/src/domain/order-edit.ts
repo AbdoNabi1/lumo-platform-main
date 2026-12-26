@@ -1,4 +1,12 @@
 import { BusinessRuleError, Money, UniqueEntityId } from "@platform/domain";
+import {
+  type AppliedCustomDiscount,
+  customDiscountEntry,
+  type CustomDiscountTerms,
+  isCustomDiscountTerms,
+  withCustomDiscount,
+} from "./custom-discount";
+import { DEFAULT_DRAFT_DISCOUNT_TITLE } from "./draft-order";
 import type { Order } from "./order";
 import { OrderItem } from "./order-item";
 import { baseLineDiscounts, shareByWeight } from "./refund-quote";
@@ -24,6 +32,13 @@ export interface OrderEditAddedLine {
 export interface OrderEditChanges {
   readonly lines: readonly OrderEditLine[];
   readonly add: readonly OrderEditAddedLine[];
+  /** The custom discount staff want. Absent: the present one stays; `null`: it goes. */
+  readonly discount?: CustomDiscountTerms | null;
+}
+export interface EditedLines {
+  readonly items: readonly OrderItem[];
+  /** The custom discount that is inside the lines' discounts, or `null`. */
+  readonly custom: AppliedCustomDiscount | null;
 }
 export type OrderEditRefusal =
   | "UNKNOWN_LINE"
@@ -66,13 +81,19 @@ const sameGoods = (a: ProductSnapshot, b: ProductSnapshot): boolean =>
 
 /**
  * The lines of the order after an edit (wave 3b-4a): the kept ones at the price they were sold at, then the new ones.
- * Every line gets a recorded discount: discounts are kept, never worked out again. A line that loses units keeps the
- * part of its discount the units left had, rounded down; added units and new lines get none.
+ * Every line gets a recorded discount. The discounts of the order are kept, never worked out again: a line that loses
+ * units keeps the part the units left had, rounded down; added units and new lines get none. The custom discount of
+ * staff (wave 3b-4b) is taken off first and worked out again from its rule on what is left of the new lines.
  */
 export function editedLines(
   order: Order,
   changes: OrderEditChanges,
-): readonly OrderItem[] | OrderEditRefusal {
+): EditedLines | OrderEditRefusal {
+  const { discount: asked } = changes;
+  if (asked && !isCustomDiscountTerms(asked)) {
+    throw new BusinessRuleError("The custom discount of an edit is not valid");
+  }
+  const present = customDiscountEntry(order)?.discount;
   const onOrder = new Set(order.items.map((item) => item.id.toString()));
   const wanted = new Map<string, number>();
   for (const { orderItemId, quantity } of changes.lines) {
@@ -96,7 +117,7 @@ export function editedLines(
     const itemId = item.id.toString();
     const quantity = wanted.get(itemId) ?? item.quantity;
     if (quantity === 0) return [];
-    const discount = discounts.get(itemId) ?? 0;
+    const discount = (discounts.get(itemId) ?? 0) - (present?.lines[itemId] ?? 0);
     const left =
       quantity < item.quantity
         ? Number((BigInt(discount) * BigInt(quantity)) / BigInt(item.quantity))
@@ -117,7 +138,42 @@ export function editedLines(
   ];
   if (items.length === 0) return "EMPTY_ORDER";
   if (items.length > MAX_ORDER_EDIT_LINES) return "TOO_MANY_LINES";
-  return items;
+  const terms = asked === undefined ? present : asked;
+  return terms ? withCustomDiscount(items, termsOf(terms)) : { items, custom: null };
+}
+
+const termsOf = ({ valueType, value, reason }: CustomDiscountTerms): CustomDiscountTerms => ({
+  valueType,
+  value,
+  reason,
+});
+
+/**
+ * The entries of the order after an edit: those it keeps, shrunk to the discounts kept, then the custom one. A marker
+ * that no longer fits is dropped from its entry, so that it can never stand beside a new one.
+ */
+function entriesOf(
+  order: Order,
+  goodsMinor: number,
+  shippingMinor: number,
+  custom: AppliedCustomDiscount | null,
+): readonly OrderDiscountLine[] {
+  const replaced = customDiscountEntry(order)?.entry;
+  const kept = (order.totals?.discounts ?? [])
+    .filter((entry) => entry !== replaced)
+    .map(({ custom: _marker, ...entry }) => entry);
+  const entries = shrunk(kept, goodsMinor - (custom?.amountMinor ?? 0), shippingMinor);
+  if (custom === null) return entries;
+  const { amountMinor, lines, valueType, value, reason } = custom;
+  return [
+    ...entries,
+    {
+      title: reason ?? DEFAULT_DRAFT_DISCOUNT_TITLE,
+      discountClass: "order",
+      amountMinor,
+      custom: { valueType, value, reason, lines },
+    },
+  ];
 }
 
 /**
@@ -156,6 +212,8 @@ export function editedTotals(
   next: {
     readonly shippingMinor: number;
     readonly tax: { readonly taxMinor: number; readonly included: boolean };
+    /** As `editedLines` answered for these items. */
+    readonly custom: AppliedCustomDiscount | null;
   },
 ): OrderTotalsSnapshot | "TOTAL_OUT_OF_RANGE" {
   const old = order.totals;
@@ -177,7 +235,7 @@ export function editedTotals(
   ) {
     return "TOTAL_OUT_OF_RANGE";
   }
-  const discounts = shrunk(old.discounts, discountMinor, shippingDiscountMinor);
+  const discounts = entriesOf(order, discountMinor, shippingDiscountMinor, next.custom);
   return OrderTotalsSnapshot.create({
     subtotalMinor,
     discountMinor,

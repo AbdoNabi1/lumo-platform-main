@@ -1,4 +1,5 @@
 import { UnexpectedError } from "@platform/utils";
+import { type CustomDiscount, customDiscountOf, isCustomDiscountTerms } from "./custom-discount";
 import type { OrderItem } from "./order-item";
 import { isOrderRefundUuid } from "./order-refund-record";
 import { baseLineDiscounts } from "./refund-quote";
@@ -29,6 +30,8 @@ export interface OrderEditSnapshot {
   readonly taxIncluded: boolean;
   readonly totalMinor: number;
   readonly currency: string;
+  /** Wave 3b-4b: the custom discount inside `discountMinor`. Absent on older rows, which reads as `null`. */
+  readonly customDiscount?: CustomDiscount | null;
 }
 
 /** Who edited an order, when, why, and what it was before and after (wave 3b-4a). One per attempt. */
@@ -77,6 +80,7 @@ export function orderEditSnapshot(
     taxIncluded: totals.taxIncluded,
     totalMinor: totals.totalMinor,
     currency: totals.currency,
+    customDiscount: customDiscountOf({ items, totals }),
   };
 }
 
@@ -117,6 +121,19 @@ function parseLine(value: unknown): OrderEditSnapshotLine {
   };
 }
 
+function parseCustomDiscount(value: unknown): CustomDiscount | null {
+  if (value === undefined || value === null) return null;
+  const from = record(value);
+  if (!isCustomDiscountTerms(from)) corrupt("customDiscount");
+  const { valueType, value: amountOrPercent, reason } = from;
+  return {
+    valueType,
+    value: amountOrPercent,
+    reason,
+    amountMinor: amount(from, "amountMinor", 1),
+  };
+}
+
 /** A stored snapshot; throws when it is not whole, so that a corrupt row is never read as "no edit". */
 export function parseOrderEditSnapshot(value: unknown): OrderEditSnapshot {
   const from = record(value);
@@ -133,6 +150,7 @@ export function parseOrderEditSnapshot(value: unknown): OrderEditSnapshot {
     taxIncluded,
     totalMinor: amount(from, "totalMinor"),
     currency: text(from, "currency"),
+    customDiscount: parseCustomDiscount(from["customDiscount"]),
   };
 }
 
