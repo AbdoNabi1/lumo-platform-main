@@ -1,5 +1,5 @@
 import { PROVINCES } from "@platform/regions";
-import { plainAmount, toMinorUnits } from "@/lib/products/money";
+import { currencyExponent, plainAmount, toMinorUnits } from "@/lib/products/money";
 import { remainingProvinces } from "./quick-setup";
 import type { RateConditionDto, Selection, ZoneDto } from "./zones";
 
@@ -28,12 +28,14 @@ export function buildInlineRates(
   fields: InlineRateFields,
   freeOver: string | null,
   freeName: string,
+  currency: string,
 ): InlineRate[] {
   const threshold = freeOver?.trim() ?? "";
   // A threshold typed with a decimal comma travels even without a price, so the server refuses it
   // instead of the zone being saved as if nothing had been typed.
   if (fields.price.trim().length === 0) {
-    return plainAmount(threshold) === null ? [{ ...fields, max: threshold }] : [];
+    const unread = plainAmount(threshold, currencyExponent(currency)) === null;
+    return unread ? [{ ...fields, max: threshold }] : [];
   }
   if (threshold.length === 0) return [fields];
   return [

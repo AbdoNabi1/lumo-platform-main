@@ -36,6 +36,14 @@ describe("PricingCard", () => {
     expect(screen.getByTestId("margin")).toHaveTextContent("33.3%");
   });
 
+  it("previews nothing for a single group in a 3-decimal currency", () => {
+    renderCard({ currency: "KWD", price: "1,250", costPerItem: "100", compareAtPrice: "1,500" });
+
+    expect(screen.getByTestId("profit")).toHaveTextContent("—");
+    expect(screen.getByTestId("margin")).toHaveTextContent("—");
+    expect(chip(t.compareAtPrice)).toHaveTextContent(new RegExp(`^${t.compareAtPrice}$`));
+  });
+
   it("shows a dash while the cost is blank", () => {
     renderCard();
 

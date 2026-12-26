@@ -18,6 +18,24 @@ beforeEach(() => onApply.mockReset());
 const type = (label: string, value: string) =>
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 
+describe("a single group in a 3-decimal currency", () => {
+  it("is refused with a message at the discount field", () => {
+    render(
+      <DraftDiscountDialog
+        current={null}
+        currency="KWD"
+        onApply={onApply}
+        onClose={() => undefined}
+        t={en}
+      />,
+    );
+    type(d.value, "1,250");
+
+    expect(screen.getByLabelText(d.value)).toHaveAccessibleDescription(amount);
+    expect(screen.getByRole("button", { name: d.apply })).toBeDisabled();
+  });
+});
+
 describe("the draft discount percentage", () => {
   const openAtPercentage = () =>
     render(

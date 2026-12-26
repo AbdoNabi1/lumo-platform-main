@@ -1841,6 +1841,38 @@ describe("a price typed with a decimal comma", () => {
     for (const write of writes()) expect(write).not.toHaveBeenCalled();
   });
 
+  // One group may be a decimal where three decimals are normal: kg, and a 3-decimal currency.
+  it.each(["1,500", "1 500", "١٬٥٠٠"])("refuses a single group %s kg", async (typed) => {
+    use(product());
+    const weight = { weight: typed, weightUnit: "kg" };
+    const states = [
+      await createProductAction(idle, createForm(weight)),
+      await saveProductAction(idle, formFor(product(), { title: "Renamed", ...weight })),
+      await updateVariantDetailsAction(idle, variantForm(weight)),
+    ];
+
+    for (const state of states) {
+      expect(state).toMatchObject({
+        status: "error",
+        fieldErrors: { weight: en.formErrors.number },
+      });
+    }
+    for (const write of writes()) expect(write).not.toHaveBeenCalled();
+  });
+
+  it.each(["price", "compareAtPrice", "costPerItem"])(
+    "refuses 1,250 KWD in %s on create",
+    async (field) => {
+      const state = await createProductAction(
+        idle,
+        createForm({ currency: "KWD", [field]: "1,250" }),
+      );
+
+      expect(state).toMatchObject({ status: "error", fieldErrors: { [field]: amount } });
+      for (const write of writes()) expect(write).not.toHaveBeenCalled();
+    },
+  );
+
   it("still saves a weight of 1,250.5 kg", async () => {
     use(product());
     await saveProductAction(idle, formFor(product(), { weight: "1,250.5", weightUnit: "kg" }));

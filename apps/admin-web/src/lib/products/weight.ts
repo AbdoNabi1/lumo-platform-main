@@ -9,7 +9,10 @@ const GRAMS_PER_UNIT: Readonly<Record<WeightUnit, number>> = {
   oz: 28.349523125,
 };
 
-/** Decimals shown for a stored weight: enough that typing the shown value back gives the same grams. */
+/**
+ * Decimals a weight takes in each unit, shown for a stored one (enough that typing the shown value
+ * back gives the same grams) and used to judge a typed one.
+ */
 const DISPLAY_DECIMALS: Readonly<Record<WeightUnit, number>> = { g: 0, kg: 3, lb: 3, oz: 3 };
 
 /**
@@ -17,7 +20,7 @@ const DISPLAY_DECIMALS: Readonly<Record<WeightUnit, number>> = { g: 0, kg: 3, lb
  * a space is accepted only where it groups thousands, so "1,5" kg is never read as 15 kg.
  */
 export function toGrams(text: string, unit: WeightUnit): number | null {
-  const normalized = plainAmount(text) ?? "";
+  const normalized = plainAmount(text, DISPLAY_DECIMALS[unit]) ?? "";
   if (!/^\d+(?:\.\d+)?$/.test(normalized)) return null;
   const grams = Math.round(Number(normalized) * GRAMS_PER_UNIT[unit]);
   return Number.isSafeInteger(grams) ? grams : null;

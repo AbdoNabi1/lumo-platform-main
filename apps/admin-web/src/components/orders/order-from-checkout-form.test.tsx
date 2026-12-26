@@ -50,6 +50,24 @@ describe("OrderFromCheckoutForm", () => {
   });
 });
 
+describe("OrderFromCheckoutForm — a quantity that cannot be read", () => {
+  it("shows the message at that quantity field", async () => {
+    createOrderFromCheckoutAction.mockResolvedValue({
+      status: "error",
+      message: en.formErrors.invalid,
+      fieldErrors: { "itemQuantity-0": en.formErrors.wholeNumber },
+    });
+    render(<OrderFromCheckoutForm t={en} />);
+
+    fireEvent.click(screen.getByRole("button", { name: en.orderFromCheckout.submit }));
+
+    expect(await screen.findByText(en.formErrors.wholeNumber)).toBeInTheDocument();
+    expect(screen.getByLabelText(en.orderLineItemForm.quantity)).toHaveAccessibleDescription(
+      en.formErrors.wholeNumber,
+    );
+  });
+});
+
 describe("OrderFromCheckoutForm — a unit price typed with a decimal comma", () => {
   it("shows the message at that price field", async () => {
     createOrderFromCheckoutAction.mockResolvedValue({

@@ -488,6 +488,47 @@ describe("a shipping amount typed with a decimal comma", () => {
     noWrites();
   });
 
+  // One group may be a decimal where three decimals are normal (kg, KWD): refused, not guessed.
+  it.each(["min", "max"])("the rate dialog refuses 1,500 kg in %s", async (field) => {
+    const state = await saveRateAction(
+      idle,
+      form({ ...rate, price: "1", conditionType: "weight", [field]: "1,500" }),
+    );
+
+    expect(state).toMatchObject({
+      status: "error",
+      fieldErrors: { [field]: en.formErrors.number },
+    });
+    noWrites();
+  });
+
+  describe("in a 3-decimal store currency", () => {
+    beforeEach(() => {
+      settings.fetchStoreSettings.mockResolvedValue({
+        outcome: "ok",
+        settings: { currency: "KWD", weightUnit: "kg" },
+      });
+    });
+
+    it("the rate dialog refuses 1,250 as a price", async () => {
+      const state = await saveRateAction(idle, form({ ...rate, price: "1,250" }));
+
+      expect(state).toMatchObject({ status: "error", fieldErrors: { price: amount } });
+      noWrites();
+    });
+
+    it.each([
+      ["ratePrice", { ...first, price: "1,250" }],
+      ["freeOver", { ...first, max: "1,250" }],
+      ["freeOver", { ...first, price: "", max: "1,250" }],
+    ])("a new zone's first rate refuses 1,250 at %s", async (field, inline) => {
+      const state = await saveZoneAction(idle, zoneForm(inline));
+
+      expect(state).toMatchObject({ status: "error", fieldErrors: { [field]: amount } });
+      noWrites();
+    });
+  });
+
   it.each([
     ["1,250.75", 125075],
     ["١٬٢٥٠٫٥", 125050],

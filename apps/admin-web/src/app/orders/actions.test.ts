@@ -529,4 +529,37 @@ describe("createOrderFromCheckoutAction — unit prices in minor units", () => {
       items: [{ unitPriceAmountMinor: 1050 }],
     });
   });
+
+  it.each(["1,5", "١,٥", "10abc", "1.5", "-1", ""])(
+    "refuses a quantity of %j at that row's quantity field",
+    async (typed) => {
+      const state = await createOrderFromCheckoutAction(
+        idle,
+        form({ ...fields, itemUnitPriceAmountMinor: "100", itemQuantity: typed }),
+      );
+
+      expect(state).toMatchObject({ status: "error" });
+      expect(state.status === "error" && state.fieldErrors).toEqual({
+        "itemQuantity-0": en.formErrors.wholeNumber,
+      });
+      expect(createOrderFromCheckout).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ["1,000", 1000],
+    ["١٬٠٠٠", 1000],
+    ["12", 12],
+    // Zero is not judged here: the API refuses it (`quantity` is positive), as before.
+    ["0", 0],
+  ])("sends a quantity of %s as %i", async (typed, quantity) => {
+    await createOrderFromCheckoutAction(
+      idle,
+      form({ ...fields, itemUnitPriceAmountMinor: "100", itemQuantity: typed }),
+    );
+
+    expect(vi.mocked(createOrderFromCheckout).mock.calls[0]?.[0]).toMatchObject({
+      items: [{ quantity }],
+    });
+  });
 });

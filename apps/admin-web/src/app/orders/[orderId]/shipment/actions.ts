@@ -12,6 +12,7 @@ import {
 } from "@/lib/api/shipping";
 import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE } from "@/lib/i18n";
 import { revalidateFulfilmentScreens } from "@/lib/orders/revalidate-fulfilment";
+import { toWholeNumber } from "@/lib/products/money";
 import { carrierErrorMessage } from "@/lib/shipping/carrier-errors";
 import type { MutationResult } from "@/lib/api/client";
 
@@ -110,9 +111,13 @@ async function reachShipmentApi<T>(
  * comma-separated list and split/trimmed here; an empty list (or a row missing any field) fails the
  * whole submit rather than silently dropping a package.
  */
-function parseShipmentCreatePackages(
-  formData: FormData,
-): readonly CreateShipmentPackageInput[] | null {
+function parseShipmentCreatePackages(formData: FormData): {
+  readonly packages: readonly CreateShipmentPackageInput[] | null;
+  /** False when the rows do not line up, or one lacks a field or weighs zero. */
+  readonly complete: boolean;
+  /** The rows whose weight is not a whole number of grams. */
+  readonly unreadWeights: readonly number[];
+} {
   const references = formData
     .getAll("packageReference")
     .map((v) => (typeof v === "string" ? v : ""));
@@ -128,28 +133,28 @@ function parseShipmentCreatePackages(
     references.length !== itemRefsRaw.length ||
     references.length !== weights.length
   ) {
-    return null;
+    return { packages: null, complete: false, unreadWeights: [] };
   }
 
   const packages: CreateShipmentPackageInput[] = [];
+  const unreadWeights: number[] = [];
+  let complete = true;
   for (let index = 0; index < references.length; index += 1) {
     const reference = references[index] ?? "";
     const itemRefs = (itemRefsRaw[index] ?? "")
       .split(",")
       .map((ref) => ref.trim())
       .filter((ref) => ref.length > 0);
-    const weightGrams = Number.parseInt(weights[index] ?? "", 10);
-    if (
-      reference.length === 0 ||
-      itemRefs.length === 0 ||
-      Number.isNaN(weightGrams) ||
-      weightGrams <= 0
-    ) {
-      return null;
-    }
-    packages.push({ reference, itemRefs, weightGrams });
+    const weightGrams = toWholeNumber(weights[index] ?? "");
+    if (weightGrams === null) unreadWeights.push(index);
+    if (reference.length === 0 || itemRefs.length === 0 || weightGrams === 0) complete = false;
+    else if (weightGrams !== null) packages.push({ reference, itemRefs, weightGrams });
   }
-  return packages;
+  return {
+    packages: complete && unreadWeights.length === 0 ? packages : null,
+    complete,
+    unreadWeights,
+  };
 }
 
 /** Opens a shipment (`ShipmentCreateForm`, shown when `fetchShipmentByFulfillment` is `not_found`). */
@@ -160,13 +165,13 @@ export async function createShipmentAction(
   const t = await formErrorDictionary();
   const orderId = stringField(formData, "orderId");
   const fulfillmentRef = stringField(formData, "fulfillmentRef");
-  const packages = parseShipmentCreatePackages(formData);
+  const { packages, complete, unreadWeights } = parseShipmentCreatePackages(formData);
   if (orderId.length === 0 || fulfillmentRef.length === 0 || packages === null) {
-    return {
-      status: "error",
-      message: t.invalid,
-      fieldErrors: packages === null ? { packages: t.invalid } : {},
-    };
+    const fieldErrors: Record<string, string> = complete ? {} : { packages: t.invalid };
+    for (const index of unreadWeights) {
+      fieldErrors[`packageWeightGrams-${index}`] = t.wholeNumber;
+    }
+    return { status: "error", message: t.invalid, fieldErrors };
   }
 
   const result = await reachShipmentApi(orderId, fulfillmentRef, () =>

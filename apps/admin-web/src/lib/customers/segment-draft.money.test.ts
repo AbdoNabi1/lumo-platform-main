@@ -79,6 +79,19 @@ describe("a segment amount typed with a decimal comma", () => {
   });
 });
 
+describe("a segment amount in a 3-decimal currency", () => {
+  it.each(["1,250", "1 250", "١٬٢٥٠"])("%s is 'invalidAmount'", (text) => {
+    expect(amount(text, "KWD")).toEqual({ ok: false, field: "valueMinor", error: "invalidAmount" });
+  });
+
+  it.each([
+    ["1250", 1250000],
+    ["1,250.500", 1250500],
+  ])("%s is still %i", (text, minor) => {
+    expect(amount(text, "KWD")).toMatchObject({ ok: true, condition: { valueMinor: minor } });
+  });
+});
+
 describe.each([
   ["orders_count", "gte", "value"],
   ["last_order_date", "within_last_days", "days"],

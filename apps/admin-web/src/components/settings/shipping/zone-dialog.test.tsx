@@ -420,6 +420,32 @@ describe("ZoneDialogContent — the first rate (Plan 3E)", () => {
   });
 });
 
+describe("ZoneDialogContent — a single group in a 3-decimal currency", () => {
+  it("posts the threshold to be refused even when no price was typed", async () => {
+    render(
+      <Dialog open>
+        <ZoneDialogContent
+          zone={null}
+          zones={[]}
+          homeCountry="AE"
+          currency="KWD"
+          onClose={() => undefined}
+          t={en}
+          locale="en"
+        />
+      </Dialog>,
+    );
+    fireEvent.click(screen.getByRole("switch", { name: t.freeOverToggle }));
+    fireEvent.change(screen.getByLabelText(t.freeOverAmount), { target: { value: "1,250" } });
+
+    fireEvent.submit(screen.getByLabelText(t.zoneName).closest("form")!);
+
+    await vi.waitFor(() => expect(saveZoneAction).toHaveBeenCalled());
+    const posted = saveZoneAction.mock.calls[0]?.[1].get("rates") as string;
+    expect(JSON.parse(posted)).toMatchObject([{ max: "1,250" }]);
+  });
+});
+
 describe("ZoneDialogContent — a threshold typed with a decimal comma", () => {
   it("shows the message at the free-shipping field", async () => {
     saveZoneAction.mockResolvedValue({

@@ -129,7 +129,23 @@ export function ShipmentCreateForm({
                       id={`${formId}-package-weight-${index}`}
                       name="packageWeightGrams"
                       inputMode="numeric"
+                      aria-invalid={
+                        fieldErrors[`packageWeightGrams-${index}`] !== undefined || undefined
+                      }
+                      aria-describedby={
+                        fieldErrors[`packageWeightGrams-${index}`] === undefined
+                          ? undefined
+                          : `${formId}-package-weight-${index}-error`
+                      }
                     />
+                    {fieldErrors[`packageWeightGrams-${index}`] !== undefined && (
+                      <p
+                        id={`${formId}-package-weight-${index}-error`}
+                        className="text-destructive text-xs"
+                      >
+                        {fieldErrors[`packageWeightGrams-${index}`]}
+                      </p>
+                    )}
                   </div>
                   <Button
                     type="button"

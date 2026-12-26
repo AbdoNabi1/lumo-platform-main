@@ -86,6 +86,7 @@ export function OrderLineItemsField({
               label={t.orderLineItemForm.quantity}
               hideLabel={index > 0}
               inputMode="numeric"
+              error={fieldErrors[`itemQuantity-${index}`]}
             />
             <Button
               type="button"

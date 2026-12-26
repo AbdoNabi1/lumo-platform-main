@@ -228,6 +228,57 @@ describe.each(reaching)("$name shipment action revalidates every API-reaching ou
   });
 });
 
+describe("createShipmentAction — package weight in grams", () => {
+  const packagesForm = (...weights: string[]) => {
+    const data = form({ orderId: "o1", fulfillmentRef: "ful-9" });
+    weights.forEach((weight, index) => {
+      data.append("packageReference", `p${index}`);
+      data.append("packageItemRefs", "a");
+      data.append("packageWeightGrams", weight);
+    });
+    return data;
+  };
+  const open = (...weights: string[]) =>
+    createShipmentAction({ status: "idle" }, packagesForm(...weights));
+
+  it.each([
+    ["1,000", 1000],
+    ["١٬٠٠٠", 1000],
+    ["250", 250],
+  ])("sends %s as %i grams", async (typed, weightGrams) => {
+    shipping.createShipment.mockResolvedValue({ outcome: "ok", data: {} });
+
+    await open(typed);
+
+    expect(shipping.createShipment.mock.calls[0]?.[0]).toMatchObject({
+      packages: [{ weightGrams }],
+    });
+  });
+
+  it.each(["1,5", "١,٥", "10abc", "1.5", "-1", ""])(
+    "refuses %j at that row's weight field",
+    async (typed) => {
+      const result = await open("100", typed);
+
+      expect(result).toMatchObject({ status: "error" });
+      expect(result.status === "error" && result.fieldErrors).toEqual({
+        "packageWeightGrams-1": ar.formErrors.wholeNumber,
+      });
+      expect(shipping.createShipment).not.toHaveBeenCalled();
+    },
+  );
+
+  it("still refuses zero as before", async () => {
+    const result = await open("0");
+
+    expect(result).toMatchObject({
+      status: "error",
+      fieldErrors: { packages: ar.formErrors.invalid },
+    });
+    expect(shipping.createShipment).not.toHaveBeenCalled();
+  });
+});
+
 it("a malformed submission never reaches the API and revalidates nothing", async () => {
   const result = await retryShipmentAction({ status: "idle" }, form({ orderId: "o1" }));
   expect(result.status).toBe("error");

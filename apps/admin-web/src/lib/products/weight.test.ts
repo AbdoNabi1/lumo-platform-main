@@ -23,6 +23,29 @@ describe("toGrams", () => {
   });
 });
 
+/** kg, lb and oz take three decimals, so "1,500" may be one and a half: refused, not guessed. */
+describe("toGrams — a single group", () => {
+  it.each(["1,500", "1 500", "1٬500", "١٬٥٠٠", "١,٥٠٠", "۱٬۵۰۰"])(
+    "refuses %s in kg, lb and oz",
+    (text) => {
+      for (const unit of ["kg", "lb", "oz"] as const) {
+        expect(toGrams(text, unit), unit).toBeNull();
+      }
+    },
+  );
+
+  it.each([
+    ["1500", "kg", 1500000],
+    ["1.500", "kg", 1500],
+    ["1,500.0", "kg", 1500000],
+    ["1,500,000", "kg", 1500000000],
+    ["1,500", "g", 1500],
+    ["١٬٥٠٠", "g", 1500],
+  ] as const)("still reads %s %s as %i grams", (text, unit, grams) => {
+    expect(toGrams(text, unit)).toBe(grams);
+  });
+});
+
 describe("fromGrams", () => {
   it.each([
     [250, "g", "250"],

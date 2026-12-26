@@ -29,19 +29,24 @@ const DIGIT = "[0-9٠-٩۰-۹]";
 const SEPARATOR = /[,٬ ]/;
 const GROUPED = new RegExp(`^(?![0٠۰])${DIGIT}{1,3}(?:[,٬ ]${DIGIT}{3})+(?:[.٫]${DIGIT}+)?$`);
 
+/** One group and nothing else ("1,250"): where three decimals are normal it may mean 1.250. */
+const LONE_GROUP = new RegExp(`^${DIGIT}{1,3}[,٬ ]${DIGIT}{3}$`);
+
 /**
  * A typed amount as plain ASCII ("1250.75"), Persian digits read like Arabic ones. `null` when a
  * comma or a space does not group thousands: "10,50" read as grouping would be a hundred times what
- * was typed, so it is refused and typed again, never guessed to be a decimal comma.
+ * was typed, so it is refused and typed again, never guessed to be a decimal comma. `decimals` is
+ * how many the value takes: from three on, a single group is ambiguous and refused too.
  */
-export function plainAmount(typed: string): string | null {
+export function plainAmount(typed: string, decimals = 0): string | null {
   const text = typed.trim();
   if (SEPARATOR.test(text) && !GROUPED.test(text)) return null;
+  if (decimals >= 3 && LONE_GROUP.test(text)) return null;
   return normalizeDigits(text).replace(/[۰-۹]/g, (digit) => String(digit.charCodeAt(0) - 0x06f0));
 }
 
 function minorFrom(text: string, exponent: number): number | null {
-  const match = /^(\d+)(?:\.(\d+))?$/.exec(plainAmount(text) ?? "");
+  const match = /^(\d+)(?:\.(\d+))?$/.exec(plainAmount(text, exponent) ?? "");
   if (match === null) return null;
   const whole = match[1] ?? "0";
   const fraction = match[2] ?? "";
@@ -63,6 +68,9 @@ export function toMinorUnits(text: string, currency: string): number | null {
 export function toWholeMinorUnits(text: string): number | null {
   return minorFrom(text, 0);
 }
+
+/** The same reading for a count or a weight in grams. */
+export const toWholeNumber = toWholeMinorUnits;
 
 /** Minor units to the plain text an input shows ("150.50"); no grouping, always `exponent` decimals. */
 export function fromMinorUnits(minor: number, currency: string): string {

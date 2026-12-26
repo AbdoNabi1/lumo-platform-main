@@ -57,6 +57,34 @@ describe("toMinorUnits — separators", () => {
   });
 });
 
+/** Where three decimals are normal, "1,250" may be one and a quarter: it is refused, not guessed. */
+describe("toMinorUnits — a single group in a 3-decimal currency", () => {
+  it.each(["1,250", "1 250", "1٬250", "١٬٢٥٠", "١,٢٥٠", "۱٬۲۵۰", " 12,500 "])(
+    "refuses %s in KWD and BHD",
+    (text) => {
+      expect(toMinorUnits(text, "KWD")).toBeNull();
+      expect(toMinorUnits(text, "BHD")).toBeNull();
+    },
+  );
+
+  it.each([
+    ["1250", 1250000],
+    ["1.250", 1250],
+    ["1,250.500", 1250500],
+    ["1 250.5", 1250500],
+    ["١٬٢٥٠٫٥", 1250500],
+    ["1,250,000", 1250000000],
+  ])("still reads %s as %i fils", (text, minor) => {
+    expect(toMinorUnits(text, "KWD")).toBe(minor);
+  });
+
+  it("keeps the grouping where the currency has 0 or 2 decimals, and in whole-number fields", () => {
+    expect(toMinorUnits("1,250", "EGP")).toBe(125000);
+    expect(toMinorUnits("1,250", "JPY")).toBe(1250);
+    expect(toWholeMinorUnits("1,250")).toBe(1250);
+  });
+});
+
 describe("money (Plan 2C-2)", () => {
   it("knows each currency's minor-unit exponent", () => {
     expect(currencyExponent("EGP")).toBe(2);

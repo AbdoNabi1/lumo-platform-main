@@ -25,7 +25,7 @@ import { confirmCodCollection, fetchPaymentIntent } from "@/lib/api/payments";
 import { fetchOrdersPage } from "@/lib/api/orders";
 import { FULFILLMENT_UI_VERSION } from "@/lib/fulfillment/ui-version";
 import { revalidateFulfilmentScreens } from "@/lib/orders/revalidate-fulfilment";
-import { toWholeMinorUnits } from "@/lib/products/money";
+import { toWholeMinorUnits, toWholeNumber } from "@/lib/products/money";
 import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE } from "@/lib/i18n";
 
 /**
@@ -47,8 +47,10 @@ function stringFieldValues(formData: FormData, name: string): readonly string[] 
 /** Same repeated-field-array technique as `app/products/actions.ts`'s `parseVariants`, for order line items. */
 function parseLineItems(formData: FormData): {
   readonly items: readonly OrderLineItemInput[] | null;
-  /** The rows whose unit price is not a whole number of minor units. */
-  readonly badPrices: readonly number[];
+  /** False when the rows do not line up, or one lacks its product id or name. */
+  readonly complete: boolean;
+  /** The row fields (price, quantity) that do not hold a whole number. */
+  readonly unread: readonly string[];
 } {
   const productIds = stringFieldValues(formData, "itemProductId");
   const names = stringFieldValues(formData, "itemName");
@@ -60,23 +62,24 @@ function parseLineItems(formData: FormData): {
     productIds.length !== prices.length ||
     productIds.length !== quantities.length
   ) {
-    return { items: null, badPrices: [] };
+    return { items: null, complete: false, unread: [] };
   }
-  const badPrices: number[] = [];
+  const unread: string[] = [];
   let complete = true;
   const items: OrderLineItemInput[] = [];
   for (let index = 0; index < productIds.length; index += 1) {
     const productId = productIds[index] ?? "";
     const name = names[index] ?? "";
     const unitPriceAmountMinor = toWholeMinorUnits(prices[index] ?? "");
-    const quantity = Number.parseInt(quantities[index] ?? "", 10);
-    if (unitPriceAmountMinor === null) badPrices.push(index);
-    if (productId.length === 0 || name.length === 0 || Number.isNaN(quantity)) complete = false;
-    else if (unitPriceAmountMinor !== null) {
+    const quantity = toWholeNumber(quantities[index] ?? "");
+    if (unitPriceAmountMinor === null) unread.push(`itemUnitPriceAmountMinor-${index}`);
+    if (quantity === null) unread.push(`itemQuantity-${index}`);
+    if (productId.length === 0 || name.length === 0) complete = false;
+    else if (unitPriceAmountMinor !== null && quantity !== null) {
       items.push({ productId, name, unitPriceAmountMinor, quantity });
     }
   }
-  return { items: complete && badPrices.length === 0 ? items : null, badPrices };
+  return { items: complete && unread.length === 0 ? items : null, complete, unread };
 }
 
 function parseAddress(formData: FormData, prefix: string): OrderAddressInput | null {
@@ -110,7 +113,7 @@ export async function createOrderFromCheckoutAction(
   const checkoutRef = stringField(formData, "checkoutRef");
   const customerRef = stringField(formData, "customerRef");
   const currency = stringField(formData, "currency");
-  const { items, badPrices } = parseLineItems(formData);
+  const { items, complete, unread } = parseLineItems(formData);
   const billingAddress = parseAddress(formData, "billing");
   const shippingAddress = parseAddress(formData, "shipping");
 
@@ -126,10 +129,8 @@ export async function createOrderFromCheckoutAction(
     if (checkoutRef.length === 0) fieldErrors["checkoutRef"] = t.invalid;
     if (customerRef.length === 0) fieldErrors["customerRef"] = t.invalid;
     if (currency.length === 0) fieldErrors["currency"] = t.invalid;
-    for (const index of badPrices) {
-      fieldErrors[`itemUnitPriceAmountMinor-${index}`] = t.wholeNumber;
-    }
-    if (items === null && badPrices.length === 0) fieldErrors["items"] = t.invalid;
+    for (const field of unread) fieldErrors[field] = t.wholeNumber;
+    if (!complete) fieldErrors["items"] = t.invalid;
     if (billingAddress === null) fieldErrors["billingAddress"] = t.invalid;
     if (shippingAddress === null) fieldErrors["shippingAddress"] = t.invalid;
     return { status: "error", message: t.invalid, fieldErrors };
