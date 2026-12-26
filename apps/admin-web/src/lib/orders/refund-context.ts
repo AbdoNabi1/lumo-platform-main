@@ -42,7 +42,7 @@ export interface RefundContextLine {
   readonly variantTitle: string | null;
   readonly unitPriceMinor: number;
   readonly ordered: number;
-  /** What was paid for the whole line; a suggestion when the order has a discount or a tax on top. */
+  /** What was paid for the whole line; a suggestion when the context says `estimated`. */
   readonly netMinor: number;
   readonly refunded: number;
   /** The most that can be chosen in each group. */
@@ -69,6 +69,7 @@ export interface RefundContextDto {
   readonly refundableMinor: number;
   readonly canRefund: boolean;
   readonly unconfirmedRefund?: UnconfirmedRefundDto;
+  /** The order has a discount it did not record line by line, or a tax on top: check the line amounts. */
   readonly estimated: boolean;
   readonly shipping: { readonly paidMinor: number; readonly refundedMinor: number };
   readonly lines: readonly RefundContextLine[];

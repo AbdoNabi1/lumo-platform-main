@@ -473,3 +473,43 @@ describe("OrderCreationAdapter — province, shipping rate name and tax included
     expect(Object.keys(calls[0]?.totals ?? {})).not.toContain("shippingName");
   });
 });
+
+describe("OrderCreationAdapter — each line's discount, by its position", () => {
+  const sent = async (overrides: Partial<Parameters<OrderCreationAdapter["create"]>[0]>) => {
+    const calls: CreateFromCheckoutCall[] = [];
+    const adapter = new OrderCreationAdapter(fakeOrderController(calls), fakeCustomers().customers);
+    await adapter.create(
+      guestInput({
+        customerRef: "customer-1",
+        // The same product twice: only the position can tell the two lines apart.
+        items: [
+          checkoutItem("product-1", 1, 1000, "USD"),
+          checkoutItem("product-1", 2, 1000, "USD"),
+        ],
+        ...overrides,
+      }),
+    );
+    return calls[0]?.items ?? [];
+  };
+
+  it("gives a line with no allocation 0 and the other its own amount", async () => {
+    const items = await sent({ lineDiscounts: [{ lineRef: "1", amountMinor: 300 }] });
+    expect(items).toMatchObject([{ discountMinor: 0 }, { discountMinor: 300 }]);
+  });
+
+  it("keeps two lines of the same product apart", async () => {
+    const items = await sent({
+      lineDiscounts: [
+        { lineRef: "1", amountMinor: 200 },
+        { lineRef: "0", amountMinor: 100 },
+      ],
+    });
+    expect(items).toMatchObject([{ discountMinor: 100 }, { discountMinor: 200 }]);
+  });
+
+  it("sends no line discount when checkout says nothing about the lines", async () => {
+    const items = await sent({});
+    expect(items).toHaveLength(2);
+    for (const item of items) expect(item).not.toHaveProperty("discountMinor");
+  });
+});

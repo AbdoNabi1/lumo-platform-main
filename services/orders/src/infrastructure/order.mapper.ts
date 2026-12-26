@@ -35,6 +35,8 @@ export interface OrderItemRow {
   readonly variantRef?: string | null;
   readonly sku?: string | null;
   readonly variantTitle?: string | null;
+  /** Wave 3b-2b-3: nullable column; null/absent = not recorded. */
+  readonly discountMinor?: number | null;
 }
 export interface OrderEventRow {
   readonly id: string;
@@ -119,6 +121,8 @@ export class OrderMapper {
           "product snapshot",
         ),
         item.quantity,
+        undefined,
+        item.discountMinor ?? undefined,
       ),
     );
     const history = events.map((event) =>
@@ -241,6 +245,7 @@ export class OrderMapper {
       variantRef: item.snapshot.variantRef ?? null,
       sku: item.snapshot.sku ?? null,
       variantTitle: item.snapshot.variantTitle ?? null,
+      discountMinor: item.discountMinor ?? null,
     }));
   }
 

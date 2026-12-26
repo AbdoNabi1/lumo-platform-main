@@ -89,6 +89,19 @@ describe("CheckoutSession — discount codes (Phase 2)", () => {
     expect(s.generateOrderDraft().discounts).toEqual(snapshot().applied);
   });
 
+  it("hands each line's discount to the order draft", () => {
+    const s = sessionWithShipping();
+    s.applyDiscountSnapshot(snapshot());
+    s.recalculateTotals("evt-1", new Date(0));
+    expect(s.generateOrderDraft().lineDiscounts).toEqual([{ lineRef: "0", amountMinor: 1_000 }]);
+  });
+
+  it("says nothing about the lines when the session has no discount snapshot", () => {
+    const s = sessionWithShipping();
+    s.recalculateTotals("evt-1", new Date(0));
+    expect(s.generateOrderDraft()).not.toHaveProperty("lineDiscounts");
+  });
+
   it("has no discount state until a code or a discount arrives", () => {
     const s = sessionWithShipping();
     expect(s.hasDiscountState).toBe(false);

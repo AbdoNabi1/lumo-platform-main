@@ -44,6 +44,11 @@ export interface OrderDraft {
   readonly shippingMethod?: string;
   /** Phase 2: the discounts the order is placed with (empty when none). */
   readonly discounts: readonly AppliedDiscountSnapshot[];
+  /**
+   * What the discounts took off each line (product and order discounts; `lineRef` is the line's position in
+   * `items`), a line with nothing off left out. Absent when the session has no discount snapshot.
+   */
+  readonly lineDiscounts?: DiscountSnapshot["lineAllocations"];
 }
 
 export interface PaymentIntentRequest {
@@ -534,6 +539,9 @@ export class CheckoutSession extends AggregateRoot<CheckoutSessionProps> {
       totals: this.props.totals,
       shippingMethod: this.props.shippingSelection?.method,
       discounts: this.props.discountSnapshot?.applied ?? [],
+      ...(this.props.discountSnapshot === undefined
+        ? {}
+        : { lineDiscounts: this.props.discountSnapshot.lineAllocations }),
     };
   }
 

@@ -45,6 +45,8 @@ model OrderItem {
   variantRef           String? @map("variant_ref")
   sku                  String?
   variantTitle         String? @map("variant_title")
+  /// Wave 3b-2b-3: what discounts took off the whole line; null = not recorded.
+  discountMinor        Int?    @map("discount_minor")
 
   order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
 

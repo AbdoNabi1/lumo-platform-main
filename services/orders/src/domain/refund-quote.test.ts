@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { netLineAmounts, unitsAmount, type QuoteLine, type QuoteTotals } from "./refund-quote";
+import {
+  netLineAmounts,
+  recordedLineDiscounts,
+  unitsAmount,
+  type QuoteLine,
+  type QuoteTotals,
+} from "./refund-quote";
 
 const TOTALS: QuoteTotals = {
   discountMinor: 0,
@@ -103,5 +109,61 @@ describe("unitsAmount", () => {
     ["a negative count already refunded", 3, -1, 1],
   ])("refuses %s", (_name, ordered, already, quantity) => {
     expect(() => unitsAmount(900, ordered, already, quantity)).toThrow(RangeError);
+  });
+});
+
+const discounted = (
+  orderItemId: string,
+  unitPriceMinor: number,
+  discountMinor: number | undefined,
+): QuoteLine => ({ orderItemId, unitPriceMinor, quantity: 1, discountMinor });
+
+describe("netLineAmounts with each line's own discount", () => {
+  it("a discount on one product stays on that line, in whatever order the lines are read", () => {
+    const lines = [discounted("a", 50_000, 10_000), discounted("b", 50_000, 0)];
+    expect(net(lines, { discountMinor: 10_000 })).toEqual({ a: 40_000, b: 50_000 });
+    expect(net([...lines].reverse(), { discountMinor: 10_000 })).toEqual({ a: 40_000, b: 50_000 });
+  });
+
+  it("without a record per line the discount is shared, as before", () => {
+    const lines = [line("a", 50_000, 1), line("b", 50_000, 1)];
+    expect(net(lines, { discountMinor: 10_000 })).toEqual({ a: 45_000, b: 45_000 });
+  });
+
+  it.each<[string, number | undefined, number | undefined]>([
+    ["one line lacks it", 10_000, undefined],
+    ["they add up to less than the order's", 9_999, 0],
+    ["they add up to more than the order's", 10_000, 1],
+    ["one is negative although the sum is right", -1, 10_001],
+    ["one is a fraction although the sum is right", 0.5, 9_999.5],
+  ])("falls back to sharing when %s", (_name, a, b) => {
+    const lines = [discounted("a", 50_000, a), discounted("b", 50_000, b)];
+    expect(net(lines, { discountMinor: 10_000 })).toEqual({ a: 45_000, b: 45_000 });
+  });
+
+  it("falls back to sharing when one is above its line although the sum is right", () => {
+    const lines = [discounted("a", 1_000, 1_001), discounted("b", 9_000, 0)];
+    expect(net(lines, { discountMinor: 1_001 })).toEqual({ a: 900, b: 8_099 });
+  });
+
+  it("a tax added on top is still shared over what the lines cost after their own discounts", () => {
+    const lines = [discounted("a", 1_000, 1_000), discounted("b", 9_000, 0)];
+    expect(net(lines, { discountMinor: 1_000, taxMinor: 1_260 })).toEqual({ a: 0, b: 10_260 });
+  });
+});
+
+describe("recordedLineDiscounts", () => {
+  const two = (a: number | undefined, b: number | undefined) => [
+    { unitPriceMinor: 500, quantity: 2, discountMinor: a },
+    { unitPriceMinor: 300, quantity: 1, discountMinor: b },
+  ];
+
+  it("gives the discounts in the order of the lines, up to the whole line", () => {
+    expect(recordedLineDiscounts(two(1_000, 0), 1_000)).toEqual([1_000, 0]);
+  });
+
+  it("an order with no discount and zeros recorded is recorded; nothing recorded is not", () => {
+    expect(recordedLineDiscounts(two(0, 0), 0)).toEqual([0, 0]);
+    expect(recordedLineDiscounts(two(undefined, undefined), 0)).toBeNull();
   });
 });

@@ -1,6 +1,11 @@
 import { z } from "zod";
 import { defineRoute, type RouteDefinition } from "@platform/http";
-import { REFUND_LINE_SOURCES, REFUND_REASON_MAX } from "@platform/orders";
+import {
+  recordedLineDiscounts,
+  REFUND_LINE_SOURCES,
+  REFUND_REASON_MAX,
+  type Order,
+} from "@platform/orders";
 import type { PaymentIntent } from "@platform/payments";
 import type { WiredAdmin } from "../composition";
 import type { AdminResponse } from "../interfaces/admin-response";
@@ -54,10 +59,25 @@ export interface RefundPageDto {
   readonly refundableMinor: number;
   readonly canRefund: boolean;
   readonly unconfirmedRefund?: UnconfirmedRefundDto;
-  /** The order has a discount or a tax on top, so what each line cost is a suggestion. */
+  /**
+   * What each line cost is a suggestion: the order has a discount it did not record line by line, or a tax
+   * was added on top.
+   */
   readonly estimated: boolean;
   readonly shipping: RefundPageFacts["shipping"];
   readonly lines: RefundPageFacts["lines"];
+}
+
+/** A discount that has to be shared over the lines, because the order did not record it on each. */
+function sharesDiscount(order: Order): boolean {
+  const discountMinor = order.totals?.discountMinor ?? 0;
+  if (discountMinor <= 0) return false;
+  const lines = order.items.map((item) => ({
+    unitPriceMinor: item.snapshot.unitPrice.amountMinor,
+    quantity: item.quantity,
+    discountMinor: item.discountMinor,
+  }));
+  return recordedLineDiscounts(lines, discountMinor) === null;
 }
 
 function toRefundPageDto(facts: RefundPageFacts, now: Date): RefundPageDto {
@@ -76,8 +96,7 @@ function toRefundPageDto(facts: RefundPageFacts, now: Date): RefundPageDto {
     canRefund: refundableMinor > 0,
     ...(unconfirmedRefund === undefined ? {} : { unconfirmedRefund }),
     estimated:
-      (totals?.discountMinor ?? 0) > 0 ||
-      ((totals?.taxMinor ?? 0) > 0 && totals?.taxIncluded !== true),
+      sharesDiscount(order) || ((totals?.taxMinor ?? 0) > 0 && totals?.taxIncluded !== true),
     shipping: facts.shipping,
     lines: facts.lines,
   };

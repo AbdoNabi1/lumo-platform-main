@@ -3,9 +3,11 @@ export interface QuoteLine {
   readonly orderItemId: string;
   readonly unitPriceMinor: number;
   readonly quantity: number;
+  /** What discounts took off the whole line, as the order recorded it; absent when it did not. */
+  readonly discountMinor?: number | undefined;
 }
 
-/** The order's own totals. Orders store discount and tax only as sums, never per line. */
+/** The order's own totals. The tax is stored only as a sum, never per line. */
 export interface QuoteTotals {
   /** Product and order discounts together; the shipping discount is separate. */
   readonly discountMinor: number;
@@ -35,10 +37,32 @@ function share(total: number, weights: readonly number[]): number[] {
 }
 
 /**
- * What was paid for each line, by order line id: its price less its share of the discount, plus its share
- * of a tax that was added on top. A SUGGESTION: a discount on one product only, or a line that was not
- * taxed, is not known here. The lines always add up to what the order charged for them, and the answer
- * does not depend on the order they are read in.
+ * The discount of each line, in the order given, or null when the record is missing or does not add up: every
+ * line needs a whole number between nothing and its own price, and together they make the order's discount.
+ */
+export function recordedLineDiscounts(
+  lines: readonly {
+    readonly unitPriceMinor: number;
+    readonly quantity: number;
+    readonly discountMinor?: number | undefined;
+  }[],
+  discountMinor: number,
+): readonly number[] | null {
+  const recorded: number[] = [];
+  for (const { unitPriceMinor, quantity, discountMinor: one } of lines) {
+    if (one === undefined || !Number.isInteger(one) || one < 0 || one > unitPriceMinor * quantity) {
+      return null;
+    }
+    recorded.push(one);
+  }
+  return recorded.reduce((acc, one) => acc + one, 0) === discountMinor ? recorded : null;
+}
+
+/**
+ * What was paid for each line, by order line id: its price less its own discount (or, when that was not
+ * recorded, its share of the order's), plus its share of a tax that was added on top. A SUGGESTION: a line
+ * that was not taxed is not known here. The lines always add up to what the order charged for them, and
+ * the answer does not depend on the order they are read in.
  */
 export function netLineAmounts(
   lines: readonly QuoteLine[],
@@ -49,7 +73,9 @@ export function netLineAmounts(
   );
   const gross = sorted.map((line) => line.unitPriceMinor * line.quantity);
   const subtotal = gross.reduce((acc, amount) => acc + amount, 0);
-  const discounts = share(Math.min(totals.discountMinor, subtotal), gross);
+  const discounts =
+    recordedLineDiscounts(sorted, totals.discountMinor) ??
+    share(Math.min(totals.discountMinor, subtotal), gross);
   const discounted = gross.map((amount, index) => amount - (discounts[index] ?? 0));
   const taxes = share(totals.taxIncluded ? 0 : totals.taxMinor, discounted);
   return new Map(

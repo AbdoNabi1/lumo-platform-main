@@ -129,6 +129,7 @@ export type {
 } from "./domain/order-refund-record";
 export {
   netLineAmounts,
+  recordedLineDiscounts,
   unitsAmount,
   type QuoteLine,
   type QuoteTotals,

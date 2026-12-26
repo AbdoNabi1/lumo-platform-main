@@ -3100,3 +3100,39 @@ describe("20261218000000_order_cancellations - who cancelled an order and why", 
     expect(statements).not.toMatch(/DROP (?!POLICY IF EXISTS)/);
   });
 });
+
+describe("20261219000000_order_item_discounts - what discounts took off each line", () => {
+  const read = (...path: string[]): string =>
+    readFileSync(join(...path), "utf-8").replace(/\r\n/g, "\n");
+  const statements = (): string =>
+    read(migrationsDir, "20261219000000_order_item_discounts", "migration.sql")
+      .split("\n")
+      .filter((line) => !line.startsWith("--"))
+      .join("\n")
+      .trim();
+
+  it("adds the model's one nullable column, bounded by the line it belongs to", () => {
+    const schema = read(import.meta.dirname, "..", "prisma", "schema", "orders.prisma");
+    const body = /model OrderItem \{([\s\S]*?)\n\}/.exec(schema)?.[1] ?? "";
+    expect(body).toMatch(/\n\s+discountMinor\s+Int\?\s+@map\("discount_minor"\)/);
+    expect(columnsEverAddedTo("orders", "order_items", statements())).toEqual(
+      new Set(["discount_minor"]),
+    );
+    expect(statements()).toContain('ADD COLUMN "discount_minor" INTEGER,');
+    expect(statements()).toContain(
+      'CHECK ("discount_minor" IS NULL OR ("discount_minor" >= 0 AND "discount_minor" <= "unit_price_amount_minor"::bigint * "quantity"))',
+    );
+  });
+
+  it("only adds: no other table, no data, no policy or grant", () => {
+    expect(statements()).not.toMatch(/ALTER TABLE "orders"\."(?!order_items")/);
+    expect(statements()).not.toMatch(
+      /\b(UPDATE|DELETE|TRUNCATE|INSERT|GRANT|POLICY|DROP)\b|CREATE TABLE/i,
+    );
+  });
+
+  it("gives up after 5 seconds instead of holding the shop, and leaves the session as it was", () => {
+    expect(statements().startsWith("SET row_security = off;\nSET lock_timeout = '5s';")).toBe(true);
+    expect(statements().endsWith("RESET lock_timeout;\nRESET row_security;")).toBe(true);
+  });
+});

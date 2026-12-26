@@ -297,6 +297,7 @@ export class CompleteCheckout implements UseCase<
             totals: draft.totals,
             ...(draft.shippingMethod === undefined ? {} : { shippingMethod: draft.shippingMethod }),
             ...(draft.discounts.length === 0 ? {} : { discounts: draft.discounts }),
+            ...(draft.lineDiscounts === undefined ? {} : { lineDiscounts: draft.lineDiscounts }),
             idempotencyKey: input.idempotencyKey,
           });
 

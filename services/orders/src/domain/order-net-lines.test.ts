@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { placeOrderWithLines } from "../testing/order-lines-fixture";
 import { id } from "../testing/order-refund-fixture";
 import { refundRequest } from "../testing/order-refund-request-fixture";
-import type { RefundedUnits } from "./order-item";
+import { Order } from "./order";
+import { OrderItem, type RefundedUnits } from "./order-item";
 import { netLinesOf } from "./order-net-lines";
 import { refundedUnitsOf, type OrderRefundRequestLine } from "./order-refund-request";
 
@@ -90,5 +91,31 @@ describe("refundedUnitsOf", () => {
       units({ [A]: { unfulfilled: 3, fulfilled: 1 }, [B]: { fulfilled: 1 } }),
     );
     expect(refundedUnitsOf([]).size).toBe(0);
+  });
+});
+
+describe("a line's own discount", () => {
+  it("survives the rebuild of the lines, with and without units for that line", () => {
+    const base = placed();
+    const [first, second] = base.items;
+    if (first === undefined || second === undefined) throw new Error("setup");
+    const order = Order.reconstitute(
+      base.id,
+      base.orderNumber,
+      base.customerRef,
+      base.currency,
+      [
+        OrderItem.create(first.id, first.snapshot, first.quantity, undefined, 500),
+        OrderItem.create(second.id, second.snapshot, second.quantity, undefined, 0),
+      ],
+      base.shippingAddress,
+      base.history,
+      base.version,
+    );
+    const after = order.withRefundedUnits(units({ [A]: { unfulfilled: 1 } }));
+    expect(after.items.map((item) => item.discountMinor)).toEqual([500, 0]);
+    expect(after.items.map((item) => item.netQuantity)).toEqual([4, 1]);
+    const cleared = after.withRefundedUnits(new Map());
+    expect(cleared.items.map((item) => item.discountMinor)).toEqual([500, 0]);
   });
 });

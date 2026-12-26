@@ -102,18 +102,27 @@ export class OrderCreationAdapter implements OrderCreationPort {
   ): Promise<{ readonly orderRef: string; readonly customerRef: string }> {
     const customerRef = input.customerRef ?? (await this.resolveGuestCustomerRef(input));
 
+    // By position: Promotions numbered the lines that way, and two lines may carry the same product.
+    const lineDiscounts =
+      input.lineDiscounts === undefined
+        ? undefined
+        : new Map(input.lineDiscounts.map((line) => [line.lineRef, line.amountMinor]));
+
     const response = await this.orders.createFromCheckout({
       tenantId: input.tenantId,
       checkoutRef: input.checkoutSessionId,
       customerRef,
       currency: input.currency,
-      items: input.items.map((item) => ({
+      items: input.items.map((item, position) => ({
         productId: item.productRef,
         // The real product title when the line carries one; legacy lines keep the ref — see the
         // class doc comment.
         name: item.title ?? item.productRef,
         unitPriceAmountMinor: item.unitPriceAmountMinor,
         quantity: item.quantity,
+        ...(lineDiscounts === undefined
+          ? {}
+          : { discountMinor: lineDiscounts.get(String(position)) ?? 0 }),
         ...(item.variantRef === undefined
           ? {}
           : {

@@ -255,6 +255,11 @@ export interface OrderCreationPort {
     readonly shippingMethod?: string;
     /** Phase 2: the discounts the shopper got, as shown at checkout; absent when none. */
     readonly discounts?: readonly AppliedDiscountSnapshot[];
+    /**
+     * What the discounts took off each line, by the line's position in `items` (`"0"`, `"1"`, …); a line
+     * left out got nothing. Absent when the session has no discount snapshot: nothing is known per line.
+     */
+    readonly lineDiscounts?: readonly { readonly lineRef: string; readonly amountMinor: number }[];
     readonly idempotencyKey: string;
   }): Promise<{
     readonly orderRef: string;
