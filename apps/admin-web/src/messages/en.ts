@@ -1042,7 +1042,8 @@ export const en = {
     nothing: "Nothing changed.",
     previewFailed: "We couldn't work out the new total.",
     retry: "Try again",
-    promotions: "Promotions aren't checked again. The discount stays as it was.",
+    promotions:
+      "Promotions aren't checked again. Each line keeps its discount, and it shrinks if you lower the quantity.",
     stopsFulfilment: "Preparing this order stops. Start it again after saving.",
     save: "Save",
     saving: "Saving…",
