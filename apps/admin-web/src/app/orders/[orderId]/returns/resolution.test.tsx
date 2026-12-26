@@ -886,6 +886,10 @@ describe("an order that cannot be read after a lost refund", () => {
     await send();
     await answeredWith(guard.refundCheckPayments);
     await act(() => refreshed);
+    await digestsSettled();
+    expect(posts()).toHaveLength(1);
+    expect(storage.data.size).toBe(1);
+    expect(mocks.refresh).toHaveBeenCalledTimes(1);
     return view;
   }
 
@@ -919,6 +923,8 @@ describe("an order that cannot be read after a lost refund", () => {
         const again = nextRefresh();
         await press(within(panel()!).getByRole("button", { name: ops.checkAgain }));
         await act(() => again);
+        await digestsSettled();
+        expect(mocks.refresh).toHaveBeenCalledTimes(2);
       }
       mocks.locale = locale;
       if (how === "is cut off") await cutOffOrderRead();
@@ -941,6 +947,8 @@ describe("an order that cannot be read after a lost refund", () => {
       await digestsSettled();
       expect([...storage.data.entries()]).toEqual(kept);
       expect(posts()).toHaveLength(1);
+      // the loss and each Check again, nothing more
+      expect(mocks.refresh).toHaveBeenCalledTimes(path === "Check again" ? 2 : 1);
     },
   );
 

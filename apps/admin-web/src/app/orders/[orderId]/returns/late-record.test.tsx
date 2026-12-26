@@ -305,6 +305,11 @@ describe.each(OPERATIONS)("a record that arrives under a first $name", (operatio
     await operation.open(value);
     await press(operation.confirmer());
     await unanswered();
+    await digestsSettled();
+    expect(operation.api()).toHaveBeenCalledTimes(1);
+    expect(storage.data.size).toBe(1);
+    // an answered "unknown" reads nothing again
+    expect(mocks.refresh).not.toHaveBeenCalled();
     const [name, bytes] = [...storage.data.entries()][0]!;
     const key = operation.api().mock.calls[0]![operation.keyAt] as string;
     view.unmount();
@@ -396,6 +401,10 @@ describe("a record that arrives under a create", () => {
     await fillCreate(quantity);
     await press(createSubmit());
     await unanswered();
+    await digestsSettled();
+    expect(creates()).toHaveLength(1);
+    expect(storage.data.size).toBe(1);
+    expect(mocks.refresh).not.toHaveBeenCalled();
     const [name, bytes] = [...storage.data.entries()][0]!;
     const key = creates()[0]![1];
     view.unmount();
