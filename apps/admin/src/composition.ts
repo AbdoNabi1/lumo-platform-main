@@ -218,6 +218,7 @@ import { OrderRefundPageAdminController } from "./interfaces/order-refund-page.a
 import { UnannouncedOrders } from "./infrastructure/cross-context/notification-trigger";
 import { OrderPlacedNotificationAdapter } from "./infrastructure/cross-context/order-placed-notification.adapter";
 import { OrdersNotificationAdapter } from "./infrastructure/cross-context/orders-notification.adapter";
+import { OrderEditedNotificationAdapter } from "./infrastructure/cross-context/order-edited-notification.adapter";
 import { PrismaStaffDirectoryAdapter } from "./infrastructure/cross-context/staff-directory.adapter";
 import { CatalogStockTargetValidator } from "./infrastructure/cross-context/stock-target-validator.adapter";
 import { CatalogStockVariantSource } from "./infrastructure/cross-context/catalog-stock-variant-source.adapter";
@@ -2128,6 +2129,7 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
       taxes:
         deps.taxCalculation ?? new CheckoutTaxCalculationAdapter(catalog.products, finance.taxes),
       staff: staffDirectory,
+      mail: new OrderEditedNotificationAdapter(notifications.notifier),
       tenantUnitOfWork: inventory.tenantUnitOfWork,
       guard,
       idGenerator: deps.idGenerator,

@@ -794,7 +794,7 @@ describe("what is refused as asked", () => {
     ["a total above the column", { expectedTotalMinor: 2_147_483_648 }],
     ["an empty reason", { reason: "   " }],
     ["a long reason", { reason: "x".repeat(501) }],
-    ["another field", { notifyCustomer: true }],
+    ["another field", { notify: true }],
   ])("the save refuses %s", async (_name, over) => {
     const order = await place();
     const changes = { lines: [set(order, 0, 1)] };

@@ -81,6 +81,7 @@ const saveBody = z
     orderVersion: z.number().int().safe().min(0),
     expectedTotalMinor: amount,
     reason: z.string().trim().min(1).max(ORDER_EDIT_REASON_MAX).optional(),
+    notifyCustomer: z.boolean().optional(),
   })
   .strict()
   .refine(asksSomething, AT_LEAST_ONE);

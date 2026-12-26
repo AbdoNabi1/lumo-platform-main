@@ -32,6 +32,7 @@ import {
   type OrderEdits,
   type StockRaise,
 } from "../infrastructure/cross-context/order-edit";
+import type { OrderEditedMail } from "../infrastructure/cross-context/order-edited-notification.adapter";
 import type { AdminGuard } from "./admin-guard";
 import type { AdminResponse } from "./admin-response";
 
@@ -62,6 +63,8 @@ export interface OrderEditSaveInput extends OrderEditChangesInput {
   /** The total staff saw. */
   readonly expectedTotalMinor: number;
   readonly reason: string | null;
+  /** Mail the customer what was saved. Absent: no mail. */
+  readonly notifyCustomer?: boolean | undefined;
 }
 
 /** What the catalog says of an added line now, or the answer that says why it cannot be sold. */
@@ -130,6 +133,7 @@ export interface OrderEditAdminControllerDeps {
   readonly products: Pick<ProductController, "get">;
   readonly taxes: TaxCalculationPort;
   readonly staff: StaffDirectoryPort;
+  readonly mail: OrderEditedMail;
   readonly tenantUnitOfWork: TenantUnitOfWork;
   readonly guard: AdminGuard;
   readonly idGenerator: IdGenerator;
@@ -375,6 +379,8 @@ export class OrderEditAdminController {
         attemptId,
         lines: outcome.edit.after.lines.length,
       });
+      // Only the call that stored the edit mails it, so a repeat never mails twice.
+      if (input.notifyCustomer === true) this.tell(tenantId, order, outcome.edit);
       return outcomeOf(outcome.edit);
     }
     switch (outcome.reason) {
@@ -386,6 +392,24 @@ export class OrderEditAdminController {
         return this.changed(input);
       case "order_not_found":
         return NOT_FOUND;
+    }
+  }
+
+  /** Never awaited (a mail can take 20 s) and never part of the answer: the edit is committed. */
+  private tell(tenantId: string, order: Order, edit: OrderEdit): void {
+    const failed = (error: unknown): void =>
+      this.log("mailing the customer failed", tenantId, edit.orderId, error);
+    try {
+      void this.deps.mail
+        .edited({
+          tenantId,
+          orderNumber: order.orderNumber.value,
+          customerRef: order.customerRef,
+          edit,
+        })
+        .catch(failed);
+    } catch (error) {
+      failed(error);
     }
   }
 
