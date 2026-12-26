@@ -48,6 +48,8 @@ interface Seeded {
 
 let h: RefundHttpHarness;
 let carrier: ReturnType<typeof fakeRegistration>;
+/** What the carrier answers next; empty queues answer success. */
+let script: { create: ({ fail: "unavailable"; timedOut: true } | never)[] };
 let products: ProductController;
 let stock: InventoryController;
 let fulfillment: FulfillmentController;
@@ -63,7 +65,8 @@ beforeEach(async () => {
   for (const level of ["info", "warn", "error"] as const) {
     vi.spyOn(logger, level).mockImplementation(() => undefined);
   }
-  carrier = fakeRegistration();
+  script = { create: [] };
+  carrier = fakeRegistration({ script });
   h = await refundHttpHarness(undefined, {
     partialFulfillmentEnabled: true,
     notifications: { notify: () => Promise.resolve() },
@@ -1017,6 +1020,82 @@ describe("after an edit", () => {
     expect(context.refundableMinor).toBe(total);
     expect(context.lines.reduce((sum, line) => sum + line.netMinor, 0)).toBe(total - 3_000);
     expect(context.shipping.paidMinor).toBe(3_000);
+  });
+});
+
+/** The carrier knows each request by its reference, so one reference never names two parcels of an order. */
+describe("the reference a label is asked under", () => {
+  const referencesAsked = () => asked().map((request) => request.reference);
+  const numberOf = async ({ orderId }: Placed) => (await read(orderId)).orderNumber.value;
+  const voidLabel = async (shipped: HttpAnswer) => {
+    const voided = await h.send("POST", `/shipments/${String(shipped.body["shipmentId"])}/cancel`, {
+      body: {},
+    });
+    expect(voided.status).toBe(200);
+  };
+  const shipAndVoid = async (order: Placed) => {
+    const shipped = await ship(order);
+    expect(shipped.status).toBe(200);
+    await voidLabel(shipped);
+  };
+
+  it("is new after a voided label, an edit and a new label", async () => {
+    const order = await place();
+    await shipAndVoid(order);
+    await edit(order, { lines: [set(order, 0, 3)] });
+    expect((await ship(order)).status).toBe(200);
+    const number = await numberOf(order);
+    expect(referencesAsked()).toEqual([`${number}-1`, `${number}-r1-1`]);
+  });
+
+  it("counts up on the same parcel without an edit, as before", async () => {
+    const order = await place();
+    await shipAndVoid(order);
+    expect((await ship(order)).status).toBe(200);
+    const number = await numberOf(order);
+    expect(referencesAsked()).toEqual([`${number}-1`, `${number}-2`]);
+  });
+
+  it("is new after a cancelled fulfilment and a second shipment, without an edit", async () => {
+    const order = await place();
+    await shipAndVoid(order);
+    const [work] = await fulfilmentsOf(order.orderId);
+    // The only cancellations of fulfilment work are the order's own and the edit's; neither leaves the order as it was.
+    (work as unknown as { props: { status: unknown } }).props.status = {
+      value: "cancelled",
+    };
+    expect((await ship(order)).status).toBe(200);
+    expect(await fulfilmentsOf(order.orderId)).toHaveLength(2);
+    const number = await numberOf(order);
+    expect(referencesAsked()).toEqual([`${number}-1`, `${number}-r1-1`]);
+  });
+
+  it("does not count the parcels of another order or another shop", async () => {
+    const other = await place([{ name: "mug", quantity: 1 }]);
+    await shipAndVoid(other);
+    const order = await place();
+    const fulfillmentRef = await fulfil(order, "tee", 2);
+    const foreign = await shipping.create({
+      tenantId: OTHER_TENANT,
+      fulfillmentRef,
+      packages: [{ reference: "1", itemRefs: ["p"], weightGrams: 1 }],
+    });
+    expect(foreign.status).toBe(201);
+    expect((await ship(order)).status).toBe(200);
+    expect(referencesAsked().at(-1)).toBe(`${await numberOf(order)}-1`);
+  });
+
+  it("is the one a retry searches for when the carrier did not answer, and no earlier one", async () => {
+    const order = await place();
+    await shipAndVoid(order);
+    await edit(order, { lines: [set(order, 0, 1)] });
+    script.create.push({ fail: "unavailable", timedOut: true });
+    expect((await ship(order)).status).toBe(503);
+    h.advance(121_000);
+    expect((await ship(order)).status).toBe(200);
+    const number = await numberOf(order);
+    expect(carrier.record.findCalls).toEqual([`${number}-r1-1`]);
+    expect(referencesAsked()).toEqual([`${number}-1`, `${number}-r1-1`, `${number}-r1-1`]);
   });
 });
 

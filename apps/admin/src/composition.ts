@@ -349,6 +349,7 @@ import { CarrierSettingsAdminController } from "./interfaces/carrier-settings.ad
 import { CarrierShippingAdminController } from "./interfaces/carrier-shipping.admin-controller";
 import { CarrierOrderAdapter } from "./carrier-shipping/carrier-order.adapter";
 import { CarrierFulfillmentAdapter } from "./carrier-shipping/carrier-fulfillment.adapter";
+import { OrderFulfilmentHistory } from "./carrier-shipping/order-fulfilment-history";
 import { ShipOrderWithCarrier } from "./carrier-shipping/ship-order-with-carrier";
 // type-only WiredAdmin import inside; no runtime cycle (preflight F23)
 import { resolveLineImages } from "./http/product-images";
@@ -1800,6 +1801,11 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
     orders: carrierOrders,
     fulfillment: carrierFulfillment,
     shipping: shipping.shipping,
+    history: new OrderFulfilmentHistory({
+      tenantUnitOfWork: inventory.tenantUnitOfWork,
+      aliases: orderRefAliases,
+      fulfilments: fulfillment.fulfillmentOrders,
+    }),
     lock: deps.distributedLock,
   });
 

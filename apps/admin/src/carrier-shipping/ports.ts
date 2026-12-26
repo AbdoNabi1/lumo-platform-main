@@ -39,6 +39,10 @@ export interface CarrierOrderReader {
   read(tenantId: string, orderId: string): Promise<ShippableOrder | null>;
   codIntent(tenantId: string, paymentRef: string): Promise<CodIntentFacts | null>;
 }
+export interface CarrierFulfilmentHistory {
+  /** Every fulfilment the order ever had: cancelled ones and old spellings of its ref included. */
+  idsOfOrder(tenantId: string, orderId: string): Promise<readonly string[]>;
+}
 export type ShipCode = string;
 export interface ShipResult {
   readonly orderId: string;

@@ -3,7 +3,12 @@ import type { Shipment, ShippingController } from "@platform/shipping";
 import { logger } from "@platform/utils";
 import { decideCodAmount } from "./cod-amount";
 import type { CarrierFulfillmentAdapter } from "./carrier-fulfillment.adapter";
-import type { CarrierOrderReader, ShipOutcome, ShippableOrder } from "./ports";
+import type {
+  CarrierFulfilmentHistory,
+  CarrierOrderReader,
+  ShipOutcome,
+  ShippableOrder,
+} from "./ports";
 
 export const SHIP_LOCK_TTL_MS = 60_000;
 export interface ShipOrderWithCarrierInput {
@@ -33,6 +38,7 @@ export class ShipOrderWithCarrier {
       orders: CarrierOrderReader;
       fulfillment: CarrierFulfillmentAdapter;
       shipping: Shipping;
+      history: CarrierFulfilmentHistory;
       lock?: DistributedLock;
     },
   ) {}
@@ -165,9 +171,29 @@ export class ShipOrderWithCarrier {
       });
       if (advanced.status !== 200) return responseFailure(advanced, order.orderNumber);
     }
-    const counted = await this.deps.shipping.countByFulfillment({ tenantId, fulfillmentRef });
-    if (counted.status !== 200) return responseFailure(counted, order.orderNumber);
-    const k = (counted.body as { count: number }).count - 1;
+    // Counted over EVERY fulfilment of the order: an edit (or any cancelled work) makes a new one, and a reference
+    // used before could be refused by the carrier or find the voided parcel with the old cash sum.
+    let ids: readonly string[];
+    try {
+      ids = await this.deps.history.idsOfOrder(tenantId, order.orderId);
+    } catch (error) {
+      logger.error("carrier ship fulfilment history read failed", {
+        tenantId,
+        orderId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return fail("ORDER_FACTS_UNAVAILABLE", 503);
+    }
+    let parcels = 0;
+    for (const ref of new Set([...ids, fulfillmentRef])) {
+      const counted = await this.deps.shipping.countByFulfillment({
+        tenantId,
+        fulfillmentRef: ref,
+      });
+      if (counted.status !== 200) return responseFailure(counted, order.orderNumber);
+      parcels += (counted.body as { count: number }).count;
+    }
+    const k = parcels - 1;
     if (k < 0) return fail("ORDER_NOT_SHIPPABLE");
     const reference = k === 0 ? order.orderNumber : `${order.orderNumber}-r${k}`;
     const { recipientName, phone, ...address } = order.shippingAddress;

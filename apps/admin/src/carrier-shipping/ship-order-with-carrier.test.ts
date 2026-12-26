@@ -85,6 +85,7 @@ function setup(status = "missing", count = 1) {
       },
     }),
   };
+  const history = { idsOfOrder: vi.fn().mockResolvedValue(["f-1"]) };
   const release = vi.fn().mockResolvedValue(true);
   const lock = {
     acquire: vi.fn().mockResolvedValue({ key: "lock", token: "token", release, extend: vi.fn() }),
@@ -94,8 +95,9 @@ function setup(status = "missing", count = 1) {
     fulfillment: fulfillment as unknown as CarrierFulfillmentAdapter,
     shipping: shipping as unknown as ShippingController,
     lock: lock as DistributedLock,
+    history,
   });
-  return { ship, orders, fulfillment, shipping, lock, release };
+  return { ship, orders, fulfillment, shipping, lock, release, history };
 }
 describe("ShipOrderWithCarrier", () => {
   it("ships with server COD, prepares, creates, labels, and attaches", async () => {
@@ -423,6 +425,45 @@ describe("ShipOrderWithCarrier and an order edited after it was read", () => {
       return Promise.resolve({ ok: true, fulfillmentOrderId: "f-1", status: "packing_completed" });
     });
     expect(await s.ship.execute(input)).toMatchObject({ ok: false, code, httpStatus });
+    expect(s.shipping.createLabel).not.toHaveBeenCalled();
+  });
+});
+
+describe("ShipOrderWithCarrier and the label reference", () => {
+  const counts = (byRef: Record<string, number>) => (input: { fulfillmentRef: string }) =>
+    Promise.resolve({ status: 200, body: { count: byRef[input.fulfillmentRef] ?? 0 } });
+
+  it("counts the parcels of every fulfilment the order had", async () => {
+    const s = setup();
+    s.history.idsOfOrder.mockResolvedValue(["f-old", "f-older", "f-1"]);
+    s.shipping.countByFulfillment.mockImplementation(counts({ "f-old": 2, "f-1": 1 }));
+    expect((await s.ship.execute(input)).ok).toBe(true);
+    expect(s.history.idsOfOrder).toHaveBeenCalledWith("t-1", "o-1");
+    expect(s.shipping.createLabel.mock.calls[0]![0].carrier.reference).toBe("1001-r2");
+  });
+
+  it("an order whose fulfilments cannot be read gets no label", async () => {
+    const s = setup();
+    s.history.idsOfOrder.mockRejectedValue(new Error("down"));
+    expect(await s.ship.execute(input)).toMatchObject({
+      ok: false,
+      code: "ORDER_FACTS_UNAVAILABLE",
+      httpStatus: 503,
+    });
+    expect(s.shipping.createLabel).not.toHaveBeenCalled();
+  });
+
+  it("a parcel count that cannot be read is not none", async () => {
+    const s = setup();
+    s.history.idsOfOrder.mockResolvedValue(["f-old", "f-1"]);
+    s.shipping.countByFulfillment.mockImplementation((asked: { fulfillmentRef: string }) =>
+      Promise.resolve(
+        asked.fulfillmentRef === "f-old"
+          ? { status: 503, body: { code: "DOWN" } }
+          : { status: 200, body: { count: 1 } },
+      ),
+    );
+    expect(await s.ship.execute(input)).toMatchObject({ ok: false, code: "DOWN", httpStatus: 503 });
     expect(s.shipping.createLabel).not.toHaveBeenCalled();
   });
 });

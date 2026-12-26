@@ -74,7 +74,18 @@ async function harness() {
       }),
     codIntent: () => Promise.resolve(null),
   };
-  const shipper = new ShipOrderWithCarrier({ orders, fulfillment: adapter, shipping });
+  const shipper = new ShipOrderWithCarrier({
+    orders,
+    fulfillment: adapter,
+    shipping,
+    history: {
+      idsOfOrder: async (tenantId, orderRef) =>
+        (
+          (await fulfillment.listByOrder({ tenantId, orderRef }))
+            .body as readonly FulfillmentOrder[]
+        ).map((one) => one.id.toString()),
+    },
+  });
   const controller = new CarrierShippingAdminController({
     guard: { ensure: () => Promise.resolve(undefined) } as unknown as AdminGuard,
     orders,
