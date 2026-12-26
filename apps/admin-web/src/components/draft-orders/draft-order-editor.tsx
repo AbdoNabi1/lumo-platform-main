@@ -397,7 +397,9 @@ export function DraftOrderEditor({
           <DraftProductsCard
             resetKey={discards}
             lines={form.lines}
-            onChange={(lines) => update({ lines })}
+            onChange={(change) =>
+              setForm((current) => ({ ...current, lines: change(current.lines) }))
+            }
             onRefused={(line, refused) => {
               if (refused) refusedQuantities.current.add(line);
               else refusedQuantities.current.delete(line);

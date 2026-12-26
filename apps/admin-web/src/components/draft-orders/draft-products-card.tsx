@@ -36,7 +36,13 @@ export function DraftProductsCard({
   locale,
 }: {
   readonly lines: readonly DraftFormLine[];
-  readonly onChange: (lines: readonly DraftFormLine[]) => void;
+  /**
+   * A change to the lines as they are when it is applied. `lines` above is what was rendered: a
+   * refresh or a save can have replaced them since, so nothing is built from it.
+   */
+  readonly onChange: (
+    change: (current: readonly DraftFormLine[]) => readonly DraftFormLine[],
+  ) => void;
   /** A line's quantity box holds text that cannot be read (or no longer does). */
   readonly onRefused?: (line: string, refused: boolean) => void;
   /** A new value puts every quantity box back to its line's quantity. */
@@ -57,19 +63,19 @@ export function DraftProductsCard({
   const boxId = (key: string) => `${id}-quantity-${key}`;
 
   const add = (line: DraftFormLine) => {
-    const existing = lines.find((l) => sameLine(l, line));
     // A held line's number may be one only passed on the way ("35" erased holds "3"), so there is
-    // nothing to add one to: the line stays as it is.
-    if (existing !== undefined && held.current.has(lineKey(existing))) {
-      wanted.current = lineKey(existing);
+    // nothing to add one to: the line stays as it is. A line that is gone holds nothing.
+    const key = lineKey(line);
+    if (held.current.has(key)) {
+      wanted.current = key;
       return;
     }
-    onChange(
-      existing === undefined
-        ? [...lines, line]
-        : lines.map((l) =>
+    onChange((current) =>
+      current.some((l) => sameLine(l, line))
+        ? current.map((l) =>
             sameLine(l, line) ? { ...l, quantity: Math.min(MAX_QUANTITY, l.quantity + 1) } : l,
-          ),
+          )
+        : [...current, line],
     );
   };
 
@@ -143,7 +149,9 @@ export function DraftProductsCard({
                       value={line.quantity}
                       readOnly={!editable}
                       onChange={(quantity) =>
-                        onChange(lines.map((l, i) => (i === index ? { ...l, quantity } : l)))
+                        onChange((current) =>
+                          current.map((l) => (sameLine(l, line) ? { ...l, quantity } : l)),
+                        )
                       }
                       onRefused={(refused) => {
                         const key = lineKey(line);
@@ -160,7 +168,9 @@ export function DraftProductsCard({
                         variant="ghost"
                         size="icon"
                         aria-label={e.remove.replace("{title}", () => line.title)}
-                        onClick={() => onChange(lines.filter((_, i) => i !== index))}
+                        onClick={() =>
+                          onChange((current) => current.filter((l) => !sameLine(l, line)))
+                        }
                       >
                         <XIcon aria-hidden="true" />
                       </Button>

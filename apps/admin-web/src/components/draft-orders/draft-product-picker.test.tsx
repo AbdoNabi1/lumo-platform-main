@@ -159,9 +159,12 @@ describe("DraftProductsCard", () => {
     expect(screen.getByText("EGP 250.00 each")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: en.draftOrders.editor.products.browse }));
     fireEvent.click(await screen.findByRole("button", { name: /Tee/ }));
-    await waitFor(() =>
-      expect(onChange).toHaveBeenCalledWith([expect.objectContaining({ quantity: 3 })]),
-    );
+    await waitFor(() => expect(onChange).toHaveBeenCalled());
+    // The card hands over a change, applied to whatever the lines are by then.
+    const change = onChange.mock.calls[0]?.[0];
+    expect(change([{ productId: "p-1", variantId: "v-1", quantity: 2 }])).toEqual([
+      expect.objectContaining({ quantity: 3 }),
+    ]);
   });
 
   it("changes and removes a line's quantity", () => {
@@ -188,13 +191,15 @@ describe("DraftProductsCard", () => {
       />,
     );
     expect(screen.getByText(en.draftOrders.editor.products.pricedOnSave)).toBeInTheDocument();
+    /** What the last change the card handed over makes of the line. */
+    const changed = () => onChange.mock.calls.at(-1)?.[0]([line]);
     fireEvent.change(screen.getByLabelText("Quantity of Tee"), { target: { value: "5" } });
-    expect(onChange).toHaveBeenLastCalledWith([{ ...line, quantity: 5 }]);
+    expect(changed()).toEqual([{ ...line, quantity: 5 }]);
     fireEvent.change(screen.getByLabelText("Quantity of Tee"), { target: { value: "١٢" } });
-    expect(onChange).toHaveBeenLastCalledWith([{ ...line, quantity: 12 }]);
+    expect(changed()).toEqual([{ ...line, quantity: 12 }]);
     fireEvent.change(screen.getByLabelText("Quantity of Tee"), { target: { value: "0" } });
-    expect(onChange).toHaveBeenLastCalledWith([{ ...line, quantity: 12 }]);
+    expect(onChange).toHaveBeenCalledTimes(2);
     fireEvent.click(screen.getByRole("button", { name: "Remove Tee" }));
-    expect(onChange).toHaveBeenLastCalledWith([]);
+    expect(changed()).toEqual([]);
   });
 });

@@ -1050,6 +1050,158 @@ describe("DraftOrderEditor", () => {
     },
   );
 
+  const CAP = variant("p-3", "v-3", "Cap", "One");
+  const lineFor = (of: typeof TEE_M, quantity: number) => ({ ...DTO.lines[0]!, ...of, quantity });
+  const V5: DraftOrderDto = { ...DTO, version: 5, lines: [lineFor(TEE_M, 2), lineFor(CAP, 1)] };
+  const v6 = (...lines: DraftOrderDto["lines"]): DraftOrderDto => ({ ...V5, version: 6, lines });
+  const sentLine = (of: typeof TEE_M, quantity: number) => ({
+    productId: of.productId,
+    variantId: of.variantId,
+    quantity,
+  });
+
+  /** The product is pressed and its variants are still on their way; answers when told. */
+  const pendingPick = async (of: typeof TEE_M) => {
+    sells(of);
+    let done: (variants: unknown) => void = () => undefined;
+    actions.draftProductVariantsAction.mockReturnValue(new Promise((resolve) => (done = resolve)));
+    await chooseProduct(of.title);
+    return async () => {
+      await act(async () => done([of]));
+      await pickerGone();
+    };
+  };
+
+  /** Opens `V5`, and lets `newer` land while a pick is on its way. */
+  const pickAcross = async (source: string, pick: typeof TEE_M, newer: DraftOrderDto) => {
+    const view = renderDraft(V5);
+    const answerSave = source === "a server refresh" ? null : runningSave();
+    if (answerSave !== null) {
+      typeNote("a");
+      await press(button("Save"));
+    }
+    saveDraftOrderAction.mockResolvedValue({ ok: true, draft: newer });
+    const answerPick = await pendingPick(pick);
+    if (answerSave === null) view.rerender(editorWith(newer));
+    else await answerSave(newer);
+    await answerPick();
+  };
+
+  const pickCases = [
+    {
+      what: "another product is added to the newer lines",
+      pick: MUG,
+      newer: v6(lineFor(TEE_M, 7), lineFor(CAP, 1)),
+      lines: [sentLine(TEE_M, 7), sentLine(CAP, 1), sentLine(MUG, 1)],
+    },
+    {
+      what: "a line's own product adds one to the newer number",
+      pick: TEE_M,
+      newer: v6(lineFor(TEE_M, 7), lineFor(CAP, 1)),
+      lines: [sentLine(TEE_M, 8), sentLine(CAP, 1)],
+    },
+    {
+      what: "a line the newer draft removed stays removed",
+      pick: MUG,
+      newer: v6(lineFor(TEE_M, 7)),
+      lines: [sentLine(TEE_M, 7), sentLine(MUG, 1)],
+    },
+  ];
+  describe.each(["a server refresh", "the answer of a running save"])(
+    "a pick answering after %s",
+    (source) => {
+      it.each(pickCases)("$what", async ({ pick, newer, lines }) => {
+        await pickAcross(source, pick, newer);
+        const sentBefore = saveDraftOrderAction.mock.calls.length;
+
+        await press(button("Save"));
+
+        expect(saveDraftOrderAction).toHaveBeenCalledTimes(sentBefore + 1);
+        const [id, version, input] = saveDraftOrderAction.mock.calls.at(-1)!;
+        expect([id, version]).toEqual([DTO.id, 6]);
+        expect(input.lines).toEqual(lines);
+      });
+    },
+  );
+
+  // "25" erased holds 2, the saved number, so the form reads untouched and a refresh lands.
+  it("a hold the refresh released no longer stops the pick", async () => {
+    saveDraftOrderAction.mockResolvedValue({ ok: true, draft: V5 });
+    const view = renderDraft(V5);
+    enter();
+    typeQuantity("25");
+    typeQuantity("2");
+    typeQuantity("");
+    const answerPick = await pendingPick(TEE_M);
+
+    view.rerender(editorWith(v6(lineFor(TEE_M, 7), lineFor(CAP, 1))));
+    await answerPick();
+
+    expect(quantityBox()).toHaveValue("8");
+    await press(button("Save"));
+    expect(sentLines()).toMatchObject({ lines: [sentLine(TEE_M, 8), sentLine(CAP, 1)] });
+  });
+
+  it("a hold the refresh kept still stops the pick, and the newer lines stand", async () => {
+    const view = renderDraft(V5);
+    enter();
+    typeQuantity("");
+    const answerPick = await pendingPick(TEE_M);
+
+    view.rerender(editorWith(v6(lineFor(TEE_M, 2), lineFor(CAP, 3))));
+    await answerPick();
+
+    expectRefusedEmpty();
+    expect(quantityBox()).toHaveFocus();
+    expect(screen.getByLabelText("Quantity of Cap")).toHaveValue("3");
+  });
+
+  it("one more never passes 9999", async () => {
+    saveDraftOrderAction.mockResolvedValue({ ok: true, draft: V5 });
+    sells(TEE_M);
+    renderDraft({ ...DTO, lines: [lineFor(TEE_M, 9999)] });
+
+    await addOnlyVariant("Tee");
+
+    expect(quantityBox()).toHaveValue("9999");
+  });
+
+  // A browser renders between two events; batched, the second one's handler is from the render
+  // before the first, which is what a writer must not build on.
+  it.each([
+    ["Cap", "Tee", TEE_M],
+    ["Tee", "Cap", CAP],
+  ])(
+    "%s removed and %s typed before the next render: the line stays removed",
+    async (removed, typed, kept) => {
+      saveDraftOrderAction.mockResolvedValue({ ok: true, draft: V5 });
+      renderDraft(V5);
+
+      act(() => {
+        fireEvent.click(button(`Remove ${removed}`));
+        fireEvent.change(screen.getByLabelText(`Quantity of ${typed}`), {
+          target: { value: "4" },
+        });
+      });
+      await press(button("Save"));
+
+      expect(sentLines()).toMatchObject({ lines: [sentLine(kept, 4)] });
+    },
+  );
+
+  it("two lines removed before the next render are both removed", async () => {
+    saveDraftOrderAction.mockResolvedValue({ ok: true, draft: V5 });
+    renderDraft(V5);
+
+    act(() => {
+      fireEvent.click(button("Remove Tee"));
+      fireEvent.click(button("Remove Cap"));
+    });
+    await press(button("Save"));
+
+    expect(sentLines()).toMatchObject({ lines: [] });
+  });
+
   it.each(["2,5", "3.5"])("Discard clears a refused quantity (%s)", (typed) => {
     render(<DraftOrderEditor draft={DTO} canEdit canMarkPaid t={en} locale="en" />);
     const box = () => screen.getByLabelText("Quantity of Tee");
