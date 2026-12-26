@@ -36,13 +36,20 @@ export function snapshotOf(
 export const TEE = snapshotOf("tee", 50_000);
 export const MUG = snapshotOf("mug", 30_000);
 
+/** `line` is a number for a fixed id, or the id itself where ids must be unique across a database. */
 export const orderEditLine = (
-  n: number,
+  line: number | string,
   snapshot: ProductSnapshot,
   quantity: number,
   discountMinor?: number,
 ): OrderItem =>
-  OrderItem.create(UniqueEntityId.from(id(n)), snapshot, quantity, undefined, discountMinor);
+  OrderItem.create(
+    UniqueEntityId.from(typeof line === "number" ? id(line) : line),
+    snapshot,
+    quantity,
+    undefined,
+    discountMinor,
+  );
 
 interface TotalsOver {
   readonly discountMinor?: number;

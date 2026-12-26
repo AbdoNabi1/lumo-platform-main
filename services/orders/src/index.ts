@@ -138,6 +138,21 @@ export {
   type OrderEditRefusal,
 } from "./domain/order-edit";
 export { OrderItem } from "./domain/order-item";
+export {
+  assertNewOrderEdit,
+  ORDER_EDIT_REASON_MAX,
+  orderEditSnapshot,
+  parseOrderEditSnapshot,
+  type OrderEdit,
+  type OrderEditSnapshot,
+  type OrderEditSnapshotLine,
+} from "./domain/order-edit-record";
+export type { OrderEditRepository } from "./domain/order-edit-repository";
+export { InMemoryOrderEditRepository } from "./infrastructure/in-memory-order-edit-repository";
+export {
+  PrismaOrderEditRepository,
+  type PrismaOrderEditRepositoryDeps,
+} from "./infrastructure/prisma-order-edit-repository";
 export { OrderTotalsSnapshot } from "./domain/value-objects/order-totals-snapshot";
 export { ProductSnapshot } from "./domain/value-objects/product-snapshot";
 export {

@@ -33,6 +33,10 @@ class CountingRepository implements OrderRepository {
     await this.inner.save(order, tenantId, tx);
   }
 
+  saveEdited(order: Order, tenantId: string, tx?: unknown): Promise<void> {
+    return this.inner.saveEdited(order, tenantId, tx);
+  }
+
   findById(id: string, tenantId: string) {
     return this.inner.findById(id, tenantId);
   }

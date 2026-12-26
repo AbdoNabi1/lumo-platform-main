@@ -39,6 +39,7 @@ interface OrderRow {
 
 class PostgresLikeOrderRepository implements OrderRepository {
   private readonly rows = new Map<string, OrderRow>();
+  readonly saveEdited = (): Promise<void> => Promise.reject(new Error("not used"));
 
   async save(order: Order): Promise<void> {
     const id = order.id.toString();

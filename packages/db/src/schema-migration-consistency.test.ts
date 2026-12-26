@@ -3136,3 +3136,48 @@ describe("20261219000000_order_item_discounts - what discounts took off each lin
     expect(statements().endsWith("RESET lock_timeout;\nRESET row_security;")).toBe(true);
   });
 });
+
+describe("20261220000000_order_edits - what staff changed on an order", () => {
+  const read = (...path: string[]): string =>
+    readFileSync(join(...path), "utf-8").replace(/\r\n/g, "\n");
+  const statements = (): string =>
+    read(migrationsDir, "20261220000000_order_edits", "migration.sql")
+      .split("\n")
+      .filter((line) => !line.startsWith("--"))
+      .join("\n")
+      .trim();
+
+  it("has the model's columns, its key, its index and a forced tenant policy", () => {
+    const schema = read(import.meta.dirname, "..", "prisma", "schema", "orders.prisma");
+    const body = /model OrderEdit \{([\s\S]*?)\n\}/.exec(schema)?.[1] ?? "";
+    const columns = body.split("\n").flatMap((line) => {
+      const field = /^\s+(\w+)\s+(?:String|Json|DateTime)\??(\s|$)/.exec(line);
+      return field?.[1] === undefined ? [] : [/@map\("(\w+)"\)/.exec(line)?.[1] ?? field[1]];
+    });
+    expect(columns).toHaveLength(8);
+    expect([...columnsEverAddedTo("orders", "order_edits", statements())].sort()).toEqual(
+      [...columns].sort(),
+    );
+    expect(statements()).toContain('PRIMARY KEY ("tenant_id", "attempt_id")');
+    expect(statements()).toContain('("tenant_id", "order_id", "created_at");');
+    expect(statements()).toContain('char_length("reason") BETWEEN 1 AND 500');
+    expect(statements()).toContain("jsonb_typeof(\"before\") = 'object'");
+    expect(statements()).toContain("jsonb_typeof(\"after\") = 'object'");
+    expect(statements()).toContain("FORCE ROW LEVEL SECURITY;");
+    expect(statements()).toContain(
+      "WITH CHECK (tenant_id = current_setting('app.tenant_id', true))",
+    );
+  });
+
+  it("only adds one table: nothing that exists is changed and no data is written", () => {
+    expect(statements().match(/CREATE TABLE/g)).toHaveLength(1);
+    expect(statements()).not.toMatch(/ALTER TABLE "orders"\."(?!order_edits")/);
+    expect(statements()).not.toMatch(/\b(UPDATE "|DELETE FROM|TRUNCATE|INSERT INTO|GRANT)\b/i);
+    expect(statements()).not.toMatch(/DROP (?!POLICY IF EXISTS)/);
+  });
+
+  it("gives up after 5 seconds instead of holding the shop, and leaves the session as it was", () => {
+    expect(statements().startsWith("SET row_security = off;\nSET lock_timeout = '5s';")).toBe(true);
+    expect(statements().endsWith("RESET lock_timeout;\nRESET row_security;")).toBe(true);
+  });
+});
