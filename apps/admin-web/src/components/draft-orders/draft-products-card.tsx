@@ -17,6 +17,8 @@ const MAX_QUANTITY = 9999;
 const sameLine = (a: DraftFormLine, b: DraftFormLine) =>
   a.productId === b.productId && a.variantId === b.variantId;
 
+const lineKey = (line: DraftFormLine) => `${line.productId}:${line.variantId ?? ""}`;
+
 /**
  * Shopify's Products card (spec §4.9): a search field and Browse, both opening the picker (the field
  * hands over what was typed), and one row per line with its quantity. Adding a variant that is
@@ -48,9 +50,20 @@ export function DraftProductsCard({
   const e = t.draftOrders.editor.products;
   const id = useId();
   const [picker, setPicker] = useState<{ readonly query: string } | null>(null);
+  /** The lines whose quantity box does not read. */
+  const held = useRef(new Set<string>());
+  /** A held line the picker was asked to add to: its box gets the focus as the picker goes. */
+  const wanted = useRef<string | null>(null);
+  const boxId = (key: string) => `${id}-quantity-${key}`;
 
   const add = (line: DraftFormLine) => {
     const existing = lines.find((l) => sameLine(l, line));
+    // A held line's number may be one only passed on the way ("35" erased holds "3"), so there is
+    // nothing to add one to: the line stays as it is.
+    if (existing !== undefined && held.current.has(lineKey(existing))) {
+      wanted.current = lineKey(existing);
+      return;
+    }
     onChange(
       existing === undefined
         ? [...lines, line]
@@ -106,10 +119,7 @@ export function DraftProductsCard({
                 errors[`lines.${index}.quantity`] ??
                 errors[`lines.${index}.variantId`];
               return (
-                <li
-                  key={`${line.productId}:${line.variantId ?? ""}`}
-                  className="flex flex-col gap-1"
-                >
+                <li key={lineKey(line)} className="flex flex-col gap-1">
                   <div className="flex flex-wrap items-center gap-3">
                     <ProductThumb url={line.imageUrl} alt="" className="size-12" />
                     <div className="min-w-0 flex-1">
@@ -128,15 +138,19 @@ export function DraftProductsCard({
                       </p>
                     </div>
                     <QuantityInput
+                      id={boxId(lineKey(line))}
                       label={e.quantity.replace("{title}", () => line.title)}
                       value={line.quantity}
                       readOnly={!editable}
                       onChange={(quantity) =>
                         onChange(lines.map((l, i) => (i === index ? { ...l, quantity } : l)))
                       }
-                      onRefused={(refused) =>
-                        onRefused?.(`${line.productId}:${line.variantId ?? ""}`, refused)
-                      }
+                      onRefused={(refused) => {
+                        const key = lineKey(line);
+                        if (refused) held.current.add(key);
+                        else held.current.delete(key);
+                        onRefused?.(key, refused);
+                      }}
                       error={t.formErrors.wholeNumber}
                       resetKey={resetKey}
                     />
@@ -168,6 +182,12 @@ export function DraftProductsCard({
           initialQuery={picker.query}
           onAdd={add}
           onClose={() => setPicker(null)}
+          onCloseAutoFocus={(event) => {
+            if (wanted.current === null) return;
+            event.preventDefault();
+            document.getElementById(boxId(wanted.current))?.focus();
+            wanted.current = null;
+          }}
           t={t}
           locale={locale}
         />
@@ -193,6 +213,7 @@ function quantityOf(text: string): number | null {
  * no `maxLength`: the browser would cut a long paste to a shorter quantity that reads fine.
  */
 function QuantityInput({
+  id,
   label,
   value,
   readOnly,
@@ -201,6 +222,7 @@ function QuantityInput({
   error,
   resetKey,
 }: {
+  readonly id: string;
   readonly resetKey: number;
   readonly label: string;
   readonly value: number;
@@ -230,6 +252,7 @@ function QuantityInput({
   return (
     <div className="flex flex-col gap-1">
       <Input
+        id={id}
         type="text"
         inputMode="numeric"
         dir="ltr"

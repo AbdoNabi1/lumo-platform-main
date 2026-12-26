@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { DraftOrderDto } from "@/lib/api/draft-orders";
 import { formatCurrency } from "@/lib/format";
 import { isolateName } from "@/lib/orders/order-timeline";
@@ -582,7 +582,8 @@ describe("DraftOrderEditor", () => {
     expect(saveDraftOrderAction.mock.calls[0]?.[2]).toMatchObject({ lines: [{ quantity: 4 }] });
   });
 
-  const quantityBox = () => screen.getByLabelText("Quantity of Tee");
+  /** The draft's own line: a second variant added later has a box of the same name. */
+  const quantityBox = () => screen.getAllByLabelText("Quantity of Tee")[0]!;
   const button = (name: string) => screen.getByRole("button", { name });
   const typeQuantity = (value: string) => fireEvent.change(quantityBox(), { target: { value } });
   const enter = () => act(() => quantityBox().focus());
@@ -784,6 +785,270 @@ describe("DraftOrderEditor", () => {
 
     expect(quantityBox()).toHaveValue(shown);
   });
+
+  const variant = (productId: string, variantId: string, title: string, variantTitle: string) => ({
+    productId,
+    variantId,
+    title,
+    variantTitle,
+    sku: variantId,
+    priceMinor: 25000,
+    currency: "EGP",
+    imageUrl: null,
+  });
+  const TEE_M = variant("p-1", "v-1", "Tee", "M");
+  const TEE_L = variant("p-1", "v-2", "Tee", "L");
+  const MUG = variant("p-2", "v-9", "Mug", "Blue");
+  const WITH_MUG: DraftOrderDto = {
+    ...DTO,
+    lines: [...DTO.lines, { ...DTO.lines[0]!, ...MUG, quantity: 1 }],
+  };
+  /** The catalogue the picker reads: each product and its variants. */
+  const sells = (...variants: (typeof TEE_M)[]) => {
+    actions.searchDraftProductsAction.mockResolvedValue(
+      [...new Map(variants.map((v) => [v.productId, v])).values()].map((v) => ({
+        id: v.productId,
+        title: v.title,
+        imageUrl: null,
+        variantCount: variants.filter((o) => o.productId === v.productId).length,
+        priceMinor: v.priceMinor,
+        currency: v.currency,
+      })),
+    );
+    actions.draftProductVariantsAction.mockImplementation((id: string) =>
+      Promise.resolve(variants.filter((v) => v.productId === id)),
+    );
+  };
+  const picker = () => screen.getByRole("dialog");
+  const chooseProduct = async (title: string) => {
+    await press(button(en.draftOrders.editor.products.browse));
+    fireEvent.click(await within(picker()).findByRole("button", { name: new RegExp(`^${title}`) }));
+  };
+  /** Radix moves the focus a tick after its dialog has gone. */
+  const pickerGone = async () => {
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  };
+  const addOnlyVariant = async (title: string) => {
+    await chooseProduct(title);
+    await pickerGone();
+  };
+  const sentLines = () => saveDraftOrderAction.mock.calls.at(-1)?.[2];
+
+  // The reviewer's sequence: "3" was only passed on the way, so "one more" of it means nothing.
+  it.each([
+    ["erased 35", ["35", "3", ""], ""],
+    ["3.5", ["3", "3.5"], "3.5"],
+  ])(
+    "adding a held line's variant again leaves the line alone and goes to its box (%s)",
+    async (_name, keys, shown) => {
+      saveDraftOrderAction.mockResolvedValue({ ok: true, draft: DTO });
+      sells(TEE_M);
+      renderDraft();
+      enter();
+      for (const key of keys) typeQuantity(key);
+
+      await addOnlyVariant("Tee");
+
+      expect(quantityBox()).toHaveValue(shown);
+      expect(quantityBox()).toHaveAccessibleDescription(en.formErrors.wholeNumber);
+      expect(quantityBox()).toHaveFocus();
+      // Only the picker that was refused sends the focus there, not the next one.
+      await press(button(en.draftOrders.editor.products.browse));
+      fireEvent.keyDown(picker(), { key: "Escape" });
+      await pickerGone();
+      expect(quantityBox()).not.toHaveFocus();
+      await press(button("Save"));
+      expectNothingSent();
+
+      enter();
+      typeQuantity("4");
+      await press(button("Save"));
+      expect(saveDraftOrderAction).toHaveBeenCalledTimes(1);
+      expect(sentLines()).toMatchObject({ lines: [{ variantId: "v-1", quantity: 4 }] });
+    },
+  );
+
+  it.each([
+    ["another product", [TEE_M, MUG], "Mug", "v-9"],
+    ["another variant of the same product", [TEE_M, TEE_L], "Tee", "v-2"],
+  ])(
+    "adding %s is done, and the emptied line stays held",
+    async (_name, catalogue, title, added) => {
+      saveDraftOrderAction.mockResolvedValue({ ok: true, draft: DTO });
+      sells(...catalogue);
+      renderDraft();
+      erase35();
+
+      await chooseProduct(title);
+      if (catalogue.every((v) => v.productId === "p-1")) {
+        const row = (await within(picker()).findByText("L")).closest("li")!;
+        fireEvent.click(
+          within(row).getByRole("button", { name: en.draftOrders.editor.picker.add }),
+        );
+      }
+      await pickerGone();
+
+      expectRefusedEmpty();
+      expect(quantityBox()).not.toHaveFocus();
+      await press(button("Save"));
+      expectNothingSent();
+
+      enter();
+      typeQuantity("4");
+      await press(button("Save"));
+      expect(sentLines()).toMatchObject({
+        lines: [
+          { variantId: "v-1", quantity: 4 },
+          { variantId: added, quantity: 1 },
+        ],
+      });
+    },
+  );
+
+  it("a line that is not held still gets one more while another line is held", async () => {
+    saveDraftOrderAction.mockResolvedValue({ ok: true, draft: WITH_MUG });
+    sells(MUG);
+    renderDraft(WITH_MUG);
+    erase35();
+
+    await addOnlyVariant("Mug");
+
+    expect(screen.getByLabelText("Quantity of Mug")).toHaveValue("2");
+    expect(screen.getByLabelText("Quantity of Mug")).not.toHaveFocus();
+    expectRefusedEmpty();
+    await press(button("Save"));
+    expectNothingSent();
+  });
+
+  it("a removed line comes back from the picker as one, with no hold", async () => {
+    saveDraftOrderAction.mockResolvedValue({ ok: true, draft: DTO });
+    sells(TEE_M);
+    renderDraft();
+    erase35();
+    await press(button("Remove Tee"));
+
+    await addOnlyVariant("Tee");
+
+    expect(quantityBox()).toHaveValue("1");
+    await press(button("Save"));
+    expect(sentLines()).toMatchObject({ lines: [{ variantId: "v-1", quantity: 1 }] });
+  });
+
+  it("closing the picker drops an answer still on its way", async () => {
+    saveDraftOrderAction.mockResolvedValue({ ok: true, draft: DTO });
+    sells(MUG);
+    let answer: (variants: unknown) => void = () => undefined;
+    actions.draftProductVariantsAction.mockReturnValue(new Promise((done) => (answer = done)));
+    renderDraft();
+    erase35();
+    await chooseProduct("Mug");
+    fireEvent.keyDown(picker(), { key: "Escape" });
+    await pickerGone();
+    enter();
+    typeQuantity("4");
+
+    // Its lines are the ones from before the 4 was typed, with the "3" passed on the way.
+    await act(async () => answer([MUG]));
+
+    expect(quantityBox()).toHaveValue("4");
+    await press(button("Save"));
+    expect(sentLines()).toMatchObject({ lines: [{ variantId: "v-1", quantity: 4 }] });
+  });
+
+  /** A save that is still running, and the answer it gets when told. */
+  const runningSave = () => {
+    let answer: (result: unknown) => void = () => undefined;
+    saveDraftOrderAction.mockReturnValueOnce(new Promise((done) => (answer = done)));
+    return (draft: DraftOrderDto) => act(async () => answer({ ok: true, draft }));
+  };
+
+  it("the answer of a save running while the box is emptied leaves it emptied and held", async () => {
+    const answer = runningSave();
+    renderDraft();
+    typeNote("a");
+    await press(button("Save"));
+    erase35();
+
+    await answer({ ...DTO, version: 3, note: "a" });
+    act(() => quantityBox().blur());
+
+    expectRefusedEmpty();
+    await press(button("Save"));
+    expect(saveDraftOrderAction).toHaveBeenCalledTimes(1);
+    expect(screen.getByText(en.draftOrders.editor.errors.invalid)).toBeInTheDocument();
+  });
+
+  // Here the form reads what was submitted, so the server's answer replaces it.
+  it("the same when the saved number is the one passed on the way", async () => {
+    const answer = runningSave();
+    renderDraft();
+    typeQuantity("3");
+    await press(button("Save"));
+    enter();
+    typeQuantity("");
+
+    await answer({ ...DTO, version: 3, lines: [{ ...DTO.lines[0]!, quantity: 3 }] });
+    act(() => quantityBox().blur());
+
+    expectRefusedEmpty();
+    await press(button("Send invoice"));
+    expect(saveDraftOrderAction).toHaveBeenCalledTimes(1);
+    expect(sendDraftInvoiceAction).not.toHaveBeenCalled();
+  });
+
+  const serverDraft = (quantity: number) => ({
+    ...DTO,
+    version: 3,
+    lines: [{ ...DTO.lines[0]!, quantity }],
+  });
+  const editorWith = (draft: DraftOrderDto) => (
+    <DraftOrderEditor draft={draft} canEdit canMarkPaid t={en} locale="en" />
+  );
+
+  it("a server refresh that keeps the line's quantity keeps the box emptied and held", async () => {
+    const view = renderDraft();
+    enter();
+    typeQuantity("");
+    act(() => quantityBox().blur());
+
+    view.rerender(editorWith({ ...serverDraft(2), note: "changed elsewhere" }));
+
+    expect(note()).toHaveValue("changed elsewhere");
+    expectRefusedEmpty();
+    await press(button("Send invoice"));
+    expectNothingSent();
+  });
+
+  it.each([
+    [7, "7"],
+    [3, ""],
+  ])(
+    "Reload with %i on the server shows that number, or stays held on the one passed (%j)",
+    async (quantity, shown) => {
+      saveDraftOrderAction.mockResolvedValue({
+        ok: false,
+        message: en.draftOrders.editor.errors.conflict,
+        code: "VERSION_CONFLICT",
+        fields: {},
+        conflict: true,
+      });
+      const view = renderDraft();
+      typeNote("a");
+      await press(button("Save"));
+      erase35();
+
+      await press(button("Reload"));
+      view.rerender(editorWith(serverDraft(quantity)));
+
+      expect(quantityBox()).toHaveValue(shown);
+      // Either way the form reads as saved now, so Send invoice is what would act on it.
+      if (shown === "") await press(button("Send invoice"));
+      expect(sendDraftInvoiceAction).not.toHaveBeenCalled();
+      expect(saveDraftOrderAction).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText(en.formErrors.wholeNumber) === null).toBe(shown !== "");
+    },
+  );
 
   it.each(["2,5", "3.5"])("Discard clears a refused quantity (%s)", (typed) => {
     render(<DraftOrderEditor draft={DTO} canEdit canMarkPaid t={en} locale="en" />);

@@ -46,12 +46,15 @@ export function DraftProductPicker({
   initialQuery,
   onAdd,
   onClose,
+  onCloseAutoFocus,
   t,
   locale,
 }: {
   readonly initialQuery: string;
   readonly onAdd: (line: DraftFormLine) => void;
   readonly onClose: () => void;
+  /** The dialog is gone and the focus is about to move; `preventDefault` to place it yourself. */
+  readonly onCloseAutoFocus?: (event: Event) => void;
   readonly t: Dictionary;
   readonly locale: Locale;
 }) {
@@ -82,6 +85,15 @@ export function DraftProductPicker({
     return () => clearTimeout(timer);
   }, [query]);
 
+  // A closed picker adds nothing: an answer still on its way would rebuild the lines as they were
+  // before the close, putting back a quantity the merchant has changed since.
+  useEffect(
+    () => () => {
+      variantSeq.current += 1;
+    },
+    [],
+  );
+
   const add = (variant: DraftPickerVariant) => {
     onAdd(lineOf(variant));
     onClose();
@@ -109,6 +121,7 @@ export function DraftProductPicker({
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent
         aria-describedby={undefined}
+        onCloseAutoFocus={(event) => onCloseAutoFocus?.(event)}
         onOpenAutoFocus={(event) => {
           // Typing continues where the card’s search field left off: caret after the query.
           event.preventDefault();
