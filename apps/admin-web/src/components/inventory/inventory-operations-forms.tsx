@@ -40,6 +40,38 @@ function FormSuccess({ state, t }: { readonly state: FormState; readonly t: Dict
   );
 }
 
+/** The quantity box, with its refusal under it. */
+function QuantityField({
+  id,
+  error,
+  t,
+}: {
+  readonly id: string;
+  readonly error: string | undefined;
+  readonly t: Dictionary;
+}) {
+  return (
+    <div className="flex flex-col gap-1">
+      <Label htmlFor={id} className="text-xs">
+        {t.inventoryPage.quantityLabel}
+      </Label>
+      <Input
+        id={id}
+        name="quantity"
+        inputMode="numeric"
+        className="h-9 w-24 text-sm"
+        aria-invalid={error !== undefined || undefined}
+        aria-describedby={error === undefined ? undefined : `${id}-error`}
+      />
+      {error !== undefined && (
+        <p id={`${id}-error`} className="text-destructive text-xs">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function TransferStockForm({ t }: { readonly t: Dictionary }) {
   const [state, formAction, isPending] = useActionState(transferStockAction, INITIAL_STATE);
   const formId = useId();
@@ -81,18 +113,7 @@ export function TransferStockForm({ t }: { readonly t: Dictionary }) {
             aria-invalid={fieldErrors["destinationWarehouseId"] !== undefined || undefined}
           />
         </div>
-        <div className="flex flex-col gap-1">
-          <Label htmlFor={`${formId}-quantity`} className="text-xs">
-            {t.inventoryPage.quantityLabel}
-          </Label>
-          <Input
-            id={`${formId}-quantity`}
-            name="quantity"
-            inputMode="numeric"
-            className="h-9 w-24 text-sm"
-            aria-invalid={fieldErrors["quantity"] !== undefined || undefined}
-          />
-        </div>
+        <QuantityField id={`${formId}-quantity`} error={fieldErrors["quantity"]} t={t} />
         <Button type="submit" size="sm" loading={isPending} disabled={isPending}>
           {isPending ? t.inventoryPage.transferring : t.inventoryPage.transfer}
         </Button>
@@ -134,18 +155,7 @@ export function ReserveStockForm({ t }: { readonly t: Dictionary }) {
             aria-invalid={fieldErrors["warehouseId"] !== undefined || undefined}
           />
         </div>
-        <div className="flex flex-col gap-1">
-          <Label htmlFor={`${formId}-quantity`} className="text-xs">
-            {t.inventoryPage.quantityLabel}
-          </Label>
-          <Input
-            id={`${formId}-quantity`}
-            name="quantity"
-            inputMode="numeric"
-            className="h-9 w-24 text-sm"
-            aria-invalid={fieldErrors["quantity"] !== undefined || undefined}
-          />
-        </div>
+        <QuantityField id={`${formId}-quantity`} error={fieldErrors["quantity"]} t={t} />
         <div className="flex flex-col gap-1">
           <Label htmlFor={`${formId}-reference`} className="text-xs">
             {t.inventoryPage.referenceLabel}

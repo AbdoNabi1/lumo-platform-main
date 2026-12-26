@@ -27,6 +27,7 @@ import {
 import { stockActionPermissionsFor } from "@/lib/inventory/stock-permissions";
 import type { MutationResult } from "@/lib/api/client";
 import { handleFromTitle, randomToken } from "@/lib/products/handles";
+import { toWholeNumber } from "@/lib/products/money";
 import type { Dictionary } from "@/messages/en";
 
 /**
@@ -46,8 +47,17 @@ function stringField(formData: FormData, name: string): string {
   return typeof value === "string" ? value : "";
 }
 
-function intField(formData: FormData, name: string): number {
-  return Number.parseInt(stringField(formData, name), 10);
+/**
+ * A typed quantity, `null` when it is not a whole number ("1,5", "10abc"). A blank box is `NaN` and
+ * a negative stays negative, so each action's own rule refuses them as it did before.
+ */
+function intField(formData: FormData, name: string): number | null {
+  const raw = stringField(formData, name).trim();
+  if (raw === "") return Number.NaN;
+  const negative = raw.startsWith("-");
+  const value = toWholeNumber(negative ? raw.slice(1) : raw);
+  if (value === null) return null;
+  return negative ? -value : value;
 }
 
 async function formErrorDictionary() {
@@ -78,12 +88,14 @@ export async function receiveStockAction(
   if (
     productId.length === 0 ||
     warehouseId.length === 0 ||
+    quantity === null ||
     Number.isNaN(quantity) ||
     quantity <= 0
   ) {
     const fieldErrors: Record<string, string> = {};
     if (warehouseId.length === 0) fieldErrors["warehouseId"] = t.invalid;
-    if (Number.isNaN(quantity) || quantity <= 0) fieldErrors["quantity"] = t.invalid;
+    if (quantity === null) fieldErrors["quantity"] = t.wholeNumber;
+    else if (Number.isNaN(quantity) || quantity <= 0) fieldErrors["quantity"] = t.invalid;
     return { status: "error", message: t.invalid, fieldErrors };
   }
 
@@ -109,10 +121,17 @@ export async function adjustStockAction(
   const warehouseId = stringField(formData, "warehouseId");
   const onHand = intField(formData, "onHand");
 
-  if (productId.length === 0 || warehouseId.length === 0 || Number.isNaN(onHand) || onHand < 0) {
+  if (
+    productId.length === 0 ||
+    warehouseId.length === 0 ||
+    onHand === null ||
+    Number.isNaN(onHand) ||
+    onHand < 0
+  ) {
     const fieldErrors: Record<string, string> = {};
     if (warehouseId.length === 0) fieldErrors["warehouseId"] = t.invalid;
-    if (Number.isNaN(onHand) || onHand < 0) fieldErrors["onHand"] = t.invalid;
+    if (onHand === null) fieldErrors["onHand"] = t.wholeNumber;
+    else if (Number.isNaN(onHand) || onHand < 0) fieldErrors["onHand"] = t.invalid;
     return { status: "error", message: t.invalid, fieldErrors };
   }
 
@@ -141,6 +160,7 @@ export async function reserveStockAction(
   if (
     productId.length === 0 ||
     warehouseId.length === 0 ||
+    quantity === null ||
     Number.isNaN(quantity) ||
     quantity <= 0 ||
     reference.length === 0
@@ -148,7 +168,8 @@ export async function reserveStockAction(
     const fieldErrors: Record<string, string> = {};
     if (productId.length === 0) fieldErrors["productId"] = t.invalid;
     if (warehouseId.length === 0) fieldErrors["warehouseId"] = t.invalid;
-    if (Number.isNaN(quantity) || quantity <= 0) fieldErrors["quantity"] = t.invalid;
+    if (quantity === null) fieldErrors["quantity"] = t.wholeNumber;
+    else if (Number.isNaN(quantity) || quantity <= 0) fieldErrors["quantity"] = t.invalid;
     if (reference.length === 0) fieldErrors["reference"] = t.invalid;
     return { status: "error", message: t.invalid, fieldErrors };
   }
@@ -234,6 +255,7 @@ export async function transferStockAction(
     productId.length === 0 ||
     sourceWarehouseId.length === 0 ||
     destinationWarehouseId.length === 0 ||
+    quantity === null ||
     Number.isNaN(quantity) ||
     quantity <= 0
   ) {
@@ -241,7 +263,8 @@ export async function transferStockAction(
     if (productId.length === 0) fieldErrors["productId"] = t.invalid;
     if (sourceWarehouseId.length === 0) fieldErrors["sourceWarehouseId"] = t.invalid;
     if (destinationWarehouseId.length === 0) fieldErrors["destinationWarehouseId"] = t.invalid;
-    if (Number.isNaN(quantity) || quantity <= 0) fieldErrors["quantity"] = t.invalid;
+    if (quantity === null) fieldErrors["quantity"] = t.wholeNumber;
+    else if (Number.isNaN(quantity) || quantity <= 0) fieldErrors["quantity"] = t.invalid;
     return { status: "error", message: t.invalid, fieldErrors };
   }
 
