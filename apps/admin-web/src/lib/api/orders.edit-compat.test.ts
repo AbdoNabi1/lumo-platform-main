@@ -126,3 +126,25 @@ describe("the custom discount of the edit block (wave 3b-4b)", () => {
     expect("edit" in (await read({ edit }))).toBe(false);
   });
 });
+
+describe("the discount of an edit's record (wave 3b-4b)", () => {
+  const terms = { valueType: "fixed", value: 100, reason: null, amountMinor: 100 };
+
+  it.each([
+    {},
+    { customDiscountFrom: null, customDiscountTo: terms },
+    { customDiscountFrom: terms, customDiscountTo: null },
+    { customDiscountFrom: terms, customDiscountTo: terms },
+  ])("%j passes", async (over) => {
+    const edits = [{ ...record, ...over }];
+    expect((await read({ edits })).edits).toEqual(edits);
+  });
+
+  it.each([
+    ["only the old one", { customDiscountFrom: terms }],
+    ["only the new one", { customDiscountTo: null }],
+    ["terms without an amount", { customDiscountFrom: null, customDiscountTo: { value: 1 } }],
+  ])("%s: could not be read, never none", async (_name, over) => {
+    expect((await read({ edits: [{ ...record, ...over }] })).edits).toBeNull();
+  });
+});

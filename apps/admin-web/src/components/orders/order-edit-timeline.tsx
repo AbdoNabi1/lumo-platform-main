@@ -3,6 +3,7 @@ import { formatCurrency } from "@/lib/format";
 import type { Locale } from "@/lib/i18n";
 import {
   lineLabel,
+  type CustomDiscountDto,
   type OrderEditedLineDto,
   type OrderEditRecordDto,
 } from "@/lib/orders/order-edit";
@@ -16,7 +17,7 @@ export const editTitle = (edit: OrderEditRecordDto, t: Dictionary): ReactNode =>
     name: isolateName(edit.staffName ?? t.orderEdit.timeline.staff),
   });
 
-/** What one edit did: lines added, removed and changed, the fee, the total before and after, and why. */
+/** What one edit did: lines added, removed and changed, the discount, the fee, the total before and after, and why. */
 export function OrderEditDetails({
   edit,
   currency,
@@ -37,10 +38,32 @@ export function OrderEditDetails({
       from: String(line.from),
       to: String(line.to),
     });
+  const nameOf = ({ reason }: CustomDiscountDto) =>
+    isolateName(reason ?? t.orderEdit.custom.defaultName);
+  const valueOf = ({ valueType, value }: CustomDiscountDto) =>
+    valueType === "percentage" ? isolateName(`${value}%`) : money(value);
+  const named = (terms: CustomDiscountDto) => `${nameOf(terms)} (${valueOf(terms)})`;
+  // nothing is sent when only what it takes off moved
+  const discount = (): ReactNode[] => {
+    const { customDiscountFrom: from, customDiscountTo: to } = edit;
+    if (to) {
+      return [
+        from
+          ? sentence(k.discountChanged, { from: named(from), to: named(to) })
+          : sentence(k.discountAdded, {
+              name: nameOf(to),
+              value: valueOf(to),
+              amount: money(to.amountMinor),
+            }),
+      ];
+    }
+    return from ? [sentence(k.discountRemoved, { name: nameOf(from) })] : [];
+  };
   const said = [
     ...edit.added.map((line) => say(k.added, line)),
     ...edit.removed.map((line) => say(k.removed, line)),
     ...edit.changed.map((line) => say(k.changed, line)),
+    ...discount(),
     ...(edit.shippingFrom === undefined || edit.shippingTo === undefined
       ? []
       : [sentence(k.shipping, { from: money(edit.shippingFrom), to: money(edit.shippingTo) })]),

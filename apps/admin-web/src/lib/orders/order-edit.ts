@@ -5,6 +5,7 @@ import {
   count,
   filled,
   flag,
+  isRecord,
   listOf,
   nullable,
   oneOf,
@@ -78,6 +79,9 @@ export interface OrderEditRecordDto {
   /** Both present when the fee changed. */
   readonly shippingFrom?: number;
   readonly shippingTo?: number;
+  /** Both present when the terms of the discount given by hand changed; `null` is no discount. */
+  readonly customDiscountFrom?: CustomDiscountDto | null;
+  readonly customDiscountTo?: CustomDiscountDto | null;
   readonly beforeTotalMinor: number;
   readonly afterTotalMinor: number;
 }
@@ -110,12 +114,19 @@ const recordDto = shape({
   changed: listOf(editedLine),
   shippingFrom: optional(count),
   shippingTo: optional(count),
+  customDiscountFrom: optional(nullable(customDiscountDto)),
+  customDiscountTo: optional(nullable(customDiscountDto)),
   beforeTotalMinor: count,
   afterTotalMinor: count,
 });
+/** One side of a change without the other says nothing that can be believed. */
+const editRecord = (value: unknown): boolean =>
+  recordDto(value) &&
+  isRecord(value) &&
+  (value["customDiscountFrom"] === undefined) === (value["customDiscountTo"] === undefined);
 export const isOrderEditBlockDto = (value: unknown): value is OrderEditBlockDto => blockDto(value);
 export const isOrderEditRecords = (value: unknown): value is readonly OrderEditRecordDto[] =>
-  listOf(recordDto)(value);
+  listOf(editRecord)(value);
 
 export interface OrderEditChanges {
   /** New quantities of lines of the order; 0 removes one. A line not named is unchanged. */
