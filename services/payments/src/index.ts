@@ -9,7 +9,10 @@ export {
   RefundNotSettleableError,
   RefundUnconfirmedError,
 } from "./domain/refund-errors";
-export type { PaymentIntentRepository } from "./domain/payment-intent-repository";
+export type {
+  PaymentIntentRepository,
+  PaymentIntentRepricer,
+} from "./domain/payment-intent-repository";
 export {
   MAX_PAYMENT_INTENTS_PER_READ,
   type PaymentIntentSummary,
