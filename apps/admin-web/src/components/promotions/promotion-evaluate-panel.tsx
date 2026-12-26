@@ -20,6 +20,17 @@ const LINE_ROW_COUNT = 3;
 export function PromotionEvaluatePanel({ t }: { readonly t: Dictionary }) {
   const [state, formAction, isPending] = useActionState(evaluatePromotionsAction, INITIAL_STATE);
   const formId = useId();
+  const fieldErrors = state.status === "error" ? (state.fieldErrors ?? {}) : {};
+  const errorProps = (name: string) =>
+    fieldErrors[name] === undefined
+      ? {}
+      : { "aria-invalid": true, "aria-describedby": `${formId}-${name}-error` };
+  const errorText = (name: string) =>
+    fieldErrors[name] === undefined ? null : (
+      <p id={`${formId}-${name}-error`} className="text-destructive text-xs">
+        {fieldErrors[name]}
+      </p>
+    );
 
   return (
     <form action={formAction} className="flex flex-col gap-6">
@@ -41,8 +52,17 @@ export function PromotionEvaluatePanel({ t }: { readonly t: Dictionary }) {
           <Input id={`${formId}-customerRef`} name="customerRef" />
         </div>
         <div className="flex flex-col gap-1.5">
-          <Label htmlFor={`${formId}-subtotalAmountMinor`}>{t.promotionEvaluate.subtotalAmountMinor}</Label>
-          <Input id={`${formId}-subtotalAmountMinor`} name="subtotalAmountMinor" type="number" min={0} />
+          <Label htmlFor={`${formId}-subtotalAmountMinor`}>
+            {t.promotionEvaluate.subtotalAmountMinor}
+          </Label>
+          <Input
+            id={`${formId}-subtotalAmountMinor`}
+            name="subtotalAmountMinor"
+            type="text"
+            inputMode="numeric"
+            {...errorProps("subtotalAmountMinor")}
+          />
+          {errorText("subtotalAmountMinor")}
         </div>
         <div className="flex flex-col gap-1.5 sm:col-span-2">
           <Label htmlFor={`${formId}-segmentRefs`}>{t.promotionEvaluate.segmentRefs}</Label>
@@ -67,7 +87,11 @@ export function PromotionEvaluatePanel({ t }: { readonly t: Dictionary }) {
               <Label htmlFor={`${formId}-categoryRefs-${index}`} className="text-xs">
                 {t.promotionEvaluate.lineCategoryRefs}
               </Label>
-              <Input id={`${formId}-categoryRefs-${index}`} name="lineCategoryRefs" placeholder="ref-1, ref-2" />
+              <Input
+                id={`${formId}-categoryRefs-${index}`}
+                name="lineCategoryRefs"
+                placeholder="ref-1, ref-2"
+              />
             </div>
             <div className="flex flex-col gap-1.5">
               <Label htmlFor={`${formId}-quantity-${index}`} className="text-xs">
@@ -79,7 +103,14 @@ export function PromotionEvaluatePanel({ t }: { readonly t: Dictionary }) {
               <Label htmlFor={`${formId}-unitPrice-${index}`} className="text-xs">
                 {t.promotionEvaluate.lineUnitPriceAmountMinor}
               </Label>
-              <Input id={`${formId}-unitPrice-${index}`} name="lineUnitPriceAmountMinor" type="number" min={0} />
+              <Input
+                id={`${formId}-unitPrice-${index}`}
+                name="lineUnitPriceAmountMinor"
+                type="text"
+                inputMode="numeric"
+                {...errorProps(`lineUnitPriceAmountMinor-${index}`)}
+              />
+              {errorText(`lineUnitPriceAmountMinor-${index}`)}
             </div>
           </div>
         ))}

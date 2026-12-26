@@ -86,6 +86,9 @@ export function DraftOrderEditor({
   const busy = useRef(false);
   const saving = useRef<Promise<DraftOrderDto | null> | null>(null);
   const reloadRequested = useRef(false);
+  /** The lines whose quantity box holds text that cannot be read: nothing is saved meanwhile. */
+  const refusedQuantities = useRef(new Set<string>());
+  const [discards, setDiscards] = useState(0);
   const latest = useRef({ saved, form });
   useEffect(() => {
     latest.current = { saved, form };
@@ -137,6 +140,11 @@ export function DraftOrderEditor({
    */
   function persist(): Promise<DraftOrderDto | null> {
     if (saving.current !== null) return saving.current;
+    // The box already says what is wrong; an earlier keystroke's quantity is not what was meant.
+    if (refusedQuantities.current.size > 0) {
+      setError({ message: e.errors.invalid, code: null });
+      return Promise.resolve(null);
+    }
     if (saved !== null && !dirty) return Promise.resolve(saved);
     const submitted = form;
     const run = (async () => {
@@ -194,6 +202,7 @@ export function DraftOrderEditor({
       if (current !== null) goToSaved(current);
     });
   const discard = () => {
+    setDiscards((count) => count + 1);
     setForm(base);
     setFields({});
     setError(null);
@@ -386,8 +395,13 @@ export function DraftOrderEditor({
       <div className="grid gap-6 xl:grid-cols-3 [&>*]:min-w-0">
         <div className="flex flex-col gap-6 xl:col-span-2">
           <DraftProductsCard
+            resetKey={discards}
             lines={form.lines}
             onChange={(lines) => update({ lines })}
+            onRefused={(line, refused) => {
+              if (refused) refusedQuantities.current.add(line);
+              else refusedQuantities.current.delete(line);
+            }}
             errors={fields}
             editable={editable}
             currency={saved?.currency ?? null}

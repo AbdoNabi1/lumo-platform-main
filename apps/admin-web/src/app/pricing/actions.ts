@@ -1,7 +1,12 @@
 "use server";
 
 import { cookies } from "next/headers";
-import { newIdempotencyKey, toFormState, type FormErrorDictionary, type FormState } from "@/lib/api/mutation";
+import {
+  newIdempotencyKey,
+  toFormState,
+  type FormErrorDictionary,
+  type FormState,
+} from "@/lib/api/mutation";
 import {
   activatePriceList,
   changePrice,
@@ -12,6 +17,7 @@ import {
   publishPrice,
 } from "@/lib/api/pricing";
 import type { MutationResult } from "@/lib/api/client";
+import { toWholeMinorUnits } from "@/lib/products/money";
 import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE } from "@/lib/i18n";
 
 /**
@@ -67,14 +73,16 @@ function intField(formData: FormData, name: string): number {
   return Number.parseInt(stringField(formData, name), 10);
 }
 
-/** Empty string -> `undefined` (an omitted optional zod field), a non-empty non-number -> `NaN`. */
-function optionalIntField(formData: FormData, name: string): number | undefined {
+/** Empty string -> `undefined`; `null` when it is not a whole number of minor units ("10,50"). */
+function optionalMinorField(formData: FormData, name: string): number | null | undefined {
   const raw = stringField(formData, name).trim();
-  return raw.length === 0 ? undefined : Number.parseInt(raw, 10);
+  return raw.length === 0 ? undefined : toWholeMinorUnits(raw);
 }
 
-function floatField(formData: FormData, name: string): number {
-  return Number.parseFloat(stringField(formData, name));
+/** A percentage: `NaN` unless the whole text is a number, so "10,5" is not cut to 10. */
+function decimalField(formData: FormData, name: string): number {
+  const raw = stringField(formData, name).trim();
+  return raw.length === 0 ? Number.NaN : Number(raw);
 }
 
 async function formErrorDictionary() {
@@ -129,10 +137,10 @@ export async function createPriceAction(
   const t = await formErrorDictionary();
   const priceListId = stringField(formData, "priceListId");
   const productId = stringField(formData, "productId");
-  const amountMinor = intField(formData, "amountMinor");
+  const amountMinor = toWholeMinorUnits(stringField(formData, "amountMinor"));
   const currency = stringField(formData, "currency");
-  const compareAtMinor = optionalIntField(formData, "compareAtMinor");
-  const costMinor = optionalIntField(formData, "costMinor");
+  const compareAtMinor = optionalMinorField(formData, "compareAtMinor");
+  const costMinor = optionalMinorField(formData, "costMinor");
   const effectiveFrom = optionalStringField(formData, "effectiveFrom");
   const effectiveTo = optionalStringField(formData, "effectiveTo");
   const taxClassRef = optionalStringField(formData, "taxClassRef");
@@ -140,15 +148,20 @@ export async function createPriceAction(
   const fieldErrors: Record<string, string> = {};
   if (priceListId.length === 0) fieldErrors["priceListId"] = t.invalid;
   if (productId.length === 0) fieldErrors["productId"] = t.invalid;
-  if (Number.isNaN(amountMinor) || amountMinor <= 0) fieldErrors["amountMinor"] = t.invalid;
+  if (amountMinor === null) fieldErrors["amountMinor"] = t.wholeNumber;
+  else if (amountMinor <= 0) fieldErrors["amountMinor"] = t.invalid;
   if (currency.length !== 3) fieldErrors["currency"] = t.invalid;
-  if (compareAtMinor !== undefined && (Number.isNaN(compareAtMinor) || compareAtMinor <= 0)) {
+  if (compareAtMinor === null) fieldErrors["compareAtMinor"] = t.wholeNumber;
+  else if (compareAtMinor !== undefined && compareAtMinor <= 0) {
     fieldErrors["compareAtMinor"] = t.invalid;
   }
-  if (costMinor !== undefined && (Number.isNaN(costMinor) || costMinor < 0)) {
-    fieldErrors["costMinor"] = t.invalid;
-  }
-  if (Object.keys(fieldErrors).length > 0) {
+  if (costMinor === null) fieldErrors["costMinor"] = t.wholeNumber;
+  if (
+    amountMinor === null ||
+    compareAtMinor === null ||
+    costMinor === null ||
+    Object.keys(fieldErrors).length > 0
+  ) {
     return { status: "error", message: t.invalid, fieldErrors };
   }
 
@@ -178,22 +191,27 @@ export async function changePriceAction(
 ): Promise<FormState> {
   const t = await formErrorDictionary();
   const priceId = stringField(formData, "priceId");
-  const amountMinor = intField(formData, "amountMinor");
+  const amountMinor = toWholeMinorUnits(stringField(formData, "amountMinor"));
   const currency = stringField(formData, "currency");
-  const compareAtMinor = optionalIntField(formData, "compareAtMinor");
-  const costMinor = optionalIntField(formData, "costMinor");
+  const compareAtMinor = optionalMinorField(formData, "compareAtMinor");
+  const costMinor = optionalMinorField(formData, "costMinor");
 
   const fieldErrors: Record<string, string> = {};
   if (priceId.length === 0) fieldErrors["priceId"] = t.invalid;
-  if (Number.isNaN(amountMinor) || amountMinor <= 0) fieldErrors["amountMinor"] = t.invalid;
+  if (amountMinor === null) fieldErrors["amountMinor"] = t.wholeNumber;
+  else if (amountMinor <= 0) fieldErrors["amountMinor"] = t.invalid;
   if (currency.length !== 3) fieldErrors["currency"] = t.invalid;
-  if (compareAtMinor !== undefined && (Number.isNaN(compareAtMinor) || compareAtMinor <= 0)) {
+  if (compareAtMinor === null) fieldErrors["compareAtMinor"] = t.wholeNumber;
+  else if (compareAtMinor !== undefined && compareAtMinor <= 0) {
     fieldErrors["compareAtMinor"] = t.invalid;
   }
-  if (costMinor !== undefined && (Number.isNaN(costMinor) || costMinor < 0)) {
-    fieldErrors["costMinor"] = t.invalid;
-  }
-  if (Object.keys(fieldErrors).length > 0) {
+  if (costMinor === null) fieldErrors["costMinor"] = t.wholeNumber;
+  if (
+    amountMinor === null ||
+    compareAtMinor === null ||
+    costMinor === null ||
+    Object.keys(fieldErrors).length > 0
+  ) {
     return { status: "error", message: t.invalid, fieldErrors };
   }
 
@@ -257,14 +275,19 @@ export async function createPricingRuleAction(
 ): Promise<CreateFormState> {
   const t = await formErrorDictionary();
   const rawType = stringField(formData, "type");
-  const value = floatField(formData, "value");
+  // A fixed amount is money, typed in minor units.
+  const value =
+    rawType === "fixed_amount"
+      ? toWholeMinorUnits(stringField(formData, "value"))
+      : decimalField(formData, "value");
   const priority = intField(formData, "priority");
 
   const fieldErrors: Record<string, string> = {};
   if (!isPricingRuleType(rawType)) fieldErrors["type"] = t.invalid;
-  if (Number.isNaN(value)) fieldErrors["value"] = t.invalid;
+  if (value === null) fieldErrors["value"] = t.wholeNumber;
+  else if (Number.isNaN(value)) fieldErrors["value"] = t.invalid;
   if (Number.isNaN(priority)) fieldErrors["priority"] = t.invalid;
-  if (Object.keys(fieldErrors).length > 0 || !isPricingRuleType(rawType)) {
+  if (value === null || Object.keys(fieldErrors).length > 0 || !isPricingRuleType(rawType)) {
     return { status: "error", message: t.invalid, fieldErrors };
   }
 

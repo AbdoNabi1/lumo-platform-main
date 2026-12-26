@@ -6567,6 +6567,9 @@ export const en = {
     notFound: "That record couldn't be found.",
     conflict: "That didn't go through — try again.",
     invalid: "Check the highlighted fields.",
+    amount: "Enter the amount like 10.50.",
+    number: "Enter the number like 1.5.",
+    wholeNumber: "Enter a whole number",
     unexpected: "Something went wrong. Try again.",
   },
 } as const;

@@ -511,6 +511,84 @@ describe("DraftOrderEditor", () => {
     expect(note()).toHaveValue("call first");
   });
 
+  it("a quantity typed with a comma is refused at its box, and nothing is saved", async () => {
+    render(<DraftOrderEditor draft={DTO} canEdit canMarkPaid t={en} locale="en" />);
+    const box = () => screen.getByLabelText("Quantity of Tee");
+    typeNote("a");
+
+    // Typed key by key, "3,5" passes through "3": that must not be saved either.
+    fireEvent.change(box(), { target: { value: "3" } });
+    fireEvent.change(box(), { target: { value: "3,5" } });
+    fireEvent.blur(box());
+
+    expect(box()).toHaveValue("3,5");
+    expect(box()).toHaveAttribute("aria-invalid", "true");
+    expect(box()).toHaveAccessibleDescription(en.formErrors.wholeNumber);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+    expect(saveDraftOrderAction).not.toHaveBeenCalled();
+  });
+
+  it("a quantity with its thousands comma fits the box and saves whole", async () => {
+    saveDraftOrderAction.mockResolvedValue({ ok: true, draft: DTO });
+    render(<DraftOrderEditor draft={DTO} canEdit canMarkPaid t={en} locale="en" />);
+    const box = () => screen.getByLabelText("Quantity of Tee");
+
+    // The browser cuts typing at `maxLength`: "9,999" is five characters.
+    expect(box()).toHaveAttribute("maxlength", "5");
+    fireEvent.change(box(), { target: { value: "1,250" } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+    expect(saveDraftOrderAction.mock.calls[0]?.[2]).toMatchObject({ lines: [{ quantity: 1250 }] });
+  });
+
+  it("the box still takes no fifth digit", () => {
+    render(<DraftOrderEditor draft={DTO} canEdit canMarkPaid t={en} locale="en" />);
+    const box = () => screen.getByLabelText("Quantity of Tee");
+    fireEvent.change(box(), { target: { value: "1234" } });
+    fireEvent.change(box(), { target: { value: "12345" } });
+    expect(box()).toHaveValue("1234");
+  });
+
+  it("Discard clears a refused quantity", () => {
+    render(<DraftOrderEditor draft={DTO} canEdit canMarkPaid t={en} locale="en" />);
+    const box = () => screen.getByLabelText("Quantity of Tee");
+    typeNote("call first!");
+    fireEvent.change(box(), { target: { value: "2,5" } });
+    fireEvent.click(screen.getByRole("button", { name: "Discard" }));
+
+    expect(box()).toHaveValue("2");
+    expect(screen.queryByText(en.formErrors.wholeNumber)).toBeNull();
+  });
+
+  it("a corrected quantity saves again", async () => {
+    saveDraftOrderAction.mockResolvedValue({ ok: true, draft: DTO });
+    render(<DraftOrderEditor draft={DTO} canEdit canMarkPaid t={en} locale="en" />);
+    const box = () => screen.getByLabelText("Quantity of Tee");
+    fireEvent.change(box(), { target: { value: "3,5" } });
+    fireEvent.change(box(), { target: { value: "35" } });
+
+    expect(screen.queryByText(en.formErrors.wholeNumber)).toBeNull();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+    expect(saveDraftOrderAction.mock.calls[0]?.[2]).toMatchObject({ lines: [{ quantity: 35 }] });
+  });
+
+  it("removing the refused line unblocks Save", async () => {
+    saveDraftOrderAction.mockResolvedValue({ ok: true, draft: DTO });
+    render(<DraftOrderEditor draft={DTO} canEdit canMarkPaid t={en} locale="en" />);
+    fireEvent.change(screen.getByLabelText("Quantity of Tee"), { target: { value: "3,5" } });
+    fireEvent.click(screen.getByRole("button", { name: "Remove Tee" }));
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+    expect(saveDraftOrderAction).toHaveBeenCalledTimes(1);
+  });
+
   it("what is typed while a save runs is kept, and stays unsaved (M-5)", async () => {
     let finish: (value: unknown) => void = () => undefined;
     saveDraftOrderAction.mockReturnValue(new Promise((resolve) => (finish = resolve)));

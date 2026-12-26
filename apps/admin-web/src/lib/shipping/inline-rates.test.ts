@@ -72,7 +72,7 @@ describe("parseInlineRates", () => {
     ["an entry that is not an object", JSON.stringify(["x"]), "rates"],
     ["a price that is not a number", JSON.stringify([{ ...fields, price: "abc" }]), "ratePrice"],
     ["a negative price", JSON.stringify([{ ...fields, price: "-1" }]), "ratePrice"],
-    ["a bad bound", JSON.stringify([{ ...fields, max: "x" }]), "ratePrice"],
+    ["a bad bound", JSON.stringify([{ ...fields, max: "x" }]), "freeOver"],
     ["an empty name", JSON.stringify([{ ...fields, name: "  " }]), "rateName"],
     ["a name field that is not text", JSON.stringify([{ ...fields, name: 5 }]), "rates"],
     ["more than twenty rates", JSON.stringify(Array.from({ length: 21 }, () => fields)), "rates"],
@@ -105,5 +105,19 @@ describe("province shortcuts", () => {
     ).toEqual({
       AE: "all",
     });
+  });
+});
+
+describe("a threshold typed with a decimal comma", () => {
+  const fields = { name: "Standard", description: "", price: " " };
+
+  it("still reaches the server when no price is typed, so it can be refused", () => {
+    expect(buildInlineRates(fields, "10,50", "Free shipping")).toEqual([
+      { ...fields, max: "10,50" },
+    ]);
+  });
+
+  it("adds no rate for a readable threshold without a price", () => {
+    expect(buildInlineRates(fields, "1,000", "Free shipping")).toEqual([]);
   });
 });

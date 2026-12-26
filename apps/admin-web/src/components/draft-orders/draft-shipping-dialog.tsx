@@ -79,6 +79,7 @@ export function DraftShippingDialog({
   }, [s.needsAddress, s.noRates]);
 
   const amount = toMinorUnits(price, currency);
+  const unreadable = price.trim() !== "" && amount === null;
   const chosenRate = rates?.find((r) => r.method === method);
   const valid =
     kind === "free" ||
@@ -168,7 +169,14 @@ export function DraftShippingDialog({
                   dir="ltr"
                   value={price}
                   onChange={(event) => setPrice(event.target.value)}
+                  aria-invalid={unreadable || undefined}
+                  aria-describedby={unreadable ? "shipping-price-error" : undefined}
                 />
+                {unreadable && (
+                  <p id="shipping-price-error" role="alert" className="text-destructive text-xs">
+                    {t.formErrors.amount}
+                  </p>
+                )}
               </div>
             </div>
           )}

@@ -60,3 +60,36 @@ describe("segment-draft money delegates to the shared toMinorUnits (R1)", () => 
     expect(spies.toMinorUnits).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("a segment amount typed with a decimal comma", () => {
+  it.each(["10,50", "١٠,٥٠", "1,2", "1,250,5"])("%s is 'invalidAmount'", (text) => {
+    expect(amount(text, "EGP")).toEqual({
+      ok: false,
+      field: "valueMinor",
+      error: "invalidAmount",
+    });
+  });
+
+  it.each([
+    ["1,250.75", 125075],
+    ["١٬٢٥٠٫٥", 125050],
+    ["۱۲۵۰٫۵", 125050],
+  ])("%s is still %i", (text, minor) => {
+    expect(amount(text, "EGP")).toMatchObject({ ok: true, condition: { valueMinor: minor } });
+  });
+});
+
+describe.each([
+  ["orders_count", "gte", "value"],
+  ["last_order_date", "within_last_days", "days"],
+] as const)("a segment count typed with a comma (%s)", (field, op, path) => {
+  const count = (text: string) => conditionFromDraft({ ...newDraft("r1", field), op, text }, "EGP");
+
+  it.each(["1,5", "١,٥", "1 5"])("%s is not a whole number", (text) => {
+    expect(count(text)).toEqual({ ok: false, field: path, error: "wholeNumber" });
+  });
+
+  it("1,000 is still a thousand", () => {
+    expect(count("1,000")).toMatchObject({ ok: true, condition: { [path]: 1000 } });
+  });
+});

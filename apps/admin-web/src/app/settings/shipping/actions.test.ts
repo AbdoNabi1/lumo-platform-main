@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { FormState } from "@/lib/api/mutation";
+import { en } from "@/messages/en";
 
 const zones = vi.hoisted(() => ({
   createShippingZone: vi.fn(),
@@ -430,5 +431,78 @@ describe("saveZoneAction with a first rate (Plan 3E)", () => {
 
     expect(state.status).toBe("error");
     expect(zones.createShippingZone).not.toHaveBeenCalled();
+  });
+});
+
+describe("a shipping amount typed with a decimal comma", () => {
+  const amount = en.formErrors.amount;
+  const rate = { zoneId: "z-1", name: "Standard", price: "50", conditionType: "none" };
+  const egypt = { country: "EG", cityPrice: "50", restPrice: "75", freeOver: "" };
+  const first = { name: "Standard", description: "", price: "50" };
+  const noWrites = () => {
+    for (const write of Object.values(zones)) expect(write).not.toHaveBeenCalled();
+  };
+  const zoneForm = (inline: object) =>
+    form({ name: "Cairo", countries: JSON.stringify(countries), rates: JSON.stringify([inline]) });
+
+  it.each([
+    ["price", { price: "10,50" }],
+    ["min", { conditionType: "orderPrice", min: "10,50" }],
+    ["max", { conditionType: "orderPrice", max: "١٠,٥٠" }],
+  ])("the rate dialog refuses it in %s", async (field, change) => {
+    const state = await saveRateAction(idle, form({ ...rate, ...change }));
+
+    expect(state).toMatchObject({ status: "error", fieldErrors: { [field]: amount } });
+    noWrites();
+  });
+
+  it.each(["min", "max"])("the rate dialog refuses a weight of 1,5 in %s", async (field) => {
+    const state = await saveRateAction(
+      idle,
+      form({ ...rate, conditionType: "weight", [field]: "1,5" }),
+    );
+
+    expect(state).toMatchObject({
+      status: "error",
+      fieldErrors: { [field]: en.formErrors.number },
+    });
+    noWrites();
+  });
+
+  it.each(["cityPrice", "restPrice", "freeOver"])("quick setup refuses it in %s", async (field) => {
+    const state = await quickSetupAction(idle, form({ ...egypt, [field]: "10,50" }));
+
+    expect(state).toMatchObject({ status: "error", fieldErrors: { [field]: amount } });
+    noWrites();
+  });
+
+  it.each([
+    ["ratePrice", { ...first, price: "10,50" }],
+    ["freeOver", { ...first, max: "10,50" }],
+    ["freeOver", { ...first, price: "0", min: "10,50" }],
+    ["freeOver", { ...first, price: "", max: "10,50" }],
+  ])("a new zone's first rate refuses it at %s", async (field, inline) => {
+    const state = await saveZoneAction(idle, zoneForm(inline));
+
+    expect(state).toMatchObject({ status: "error", fieldErrors: { [field]: amount } });
+    noWrites();
+  });
+
+  it.each([
+    ["1,250.75", 125075],
+    ["١٬٢٥٠٫٥", 125050],
+  ])("still saves %s as %i", async (typed, minor) => {
+    await saveRateAction(idle, form({ ...rate, price: typed }));
+    expect(zones.addShippingRate.mock.calls[0]?.[1]).toMatchObject({ priceMinor: minor });
+
+    await quickSetupAction(idle, form({ country: "SA", cityPrice: typed, freeOver: "" }));
+    expect(zones.createShippingZone.mock.calls[0]?.[0]).toMatchObject({
+      rates: [{ priceMinor: minor }],
+    });
+
+    await saveZoneAction(idle, zoneForm({ ...first, price: typed }));
+    expect(zones.createShippingZone.mock.calls[1]?.[0]).toMatchObject({
+      rates: [{ priceMinor: minor }],
+    });
   });
 });

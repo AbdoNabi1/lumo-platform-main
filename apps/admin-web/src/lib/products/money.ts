@@ -25,21 +25,43 @@ export function normalizeDigits(text: string): string {
   return out;
 }
 
+const DIGIT = "[0-9٠-٩۰-۹]";
+const SEPARATOR = /[,٬ ]/;
+const GROUPED = new RegExp(`^(?![0٠۰])${DIGIT}{1,3}(?:[,٬ ]${DIGIT}{3})+(?:[.٫]${DIGIT}+)?$`);
+
+/**
+ * A typed amount as plain ASCII ("1250.75"), Persian digits read like Arabic ones. `null` when a
+ * comma or a space does not group thousands: "10,50" read as grouping would be a hundred times what
+ * was typed, so it is refused and typed again, never guessed to be a decimal comma.
+ */
+export function plainAmount(typed: string): string | null {
+  const text = typed.trim();
+  if (SEPARATOR.test(text) && !GROUPED.test(text)) return null;
+  return normalizeDigits(text).replace(/[۰-۹]/g, (digit) => String(digit.charCodeAt(0) - 0x06f0));
+}
+
+function minorFrom(text: string, exponent: number): number | null {
+  const match = /^(\d+)(?:\.(\d+))?$/.exec(plainAmount(text) ?? "");
+  if (match === null) return null;
+  const whole = match[1] ?? "0";
+  const fraction = match[2] ?? "";
+  if (fraction.length > exponent) return null;
+  const minor = Number(whole + fraction.padEnd(exponent, "0"));
+  return Number.isSafeInteger(minor) ? minor : null;
+}
+
 /**
  * A typed amount ("150", "150.5", "1,250.75", "١٥٠٫٥") to minor units, by string arithmetic —
  * never `Number(text) * 100`, which turns 0.29 into 28.999…. `null` when the text is not a
  * non-negative amount with at most the currency's number of decimals.
  */
 export function toMinorUnits(text: string, currency: string): number | null {
-  const normalized = normalizeDigits(text.trim());
-  const match = /^(\d+)(?:\.(\d+))?$/.exec(normalized);
-  if (match === null) return null;
-  const exponent = currencyExponent(currency);
-  const whole = match[1] ?? "0";
-  const fraction = match[2] ?? "";
-  if (fraction.length > exponent) return null;
-  const minor = Number(whole + fraction.padEnd(exponent, "0"));
-  return Number.isSafeInteger(minor) ? minor : null;
+  return minorFrom(text, currencyExponent(currency));
+}
+
+/** For a field where minor units are typed directly: a whole number, grouped the same way. */
+export function toWholeMinorUnits(text: string): number | null {
+  return minorFrom(text, 0);
 }
 
 /** Minor units to the plain text an input shows ("150.50"); no grouping, always `exponent` decimals. */

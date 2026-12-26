@@ -305,7 +305,7 @@ interface ParsedVariantFields {
 function parseVariantFields(
   formData: FormData,
   currency: string,
-  invalid: string,
+  t: Dictionary["formErrors"],
 ): { values: ParsedVariantFields | null; errors: Record<string, string> } {
   const errors: Record<string, string> = {};
   const priceRaw = stringField(formData, "price").trim();
@@ -313,10 +313,10 @@ function parseVariantFields(
   const compareAt = optionalMoney(formData, "compareAtPrice", currency);
   const cost = optionalMoney(formData, "costPerItem", currency);
   const weight = weightGramsOf(formData);
-  if (price === undefined) errors["price"] = invalid;
-  if (compareAt === undefined) errors["compareAtPrice"] = invalid;
-  if (cost === undefined) errors["costPerItem"] = invalid;
-  if (weight === undefined) errors["weight"] = invalid;
+  if (price === undefined) errors["price"] = t.amount;
+  if (compareAt === undefined) errors["compareAtPrice"] = t.amount;
+  if (cost === undefined) errors["costPerItem"] = t.amount;
+  if (weight === undefined) errors["weight"] = t.number;
   if (
     price === undefined ||
     compareAt === undefined ||
@@ -828,7 +828,7 @@ export async function saveProductAction(
   if (title.length === 0) fieldErrors["title"] = t.invalid;
 
   const currency = stringField(formData, "currency").trim() || currentVariant?.currency || "EGP";
-  const parsed = singleVariant ? parseVariantFields(formData, currency, t.invalid) : null;
+  const parsed = singleVariant ? parseVariantFields(formData, currency, t) : null;
   if (parsed !== null) Object.assign(fieldErrors, parsed.errors);
   const singleInputs = singleVariant ? singleStockInputs(formData) : [];
   for (const input of singleInputs) {
@@ -866,7 +866,7 @@ export async function saveProductAction(
 
     plan.rows.forEach((_row, index) => {
       const price = toMinorUnits(stringField(formData, `row-${index}-price`), rowCurrency);
-      if (price === null) fieldErrors[`row-${index}-price`] = t.invalid;
+      if (price === null) fieldErrors[`row-${index}-price`] = t.amount;
       rowPrices.push(price ?? 0);
       const available = optionalWholeNumber(formData, `row-${index}-available`);
       if (available === undefined) fieldErrors[`row-${index}-available`] = t.invalid;
@@ -1285,7 +1285,7 @@ export async function createProductAction(
   if (title.length === 0) fieldErrors["title"] = t.invalid;
   const currency = stringField(formData, "currency").trim();
   if (currency.length === 0) fieldErrors["currency"] = t.invalid;
-  const parsed = parseVariantFields(formData, currency, t.invalid);
+  const parsed = parseVariantFields(formData, currency, t);
   Object.assign(fieldErrors, parsed.errors);
   const openingInputs = singleStockInputs(formData);
   for (const input of openingInputs) {
@@ -1631,7 +1631,7 @@ export async function updateVariantDetailsAction(
   const variant = fetched.product.variants.find((candidate) => candidate.id === variantId);
   if (variant === undefined) return toFormState({ outcome: "not_found" }, t);
 
-  const parsed = parseVariantFields(formData, variant.currency, t.invalid);
+  const parsed = parseVariantFields(formData, variant.currency, t);
   if (parsed.values === null) {
     return { status: "error", message: t.invalid, fieldErrors: parsed.errors };
   }

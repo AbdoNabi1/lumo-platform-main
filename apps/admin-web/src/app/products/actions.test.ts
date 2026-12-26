@@ -1729,3 +1729,127 @@ describe("duplicateProductAction (Plan 2C-4)", () => {
     expect(api.createProduct).not.toHaveBeenCalled();
   });
 });
+
+describe("a price typed with a decimal comma", () => {
+  const writes = () => [api.createProduct, api.updateProduct, api.updateProductVariant];
+  const amount = en.formErrors.amount;
+
+  function createForm(overrides: Record<string, string> = {}): FormData {
+    const formData = new FormData();
+    const fields = { title: "Kite", currency: "EGP", price: "10.50", taxable: "on", ...overrides };
+    for (const [key, value] of Object.entries(fields)) formData.append(key, value);
+    return formData;
+  }
+
+  function variantForm(overrides: Record<string, string> = {}): FormData {
+    const formData = createForm(overrides);
+    formData.append("productId", "p1");
+    formData.append("variantId", "v1");
+    return formData;
+  }
+
+  describe.each(["price", "compareAtPrice", "costPerItem"])("in %s", (field) => {
+    it.each(["10,50", "١٠,٥٠", "1,250,5"])("create refuses %s at the field", async (typed) => {
+      const state = await createProductAction(idle, createForm({ [field]: typed }));
+
+      expect(state).toMatchObject({ status: "error", fieldErrors: { [field]: amount } });
+      for (const write of writes()) expect(write).not.toHaveBeenCalled();
+    });
+
+    it("save refuses it at the field and writes nothing", async () => {
+      use(product());
+      const state = await saveProductAction(
+        idle,
+        formFor(product(), { title: "Renamed", [field]: "10,50" }),
+      );
+
+      expect(state).toMatchObject({ status: "error", fieldErrors: { [field]: amount } });
+      for (const write of writes()) expect(write).not.toHaveBeenCalled();
+    });
+
+    it("the variant dialog refuses it at the field", async () => {
+      use(product());
+      const state = await updateVariantDetailsAction(idle, variantForm({ [field]: "10,50" }));
+
+      expect(state).toMatchObject({ status: "error", fieldErrors: { [field]: amount } });
+      for (const write of writes()) expect(write).not.toHaveBeenCalled();
+    });
+  });
+
+  it.each([
+    ["1,250.75", 125075],
+    ["١٬٢٥٠٫٥", 125050],
+  ])("still saves %s as %i", async (typed, minor) => {
+    use(product());
+    const state = await saveProductAction(
+      idle,
+      formFor(product(), { price: typed, compareAtPrice: typed, costPerItem: typed }),
+    );
+
+    expect(state).toEqual({ status: "success" });
+    expect(api.updateProductVariant).toHaveBeenCalledWith(
+      "p1",
+      "v1",
+      expect.objectContaining({
+        priceAmountMinor: minor,
+        compareAtAmountMinor: minor,
+        costAmountMinor: minor,
+      }),
+      expect.any(String),
+    );
+  });
+
+  it("refuses it in a variant row and writes nothing", async () => {
+    const original = product({
+      options: [{ name: "Size", values: ["S"] }],
+      variants: [variant({ selection: { Size: "S" } })],
+    });
+    use(original);
+    const state = await saveProductAction(
+      idle,
+      formFor(original, {
+        title: "Renamed",
+        optionsPresent: "1",
+        "optionName-0": "Size",
+        "optionValue-0": ["S"],
+        "row-0-key": "Size=S",
+        "row-0-price": "10,50",
+        "row-0-available": "",
+      }),
+    );
+
+    expect(state).toMatchObject({ status: "error", fieldErrors: { "row-0-price": amount } });
+    for (const write of writes()) expect(write).not.toHaveBeenCalled();
+  });
+
+  // 1,5 kg read as grouping would be saved as 15 kg.
+  it.each(["1,5", "١,٥", "0,500"])("refuses a weight of %s at its field", async (typed) => {
+    use(product());
+    const weight = { weight: typed, weightUnit: "kg" };
+    const states = [
+      await createProductAction(idle, createForm(weight)),
+      await saveProductAction(idle, formFor(product(), { title: "Renamed", ...weight })),
+      await updateVariantDetailsAction(idle, variantForm(weight)),
+    ];
+
+    for (const state of states) {
+      expect(state).toMatchObject({
+        status: "error",
+        fieldErrors: { weight: en.formErrors.number },
+      });
+    }
+    for (const write of writes()) expect(write).not.toHaveBeenCalled();
+  });
+
+  it("still saves a weight of 1,250.5 kg", async () => {
+    use(product());
+    await saveProductAction(idle, formFor(product(), { weight: "1,250.5", weightUnit: "kg" }));
+
+    expect(api.updateProductVariant).toHaveBeenCalledWith(
+      "p1",
+      "v1",
+      expect.objectContaining({ weightGrams: 1_250_500 }),
+      expect.any(String),
+    );
+  });
+});

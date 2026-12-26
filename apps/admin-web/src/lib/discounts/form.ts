@@ -6,7 +6,7 @@ import {
   type DiscountType,
   type TargetScope,
 } from "@/lib/discounts/model";
-import { fromMinorUnits, normalizeDigits, toMinorUnits } from "@/lib/products/money";
+import { fromMinorUnits, plainAmount, toMinorUnits } from "@/lib/products/money";
 import { isoToZoned, zonedToIso } from "./zoned-time";
 
 /**
@@ -90,13 +90,13 @@ const CODE_PATTERN = /^[A-Z0-9_-]{3,32}$/;
 
 /** "10", "12.5", "١٠" → the percentage; null unless it is a number with at most two decimals. */
 export function parsePercent(text: string): number | null {
-  const normalized = normalizeDigits(text.trim());
+  const normalized = plainAmount(text) ?? "";
   return /^\d+(\.\d{1,2})?$/.test(normalized) ? Number(normalized) : null;
 }
 
 /** A whole number above zero, Arabic digits accepted; null otherwise. */
 export function parsePositiveInt(text: string): number | null {
-  const normalized = normalizeDigits(text.trim());
+  const normalized = plainAmount(text) ?? "";
   if (!/^\d+$/.test(normalized)) return null;
   const value = Number(normalized);
   return Number.isSafeInteger(value) && value > 0 ? value : null;

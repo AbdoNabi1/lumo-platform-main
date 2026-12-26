@@ -564,3 +564,19 @@ function row0(t: Dictionary) {
     name: t.segments.editor.conditionLabel.replace("{number}", "1"),
   });
 }
+
+describe("SegmentEditor — an amount typed with a decimal comma", () => {
+  it("is explained on its row, and nothing is previewed or saved", async () => {
+    vi.useFakeTimers();
+    renderEditor();
+    pickField(1, "amount_spent");
+    typeValue(1, "10,50");
+
+    fireEvent.click(screen.getByRole("button", { name: k.save }));
+    await elapse();
+
+    expect(within(row(1)).getByText(k.errors.invalidAmount)).toBeVisible();
+    expect(actions.createSegmentAction).not.toHaveBeenCalled();
+    expect(actions.previewSegmentAction).not.toHaveBeenCalled();
+  });
+});

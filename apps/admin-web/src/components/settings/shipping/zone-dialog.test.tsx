@@ -419,3 +419,23 @@ describe("ZoneDialogContent — the first rate (Plan 3E)", () => {
     ).toBeInTheDocument();
   });
 });
+
+describe("ZoneDialogContent — a threshold typed with a decimal comma", () => {
+  it("shows the message at the free-shipping field", async () => {
+    saveZoneAction.mockResolvedValue({
+      status: "error",
+      message: en.formErrors.invalid,
+      fieldErrors: { freeOver: en.formErrors.amount },
+    });
+    renderDialog();
+    fireEvent.click(screen.getByRole("switch", { name: t.freeOverToggle }));
+    fireEvent.change(screen.getByLabelText(t.freeOverAmount), { target: { value: "10,50" } });
+
+    fireEvent.submit(screen.getByLabelText(t.zoneName).closest("form")!);
+
+    expect(await screen.findByText(en.formErrors.amount)).toBeInTheDocument();
+    const input = screen.getByLabelText(t.freeOverAmount);
+    expect(input).toHaveAttribute("aria-invalid", "true");
+    expect(input).toHaveAccessibleDescription(en.formErrors.amount);
+  });
+});

@@ -12,6 +12,7 @@ import {
   type PromotionDeterminationDto,
   type PromotionStatusValue,
 } from "@/lib/api/promotions";
+import { toWholeMinorUnits } from "@/lib/products/money";
 import { newIdempotencyKey, toFormState, type FormState } from "@/lib/api/mutation";
 import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE } from "@/lib/i18n";
 
@@ -107,9 +108,17 @@ export async function createPromotionAction(
   const segmentRefs = optionalStringListField(formData, "segmentRefs");
 
   const minimumQuantity = optionalIntField(formData, "minimumQuantity");
-  const minimumSubtotalAmountMinor = optionalIntField(formData, "minimumSubtotalAmountMinor");
+  const minimumSubtotalRaw = optionalStringField(formData, "minimumSubtotalAmountMinor");
+  const minimumSubtotalAmountMinor =
+    minimumSubtotalRaw === undefined ? undefined : toWholeMinorUnits(minimumSubtotalRaw);
+  // A fixed reward is money, typed in minor units; a percentage must be a number as a whole.
   const rewardValueRaw = optionalStringField(formData, "rewardValue");
-  const rewardValue = rewardValueRaw === undefined ? undefined : Number.parseFloat(rewardValueRaw);
+  const rewardValue =
+    rewardValueRaw === undefined
+      ? undefined
+      : rewardTypeRaw === "fixed_amount"
+        ? toWholeMinorUnits(rewardValueRaw)
+        : Number(rewardValueRaw);
   const buyQuantity = optionalIntField(formData, "buyQuantity");
   const getQuantity = optionalIntField(formData, "getQuantity");
   const priorityRaw = stringField(formData, "priority");
@@ -126,13 +135,16 @@ export async function createPromotionAction(
   if (startsAt.length === 0) fieldErrors["startsAt"] = t.invalid;
   if (Number.isNaN(priority)) fieldErrors["priority"] = t.invalid;
   if (minimumQuantity === null) fieldErrors["minimumQuantity"] = t.invalid;
-  if (minimumSubtotalAmountMinor === null) fieldErrors["minimumSubtotalAmountMinor"] = t.invalid;
-  if (rewardValueRaw !== undefined && Number.isNaN(rewardValue)) fieldErrors["rewardValue"] = t.invalid;
+  if (minimumSubtotalAmountMinor === null) {
+    fieldErrors["minimumSubtotalAmountMinor"] = t.wholeNumber;
+  }
+  if (rewardValue === null) fieldErrors["rewardValue"] = t.wholeNumber;
+  else if (Number.isNaN(rewardValue)) fieldErrors["rewardValue"] = t.invalid;
   if (buyQuantity === null) fieldErrors["buyQuantity"] = t.invalid;
   if (getQuantity === null) fieldErrors["getQuantity"] = t.invalid;
   if (usageLimit === null) fieldErrors["usageLimit"] = t.invalid;
 
-  if (Object.keys(fieldErrors).length > 0) {
+  if (rewardValue === null || Object.keys(fieldErrors).length > 0) {
     return { status: "error", message: t.invalid, fieldErrors };
   }
 
@@ -217,7 +229,11 @@ export async function recordPromotionUsageAction(
 export type EvaluateFormState =
   | { readonly status: "idle" }
   | { readonly status: "success"; readonly determinations: readonly PromotionDeterminationDto[] }
-  | { readonly status: "error"; readonly message: string };
+  | {
+      readonly status: "error";
+      readonly message: string;
+      readonly fieldErrors?: Readonly<Record<string, string>>;
+    };
 
 /**
  * Evaluates every active promotion against a cart snapshot the operator types in — a "try it out"
@@ -232,10 +248,17 @@ export async function evaluatePromotionsAction(
 
   const customerRef = stringField(formData, "customerRef");
   const subtotalRaw = stringField(formData, "subtotalAmountMinor");
-  const subtotalAmountMinor = Number.parseInt(subtotalRaw, 10);
+  const subtotalAmountMinor = toWholeMinorUnits(subtotalRaw);
   const segmentRefs = optionalStringListField(formData, "segmentRefs");
 
-  if (customerRef.length === 0 || Number.isNaN(subtotalAmountMinor)) {
+  if (subtotalAmountMinor === null) {
+    return {
+      status: "error",
+      message: t.invalid,
+      fieldErrors: { subtotalAmountMinor: t.wholeNumber },
+    };
+  }
+  if (customerRef.length === 0) {
     return { status: "error", message: t.invalid };
   }
 
@@ -256,8 +279,15 @@ export async function evaluatePromotionsAction(
       .map((value) => value.trim())
       .filter((value) => value.length > 0);
     const quantity = Number.parseInt(quantities[index] ?? "", 10);
-    const unitPriceAmountMinor = Number.parseInt(unitPrices[index] ?? "", 10);
-    if (Number.isNaN(quantity) || Number.isNaN(unitPriceAmountMinor)) {
+    const unitPriceAmountMinor = toWholeMinorUnits(unitPrices[index] ?? "");
+    if (unitPriceAmountMinor === null) {
+      return {
+        status: "error",
+        message: t.invalid,
+        fieldErrors: { [`lineUnitPriceAmountMinor-${index}`]: t.wholeNumber },
+      };
+    }
+    if (Number.isNaN(quantity)) {
       return { status: "error", message: t.invalid };
     }
     lines.push({ productRef, categoryRefs, quantity, unitPriceAmountMinor });

@@ -38,11 +38,21 @@ export function PromotionCreateForm({ t }: { readonly t: Dictionary }) {
       )}
 
       <div className="grid gap-4 sm:grid-cols-2">
-        <Field id={`${formId}-name`} name="name" label={t.promotionCreate.name} error={fieldErrors["name"]} />
+        <Field
+          id={`${formId}-name`}
+          name="name"
+          label={t.promotionCreate.name}
+          error={fieldErrors["name"]}
+        />
 
         <div className="flex flex-col gap-1.5">
           <Label htmlFor={`${formId}-ruleType`}>{t.promotionCreate.ruleType}</Label>
-          <select id={`${formId}-ruleType`} name="ruleType" defaultValue="automatic" className={SELECT_CLASS}>
+          <select
+            id={`${formId}-ruleType`}
+            name="ruleType"
+            defaultValue="automatic"
+            className={SELECT_CLASS}
+          >
             <option value="automatic">{t.promotionRuleType.automatic}</option>
             <option value="buy_x_get_y">{t.promotionRuleType.buy_x_get_y}</option>
           </select>
@@ -77,8 +87,9 @@ export function PromotionCreateForm({ t }: { readonly t: Dictionary }) {
           name="minimumSubtotalAmountMinor"
           label={t.promotionCreate.minimumSubtotalAmountMinor}
           error={fieldErrors["minimumSubtotalAmountMinor"]}
-          type="number"
-          min={0}
+          // Text, not number: a number input can drop the comma of "10,50" before it is posted.
+          type="text"
+          inputMode="numeric"
         />
 
         <div className="flex flex-col gap-1.5">
@@ -99,8 +110,8 @@ export function PromotionCreateForm({ t }: { readonly t: Dictionary }) {
           name="rewardValue"
           label={t.promotionCreate.rewardValue}
           error={fieldErrors["rewardValue"]}
-          type="number"
-          step="any"
+          type="text"
+          inputMode="decimal"
         />
         <Field
           id={`${formId}-buyQuantity`}
@@ -160,7 +171,11 @@ export function PromotionCreateForm({ t }: { readonly t: Dictionary }) {
           label={t.promotionCreate.segmentRefs}
           placeholder="ref-1, ref-2"
         />
-        <Field id={`${formId}-campaignRef`} name="campaignRef" label={t.promotionCreate.campaignRef} />
+        <Field
+          id={`${formId}-campaignRef`}
+          name="campaignRef"
+          label={t.promotionCreate.campaignRef}
+        />
       </div>
 
       <div className="flex items-center gap-2">
@@ -185,7 +200,7 @@ function Field({
   placeholder,
   type,
   min,
-  step,
+  inputMode,
   defaultValue,
 }: {
   readonly id: string;
@@ -195,7 +210,7 @@ function Field({
   readonly placeholder?: string;
   readonly type?: string;
   readonly min?: number;
-  readonly step?: string | number;
+  readonly inputMode?: "numeric" | "decimal";
   readonly defaultValue?: string;
 }) {
   const errorId = `${id}-error`;
@@ -207,7 +222,7 @@ function Field({
         name={name}
         type={type}
         min={min}
-        step={step}
+        inputMode={inputMode}
         defaultValue={defaultValue}
         placeholder={placeholder}
         aria-invalid={error !== undefined || undefined}

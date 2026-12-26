@@ -25,6 +25,7 @@ import { confirmCodCollection, fetchPaymentIntent } from "@/lib/api/payments";
 import { fetchOrdersPage } from "@/lib/api/orders";
 import { FULFILLMENT_UI_VERSION } from "@/lib/fulfillment/ui-version";
 import { revalidateFulfilmentScreens } from "@/lib/orders/revalidate-fulfilment";
+import { toWholeMinorUnits } from "@/lib/products/money";
 import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE } from "@/lib/i18n";
 
 /**
@@ -44,7 +45,11 @@ function stringFieldValues(formData: FormData, name: string): readonly string[] 
 }
 
 /** Same repeated-field-array technique as `app/products/actions.ts`'s `parseVariants`, for order line items. */
-function parseLineItems(formData: FormData): readonly OrderLineItemInput[] | null {
+function parseLineItems(formData: FormData): {
+  readonly items: readonly OrderLineItemInput[] | null;
+  /** The rows whose unit price is not a whole number of minor units. */
+  readonly badPrices: readonly number[];
+} {
   const productIds = stringFieldValues(formData, "itemProductId");
   const names = stringFieldValues(formData, "itemName");
   const prices = stringFieldValues(formData, "itemUnitPriceAmountMinor");
@@ -55,25 +60,23 @@ function parseLineItems(formData: FormData): readonly OrderLineItemInput[] | nul
     productIds.length !== prices.length ||
     productIds.length !== quantities.length
   ) {
-    return null;
+    return { items: null, badPrices: [] };
   }
+  const badPrices: number[] = [];
+  let complete = true;
   const items: OrderLineItemInput[] = [];
   for (let index = 0; index < productIds.length; index += 1) {
     const productId = productIds[index] ?? "";
     const name = names[index] ?? "";
-    const unitPriceAmountMinor = Number.parseInt(prices[index] ?? "", 10);
+    const unitPriceAmountMinor = toWholeMinorUnits(prices[index] ?? "");
     const quantity = Number.parseInt(quantities[index] ?? "", 10);
-    if (
-      productId.length === 0 ||
-      name.length === 0 ||
-      Number.isNaN(unitPriceAmountMinor) ||
-      Number.isNaN(quantity)
-    ) {
-      return null;
+    if (unitPriceAmountMinor === null) badPrices.push(index);
+    if (productId.length === 0 || name.length === 0 || Number.isNaN(quantity)) complete = false;
+    else if (unitPriceAmountMinor !== null) {
+      items.push({ productId, name, unitPriceAmountMinor, quantity });
     }
-    items.push({ productId, name, unitPriceAmountMinor, quantity });
   }
-  return items;
+  return { items: complete && badPrices.length === 0 ? items : null, badPrices };
 }
 
 function parseAddress(formData: FormData, prefix: string): OrderAddressInput | null {
@@ -107,7 +110,7 @@ export async function createOrderFromCheckoutAction(
   const checkoutRef = stringField(formData, "checkoutRef");
   const customerRef = stringField(formData, "customerRef");
   const currency = stringField(formData, "currency");
-  const items = parseLineItems(formData);
+  const { items, badPrices } = parseLineItems(formData);
   const billingAddress = parseAddress(formData, "billing");
   const shippingAddress = parseAddress(formData, "shipping");
 
@@ -123,7 +126,10 @@ export async function createOrderFromCheckoutAction(
     if (checkoutRef.length === 0) fieldErrors["checkoutRef"] = t.invalid;
     if (customerRef.length === 0) fieldErrors["customerRef"] = t.invalid;
     if (currency.length === 0) fieldErrors["currency"] = t.invalid;
-    if (items === null) fieldErrors["items"] = t.invalid;
+    for (const index of badPrices) {
+      fieldErrors[`itemUnitPriceAmountMinor-${index}`] = t.wholeNumber;
+    }
+    if (items === null && badPrices.length === 0) fieldErrors["items"] = t.invalid;
     if (billingAddress === null) fieldErrors["billingAddress"] = t.invalid;
     if (shippingAddress === null) fieldErrors["shippingAddress"] = t.invalid;
     return { status: "error", message: t.invalid, fieldErrors };

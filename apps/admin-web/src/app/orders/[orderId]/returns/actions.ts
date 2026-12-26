@@ -16,6 +16,7 @@ import {
   type CreateReturnItemInput,
   type ReturnResolutionOutcome,
 } from "@/lib/api/returns";
+import { toWholeMinorUnits } from "@/lib/products/money";
 import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE } from "@/lib/i18n";
 
 /**
@@ -320,15 +321,22 @@ export async function resolveReturnAction(
   const amountRaw = stringField(formData, "amountMinor");
   let amountMinor: number | undefined;
   if (amountRaw.length > 0) {
-    const parsed = Number.parseInt(amountRaw, 10);
-    if (Number.isNaN(parsed) || parsed <= 0) {
-      return { status: "error", message: t.invalid, fieldErrors: { amountMinor: t.invalid } };
+    const parsed = toWholeMinorUnits(amountRaw);
+    if (parsed === null || parsed <= 0) {
+      const message = parsed === null ? t.wholeNumber : t.invalid;
+      return { status: "error", message: t.invalid, fieldErrors: { amountMinor: message } };
     }
     amountMinor = parsed;
   }
   const currency = optionalStringField(formData, "currency");
 
-  const result = await resolveReturn(returnId, outcomeRaw, amountMinor, currency, newIdempotencyKey());
+  const result = await resolveReturn(
+    returnId,
+    outcomeRaw,
+    amountMinor,
+    currency,
+    newIdempotencyKey(),
+  );
   if (result.outcome === "ok") {
     revalidateReturnsScreens(orderId);
     return { status: "success" };

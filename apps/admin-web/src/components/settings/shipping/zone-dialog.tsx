@@ -344,11 +344,13 @@ export function ZoneDialogContent({
             />
             <Switch label={copy.freeOverToggle} checked={freeOn} onCheckedChange={setFreeOn} />
             {freeOn && (
-              <Field label={copy.freeOverAmount} name="freeOver">
+              <Field label={copy.freeOverAmount} name="freeOver" error={errors["freeOver"]}>
                 {(control) => (
                   <MoneyInput
                     id={control.id}
                     name={control.name}
+                    invalid={control["aria-invalid"] === true}
+                    describedBy={control["aria-describedby"]}
                     label={copy.freeOverAmount}
                     currency={currency}
                     locale={locale}

@@ -48,11 +48,13 @@ vi.mock("next/headers", () => ({
 
 const {
   archiveOrderAction,
+  createOrderFromCheckoutAction,
   confirmCodCollectionAction,
   refundOrderAction,
   runBulkOrderAction,
   unarchiveOrderAction,
 } = await import("./actions");
+const { createOrderFromCheckout } = await import("@/lib/api/orders");
 
 const idle: FormState = { status: "idle" };
 
@@ -480,5 +482,51 @@ describe("refundOrderAction revalidation (wave 3b-1a R11)", () => {
     expect(state.status).toBe("error");
     expect(orders.refundOrder).not.toHaveBeenCalled();
     expect(revalidatePath).not.toHaveBeenCalled();
+  });
+});
+
+describe("createOrderFromCheckoutAction — unit prices in minor units", () => {
+  const fields = {
+    checkoutRef: "ck-1",
+    customerRef: "c-1",
+    currency: "EGP",
+    itemProductId: "p-1",
+    itemName: "Tee",
+    itemQuantity: "1",
+    billingLine1: "5 Nile St",
+    billingCity: "Cairo",
+    billingPostalCode: "11511",
+    billingCountry: "EG",
+    shippingLine1: "5 Nile St",
+    shippingCity: "Cairo",
+    shippingPostalCode: "11511",
+    shippingCountry: "EG",
+  };
+
+  beforeEach(() => {
+    vi.mocked(createOrderFromCheckout)
+      .mockReset()
+      .mockResolvedValue({ outcome: "ok", data: { id: "o-1" } });
+  });
+
+  it.each(["10,50", "١٠,٥٠", "10.50"])("refuses %s at that row's price field", async (typed) => {
+    const state = await createOrderFromCheckoutAction(
+      idle,
+      form({ ...fields, itemUnitPriceAmountMinor: typed }),
+    );
+
+    expect(state).toMatchObject({
+      status: "error",
+      fieldErrors: { "itemUnitPriceAmountMinor-0": en.formErrors.wholeNumber },
+    });
+    expect(createOrderFromCheckout).not.toHaveBeenCalled();
+  });
+
+  it.each(["1,050", "١٬٠٥٠"])("saves %s as 1050", async (typed) => {
+    await createOrderFromCheckoutAction(idle, form({ ...fields, itemUnitPriceAmountMinor: typed }));
+
+    expect(vi.mocked(createOrderFromCheckout).mock.calls[0]?.[0]).toMatchObject({
+      items: [{ unitPriceAmountMinor: 1050 }],
+    });
   });
 });

@@ -1,5 +1,5 @@
 import { PROVINCES } from "@platform/regions";
-import { toMinorUnits } from "@/lib/products/money";
+import { plainAmount, toMinorUnits } from "@/lib/products/money";
 import { remainingProvinces } from "./quick-setup";
 import type { RateConditionDto, Selection, ZoneDto } from "./zones";
 
@@ -29,8 +29,12 @@ export function buildInlineRates(
   freeOver: string | null,
   freeName: string,
 ): InlineRate[] {
-  if (fields.price.trim().length === 0) return [];
   const threshold = freeOver?.trim() ?? "";
+  // A threshold typed with a decimal comma travels even without a price, so the server refuses it
+  // instead of the zone being saved as if nothing had been typed.
+  if (fields.price.trim().length === 0) {
+    return plainAmount(threshold) === null ? [{ ...fields, max: threshold }] : [];
+  }
   if (threshold.length === 0) return [fields];
   return [
     { ...fields, max: threshold },
@@ -48,7 +52,7 @@ export interface InlineRateInput {
 export type ParsedInlineRates =
   | { readonly ok: true; readonly rates: InlineRateInput[] }
   /** `field` is the form field to show the error under. */
-  | { readonly ok: false; readonly field: "rates" | "rateName" | "ratePrice" };
+  | { readonly ok: false; readonly field: "rates" | "rateName" | "ratePrice" | "freeOver" };
 
 const MAX_INLINE_RATES = 20;
 
@@ -82,9 +86,10 @@ export function parseInlineRates(raw: string, currency: string): ParsedInlineRat
     const priceMinor = toMinorUnits(price, currency);
     const minMinor = min === undefined ? undefined : toMinorUnits(min, currency);
     const maxMinor = max === undefined ? undefined : toMinorUnits(max, currency);
-    if (priceMinor === null || minMinor === null || maxMinor === null) {
-      return { ok: false, field: "ratePrice" };
-    }
+    if (priceMinor === null && price.trim() !== "") return { ok: false, field: "ratePrice" };
+    // The bounds are the dialog's one "free over" box.
+    if (minMinor === null || maxMinor === null) return { ok: false, field: "freeOver" };
+    if (priceMinor === null) return { ok: false, field: "ratePrice" };
     const bounded = minMinor !== undefined || maxMinor !== undefined;
     rates.push({
       name: name.trim(),

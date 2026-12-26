@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type * as DiscountsModule from "@/lib/api/discounts";
 import type { FormState } from "@/lib/api/mutation";
 import { emptyFormValues } from "@/lib/discounts/form";
+import { en } from "@/messages/en";
 
 const discounts = vi.hoisted(() => ({
   createDiscount: vi.fn(),
@@ -250,6 +251,98 @@ describe("searchDiscountTargetsAction", () => {
   it("refuses an unknown kind", async () => {
     expect(await searchDiscountTargetsAction("orders" as unknown as "products", "x")).toEqual({
       outcome: "error",
+    });
+  });
+});
+
+describe("a discount amount typed with a decimal comma", () => {
+  const fixed = { ...sale10, valueKind: "fixed_amount" as const, valueAmount: "25" };
+  const buys = {
+    ...emptyFormValues("buy_x_get_y", new Date("2026-10-16T10:30:00.000Z"), "Asia/Dubai"),
+    code: "BUY",
+    buysKind: "amount" as const,
+    buysValue: "100",
+    buysItems: [{ id: "p-1", label: "Tee" }],
+    getsQuantity: "1",
+    getsItems: [{ id: "p-2", label: "Cap" }],
+    getsEffect: "free" as const,
+  };
+  const shipping = {
+    ...emptyFormValues("free_shipping", new Date("2026-10-16T10:30:00.000Z"), "Asia/Dubai"),
+    code: "SHIP",
+    excludeRatesOver: true,
+    maxShippingRate: "50",
+  };
+  const save = (values: object) =>
+    saveDiscountAction(idle, form({ payload: JSON.stringify(values) }));
+
+  it.each([
+    ["value", { ...fixed, valueAmount: "10,50" }],
+    ["buys", { ...buys, buysValue: "١٠,٥٠" }],
+    ["maxShippingRateMinor", { ...shipping, maxShippingRate: "10,50" }],
+    ["minimumRequirement", { ...sale10, minimumAmount: "10,50" }],
+  ])("is refused at %s and nothing is saved", async (field, values) => {
+    const state = await save(values);
+
+    expect(state).toMatchObject({
+      status: "error",
+      fieldErrors: { [field]: en.discounts.errors.amountInvalid },
+    });
+    expect(discounts.createDiscount).not.toHaveBeenCalled();
+    expect(discounts.updateDiscount).not.toHaveBeenCalled();
+  });
+
+  // A comma that does not group thousands would turn 5,5% into 55% and 1,5 pieces into 15.
+  it.each([
+    ["value", "percentRange", { ...sale10, valueAmount: "5,5" }],
+    ["getsEffect", "percentRange", { ...buys, getsEffect: "percentage", getsPercentage: "٥,٥" }],
+    ["buys", "wholeNumber", { ...buys, buysKind: "quantity", buysValue: "1,5" }],
+    ["gets", "wholeNumber", { ...buys, getsQuantity: "1,5" }],
+    [
+      "maxUsesPerOrder",
+      "wholeNumber",
+      { ...buys, limitUsesPerOrder: true, maxUsesPerOrder: "1,5" },
+    ],
+    [
+      "minimumRequirement",
+      "wholeNumber",
+      { ...sale10, minimumKind: "quantity", minimumQuantity: "1,5" },
+    ],
+    ["usageLimit", "wholeNumber", { ...sale10, limitTotalUses: true, usageLimit: "1,5" }],
+  ] as const)("refuses a comma at %s and saves nothing", async (field, error, values) => {
+    const state = await save(values);
+
+    expect(state).toMatchObject({
+      status: "error",
+      fieldErrors: { [field]: en.discounts.errors[error] },
+    });
+    expect(discounts.createDiscount).not.toHaveBeenCalled();
+    expect(discounts.updateDiscount).not.toHaveBeenCalled();
+  });
+
+  it("still takes a count grouped by thousands", async () => {
+    discounts.createDiscount.mockResolvedValue({ outcome: "ok", data: { id: "promo-9" } });
+
+    await expect(save({ ...sale10, limitTotalUses: true, usageLimit: "1,000" })).rejects.toThrow(
+      "NEXT_REDIRECT",
+    );
+
+    expect(discounts.createDiscount.mock.calls[0]?.[0]).toMatchObject({ usageLimit: 1000 });
+  });
+
+  it.each([
+    ["1,250.75", 125075],
+    ["١٬٢٥٠٫٥", 125050],
+  ])("still saves %s as %i", async (typed, minor) => {
+    discounts.createDiscount.mockResolvedValue({ outcome: "ok", data: { id: "promo-9" } });
+
+    await expect(save({ ...fixed, valueAmount: typed, minimumAmount: typed })).rejects.toThrow(
+      "NEXT_REDIRECT",
+    );
+
+    expect(discounts.createDiscount.mock.calls[0]?.[0]).toMatchObject({
+      value: { kind: "fixed_amount", amount: minor },
+      minimumRequirement: { kind: "amount", amountMinor: minor },
     });
   });
 });

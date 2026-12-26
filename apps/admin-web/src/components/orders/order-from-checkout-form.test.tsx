@@ -43,11 +43,27 @@ describe("OrderFromCheckoutForm", () => {
     fireEvent.click(screen.getByRole("button", { name: en.orderFromCheckout.submit }));
 
     await waitFor(() =>
-      expect(
-        screen.getByRole("button", { name: en.orderFromCheckout.submitting }),
-      ).toBeDisabled(),
+      expect(screen.getByRole("button", { name: en.orderFromCheckout.submitting })).toBeDisabled(),
     );
 
     resolveAction({ status: "success" });
+  });
+});
+
+describe("OrderFromCheckoutForm — a unit price typed with a decimal comma", () => {
+  it("shows the message at that price field", async () => {
+    createOrderFromCheckoutAction.mockResolvedValue({
+      status: "error",
+      message: en.formErrors.invalid,
+      fieldErrors: { "itemUnitPriceAmountMinor-0": en.formErrors.wholeNumber },
+    });
+    render(<OrderFromCheckoutForm t={en} />);
+
+    fireEvent.click(screen.getByRole("button", { name: en.orderFromCheckout.submit }));
+
+    expect(await screen.findByText(en.formErrors.wholeNumber)).toBeInTheDocument();
+    expect(screen.getByLabelText(en.orderLineItemForm.unitPrice)).toHaveAccessibleDescription(
+      en.formErrors.wholeNumber,
+    );
   });
 });

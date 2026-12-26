@@ -53,6 +53,7 @@ export function DraftDiscountDialog({
       : /^\d{1,3}$/.test(percent)
         ? Number(percent)
         : null;
+  const unreadable = valueType === "fixed" && text.trim() !== "" && value === null;
   const valid =
     value !== null &&
     value >= 0 &&
@@ -85,7 +86,14 @@ export function DraftDiscountDialog({
             dir="ltr"
             value={text}
             onChange={(event) => setText(event.target.value)}
+            aria-invalid={unreadable || undefined}
+            aria-describedby={unreadable ? "discount-value-error" : undefined}
           />
+          {unreadable && (
+            <p id="discount-value-error" role="alert" className="text-destructive text-xs">
+              {t.formErrors.amount}
+            </p>
+          )}
         </div>
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="discount-reason">{d.reason}</Label>

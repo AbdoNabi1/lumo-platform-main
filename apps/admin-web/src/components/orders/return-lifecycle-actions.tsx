@@ -55,7 +55,14 @@ function DecisionForm({
         <Input id={`${formId}-note`} name="note" className="h-8 text-xs" />
       </div>
       <div className="flex gap-2">
-        <Button type="submit" name="approved" value="true" size="sm" loading={isPending} disabled={isPending}>
+        <Button
+          type="submit"
+          name="approved"
+          value="true"
+          size="sm"
+          loading={isPending}
+          disabled={isPending}
+        >
           {isPending ? t.returnLifecycle.approving : t.returnLifecycle.approve}
         </Button>
         <Button
@@ -201,7 +208,14 @@ function InspectionForm({
         <Input id={`${formId}-note`} name="note" className="h-8 text-xs" />
       </div>
       <div className="flex gap-2">
-        <Button type="submit" name="passed" value="true" size="sm" loading={isPending} disabled={isPending}>
+        <Button
+          type="submit"
+          name="passed"
+          value="true"
+          size="sm"
+          loading={isPending}
+          disabled={isPending}
+        >
           {t.returnLifecycle.inspectionPass}
         </Button>
         <Button
@@ -325,7 +339,15 @@ function ResolutionForm({
             inputMode="numeric"
             className="h-8 w-32 text-xs"
             aria-invalid={fieldErrors["amountMinor"] !== undefined || undefined}
+            aria-describedby={
+              fieldErrors["amountMinor"] === undefined ? undefined : `${formId}-amountMinor-error`
+            }
           />
+          {fieldErrors["amountMinor"] !== undefined && (
+            <p id={`${formId}-amountMinor-error`} className="text-destructive text-xs">
+              {fieldErrors["amountMinor"]}
+            </p>
+          )}
         </div>
         <div className="flex flex-col gap-1">
           <Label htmlFor={`${formId}-currency`} className="text-muted-foreground text-xs">
@@ -445,9 +467,7 @@ export function ReturnLifecycleActions({
   } else {
     const advanceTargets = advanceableReturnStatusesFrom(status);
     if (advanceTargets.length > 0) {
-      body = (
-        <AdvanceForm orderId={orderId} returnId={returnId} statuses={advanceTargets} t={t} />
-      );
+      body = <AdvanceForm orderId={orderId} returnId={returnId} statuses={advanceTargets} t={t} />;
     }
   }
 

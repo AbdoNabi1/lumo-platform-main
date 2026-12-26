@@ -1,0 +1,87 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { en } from "@/messages/en";
+
+const actions = vi.hoisted(() => ({ draftShippingRatesAction: vi.fn() }));
+vi.mock("@/app/draft-orders/actions", () => actions);
+
+const { DraftDiscountDialog } = await import("./draft-discount-dialog");
+const { DraftShippingDialog } = await import("./draft-shipping-dialog");
+
+const d = en.draftOrders.editor.discountDialog;
+const s = en.draftOrders.editor.shippingDialog;
+const amount = en.formErrors.amount;
+const onApply = vi.fn();
+
+beforeEach(() => onApply.mockReset());
+
+const type = (label: string, value: string) =>
+  fireEvent.change(screen.getByLabelText(label), { target: { value } });
+
+describe.each([
+  [
+    "discount",
+    () => {
+      render(
+        <DraftDiscountDialog
+          current={null}
+          currency="EGP"
+          onApply={onApply}
+          onClose={() => undefined}
+          t={en}
+        />,
+      );
+      return { label: d.value, apply: d.apply };
+    },
+    (minor: number) => ({ valueType: "fixed", value: minor, reason: "" }),
+  ],
+  [
+    "custom shipping",
+    () => {
+      render(
+        <DraftShippingDialog
+          current={{ kind: "custom", title: "Courier", amountMinor: 0 }}
+          currency="EGP"
+          saveFirst={() => Promise.resolve(null)}
+          onApply={onApply}
+          onClose={() => undefined}
+          t={en}
+          locale="en"
+        />,
+      );
+      return { label: s.price, apply: s.apply };
+    },
+    (minor: number) => ({ kind: "custom", title: "Courier", amountMinor: minor }),
+  ],
+])("the draft %s dialog", (_name, open, applied) => {
+  it.each(["10,50", "١٠,٥٠", "1,2"])("refuses %s with a message at the field", (typed) => {
+    const { label, apply } = open();
+    type(label, typed);
+
+    const input = screen.getByLabelText(label);
+    expect(input).toHaveAttribute("aria-invalid", "true");
+    expect(input).toHaveAccessibleDescription(amount);
+    expect(screen.getByRole("button", { name: apply })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: apply }));
+    expect(onApply).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["1,250.75", 125075],
+    ["١٬٢٥٠٫٥", 125050],
+  ])("still applies %s as %i, with no message", (typed, minor) => {
+    const { label, apply } = open();
+    type(label, typed);
+
+    expect(screen.queryByText(amount)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: apply }));
+    expect(onApply).toHaveBeenCalledWith(applied(minor));
+  });
+
+  it("says nothing about an empty box", () => {
+    const { label } = open();
+    type(label, "");
+
+    expect(screen.queryByText(amount)).toBeNull();
+  });
+});

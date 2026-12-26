@@ -1,13 +1,13 @@
 "use client";
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { SearchIcon, XIcon } from "lucide-react";
 import { Button, Card, CardContent, CardHeader, CardTitle, Input, Label } from "@platform/ui";
 import { ProductThumb } from "@/components/products/product-thumb";
 import { formatCurrency } from "@/lib/format";
 import type { Locale } from "@/lib/i18n";
 import type { DraftFormLine } from "@/lib/orders/draft-orders";
-import { normalizeDigits } from "@/lib/products/money";
+import { plainAmount } from "@/lib/products/money";
 import type { Dictionary } from "@/messages/en";
 import { DraftProductPicker } from "./draft-product-picker";
 
@@ -25,6 +25,8 @@ const sameLine = (a: DraftFormLine, b: DraftFormLine) =>
 export function DraftProductsCard({
   lines,
   onChange,
+  onRefused,
+  resetKey = 0,
   errors,
   editable,
   currency,
@@ -33,6 +35,10 @@ export function DraftProductsCard({
 }: {
   readonly lines: readonly DraftFormLine[];
   readonly onChange: (lines: readonly DraftFormLine[]) => void;
+  /** A line's quantity box holds text that cannot be read (or no longer does). */
+  readonly onRefused?: (line: string, refused: boolean) => void;
+  /** A new value puts every quantity box back to its line's quantity. */
+  readonly resetKey?: number;
   readonly errors: Readonly<Record<string, string>>;
   readonly editable: boolean;
   readonly currency: string | null;
@@ -128,6 +134,11 @@ export function DraftProductsCard({
                       onChange={(quantity) =>
                         onChange(lines.map((l, i) => (i === index ? { ...l, quantity } : l)))
                       }
+                      onRefused={(refused) =>
+                        onRefused?.(`${line.productId}:${line.variantId ?? ""}`, refused)
+                      }
+                      error={t.formErrors.wholeNumber}
+                      resetKey={resetKey}
                     />
                     {editable && (
                       <Button
@@ -167,7 +178,7 @@ export function DraftProductsCard({
 
 /** A typed quantity ("3", "١٢") as a whole number 1–9999, else null. */
 function quantityOf(text: string): number | null {
-  const digits = normalizeDigits(text.trim());
+  const digits = plainAmount(text) ?? "";
   if (!/^\d{1,4}$/.test(digits)) return null;
   const quantity = Number(digits);
   return quantity >= 1 && quantity <= MAX_QUANTITY ? quantity : null;
@@ -175,37 +186,67 @@ function quantityOf(text: string): number | null {
 
 /**
  * A quantity the merchant can clear and retype, in any digit script (a text field: a number field
- * drops Arabic-Indic digits): only whole numbers 1–9999 reach the form.
+ * drops Arabic-Indic digits): only whole numbers 1–9999 reach the form. A comma that does not group
+ * thousands ("3,5") is refused: the text stays with its message and `onRefused` holds the save.
  */
 function QuantityInput({
   label,
   value,
   readOnly,
   onChange,
+  onRefused,
+  error,
+  resetKey,
 }: {
+  readonly resetKey: number;
   readonly label: string;
   readonly value: number;
   readonly readOnly: boolean;
   readonly onChange: (quantity: number) => void;
+  readonly onRefused: (refused: boolean) => void;
+  readonly error: string;
 }) {
   const [text, setText] = useState(String(value));
-  useEffect(() => setText(String(value)), [value]);
+  useEffect(() => setText(String(value)), [value, resetKey]);
+  const refused = plainAmount(text) === null;
+  const report = useRef(onRefused);
+  useEffect(() => {
+    report.current = onRefused;
+  });
+  useEffect(() => {
+    report.current(refused);
+    return () => report.current(false);
+  }, [refused]);
+  const errorId = useId();
   return (
-    <Input
-      type="text"
-      inputMode="numeric"
-      dir="ltr"
-      maxLength={4}
-      aria-label={label}
-      readOnly={readOnly}
-      value={text}
-      className="w-24"
-      onChange={(event) => {
-        setText(event.target.value);
-        const quantity = quantityOf(event.target.value);
-        if (quantity !== null) onChange(quantity);
-      }}
-      onBlur={() => setText(String(value))}
-    />
+    <div className="flex flex-col gap-1">
+      <Input
+        type="text"
+        inputMode="numeric"
+        dir="ltr"
+        maxLength={5}
+        aria-label={label}
+        aria-invalid={refused || undefined}
+        aria-describedby={refused ? errorId : undefined}
+        readOnly={readOnly}
+        value={text}
+        className="w-24"
+        onChange={(event) => {
+          // `maxLength` leaves room for "9,999"; a fifth digit is still not taken.
+          if (event.target.value.replace(/[,٬ ]/g, "").length > 4) return;
+          setText(event.target.value);
+          const quantity = quantityOf(event.target.value);
+          if (quantity !== null) onChange(quantity);
+        }}
+        onBlur={() => {
+          if (!refused) setText(String(value));
+        }}
+      />
+      {refused && (
+        <p id={errorId} role="alert" className="text-destructive text-xs">
+          {error}
+        </p>
+      )}
+    </div>
   );
 }

@@ -10,11 +10,15 @@ describe("toGrams", () => {
     ["2", "oz", 57],
     ["١٫٥", "kg", 1500],
     ["1,250", "g", 1250],
+    ["1,250.5", "kg", 1250500],
+    ["١٬٢٥٠", "g", 1250],
+    ["۱٫۵", "kg", 1500],
   ] as const)("reads %s %s as %i grams", (text, unit, grams) => {
     expect(toGrams(text, unit)).toBe(grams);
   });
 
-  it.each(["", "abc", "-1", "1.2.3", "1e3"])("rejects %j", (text) => {
+  // A decimal comma read as grouping would turn 1.5 kg into 15 kg.
+  it.each(["", "abc", "-1", "1.2.3", "1e3", "1,5", "١,٥", "0,500", "1 5"])("rejects %j", (text) => {
     expect(toGrams(text, "kg")).toBeNull();
   });
 });

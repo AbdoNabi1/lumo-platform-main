@@ -78,6 +78,7 @@ export function OrderLineItemsField({
               label={t.orderLineItemForm.unitPrice}
               hideLabel={index > 0}
               inputMode="numeric"
+              error={fieldErrors[`itemUnitPriceAmountMinor-${index}`]}
             />
             <ItemField
               id={`${formId}-item-quantity-${index}`}
@@ -109,19 +110,32 @@ function ItemField({
   name,
   label,
   hideLabel = false,
+  error,
   ...inputProps
 }: {
   readonly id: string;
   readonly name: string;
   readonly label: string;
   readonly hideLabel?: boolean;
+  readonly error?: string | undefined;
 } & Omit<ComponentProps<"input">, "id" | "name">) {
   return (
     <div className="flex flex-col gap-1.5">
       <Label htmlFor={id} className={hideLabel ? "sr-only" : undefined}>
         {label}
       </Label>
-      <Input id={id} name={name} {...inputProps} />
+      <Input
+        id={id}
+        name={name}
+        {...inputProps}
+        aria-invalid={error !== undefined || undefined}
+        aria-describedby={error === undefined ? undefined : `${id}-error`}
+      />
+      {error !== undefined && (
+        <p id={`${id}-error`} className="text-destructive text-xs">
+          {error}
+        </p>
+      )}
     </div>
   );
 }

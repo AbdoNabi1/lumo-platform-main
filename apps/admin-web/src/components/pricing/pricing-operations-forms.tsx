@@ -29,6 +29,22 @@ const INITIAL_CREATE_STATE: CreateFormState = { status: "idle" };
  * back to it later (the task brief's ruling).
  */
 
+/** What is wrong with one field, under it. */
+function FieldError({
+  id,
+  message,
+}: {
+  readonly id: string;
+  readonly message: string | undefined;
+}) {
+  if (message === undefined) return null;
+  return (
+    <p id={id} className="text-destructive text-xs">
+      {message}
+    </p>
+  );
+}
+
 function FormError({ state }: { readonly state: FormState | CreateFormState }) {
   if (state.status !== "error") return null;
   return (
@@ -52,7 +68,13 @@ function FormSuccess({ state, t }: { readonly state: FormState; readonly t: Dict
  * copy-button component (see its exports in `packages/ui/src/index.ts`), so this is the plain
  * "selectable text" fallback the task brief calls for.
  */
-function CreatedIdNotice({ state, t }: { readonly state: CreateFormState; readonly t: Dictionary }) {
+function CreatedIdNotice({
+  state,
+  t,
+}: {
+  readonly state: CreateFormState;
+  readonly t: Dictionary;
+}) {
   if (state.status !== "success") return null;
   return (
     <p role="status" className="text-xs">
@@ -181,7 +203,11 @@ export function CreatePriceForm({ t }: { readonly t: Dictionary }) {
             inputMode="numeric"
             className="h-9 w-32 text-sm"
             aria-invalid={fieldErrors["amountMinor"] !== undefined || undefined}
+            aria-describedby={
+              fieldErrors["amountMinor"] === undefined ? undefined : `${formId}-amountMinor-error`
+            }
           />
+          <FieldError id={`${formId}-amountMinor-error`} message={fieldErrors["amountMinor"]} />
         </div>
         <div className="flex flex-col gap-1">
           <Label htmlFor={`${formId}-currency`} className="text-xs">
@@ -207,6 +233,15 @@ export function CreatePriceForm({ t }: { readonly t: Dictionary }) {
             inputMode="numeric"
             className="h-9 w-32 text-sm"
             aria-invalid={fieldErrors["compareAtMinor"] !== undefined || undefined}
+            aria-describedby={
+              fieldErrors["compareAtMinor"] === undefined
+                ? undefined
+                : `${formId}-compareAtMinor-error`
+            }
+          />
+          <FieldError
+            id={`${formId}-compareAtMinor-error`}
+            message={fieldErrors["compareAtMinor"]}
           />
         </div>
         <div className="flex flex-col gap-1">
@@ -219,7 +254,11 @@ export function CreatePriceForm({ t }: { readonly t: Dictionary }) {
             inputMode="numeric"
             className="h-9 w-32 text-sm"
             aria-invalid={fieldErrors["costMinor"] !== undefined || undefined}
+            aria-describedby={
+              fieldErrors["costMinor"] === undefined ? undefined : `${formId}-costMinor-error`
+            }
           />
+          <FieldError id={`${formId}-costMinor-error`} message={fieldErrors["costMinor"]} />
         </div>
         <div className="flex flex-col gap-1">
           <Label htmlFor={`${formId}-effectiveFrom`} className="text-xs">
@@ -296,7 +335,11 @@ export function ChangePriceForm({ t }: { readonly t: Dictionary }) {
             inputMode="numeric"
             className="h-9 w-32 text-sm"
             aria-invalid={fieldErrors["amountMinor"] !== undefined || undefined}
+            aria-describedby={
+              fieldErrors["amountMinor"] === undefined ? undefined : `${formId}-amountMinor-error`
+            }
           />
+          <FieldError id={`${formId}-amountMinor-error`} message={fieldErrors["amountMinor"]} />
         </div>
         <div className="flex flex-col gap-1">
           <Label htmlFor={`${formId}-currency`} className="text-xs">
@@ -320,6 +363,15 @@ export function ChangePriceForm({ t }: { readonly t: Dictionary }) {
             inputMode="numeric"
             className="h-9 w-32 text-sm"
             aria-invalid={fieldErrors["compareAtMinor"] !== undefined || undefined}
+            aria-describedby={
+              fieldErrors["compareAtMinor"] === undefined
+                ? undefined
+                : `${formId}-compareAtMinor-error`
+            }
+          />
+          <FieldError
+            id={`${formId}-compareAtMinor-error`}
+            message={fieldErrors["compareAtMinor"]}
           />
         </div>
         <div className="flex flex-col gap-1">
@@ -332,7 +384,11 @@ export function ChangePriceForm({ t }: { readonly t: Dictionary }) {
             inputMode="numeric"
             className="h-9 w-32 text-sm"
             aria-invalid={fieldErrors["costMinor"] !== undefined || undefined}
+            aria-describedby={
+              fieldErrors["costMinor"] === undefined ? undefined : `${formId}-costMinor-error`
+            }
           />
+          <FieldError id={`${formId}-costMinor-error`} message={fieldErrors["costMinor"]} />
         </div>
         <Button type="submit" size="sm" loading={isPending} disabled={isPending}>
           {isPending ? t.pricingPage.saving : t.pricingPage.save}
@@ -375,10 +431,7 @@ export function PublishPriceForm({ t }: { readonly t: Dictionary }) {
 }
 
 export function CreateTaxClassForm({ t }: { readonly t: Dictionary }) {
-  const [state, formAction, isPending] = useActionState(
-    createTaxClassAction,
-    INITIAL_CREATE_STATE,
-  );
+  const [state, formAction, isPending] = useActionState(createTaxClassAction, INITIAL_CREATE_STATE);
   const formId = useId();
   const fieldErrors = state.status === "error" ? state.fieldErrors : {};
 
@@ -452,7 +505,11 @@ export function CreatePricingRuleForm({ t }: { readonly t: Dictionary }) {
             inputMode="decimal"
             className="h-9 w-32 text-sm"
             aria-invalid={fieldErrors["value"] !== undefined || undefined}
+            aria-describedby={
+              fieldErrors["value"] === undefined ? undefined : `${formId}-value-error`
+            }
           />
+          <FieldError id={`${formId}-value-error`} message={fieldErrors["value"]} />
         </div>
         <div className="flex flex-col gap-1">
           <Label htmlFor={`${formId}-priority`} className="text-xs">

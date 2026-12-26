@@ -98,7 +98,12 @@ export async function saveZoneAction(_previous: FormState, formData: FormData): 
       );
     }
     const parsed = parseInlineRates(rawRates, store.settings.currency);
-    if (!parsed.ok) return invalid(t.formErrors.invalid, { [parsed.field]: t.formErrors.invalid });
+    if (!parsed.ok) {
+      const unread = parsed.field === "ratePrice" || parsed.field === "freeOver";
+      return invalid(t.formErrors.invalid, {
+        [parsed.field]: unread ? t.formErrors.amount : t.formErrors.invalid,
+      });
+    }
     rates = parsed.rates;
   }
   const result = await createShippingZone(
@@ -159,7 +164,7 @@ export async function saveRateAction(_previous: FormState, formData: FormData): 
 
   const fieldErrors: Record<string, string> = {};
   const priceMinor = toMinorUnits(text(formData, "price"), currency);
-  if (priceMinor === null) fieldErrors["price"] = t.formErrors.invalid;
+  if (priceMinor === null) fieldErrors["price"] = t.formErrors.amount;
 
   let condition: RateConditionDto = { type: "none" };
   const type = text(formData, "conditionType");
@@ -170,8 +175,9 @@ export async function saveRateAction(_previous: FormState, formData: FormData): 
         : (value: string) => toGrams(value, weightUnit);
     const min = bound(text(formData, "min"), parse);
     const max = bound(text(formData, "max"), parse);
-    if (min === null) fieldErrors["min"] = t.formErrors.invalid;
-    if (max === null) fieldErrors["max"] = t.formErrors.invalid;
+    const unread = type === "orderPrice" ? t.formErrors.amount : t.formErrors.number;
+    if (min === null) fieldErrors["min"] = unread;
+    if (max === null) fieldErrors["max"] = unread;
     if (min !== null && max !== null && (min !== undefined || max !== undefined)) {
       condition =
         type === "orderPrice"
@@ -235,11 +241,12 @@ export async function quickSetupAction(
 
   const fieldErrors: Record<string, string> = {};
   const cityPriceMinor = toMinorUnits(text(formData, "cityPrice"), currency);
-  if (cityPriceMinor === null) fieldErrors["cityPrice"] = t.formErrors.invalid;
+  if (cityPriceMinor === null) fieldErrors["cityPrice"] = t.formErrors.amount;
   const restPriceMinor = country === "EG" ? toMinorUnits(text(formData, "restPrice"), currency) : 0;
-  if (restPriceMinor === null) fieldErrors["restPrice"] = t.formErrors.invalid;
+  if (restPriceMinor === null) fieldErrors["restPrice"] = t.formErrors.amount;
   const freeOver = bound(text(formData, "freeOver"), (value) => toMinorUnits(value, currency));
-  if (freeOver === null || freeOver === 0) fieldErrors["freeOver"] = t.formErrors.invalid;
+  if (freeOver === null) fieldErrors["freeOver"] = t.formErrors.amount;
+  if (freeOver === 0) fieldErrors["freeOver"] = t.formErrors.invalid;
   if (cityPriceMinor === null || restPriceMinor === null || Object.keys(fieldErrors).length > 0) {
     return invalid(t.formErrors.invalid, fieldErrors);
   }

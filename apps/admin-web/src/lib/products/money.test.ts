@@ -1,5 +1,61 @@
 import { describe, expect, it } from "vitest";
-import { currencyExponent, fromMinorUnits, toMinorUnits } from "./money";
+import { currencyExponent, fromMinorUnits, toMinorUnits, toWholeMinorUnits } from "./money";
+
+/** A typed amount is grouped by thousands or not grouped at all: "10,50" is never 1050.00. */
+describe("toMinorUnits — separators", () => {
+  it.each([
+    ["1,250", "EGP", 125000],
+    ["1,250,000.75", "EGP", 125000075],
+    ["1 250.5", "EGP", 125050],
+    ["12,500", "JPY", 12500],
+    ["1,250.125", "KWD", 1250125],
+    ["١٬٢٥٠٫٥", "EGP", 125050],
+    ["١,٢٥٠", "EGP", 125000],
+    ["١ ٢٥٠", "JPY", 1250],
+    ["١٬٢٥٠٫١٢٥", "KWD", 1250125],
+    ["۱٬۲۵۰٫۵", "EGP", 125050],
+    ["۱۲۵۰", "JPY", 1250],
+    ["۱۰٫۵", "KWD", 10500],
+    ["10.50", "EGP", 1050],
+  ])("reads %s %s as %i", (text, currency, minor) => {
+    expect(toMinorUnits(text, currency)).toBe(minor);
+  });
+
+  it.each([
+    "10,50",
+    "1,2",
+    "0,5",
+    "12,34,567",
+    "1,250,5",
+    "1,25.00",
+    "1250,000",
+    "1,,250",
+    ",250",
+    "250,",
+    "0,500",
+    "١٠,٥٠",
+    "١٠٬٥٠",
+    "۱۰,۵۰",
+    "10 50",
+    "10.5,000",
+    "1.250,50",
+  ])("refuses %s in a currency of any number of decimals", (text) => {
+    for (const currency of ["JPY", "EGP", "KWD"]) {
+      expect(toMinorUnits(text, currency), `${currency} ${text}`).toBeNull();
+    }
+    expect(toWholeMinorUnits(text), `whole ${text}`).toBeNull();
+  });
+
+  it("reads a whole number of minor units with the same grouping rule", () => {
+    expect(toWholeMinorUnits(" 1,050 ")).toBe(1050);
+    expect(toWholeMinorUnits("١٠٥٠")).toBe(1050);
+    expect(toWholeMinorUnits("۱۰۵۰")).toBe(1050);
+    expect(toWholeMinorUnits("0")).toBe(0);
+    for (const bad of ["", "10.50", "-5", "5e3", "abc"]) {
+      expect(toWholeMinorUnits(bad), bad).toBeNull();
+    }
+  });
+});
 
 describe("money (Plan 2C-2)", () => {
   it("knows each currency's minor-unit exponent", () => {

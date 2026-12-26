@@ -1,10 +1,5 @@
 import type { SegmentCondition, SegmentField } from "@/lib/api/customer-segments";
-import {
-  currencyExponent,
-  fromMinorUnits,
-  normalizeDigits,
-  toMinorUnits,
-} from "@/lib/products/money";
+import { currencyExponent, fromMinorUnits, plainAmount, toMinorUnits } from "@/lib/products/money";
 import { mergeTags } from "./tags";
 
 /**
@@ -130,7 +125,7 @@ export type DraftResult =
 const WHOLE = /^\d+$/;
 
 function wholeNumber(text: string): number | null {
-  const normalized = normalizeDigits(text.trim());
+  const normalized = plainAmount(text) ?? "";
   if (!WHOLE.test(normalized)) return null;
   const value = Number(normalized);
   return Number.isSafeInteger(value) ? value : null;
@@ -161,14 +156,13 @@ function moneyToMinor(
   text: string,
   currency: string,
 ): { readonly minor: number } | { readonly error: DraftErrorKey } {
-  const normalized = normalizeDigits(text.trim());
-  if (normalized === "") return { error: "required" };
-  const match = /^(\d+)(?:\.(\d+))?$/.exec(normalized);
+  if (text.trim() === "") return { error: "required" };
+  const match = /^(\d+)(?:\.(\d+))?$/.exec(plainAmount(text) ?? "");
   if (match === null) return { error: "invalidAmount" };
   const fraction = match[2] ?? "";
   if (fraction.length > currencyExponent(currency)) return { error: "tooManyDecimals" };
   // The shared helper does the string arithmetic (never `Number(text) * 100`).
-  const minor = toMinorUnits(normalized, currency);
+  const minor = toMinorUnits(text, currency);
   return minor === null ? { error: "invalidAmount" } : { minor };
 }
 
