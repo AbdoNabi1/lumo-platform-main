@@ -365,3 +365,64 @@ describe("ShipOrderWithCarrier", () => {
     expect(s.fulfillment.attach).toHaveBeenCalledWith("t-1", "f-exact", "bosta", "d-1", "5108002");
   });
 });
+
+describe("ShipOrderWithCarrier and an order edited after it was read", () => {
+  const edited: ShippableOrder = {
+    ...order,
+    totalMinor: 40000,
+    items: [{ ...order.items[0]!, quantity: 3 }],
+    shippingAddress: { ...order.shippingAddress, line1: "New street" },
+  };
+  const editedWhile = (s: ReturnType<typeof setup>, after: ShippableOrder, amountMinor: number) =>
+    s.fulfillment.ensureReady.mockImplementation(() => {
+      s.orders.read.mockResolvedValue(after);
+      s.orders.codIntent.mockResolvedValue({
+        provider: "cod",
+        status: "created",
+        amountMinor,
+        currency: "EGP",
+      });
+      return Promise.resolve({ ok: true, fulfillmentOrderId: "f-1", status: "packing_completed" });
+    });
+
+  it("asks the carrier for the sum, the items and the count of the order read after the fulfilment", async () => {
+    const s = setup();
+    editedWhile(s, edited, 40000);
+    expect((await s.ship.execute(input)).ok).toBe(true);
+    expect(s.shipping.createLabel.mock.calls[0]![0].carrier).toMatchObject({
+      codAmountMinor: 40000,
+      itemsCount: 3,
+      description: "Shirt (Blue) ×3",
+      address: { line1: "New street" },
+    });
+    expect(s.shipping.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        packages: [expect.objectContaining({ itemRefs: ["p-1"] })],
+      }),
+    );
+  });
+
+  it.each([
+    ["was cancelled", { open: false }, "ORDER_NOT_SHIPPABLE", 409],
+    ["has a sum its payment does not", { totalMinor: 41000 }, "COD_AMOUNT_MISMATCH", 409],
+  ])("an order that %s meanwhile gets no label", async (_name, change, code, httpStatus) => {
+    const s = setup();
+    editedWhile(s, { ...edited, ...change }, 40000);
+    expect(await s.ship.execute(input)).toMatchObject({ ok: false, code, httpStatus });
+    expect(s.shipping.create).not.toHaveBeenCalled();
+    expect(s.shipping.createLabel).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["cannot be read", () => Promise.reject(new Error("down")), "ORDER_FACTS_UNAVAILABLE", 503],
+    ["is gone", () => Promise.resolve(null), "ORDER_NOT_FOUND", 404],
+  ])("a second read that %s makes no label", async (_name, second, code, httpStatus) => {
+    const s = setup();
+    s.fulfillment.ensureReady.mockImplementation(() => {
+      s.orders.read.mockImplementation(second);
+      return Promise.resolve({ ok: true, fulfillmentOrderId: "f-1", status: "packing_completed" });
+    });
+    expect(await s.ship.execute(input)).toMatchObject({ ok: false, code, httpStatus });
+    expect(s.shipping.createLabel).not.toHaveBeenCalled();
+  });
+});

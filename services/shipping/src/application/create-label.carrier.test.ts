@@ -90,22 +90,35 @@ async function harness(
 describe("CreateLabel and an order that may be cancelled meanwhile", () => {
   it("asks in the transaction that opens the attempt, before anything is written", async () => {
     const asked: unknown[] = [];
-    const h = await harness({}, true, async (tenantId, fulfillmentRef, tx) => {
+    const h = await harness({}, true, async (tenantId, fulfillmentRef, cash, tx) => {
       const attempts = (await h.shipment())?.attempts.length;
       asked.push([tenantId, fulfillmentRef, tx !== undefined, h.unitOfWork.openCount, attempts]);
-      return true;
+      asked.push(cash);
+      return "ok";
     });
     expect((await h.run()).ok).toBe(true);
-    expect(asked).toEqual([["t", "f", true, 1, 0]]);
+    expect(asked).toEqual([["t", "f", true, 1, 0], { codAmountMinor: 5000, currency: "EGP" }]);
     expect(h.fake.record.createCalls).toHaveLength(1);
   });
 
   it("a closed order gets no label: the carrier is never called and no attempt is kept", async () => {
-    const h = await harness({}, true, () => Promise.resolve(false));
+    const h = await harness({}, true, () => Promise.resolve("order_closed"));
     const result = await h.run();
     expect(!result.ok && result.error).toMatchObject({
       code: "ORDER_NOT_SHIPPABLE",
       httpStatus: 409,
+    });
+    expect(h.fake.record.createCalls).toHaveLength(0);
+    expect((await h.shipment())?.attempts).toHaveLength(0);
+  });
+
+  it("an order that changed gets no label: the carrier is never called and no attempt is kept", async () => {
+    const h = await harness({}, true, () => Promise.resolve("changed"));
+    const result = await h.run();
+    expect(!result.ok && result.error).toMatchObject({
+      code: "ORDER_CHANGED",
+      httpStatus: 409,
+      message: "ORDER_CHANGED: The order changed while the label was being made. Try again.",
     });
     expect(h.fake.record.createCalls).toHaveLength(0);
     expect((await h.shipment())?.attempts).toHaveLength(0);

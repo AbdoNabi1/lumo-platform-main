@@ -58,14 +58,20 @@ export class ShipOrderWithCarrier {
       }
     }
   }
-  private async ship(input: ShipOrderWithCarrierInput): Promise<ShipOutcome> {
-    const { tenantId, orderId, carrierKey } = input;
+  /** The order as it is now and the cash to collect for it, or why it gets no label. */
+  private async readShippable(
+    tenantId: string,
+    orderId: string,
+  ): Promise<
+    | { readonly ok: true; readonly order: ShippableOrder; readonly codAmountMinor: number }
+    | Extract<ShipOutcome, { ok: false }>
+  > {
     let order: ShippableOrder | null;
     try {
       order = await this.deps.orders.read(tenantId, orderId);
     } catch (error) {
-      // The order or its required refund facts could not be read: refuse before any carrier, shipping or
-      // fulfilment call. A guess here could label a refunded order.
+      // The order or its required refund facts could not be read: refuse before any carrier or shipping call. A
+      // guess here could label a refunded order.
       logger.error("carrier ship order read failed", {
         tenantId,
         orderId,
@@ -74,12 +80,8 @@ export class ShipOrderWithCarrier {
       return { ok: false, code: "ORDER_FACTS_UNAVAILABLE", httpStatus: 503 };
     }
     if (order === null) return { ok: false, code: "ORDER_NOT_FOUND", httpStatus: 404 };
-    const fail = (code: string, httpStatus = 409): ShipOutcome => ({
-      ok: false,
-      code,
-      httpStatus,
-      orderNumber: order.orderNumber,
-    });
+    const { orderNumber } = order;
+    const fail = (code: string) => ({ ok: false, code, httpStatus: 409, orderNumber }) as const;
     if (!order.open) return fail("ORDER_NOT_SHIPPABLE");
     const intent =
       order.paymentStatus !== "paid" &&
@@ -89,8 +91,25 @@ export class ShipOrderWithCarrier {
         : null;
     const cod = decideCodAmount(order, intent);
     if (!cod.ok) return fail(cod.code);
-    const ready = await this.deps.fulfillment.ensureReady(tenantId, order);
-    if (!ready.ok) return { ...ready, orderNumber: order.orderNumber };
+    return { ok: true, order, codAmountMinor: cod.codAmountMinor };
+  }
+  private async ship(input: ShipOrderWithCarrierInput): Promise<ShipOutcome> {
+    const { tenantId, orderId, carrierKey } = input;
+    const first = await this.readShippable(tenantId, orderId);
+    if (!first.ok) return first;
+    const ready = await this.deps.fulfillment.ensureReady(tenantId, first.order);
+    if (!ready.ok) return { ...ready, orderNumber: first.order.orderNumber };
+    // Read again: an edit made before the fulfilment above is in this read, and one made after it cancelled that
+    // fulfilment, which the label gate sees.
+    const again = await this.readShippable(tenantId, orderId);
+    if (!again.ok) return again;
+    const { order, codAmountMinor } = again;
+    const fail = (code: string, httpStatus = 409): ShipOutcome => ({
+      ok: false,
+      code,
+      httpStatus,
+      orderNumber: order.orderNumber,
+    });
     const fulfillmentRef = ready.fulfillmentOrderId;
     const current = await this.deps.shipping.getByFulfillment({ tenantId, fulfillmentRef });
     if (current.status !== 200 && current.status !== 404)
@@ -160,7 +179,7 @@ export class ShipOrderWithCarrier {
         reference,
         recipient: { name: recipientName ?? "", phone: phone ?? "" },
         address,
-        codAmountMinor: cod.codAmountMinor,
+        codAmountMinor,
         currency: order.currency,
         itemsCount: order.items.reduce((sum, item) => sum + item.quantity, 0),
         description: order.items

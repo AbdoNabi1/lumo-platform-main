@@ -13,6 +13,7 @@ export type {
   CreateLabelInput,
   CreateLabelOutput,
   CreateLabelDeps,
+  LabelGateVerdict,
 } from "./application/shipment-lifecycle.use-cases";
 export { CountShipmentsByFulfillment } from "./application/get-shipment-by-fulfillment.use-case";
 export { wireShipping } from "./composition";

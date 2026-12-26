@@ -205,6 +205,7 @@ import {
   OrdersTxLinesAdapter,
   RefundSettlingOrderLines,
 } from "./infrastructure/cross-context/fulfillment-order-lines.adapter";
+import { labelGateOf } from "./infrastructure/cross-context/label-gate";
 import { OrderCancellations } from "./infrastructure/cross-context/order-cancellation";
 import { OrderRefundRequests } from "./infrastructure/cross-context/order-refund-requests";
 import { OrderRefundRestock } from "./infrastructure/cross-context/order-refund-restock";
@@ -1442,13 +1443,19 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
   // Plan 3C: wired before Checkout, whose real shipping adapter quotes the shop's zones.
   const shipping = wireShipping({
     ...deps,
-    // Wave 3b-3: no carrier label for an order that is being cancelled. Everything it uses is built below.
-    labelGate: async (tenantId, fulfillmentRef, tx) => {
+    // Waves 3b-3 and 3b-4a: no carrier label for an order that was cancelled or edited meanwhile. Everything it uses
+    // is built below.
+    labelGate: async (tenantId, fulfillmentRef, cash, tx) => {
       if (deps.prisma !== undefined) await setTenantScope(tx as TransactionClient, tenantId);
-      const found = await fulfillment.fulfillmentOrders.findById(fulfillmentRef, tenantId, tx);
-      if (found === null) return true;
-      const order = await lockOrder(tx, tenantId, found.orderRef);
-      return !order.exists || order.open;
+      return labelGateOf(
+        {
+          fulfilments: fulfillment.fulfillmentOrders,
+          orders: orders.orderRepository,
+          lockOrder,
+        },
+        { tenantId, fulfillmentRef, ...cash },
+        tx,
+      );
     },
   });
   const automation = wireAutomation(deps);
