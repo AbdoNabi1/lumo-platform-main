@@ -4,6 +4,7 @@ import { useActionState, useId } from "react";
 import { AlertTriangleIcon } from "lucide-react";
 import { Button, Input, Label } from "@platform/ui";
 import { evaluatePromotionsAction, type EvaluateFormState } from "@/app/promotions/actions";
+import { useKeptForm } from "@/components/use-kept-form";
 import type { Dictionary } from "@/messages/en";
 
 const INITIAL_STATE: EvaluateFormState = { status: "idle" };
@@ -19,6 +20,7 @@ const LINE_ROW_COUNT = 3;
  */
 export function PromotionEvaluatePanel({ t }: { readonly t: Dictionary }) {
   const [state, formAction, isPending] = useActionState(evaluatePromotionsAction, INITIAL_STATE);
+  const form = useKeptForm(formAction, state);
   const formId = useId();
   const fieldErrors = state.status === "error" ? (state.fieldErrors ?? {}) : {};
   const errorProps = (name: string) =>
@@ -33,7 +35,7 @@ export function PromotionEvaluatePanel({ t }: { readonly t: Dictionary }) {
     );
 
   return (
-    <form action={formAction} className="flex flex-col gap-6">
+    <form {...form} action={formAction} className="flex flex-col gap-6">
       <p className="text-muted-foreground text-sm">{t.promotionEvaluate.subtitle}</p>
 
       {state.status === "error" && (
@@ -97,7 +99,14 @@ export function PromotionEvaluatePanel({ t }: { readonly t: Dictionary }) {
               <Label htmlFor={`${formId}-quantity-${index}`} className="text-xs">
                 {t.promotionEvaluate.lineQuantity}
               </Label>
-              <Input id={`${formId}-quantity-${index}`} name="lineQuantity" type="number" min={1} />
+              <Input
+                id={`${formId}-quantity-${index}`}
+                name="lineQuantity"
+                type="text"
+                inputMode="numeric"
+                {...errorProps(`lineQuantity-${index}`)}
+              />
+              {errorText(`lineQuantity-${index}`)}
             </div>
             <div className="flex flex-col gap-1.5">
               <Label htmlFor={`${formId}-unitPrice-${index}`} className="text-xs">

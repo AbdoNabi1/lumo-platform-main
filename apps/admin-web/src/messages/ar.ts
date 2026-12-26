@@ -966,6 +966,7 @@ export const ar: Dictionary = {
     submit: "فتح الإرجاع",
     submitting: "جارٍ الفتح…",
     noItems: "لا توجد عناصر في هذا الطلب لإرجاعها.",
+    quantityRange: "اكتب رقم صحيح من 1 لـ {max}.",
   },
   returnLifecycle: {
     title: "الإجراءات",

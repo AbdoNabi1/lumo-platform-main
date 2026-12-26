@@ -12,6 +12,7 @@ import {
   publishPriceAction,
   type CreateFormState,
 } from "@/app/pricing/actions";
+import { useKeptForm } from "@/components/use-kept-form";
 import type { FormState } from "@/lib/api/mutation";
 import type { Dictionary } from "@/messages/en";
 
@@ -475,11 +476,12 @@ export function CreatePricingRuleForm({ t }: { readonly t: Dictionary }) {
     createPricingRuleAction,
     INITIAL_CREATE_STATE,
   );
+  const form = useKeptForm(formAction, state);
   const formId = useId();
   const fieldErrors = state.status === "error" ? state.fieldErrors : {};
 
   return (
-    <form action={formAction} className="flex flex-col gap-2">
+    <form {...form} action={formAction} className="flex flex-col gap-2">
       <div className="flex flex-wrap items-end gap-2">
         <div className="flex flex-col gap-1">
           <Label htmlFor={`${formId}-type`} className="text-xs">
@@ -521,7 +523,11 @@ export function CreatePricingRuleForm({ t }: { readonly t: Dictionary }) {
             inputMode="numeric"
             className="h-9 w-24 text-sm"
             aria-invalid={fieldErrors["priority"] !== undefined || undefined}
+            aria-describedby={
+              fieldErrors["priority"] === undefined ? undefined : `${formId}-priority-error`
+            }
           />
+          <FieldError id={`${formId}-priority-error`} message={fieldErrors["priority"]} />
         </div>
         <Button type="submit" size="sm" loading={isPending} disabled={isPending}>
           {isPending ? t.pricingPage.creating : t.pricingPage.create}

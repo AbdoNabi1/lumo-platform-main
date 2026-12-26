@@ -1018,6 +1018,7 @@ export const en = {
     submit: "Open return",
     submitting: "Opening…",
     noItems: "This order has no items to return.",
+    quantityRange: "Enter a whole number from 1 to {max}.",
   },
   /**
    * Gated by `lib/return-lifecycle.ts`'s transition table: one dedicated action per status with a

@@ -4,6 +4,7 @@ import { useActionState, useId } from "react";
 import { AlertTriangleIcon } from "lucide-react";
 import { Button, Input, Label } from "@platform/ui";
 import { createPromotionAction } from "@/app/promotions/actions";
+import { useKeptForm } from "@/components/use-kept-form";
 import type { FormState } from "@/lib/api/mutation";
 import type { Dictionary } from "@/messages/en";
 
@@ -22,11 +23,12 @@ const SELECT_CLASS =
  */
 export function PromotionCreateForm({ t }: { readonly t: Dictionary }) {
   const [state, formAction, isPending] = useActionState(createPromotionAction, INITIAL_STATE);
+  const form = useKeptForm(formAction, state);
   const formId = useId();
   const fieldErrors = state.status === "error" ? state.fieldErrors : {};
 
   return (
-    <form action={formAction} className="flex flex-col gap-6">
+    <form {...form} action={formAction} className="flex flex-col gap-6">
       {state.status === "error" && (
         <div
           role="alert"
@@ -79,8 +81,9 @@ export function PromotionCreateForm({ t }: { readonly t: Dictionary }) {
           name="minimumQuantity"
           label={t.promotionCreate.minimumQuantity}
           error={fieldErrors["minimumQuantity"]}
-          type="number"
-          min={1}
+          // Counts and the priority are text: a number box takes "1e1" and may drop a comma.
+          type="text"
+          inputMode="numeric"
         />
         <Field
           id={`${formId}-minimumSubtotalAmountMinor`}
@@ -118,23 +121,24 @@ export function PromotionCreateForm({ t }: { readonly t: Dictionary }) {
           name="buyQuantity"
           label={t.promotionCreate.buyQuantity}
           error={fieldErrors["buyQuantity"]}
-          type="number"
-          min={1}
+          type="text"
+          inputMode="numeric"
         />
         <Field
           id={`${formId}-getQuantity`}
           name="getQuantity"
           label={t.promotionCreate.getQuantity}
           error={fieldErrors["getQuantity"]}
-          type="number"
-          min={1}
+          type="text"
+          inputMode="numeric"
         />
         <Field
           id={`${formId}-priority`}
           name="priority"
           label={t.promotionCreate.priority}
           error={fieldErrors["priority"]}
-          type="number"
+          type="text"
+          inputMode="numeric"
           defaultValue="0"
         />
         <Field
@@ -142,8 +146,8 @@ export function PromotionCreateForm({ t }: { readonly t: Dictionary }) {
           name="usageLimit"
           label={t.promotionCreate.usageLimit}
           error={fieldErrors["usageLimit"]}
-          type="number"
-          min={1}
+          type="text"
+          inputMode="numeric"
         />
         <Field
           id={`${formId}-startsAt`}
@@ -199,7 +203,6 @@ function Field({
   error,
   placeholder,
   type,
-  min,
   inputMode,
   defaultValue,
 }: {
@@ -209,7 +212,6 @@ function Field({
   readonly error?: string;
   readonly placeholder?: string;
   readonly type?: string;
-  readonly min?: number;
   readonly inputMode?: "numeric" | "decimal";
   readonly defaultValue?: string;
 }) {
@@ -221,7 +223,6 @@ function Field({
         id={id}
         name={name}
         type={type}
-        min={min}
         inputMode={inputMode}
         defaultValue={defaultValue}
         placeholder={placeholder}

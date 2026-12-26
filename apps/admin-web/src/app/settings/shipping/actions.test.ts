@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { FormState } from "@/lib/api/mutation";
+import { buildInlineRates } from "@/lib/shipping/inline-rates";
 import { en } from "@/messages/en";
 
 const zones = vi.hoisted(() => ({
@@ -109,6 +110,36 @@ describe("saveZoneAction", () => {
       fieldErrors: { countries: 'EG is already in zone "Cairo and Giza"' },
     });
     expect(revalidatePath).not.toHaveBeenCalled();
+  });
+});
+
+describe("saveZoneAction: a free-over amount typed without a price", () => {
+  it.each([
+    ["10.5.0", "freeOver"],
+    ["10.999", "freeOver"],
+    ["1000", "ratePrice"],
+    ["1,000.50", "ratePrice"],
+  ])("writes no zone for %j", async (typed, field) => {
+    const rates = buildInlineRates(
+      { name: "Standard", description: "", price: "" },
+      typed,
+      "Free shipping",
+    );
+
+    const state = await saveZoneAction(
+      idle,
+      form({
+        name: "Cairo",
+        countries: JSON.stringify(countries),
+        rates: JSON.stringify(rates),
+      }),
+    );
+
+    expect(state).toMatchObject({
+      status: "error",
+      fieldErrors: { [field]: en.formErrors.amount },
+    });
+    expect(zones.createShippingZone).not.toHaveBeenCalled();
   });
 });
 

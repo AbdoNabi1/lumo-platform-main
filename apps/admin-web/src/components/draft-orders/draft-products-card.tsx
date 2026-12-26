@@ -186,8 +186,10 @@ function quantityOf(text: string): number | null {
 
 /**
  * A quantity the merchant can clear and retype, in any digit script (a text field: a number field
- * drops Arabic-Indic digits): only whole numbers 1–9999 reach the form. A comma that does not group
- * thousands ("3,5") is refused: the text stays with its message and `onRefused` holds the save.
+ * drops Arabic-Indic digits): only whole numbers 1–9999 reach the form. Any other text ("3.5",
+ * "3,5", "0") stays in the box with its message, and `onRefused` holds the save. An emptied box holds
+ * the save too, without a message, until leaving it brings the last quantity back. There is no
+ * `maxLength`: the browser would cut a long paste to a shorter quantity that reads fine.
  */
 function QuantityInput({
   label,
@@ -208,15 +210,16 @@ function QuantityInput({
 }) {
   const [text, setText] = useState(String(value));
   useEffect(() => setText(String(value)), [value, resetKey]);
-  const refused = plainAmount(text) === null;
+  const unread = quantityOf(text) === null;
+  const refused = unread && text.trim() !== "";
   const report = useRef(onRefused);
   useEffect(() => {
     report.current = onRefused;
   });
   useEffect(() => {
-    report.current(refused);
+    report.current(unread);
     return () => report.current(false);
-  }, [refused]);
+  }, [unread]);
   const errorId = useId();
   return (
     <div className="flex flex-col gap-1">
@@ -224,7 +227,6 @@ function QuantityInput({
         type="text"
         inputMode="numeric"
         dir="ltr"
-        maxLength={5}
         aria-label={label}
         aria-invalid={refused || undefined}
         aria-describedby={refused ? errorId : undefined}
@@ -232,8 +234,6 @@ function QuantityInput({
         value={text}
         className="w-24"
         onChange={(event) => {
-          // `maxLength` leaves room for "9,999"; a fifth digit is still not taken.
-          if (event.target.value.replace(/[,٬ ]/g, "").length > 4) return;
           setText(event.target.value);
           const quantity = quantityOf(event.target.value);
           if (quantity !== null) onChange(quantity);

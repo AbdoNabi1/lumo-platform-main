@@ -12,7 +12,12 @@ import {
   type PromotionDeterminationDto,
   type PromotionStatusValue,
 } from "@/lib/api/promotions";
-import { toWholeMinorUnits } from "@/lib/products/money";
+import {
+  toDecimal,
+  toSignedWholeNumber,
+  toWholeMinorUnits,
+  toWholeNumber,
+} from "@/lib/products/money";
 import { newIdempotencyKey, toFormState, type FormState } from "@/lib/api/mutation";
 import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE } from "@/lib/i18n";
 
@@ -50,11 +55,10 @@ function optionalStringListField(formData: FormData, name: string): readonly str
   return values.length === 0 ? undefined : values;
 }
 
-function optionalIntField(formData: FormData, name: string): number | undefined | null {
+/** An optional count: `undefined` when blank, `null` when it is not a whole number ("1e1"). */
+function optionalCountField(formData: FormData, name: string): number | undefined | null {
   const raw = optionalStringField(formData, name);
-  if (raw === undefined) return undefined;
-  const parsed = Number.parseInt(raw, 10);
-  return Number.isNaN(parsed) ? null : parsed;
+  return raw === undefined ? undefined : toWholeNumber(raw);
 }
 
 function isPromotionStatus(value: string): value is PromotionStatusValue {
@@ -107,23 +111,23 @@ export async function createPromotionAction(
   const customerRefs = optionalStringListField(formData, "customerRefs");
   const segmentRefs = optionalStringListField(formData, "segmentRefs");
 
-  const minimumQuantity = optionalIntField(formData, "minimumQuantity");
+  const minimumQuantity = optionalCountField(formData, "minimumQuantity");
   const minimumSubtotalRaw = optionalStringField(formData, "minimumSubtotalAmountMinor");
   const minimumSubtotalAmountMinor =
     minimumSubtotalRaw === undefined ? undefined : toWholeMinorUnits(minimumSubtotalRaw);
-  // A fixed reward is money, typed in minor units; a percentage must be a number as a whole.
+  // A fixed reward is money, typed in minor units; a percentage is a plain decimal.
   const rewardValueRaw = optionalStringField(formData, "rewardValue");
   const rewardValue =
     rewardValueRaw === undefined
       ? undefined
       : rewardTypeRaw === "fixed_amount"
         ? toWholeMinorUnits(rewardValueRaw)
-        : Number(rewardValueRaw);
-  const buyQuantity = optionalIntField(formData, "buyQuantity");
-  const getQuantity = optionalIntField(formData, "getQuantity");
-  const priorityRaw = stringField(formData, "priority");
-  const priority = Number.parseInt(priorityRaw, 10);
-  const usageLimit = optionalIntField(formData, "usageLimit");
+        : toDecimal(rewardValueRaw);
+  const buyQuantity = optionalCountField(formData, "buyQuantity");
+  const getQuantity = optionalCountField(formData, "getQuantity");
+  const priorityRaw = stringField(formData, "priority").trim();
+  const priority = toSignedWholeNumber(priorityRaw);
+  const usageLimit = optionalCountField(formData, "usageLimit");
   const stackable = formData.get("stackable") === "on";
 
   const fieldErrors: Record<string, string> = {};
@@ -133,18 +137,23 @@ export async function createPromotionAction(
   if (!isPromotionRewardType(rewardTypeRaw)) fieldErrors["rewardType"] = t.invalid;
   if (targetRefs.length === 0) fieldErrors["targetRefs"] = t.invalid;
   if (startsAt.length === 0) fieldErrors["startsAt"] = t.invalid;
-  if (Number.isNaN(priority)) fieldErrors["priority"] = t.invalid;
-  if (minimumQuantity === null) fieldErrors["minimumQuantity"] = t.invalid;
+  if (priority === null) {
+    fieldErrors["priority"] = priorityRaw === "" ? t.invalid : t.wholeNumber;
+  }
   if (minimumSubtotalAmountMinor === null) {
     fieldErrors["minimumSubtotalAmountMinor"] = t.wholeNumber;
   }
-  if (rewardValue === null) fieldErrors["rewardValue"] = t.wholeNumber;
-  else if (Number.isNaN(rewardValue)) fieldErrors["rewardValue"] = t.invalid;
-  if (buyQuantity === null) fieldErrors["buyQuantity"] = t.invalid;
-  if (getQuantity === null) fieldErrors["getQuantity"] = t.invalid;
-  if (usageLimit === null) fieldErrors["usageLimit"] = t.invalid;
+  if (rewardValue === null) {
+    fieldErrors["rewardValue"] = rewardTypeRaw === "fixed_amount" ? t.wholeNumber : t.number;
+  }
+  // The API takes positive counts only; 0 is refused here so that it is said at its own box.
+  const counts = { minimumQuantity, buyQuantity, getQuantity, usageLimit };
+  for (const [field, count] of Object.entries(counts)) {
+    if (count === null) fieldErrors[field] = t.wholeNumber;
+    else if (count === 0) fieldErrors[field] = t.invalid;
+  }
 
-  if (rewardValue === null || Object.keys(fieldErrors).length > 0) {
+  if (rewardValue === null || priority === null || Object.keys(fieldErrors).length > 0) {
     return { status: "error", message: t.invalid, fieldErrors };
   }
 
@@ -278,17 +287,20 @@ export async function evaluatePromotionsAction(
       .split(",")
       .map((value) => value.trim())
       .filter((value) => value.length > 0);
-    const quantity = Number.parseInt(quantities[index] ?? "", 10);
+    const quantityRaw = (quantities[index] ?? "").trim();
+    const quantity = toWholeNumber(quantityRaw);
     const unitPriceAmountMinor = toWholeMinorUnits(unitPrices[index] ?? "");
-    if (unitPriceAmountMinor === null) {
-      return {
-        status: "error",
-        message: t.invalid,
-        fieldErrors: { [`lineUnitPriceAmountMinor-${index}`]: t.wholeNumber },
-      };
-    }
-    if (Number.isNaN(quantity)) {
-      return { status: "error", message: t.invalid };
+    if (quantity === null || quantity === 0 || unitPriceAmountMinor === null) {
+      const fieldErrors: Record<string, string> = {};
+      if (quantity === null && quantityRaw !== "") {
+        fieldErrors[`lineQuantity-${index}`] = t.wholeNumber;
+      } else if (quantity === null || quantity === 0) {
+        fieldErrors[`lineQuantity-${index}`] = t.invalid;
+      }
+      if (unitPriceAmountMinor === null) {
+        fieldErrors[`lineUnitPriceAmountMinor-${index}`] = t.wholeNumber;
+      }
+      return { status: "error", message: t.invalid, fieldErrors };
     }
     lines.push({ productRef, categoryRefs, quantity, unitPriceAmountMinor });
   }

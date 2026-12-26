@@ -4,6 +4,7 @@ import { useActionState, useId } from "react";
 import { AlertTriangleIcon } from "lucide-react";
 import { Button, Card, CardContent, CardHeader, CardTitle, Input, Label } from "@platform/ui";
 import { createReturnAction } from "@/app/orders/[orderId]/returns/actions";
+import { useKeptForm } from "@/components/use-kept-form";
 import type { OrderDetailItemDto } from "@/lib/api/orders";
 import type { FormState } from "@/lib/api/mutation";
 import type { Dictionary } from "@/messages/en";
@@ -36,6 +37,7 @@ export function ReturnCreateForm({
   readonly t: Dictionary;
 }) {
   const [state, formAction, isPending] = useActionState(createReturnAction, INITIAL_STATE);
+  const form = useKeptForm(formAction, state);
   const formId = useId();
   const fieldErrors = state.status === "error" ? state.fieldErrors : {};
 
@@ -48,7 +50,7 @@ export function ReturnCreateForm({
         {items.length === 0 ? (
           <p className="text-muted-foreground text-sm">{t.returnCreateForm.noItems}</p>
         ) : (
-          <form action={formAction} className="flex flex-col gap-6">
+          <form {...form} action={formAction} className="flex flex-col gap-6">
             <input type="hidden" name="orderRef" value={orderId} />
             <p className="text-muted-foreground text-sm">{t.returnCreateForm.subtitle}</p>
 
@@ -67,7 +69,10 @@ export function ReturnCreateForm({
 
             <div className="flex flex-col gap-4">
               {items.map((item) => (
-                <div key={item.id} className="border-border grid gap-3 rounded-xl border p-4 sm:grid-cols-[auto_1fr_1fr_1fr]">
+                <div
+                  key={item.id}
+                  className="border-border grid gap-3 rounded-xl border p-4 sm:grid-cols-[auto_1fr_1fr_1fr]"
+                >
                   <div className="flex items-start gap-2 sm:col-span-4">
                     <input
                       type="checkbox"
@@ -85,15 +90,33 @@ export function ReturnCreateForm({
                     <Label htmlFor={`${formId}-quantity-${item.id}`} className="text-xs">
                       {t.returnCreateForm.quantityLabel}
                     </Label>
+                    {/* Text, not number: a number box takes "1e1" and may drop a comma. */}
                     <Input
                       id={`${formId}-quantity-${item.id}`}
                       name={`quantity_${item.id}`}
-                      type="number"
-                      min={1}
-                      max={item.quantity}
+                      type="text"
                       defaultValue={item.quantity}
                       inputMode="numeric"
+                      aria-invalid={fieldErrors[`quantity_${item.id}`] !== undefined || undefined}
+                      aria-describedby={
+                        fieldErrors[`quantity_${item.id}`] === undefined
+                          ? undefined
+                          : `${formId}-quantity-${item.id}-error`
+                      }
                     />
+                    <input
+                      type="hidden"
+                      name={`orderedQuantity_${item.id}`}
+                      value={item.quantity}
+                    />
+                    {fieldErrors[`quantity_${item.id}`] !== undefined && (
+                      <p
+                        id={`${formId}-quantity-${item.id}-error`}
+                        className="text-destructive text-xs"
+                      >
+                        {fieldErrors[`quantity_${item.id}`]}
+                      </p>
+                    )}
                   </div>
                   <div className="flex flex-col gap-1.5">
                     <Label htmlFor={`${formId}-reasonCode-${item.id}`} className="text-xs">

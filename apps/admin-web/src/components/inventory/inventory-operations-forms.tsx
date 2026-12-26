@@ -8,6 +8,7 @@ import {
   reserveStockAction,
   transferStockAction,
 } from "@/app/inventory/actions";
+import { useKeptForm } from "@/components/use-kept-form";
 import type { FormState } from "@/lib/api/mutation";
 import type { Dictionary } from "@/messages/en";
 
@@ -74,11 +75,12 @@ function QuantityField({
 
 export function TransferStockForm({ t }: { readonly t: Dictionary }) {
   const [state, formAction, isPending] = useActionState(transferStockAction, INITIAL_STATE);
+  const form = useKeptForm(formAction, state);
   const formId = useId();
   const fieldErrors = state.status === "error" ? state.fieldErrors : {};
 
   return (
-    <form action={formAction} className="flex flex-col gap-2">
+    <form {...form} action={formAction} className="flex flex-col gap-2">
       <div className="flex flex-wrap items-end gap-2">
         <div className="flex flex-col gap-1">
           <Label htmlFor={`${formId}-productId`} className="text-xs">
@@ -126,11 +128,12 @@ export function TransferStockForm({ t }: { readonly t: Dictionary }) {
 
 export function ReserveStockForm({ t }: { readonly t: Dictionary }) {
   const [state, formAction, isPending] = useActionState(reserveStockAction, INITIAL_STATE);
+  const form = useKeptForm(formAction, state);
   const formId = useId();
   const fieldErrors = state.status === "error" ? state.fieldErrors : {};
 
   return (
-    <form action={formAction} className="flex flex-col gap-2">
+    <form {...form} action={formAction} className="flex flex-col gap-2">
       <h3 className="text-sm font-medium">{t.inventoryPage.reserveTitle}</h3>
       <div className="flex flex-wrap items-end gap-2">
         <div className="flex flex-col gap-1">

@@ -27,7 +27,7 @@ import {
 import { stockActionPermissionsFor } from "@/lib/inventory/stock-permissions";
 import type { MutationResult } from "@/lib/api/client";
 import { handleFromTitle, randomToken } from "@/lib/products/handles";
-import { toWholeNumber } from "@/lib/products/money";
+import { toSignedWholeNumber } from "@/lib/products/money";
 import type { Dictionary } from "@/messages/en";
 
 /**
@@ -53,11 +53,7 @@ function stringField(formData: FormData, name: string): string {
  */
 function intField(formData: FormData, name: string): number | null {
   const raw = stringField(formData, name).trim();
-  if (raw === "") return Number.NaN;
-  const negative = raw.startsWith("-");
-  const value = toWholeNumber(negative ? raw.slice(1) : raw);
-  if (value === null) return null;
-  return negative ? -value : value;
+  return raw === "" ? Number.NaN : toSignedWholeNumber(raw);
 }
 
 async function formErrorDictionary() {

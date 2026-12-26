@@ -484,6 +484,27 @@ describe("createFulfillmentAction — what it sends", () => {
     ]);
   });
 
+  it.each(["1e1", "1,5", "10abc"])(
+    "a quantity of %j is not cut to a number that was not sent",
+    async (typed) => {
+      const data = createForm([{ ...A, quantity: 2 }]);
+      data.set("quantity_a", typed);
+
+      expect(await createFulfillmentAction(IDLE, data)).toMatchObject({ status: "error" });
+      expect(mutationCalls()).toBe(0);
+    },
+  );
+
+  it("reads a grouped quantity whole", async () => {
+    api.createFulfillment.mockResolvedValue(created);
+    const data = createForm([{ ...A, quantity: 2 }]);
+    data.set("quantity_a", "1,000");
+
+    await createFulfillmentAction(IDLE, data);
+
+    expect(api.createFulfillment.mock.calls[0]?.[0]).toMatchObject({ items: [{ quantity: 1000 }] });
+  });
+
   it("an empty selection and a non-positive quantity are validation errors with no API call and no read", async () => {
     const empty = new FormData();
     empty.append("orderRef", "order-1");

@@ -11,22 +11,22 @@ const fields = { name: "Standard", description: "2–4 business days", price: "5
 
 describe("buildInlineRates", () => {
   it("is empty when no price was typed, so the zone is created without a rate", () => {
-    expect(buildInlineRates({ ...fields, price: "  " }, null, "Free shipping", "EGP")).toEqual([]);
+    expect(buildInlineRates({ ...fields, price: "  " }, null, "Free shipping")).toEqual([]);
   });
 
   it("is the one rate as typed", () => {
-    expect(buildInlineRates(fields, null, "Free shipping", "EGP")).toEqual([fields]);
+    expect(buildInlineRates(fields, null, "Free shipping")).toEqual([fields]);
   });
 
   it("with a free-over amount, caps the rate there and adds a free one from it", () => {
-    expect(buildInlineRates(fields, "1000", "Free shipping", "EGP")).toEqual([
+    expect(buildInlineRates(fields, "1000", "Free shipping")).toEqual([
       { ...fields, max: "1000" },
       { name: "Free shipping", description: fields.description, price: "0", min: "1000" },
     ]);
   });
 
   it("treats a blank free-over amount as off", () => {
-    expect(buildInlineRates(fields, " ", "Free shipping", "EGP")).toEqual([fields]);
+    expect(buildInlineRates(fields, " ", "Free shipping")).toEqual([fields]);
   });
 });
 
@@ -112,18 +112,17 @@ describe("a threshold typed with a decimal comma", () => {
   const fields = { name: "Standard", description: "", price: " " };
 
   it("still reaches the server when no price is typed, so it can be refused", () => {
-    expect(buildInlineRates(fields, "10,50", "Free shipping", "EGP")).toEqual([
+    expect(buildInlineRates(fields, "10,50", "Free shipping")).toEqual([
       { ...fields, max: "10,50" },
     ]);
   });
 
-  it("adds no rate for a readable threshold without a price", () => {
-    expect(buildInlineRates(fields, "1,000", "Free shipping", "EGP")).toEqual([]);
+  // A threshold the merchant typed is never dropped: without a price the server refuses the zone.
+  it.each(["1,000", "10.5.0", "10.999"])("sends %j on although no price was typed", (typed) => {
+    expect(buildInlineRates(fields, typed, "Free shipping")).toEqual([{ ...fields, max: typed }]);
   });
 
-  it("sends a single group on to be refused where the currency has three decimals", () => {
-    expect(buildInlineRates(fields, "1,000", "Free shipping", "KWD")).toEqual([
-      { ...fields, max: "1,000" },
-    ]);
+  it.each([null, "  "])("adds no rate when no threshold was typed either (%j)", (typed) => {
+    expect(buildInlineRates(fields, typed, "Free shipping")).toEqual([]);
   });
 });

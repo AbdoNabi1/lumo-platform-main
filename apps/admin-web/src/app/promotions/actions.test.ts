@@ -71,7 +71,7 @@ describe("createPromotionAction", () => {
 
     expect(state).toMatchObject({
       status: "error",
-      fieldErrors: { rewardValue: en.formErrors.invalid },
+      fieldErrors: { rewardValue: en.formErrors.number },
     });
     expect(promotions.createPromotion).not.toHaveBeenCalled();
 

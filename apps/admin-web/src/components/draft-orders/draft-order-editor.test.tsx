@@ -535,8 +535,8 @@ describe("DraftOrderEditor", () => {
     render(<DraftOrderEditor draft={DTO} canEdit canMarkPaid t={en} locale="en" />);
     const box = () => screen.getByLabelText("Quantity of Tee");
 
-    // The browser cuts typing at `maxLength`: "9,999" is five characters.
-    expect(box()).toHaveAttribute("maxlength", "5");
+    // No `maxLength`: the browser would cut a long paste to a shorter quantity that reads fine.
+    expect(box()).not.toHaveAttribute("maxlength");
     fireEvent.change(box(), { target: { value: "1,250" } });
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -544,19 +544,71 @@ describe("DraftOrderEditor", () => {
     expect(saveDraftOrderAction.mock.calls[0]?.[2]).toMatchObject({ lines: [{ quantity: 1250 }] });
   });
 
-  it("the box still takes no fifth digit", () => {
+  it.each(["3.5", "3٫5", "3،5", "0", "abc", "1,000.5", "12345"])(
+    "a quantity of %j is refused at its box, kept on blur, and nothing is saved",
+    async (typed) => {
+      render(<DraftOrderEditor draft={DTO} canEdit canMarkPaid t={en} locale="en" />);
+      const box = () => screen.getByLabelText("Quantity of Tee");
+      typeNote("a");
+
+      fireEvent.change(box(), { target: { value: "3" } });
+      fireEvent.change(box(), { target: { value: typed } });
+      fireEvent.blur(box());
+
+      expect(box()).toHaveValue(typed);
+      expect(box()).toHaveAttribute("aria-invalid", "true");
+      expect(box()).toHaveAccessibleDescription(en.formErrors.wholeNumber);
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Save" }));
+      });
+      expect(saveDraftOrderAction).not.toHaveBeenCalled();
+    },
+  );
+
+  it("after a refused 3.5, the corrected 4 is what is sent", async () => {
+    saveDraftOrderAction.mockResolvedValue({ ok: true, draft: DTO });
     render(<DraftOrderEditor draft={DTO} canEdit canMarkPaid t={en} locale="en" />);
     const box = () => screen.getByLabelText("Quantity of Tee");
-    fireEvent.change(box(), { target: { value: "1234" } });
-    fireEvent.change(box(), { target: { value: "12345" } });
-    expect(box()).toHaveValue("1234");
+    fireEvent.change(box(), { target: { value: "3" } });
+    fireEvent.change(box(), { target: { value: "3.5" } });
+    fireEvent.blur(box());
+    fireEvent.change(box(), { target: { value: "4" } });
+    fireEvent.blur(box());
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+    expect(saveDraftOrderAction).toHaveBeenCalledTimes(1);
+    expect(saveDraftOrderAction.mock.calls[0]?.[2]).toMatchObject({ lines: [{ quantity: 4 }] });
   });
 
-  it("Discard clears a refused quantity", () => {
+  it("an emptied box says nothing, holds Save, and takes its last quantity back on blur", async () => {
+    saveDraftOrderAction.mockResolvedValue({ ok: true, draft: DTO });
+    render(<DraftOrderEditor draft={DTO} canEdit canMarkPaid t={en} locale="en" />);
+    const box = () => screen.getByLabelText("Quantity of Tee");
+    fireEvent.change(box(), { target: { value: "3" } });
+    fireEvent.change(box(), { target: { value: "" } });
+
+    expect(screen.queryByText(en.formErrors.wholeNumber)).toBeNull();
+    expect(box()).not.toHaveAttribute("aria-invalid");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+    expect(saveDraftOrderAction).not.toHaveBeenCalled();
+
+    fireEvent.blur(box());
+    expect(box()).toHaveValue("3");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    });
+    expect(saveDraftOrderAction.mock.calls[0]?.[2]).toMatchObject({ lines: [{ quantity: 3 }] });
+  });
+
+  it.each(["2,5", "3.5"])("Discard clears a refused quantity (%s)", (typed) => {
     render(<DraftOrderEditor draft={DTO} canEdit canMarkPaid t={en} locale="en" />);
     const box = () => screen.getByLabelText("Quantity of Tee");
     typeNote("call first!");
-    fireEvent.change(box(), { target: { value: "2,5" } });
+    fireEvent.change(box(), { target: { value: typed } });
     fireEvent.click(screen.getByRole("button", { name: "Discard" }));
 
     expect(box()).toHaveValue("2");

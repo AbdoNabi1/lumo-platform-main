@@ -72,6 +72,26 @@ export function toWholeMinorUnits(text: string): number | null {
 /** The same reading for a count or a weight in grams. */
 export const toWholeNumber = toWholeMinorUnits;
 
+/** `toWholeNumber` for a field that accepts, or has to name, a negative ("-5"). */
+export function toSignedWholeNumber(text: string): number | null {
+  const typed = text.trim();
+  if (!typed.startsWith("-")) return toWholeNumber(typed);
+  const rest = typed.slice(1);
+  const value = rest === rest.trim() ? toWholeNumber(rest) : null;
+  return value === null ? null : -value;
+}
+
+/**
+ * A plain decimal for a percentage ("12.5", "١٢٫٥"), read as a whole text: no sign, exponent, "0x"
+ * or "Infinity", all of which `Number` alone would take.
+ */
+export function toDecimal(text: string): number | null {
+  const plain = plainAmount(text) ?? "";
+  if (!/^\d+(?:\.\d+)?$/.test(plain)) return null;
+  const value = Number(plain);
+  return Number.isFinite(value) ? value : null;
+}
+
 /** Minor units to the plain text an input shows ("150.50"); no grouping, always `exponent` decimals. */
 export function fromMinorUnits(minor: number, currency: string): string {
   const exponent = currencyExponent(currency);

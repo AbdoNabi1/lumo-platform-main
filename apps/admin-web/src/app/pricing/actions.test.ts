@@ -92,7 +92,7 @@ describe("createPricingRuleAction", () => {
       form({ type: "percentage", value: "10,5", priority: "1" }),
     );
 
-    expect(state).toMatchObject({ status: "error", fieldErrors: { value: en.formErrors.invalid } });
+    expect(state).toMatchObject({ status: "error", fieldErrors: { value: en.formErrors.number } });
     expect(pricing.createPricingRule).not.toHaveBeenCalled();
   });
 });

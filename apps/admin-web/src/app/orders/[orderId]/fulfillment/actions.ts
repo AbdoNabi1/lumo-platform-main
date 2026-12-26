@@ -34,6 +34,7 @@ import {
   validateMarkShippedInput,
 } from "@/lib/fulfillment/mark-shipped-input";
 import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE } from "@/lib/i18n";
+import { toWholeNumber } from "@/lib/products/money";
 
 /**
  * T5.4 — the Fulfillment detail screen's write actions
@@ -110,8 +111,8 @@ function parseFulfillmentCreateItems(
   for (const id of includedIds) {
     if (id.length === 0) return null;
     const productRef = stringField(formData, `productRef_${id}`);
-    const quantity = Number.parseInt(stringField(formData, `quantity_${id}`), 10);
-    if (productRef.length === 0 || Number.isNaN(quantity) || quantity <= 0) {
+    const quantity = toWholeNumber(stringField(formData, `quantity_${id}`));
+    if (productRef.length === 0 || quantity === null || quantity === 0) {
       return null;
     }
     const orderItemRef = stringField(formData, `orderItemRef_${id}`).trim();

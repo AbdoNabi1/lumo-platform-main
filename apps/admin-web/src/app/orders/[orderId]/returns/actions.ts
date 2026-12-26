@@ -16,8 +16,9 @@ import {
   type CreateReturnItemInput,
   type ReturnResolutionOutcome,
 } from "@/lib/api/returns";
-import { toWholeMinorUnits } from "@/lib/products/money";
+import { toWholeMinorUnits, toWholeNumber } from "@/lib/products/money";
 import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE } from "@/lib/i18n";
+import type { Dictionary } from "@/messages/en";
 
 /**
  * T5.3 — the Returns detail screen's write actions (`app/orders/[orderId]/returns/page.tsx`).
@@ -43,10 +44,14 @@ function optionalStringField(formData: FormData, name: string): string | undefin
   return value.length > 0 ? value : undefined;
 }
 
-async function formErrorDictionary() {
+async function fullDictionary(): Promise<Dictionary> {
   const stored = (await cookies()).get(LOCALE_COOKIE)?.value;
   const locale = isLocale(stored) ? stored : DEFAULT_LOCALE;
-  return dictionaryFor(locale).formErrors;
+  return dictionaryFor(locale);
+}
+
+async function formErrorDictionary() {
+  return (await fullDictionary()).formErrors;
 }
 
 /** Both screens that show return data — the Order Detail card and this route's own page. */
@@ -61,30 +66,46 @@ function revalidateReturnsScreens(orderId: string): void {
  * one, its companion `productRef_<ref>`/`quantity_<ref>`/`reasonCode_<ref>`/`reasonNote_<ref>`
  * fields, keyed explicitly by that same ref rather than by array position.
  */
-function parseReturnCreateItems(formData: FormData): readonly CreateReturnItemInput[] | null {
+type ReturnCreateItems =
+  | { readonly ok: true; readonly items: readonly CreateReturnItemInput[] }
+  | { readonly ok: false; readonly fieldErrors: Readonly<Record<string, string>> };
+
+function parseReturnCreateItems(formData: FormData, dictionary: Dictionary): ReturnCreateItems {
+  const t = dictionary.formErrors;
+  const refused: ReturnCreateItems = { ok: false, fieldErrors: { items: t.invalid } };
   const includedRefs = formData
     .getAll("includeItem")
     .map((value) => (typeof value === "string" ? value : ""));
-  if (includedRefs.length === 0) return null;
+  if (includedRefs.length === 0) return refused;
 
   const items: CreateReturnItemInput[] = [];
+  const fieldErrors: Record<string, string> = {};
   for (const orderItemRef of includedRefs) {
-    if (orderItemRef.length === 0) return null;
+    if (orderItemRef.length === 0) return refused;
     const productRef = stringField(formData, `productRef_${orderItemRef}`);
-    const quantity = Number.parseInt(stringField(formData, `quantity_${orderItemRef}`), 10);
     const reasonCode = stringField(formData, `reasonCode_${orderItemRef}`);
     const reasonNote = optionalStringField(formData, `reasonNote_${orderItemRef}`);
-    if (
-      productRef.length === 0 ||
-      reasonCode.length === 0 ||
-      Number.isNaN(quantity) ||
-      quantity <= 0
-    ) {
-      return null;
+    if (productRef.length === 0 || reasonCode.length === 0) return refused;
+
+    const raw = stringField(formData, `quantity_${orderItemRef}`).trim();
+    const quantity = toWholeNumber(raw);
+    // The API does not compare with the order, so the ordered quantity the form posts is the bound.
+    const ordered = toWholeNumber(stringField(formData, `orderedQuantity_${orderItemRef}`));
+    const field = `quantity_${orderItemRef}`;
+    if (quantity === null) {
+      fieldErrors[field] = raw === "" ? t.invalid : t.wholeNumber;
+    } else if (ordered !== null && (quantity === 0 || quantity > ordered)) {
+      fieldErrors[field] = dictionary.returnCreateForm.quantityRange.replace(
+        "{max}",
+        String(ordered),
+      );
+    } else if (quantity === 0) {
+      fieldErrors[field] = t.invalid;
+    } else {
+      items.push({ orderItemRef, productRef, quantity, reasonCode, reasonNote });
     }
-    items.push({ orderItemRef, productRef, quantity, reasonCode, reasonNote });
   }
-  return items;
+  return Object.keys(fieldErrors).length > 0 ? { ok: false, fieldErrors } : { ok: true, items };
 }
 
 /** Opens a return request (`ReturnCreateForm`, shown when `fetchReturnByOrder` is `not_found`). */
@@ -92,18 +113,19 @@ export async function createReturnAction(
   _previous: FormState,
   formData: FormData,
 ): Promise<FormState> {
-  const t = await formErrorDictionary();
+  const dictionary = await fullDictionary();
+  const t = dictionary.formErrors;
   const orderRef = stringField(formData, "orderRef");
-  const items = parseReturnCreateItems(formData);
-  if (orderRef.length === 0 || items === null) {
+  const parsed = parseReturnCreateItems(formData, dictionary);
+  if (orderRef.length === 0 || !parsed.ok) {
     return {
       status: "error",
       message: t.invalid,
-      fieldErrors: items === null ? { items: t.invalid } : {},
+      fieldErrors: parsed.ok ? {} : parsed.fieldErrors,
     };
   }
 
-  const result = await createReturn({ orderRef, items }, newIdempotencyKey());
+  const result = await createReturn({ orderRef, items: parsed.items }, newIdempotencyKey());
   if (result.outcome === "ok") {
     revalidateReturnsScreens(orderRef);
     return { status: "success" };

@@ -150,7 +150,6 @@ export function ZoneDialogContent({
       { name: rate.name, description: rate.description, price: rate.price },
       freeOn ? freeOver : null,
       copy.freeShipping,
-      currency,
     ),
   );
   const query = search.trim().toLowerCase();

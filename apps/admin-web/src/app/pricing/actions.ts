@@ -17,7 +17,7 @@ import {
   publishPrice,
 } from "@/lib/api/pricing";
 import type { MutationResult } from "@/lib/api/client";
-import { toWholeMinorUnits } from "@/lib/products/money";
+import { toDecimal, toSignedWholeNumber, toWholeMinorUnits } from "@/lib/products/money";
 import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE } from "@/lib/i18n";
 
 /**
@@ -69,20 +69,10 @@ function optionalStringField(formData: FormData, name: string): string | undefin
   return value.length === 0 ? undefined : value;
 }
 
-function intField(formData: FormData, name: string): number {
-  return Number.parseInt(stringField(formData, name), 10);
-}
-
 /** Empty string -> `undefined`; `null` when it is not a whole number of minor units ("10,50"). */
 function optionalMinorField(formData: FormData, name: string): number | null | undefined {
   const raw = stringField(formData, name).trim();
   return raw.length === 0 ? undefined : toWholeMinorUnits(raw);
-}
-
-/** A percentage: `NaN` unless the whole text is a number, so "10,5" is not cut to 10. */
-function decimalField(formData: FormData, name: string): number {
-  const raw = stringField(formData, name).trim();
-  return raw.length === 0 ? Number.NaN : Number(raw);
 }
 
 async function formErrorDictionary() {
@@ -275,19 +265,22 @@ export async function createPricingRuleAction(
 ): Promise<CreateFormState> {
   const t = await formErrorDictionary();
   const rawType = stringField(formData, "type");
-  // A fixed amount is money, typed in minor units.
-  const value =
-    rawType === "fixed_amount"
-      ? toWholeMinorUnits(stringField(formData, "value"))
-      : decimalField(formData, "value");
-  const priority = intField(formData, "priority");
+  // A fixed amount is money, typed in minor units; a percentage is a plain decimal.
+  const valueRaw = stringField(formData, "value").trim();
+  const value = rawType === "fixed_amount" ? toWholeMinorUnits(valueRaw) : toDecimal(valueRaw);
+  const priorityRaw = stringField(formData, "priority").trim();
+  const priority = toSignedWholeNumber(priorityRaw);
 
   const fieldErrors: Record<string, string> = {};
   if (!isPricingRuleType(rawType)) fieldErrors["type"] = t.invalid;
-  if (value === null) fieldErrors["value"] = t.wholeNumber;
-  else if (Number.isNaN(value)) fieldErrors["value"] = t.invalid;
-  if (Number.isNaN(priority)) fieldErrors["priority"] = t.invalid;
-  if (value === null || Object.keys(fieldErrors).length > 0 || !isPricingRuleType(rawType)) {
+  if (value === null) {
+    fieldErrors["value"] =
+      rawType === "fixed_amount" ? t.wholeNumber : valueRaw === "" ? t.invalid : t.number;
+  }
+  if (priority === null) {
+    fieldErrors["priority"] = priorityRaw === "" ? t.invalid : t.wholeNumber;
+  }
+  if (value === null || priority === null || !isPricingRuleType(rawType)) {
     return { status: "error", message: t.invalid, fieldErrors };
   }
 
