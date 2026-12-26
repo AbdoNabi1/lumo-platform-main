@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import type { FulfillmentOrder } from "@platform/fulfillment";
 import type { Shipment } from "@platform/shipping";
-import { editVerdictOf, stockChangesOf, type OrderEditFacts } from "./order-edit";
+import {
+  editVerdictOf,
+  OrderEdits,
+  stockChangesOf,
+  type OrderEditFacts,
+  type OrderEditsDeps,
+} from "./order-edit";
 
 /** Wave 3b-4a: the two pure rules of an edit. */
 
@@ -182,5 +188,93 @@ describe("stockChangesOf: the delta is per variant, not per line", () => {
       release: [{ productId: "p", variantId: "v", quantity: 2, stillNeeded: 0 }],
       raise: [{ productId: "q", variantRef: "w", quantity: 4 }],
     });
+  });
+});
+
+describe("OrderEdits.save: the order of its steps", () => {
+  it("locks before it reads or writes anything, releases before it holds, and records last", async () => {
+    const steps: string[] = [];
+    const step =
+      <T>(name: string, answer: T) =>
+      () => {
+        steps.push(name);
+        return Promise.resolve(answer);
+      };
+    const old = item("a", "p", "v1", 2);
+    const stored = {
+      ...order({ items: [{ ...old, ...line() }], totals: { totalMinor: 100 } }),
+      version: 3,
+      staffMayCancel: true,
+      applyEdit: () => undefined,
+      totalAmount: () => ({}),
+    };
+    const open = {
+      id: { toString: () => "f" },
+      status: { value: "created" },
+      items: [],
+      cancelForOrder: () => undefined,
+    };
+    const snapshot = {
+      id: { toString: () => "a" },
+      snapshot: { productId: "p", variantRef: "v1", name: "n", unitPrice: { amountMinor: 1 } },
+      quantity: 2,
+      discountMinor: 0,
+    };
+    const totals = { discountMinor: 0, totalMinor: 100 };
+    Object.assign(stored, { items: [{ ...snapshot, ...line() }] });
+    Object.assign(stored.totals ?? {}, totals, { totalMinor: 200 });
+    const deps = {
+      lockOrder: step("lock", { exists: true, open: true }),
+      edits: { findByAttempt: step("attempt", null), insertIfAbsent: step("record", true) },
+      orders: { findById: step("order", stored), saveEdited: step("lines", undefined) },
+      payments: {
+        findById: step("payment", { ...cash, reprice: () => undefined }),
+        saveRepriced: step("amount", undefined),
+      },
+      aliases: { aliasesOf: step("work", [ORDER_ID]) },
+      fulfilments: {
+        findAllByOrderRefs: step("work", new Map([[ORDER_ID, [open]]])),
+        save: step("cancel", undefined),
+      },
+      shipments: { findByFulfillmentRef: step("work", null) },
+      refundRecords: { listByOrder: step("records", []) },
+      refundRequests: { listByOrder: step("records", []) },
+      returns: { listByOrderTolerant: step("records", { returns: [], unreadable: [] }) },
+      release: { executeIn: step("release", { ok: true }) },
+      hold: { executeIn: step("hold", { ok: true }) },
+      warehouses: { list: step("locations", { items: [] }) },
+      idGenerator: { generate: () => "id" },
+      clock: { now: () => new Date(0) },
+    } as unknown as OrderEditsDeps;
+    const outcome = await new OrderEdits(deps).save(
+      {
+        tenantId: "t",
+        attemptId: "x",
+        orderId: ORDER_ID,
+        actorId: "s",
+        reason: null,
+        orderVersion: 3,
+        items: [{ ...snapshot, quantity: 1 }] as never,
+        totals: totals as never,
+        hold: [{ productId: "q", variantId: "w", quantity: 1, policy: "deny" }],
+      },
+      {},
+    );
+    expect(outcome.saved).toBe(true);
+    expect(steps[0]).toBe("lock");
+    expect(steps.filter((name, at) => steps[at - 1] !== name && name !== "work")).toEqual([
+      "lock",
+      "attempt",
+      "order",
+      "payment",
+      "records",
+      "cancel",
+      "release",
+      "locations",
+      "hold",
+      "amount",
+      "lines",
+      "record",
+    ]);
   });
 });
