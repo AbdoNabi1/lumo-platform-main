@@ -53,6 +53,7 @@ import {
   type UnconfirmedRefundDto,
 } from "./order-refund-dto";
 import { orderCancelRoutes } from "./order-cancel-routes";
+import { orderEditRoutes } from "./order-edit-routes";
 import { orderRefundPageRoutes } from "./order-refund-page-routes";
 import { completedMinorOf, refundRecordsFor, refundTotalsFor } from "./order-refund-facts";
 import { orderAnnotationRoutes } from "./order-annotation-routes";
@@ -1983,6 +1984,7 @@ export function adminRoutes(
               admin.partialFulfillmentEnabled === true,
             ),
             ...(await admin.orderCancel.viewOf(context.tenantId, order)),
+            ...(await admin.orderEdit.viewOf(context.principal, context.tenantId, order)),
           },
         };
       },
@@ -2619,6 +2621,7 @@ export function adminRoutes(
     ...paymentsRoutes(admin),
     ...orderRefundPageRoutes(admin),
     ...orderCancelRoutes(admin),
+    ...orderEditRoutes(admin),
     ...paymentsWebhookRoutes(admin),
     ...publicCarrierWebhookRoutes(admin),
     ...platformBillingRoutes(admin),

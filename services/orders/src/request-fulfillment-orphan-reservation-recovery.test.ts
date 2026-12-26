@@ -50,6 +50,7 @@ interface OrderRow {
 
 class PostgresLikeOrderRepository implements OrderRepository {
   private readonly rows = new Map<string, OrderRow>();
+  readonly saveEdited = (): Promise<void> => Promise.reject(new Error("not used"));
 
   async save(order: Order): Promise<void> {
     const id = order.id.toString();
@@ -280,6 +281,7 @@ describe("Task 4 Scenario 3 — local persistence failure (both external calls s
     const flakyOrders: OrderRepository = {
       findById: (id) => repo.findById(id),
       list: () => repo.list(),
+      saveEdited: () => repo.saveEdited(),
       save: async (order) => {
         saveAttempts += 1;
         if (saveAttempts === 1) throw new Error("simulated transient DB failure during settle");

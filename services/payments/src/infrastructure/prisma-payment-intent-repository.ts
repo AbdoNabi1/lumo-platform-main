@@ -5,6 +5,7 @@ import type { PaymentIntent } from "../domain/payment-intent";
 import type {
   PaymentIntentBatchReader,
   PaymentIntentRepository,
+  PaymentIntentRepricer,
 } from "../domain/payment-intent-repository";
 import { PaymentIntentMapper } from "./payment-intent.mapper";
 
@@ -34,7 +35,7 @@ const INTENT_CHILDREN = {
  * touches this schema (G-27).
  */
 export class PrismaPaymentIntentRepository
-  implements PaymentIntentRepository, PaymentIntentBatchReader
+  implements PaymentIntentRepository, PaymentIntentBatchReader, PaymentIntentRepricer
 {
   private readonly deps: PrismaPaymentIntentRepositoryDeps;
 
@@ -44,31 +45,63 @@ export class PrismaPaymentIntentRepository
 
   async save(intent: PaymentIntent, tenantId: string, tx?: unknown): Promise<void> {
     const client = this.requireTx(tx);
-    const intentId = intent.id.toString();
-    const row = PaymentIntentMapper.toIntentRow(intent, tenantId);
-
     if (intent.version === 0) {
+      const row = PaymentIntentMapper.toIntentRow(intent, tenantId);
       await client.paymentIntent.create({
         data: { ...row, paymentMethod: row.paymentMethod },
       });
     } else {
-      const updated = await client.paymentIntent.updateMany({
-        where: { id: intentId, tenantId, version: intent.version },
-        data: {
-          status: row.status,
-          pspReference: row.pspReference,
-          providerTransactionRef: row.providerTransactionRef,
-          paymentMethod: row.paymentMethod,
-          authorizedAmountMinor: row.authorizedAmountMinor,
-          version: { increment: 1 },
-        },
-      });
-      if (updated.count === 0) {
-        throw new ConcurrencyError(
-          `PaymentIntent ${intentId} was modified concurrently (expected version ${intent.version})`,
-        );
-      }
+      await this.updateRow(client, intent, tenantId);
     }
+    await this.writeChildren(client, intent, tenantId);
+  }
+
+  async saveRepriced(intent: PaymentIntent, tenantId: string, tx?: unknown): Promise<void> {
+    const client = this.requireTx(tx);
+    await this.updateRow(client, intent, tenantId, {
+      where: { status: "created", provider: "cod" },
+      data: { amountMinor: intent.amount.amountMinor },
+    });
+    await this.writeChildren(client, intent, tenantId);
+  }
+
+  /** The intent row by optimistic lock. The amount is not among what it writes unless `extra` says so. */
+  private async updateRow(
+    client: TransactionClient,
+    intent: PaymentIntent,
+    tenantId: string,
+    extra: {
+      readonly where?: { readonly status: string; readonly provider: string };
+      readonly data?: { readonly amountMinor: number };
+    } = {},
+  ): Promise<void> {
+    const intentId = intent.id.toString();
+    const row = PaymentIntentMapper.toIntentRow(intent, tenantId);
+    const updated = await client.paymentIntent.updateMany({
+      where: { id: intentId, tenantId, version: intent.version, ...extra.where },
+      data: {
+        status: row.status,
+        pspReference: row.pspReference,
+        providerTransactionRef: row.providerTransactionRef,
+        paymentMethod: row.paymentMethod,
+        authorizedAmountMinor: row.authorizedAmountMinor,
+        ...extra.data,
+        version: { increment: 1 },
+      },
+    });
+    if (updated.count === 0) {
+      throw new ConcurrencyError(
+        `PaymentIntent ${intentId} was modified concurrently (expected version ${intent.version})`,
+      );
+    }
+  }
+
+  /** Charges, refunds, attempts and the events not yet published. */
+  private async writeChildren(
+    client: TransactionClient,
+    intent: PaymentIntent,
+    tenantId: string,
+  ): Promise<void> {
     const charges = PaymentIntentMapper.toChargeRows(intent, tenantId);
     if (charges.length > 0) {
       await client.charge.createMany({ data: charges, skipDuplicates: true });

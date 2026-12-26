@@ -41,7 +41,12 @@ describe("ListOrders", () => {
       items: [],
       pageInfo: { hasNextPage: false, endCursor: null },
     };
-    const repo = { findById: notCalled, save: notCalled, list: async () => empty };
+    const repo = {
+      findById: notCalled,
+      save: notCalled,
+      saveEdited: notCalled,
+      list: async () => empty,
+    };
     const useCase = new ListOrders({ orders: repo });
 
     const result = await useCase.execute({ tenantId: "tenant-a" });
@@ -58,6 +63,7 @@ describe("ListOrders", () => {
     const repo = {
       findById: notCalled,
       save: notCalled,
+      saveEdited: notCalled,
       list: async (input: unknown) => {
         received = input;
         return page;
@@ -74,6 +80,7 @@ describe("ListOrders", () => {
     const repo = {
       findById: notCalled,
       save: notCalled,
+      saveEdited: notCalled,
       list: async () => {
         throw new Error("connection reset");
       },

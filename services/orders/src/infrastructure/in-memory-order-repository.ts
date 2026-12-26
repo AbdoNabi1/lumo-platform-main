@@ -1,7 +1,8 @@
 import type { EventContext, OutboxWriter } from "@platform/messaging";
 import { buildPaginatedPage, decodeCursor } from "@platform/repository";
 import type { Paginated } from "@platform/types";
-import type { Order } from "../domain/order";
+import { ConcurrencyError } from "@platform/utils";
+import { Order } from "../domain/order";
 import type { RefundedUnits } from "../domain/order-item";
 import { netLinesOf } from "../domain/order-net-lines";
 import type {
@@ -50,6 +51,7 @@ export class InMemoryOrderRepository
   implements OrderRepository, CheckoutOrderLookup, OrderLinesQuery
 {
   private readonly store = new Map<string, Map<string, Order>>();
+  private readonly lines = new Map<string, Map<string, Order["items"]>>();
   private readonly archived = new Map<string, Map<string, Date>>();
   private readonly notes = new Map<string, Map<string, string>>();
   private readonly tags = new Map<string, Map<string, StoredTag[]>>();
@@ -67,20 +69,45 @@ export class InMemoryOrderRepository
   }
 
   async save(order: Order, tenantId: string, tx?: unknown): Promise<void> {
-    let bucket = this.store.get(tenantId);
-    if (bucket === undefined) {
-      bucket = new Map();
-      this.store.set(tenantId, bucket);
-    }
-    bucket.set(order.id.toString(), order);
+    const orderId = order.id.toString();
+    bucketOf(this.store, tenantId).set(orderId, order);
+    // Like Postgres: the lines are written once, with the order.
+    const lines = bucketOf(this.lines, tenantId);
+    if (!lines.has(orderId)) lines.set(orderId, order.items);
     await this.outbox.write(order.pullDomainEvents(), { ...this.context, tenantId }, tx);
+  }
+
+  /**
+   * Stores the lines too, by optimistic lock: what is stored after is a copy one version on, so an order read before
+   * is refused the next time.
+   */
+  async saveEdited(order: Order, tenantId: string, tx?: unknown): Promise<void> {
+    const orderId = order.id.toString();
+    const current = this.store.get(tenantId)?.get(orderId);
+    if (current === undefined || current.version !== order.version) {
+      throw new ConcurrencyError(
+        `Order ${orderId} was modified concurrently (expected version ${order.version})`,
+      );
+    }
+    bucketOf(this.store, tenantId).set(orderId, copyOf(order, order.items, order.version + 1));
+    bucketOf(this.lines, tenantId).set(orderId, order.items);
+    await this.outbox.write(order.pullDomainEvents(), { ...this.context, tenantId }, tx);
+  }
+
+  /** The order as storage has it: its lines are the ones last written, whatever was done to the object since. */
+  private stored(orderId: string, tenantId: string): Order | undefined {
+    const order = this.store.get(tenantId)?.get(orderId);
+    const lines = this.lines.get(tenantId)?.get(orderId);
+    if (order === undefined || lines === undefined || order.items === lines) return order;
+    return copyOf(order, lines, order.version);
   }
 
   /** Every order of one shop: the source of the offline sales read model (`InMemorySalesSummaryQuery`). */
   ordersOf(tenantId: string): readonly Order[] {
-    return [...(this.store.get(tenantId)?.values() ?? [])].map((order) =>
-      this.withUnits(order, tenantId),
-    );
+    return [...(this.store.get(tenantId)?.keys() ?? [])].flatMap((orderId) => {
+      const order = this.stored(orderId, tenantId);
+      return order === undefined ? [] : [this.withUnits(order, tenantId)];
+    });
   }
 
   private withUnits(order: Order, tenantId: string): Order {
@@ -153,7 +180,7 @@ export class InMemoryOrderRepository
   }
 
   async findById(id: string, tenantId: string): Promise<Order | null> {
-    const order = this.store.get(tenantId)?.get(id);
+    const order = this.stored(id, tenantId);
     return order === undefined ? null : this.withUnits(order, tenantId);
   }
 
@@ -171,7 +198,7 @@ export class InMemoryOrderRepository
   ): Promise<ReadonlyMap<string, readonly OrderLineSummary[]>> {
     const grouped = new Map<string, readonly OrderLineSummary[]>();
     for (const id of new Set(orderIds)) {
-      const order = this.store.get(tenantId)?.get(id);
+      const order = this.stored(id, tenantId);
       if (order === undefined) continue;
       grouped.set(id, netLinesOf(this.withUnits(order, tenantId)));
     }
@@ -197,6 +224,27 @@ export class InMemoryOrderRepository
       after !== undefined ? filtered.filter((order) => order.id.toString() < after) : filtered;
     return buildPaginatedPage(remaining.slice(0, limit + 1), limit, (order) => order.id.toString());
   }
+}
+
+/** The same order with these lines and this version. */
+function copyOf(order: Order, items: Order["items"], version: number): Order {
+  return Order.reconstitute(
+    order.id,
+    order.orderNumber,
+    order.customerRef,
+    order.currency,
+    items,
+    order.shippingAddress,
+    order.history,
+    version,
+    {
+      billingAddress: order.billingAddress,
+      totals: order.totals,
+      checkoutRef: order.checkoutRef,
+      paymentRef: order.paymentRef,
+      fulfillmentRef: order.fulfillmentRef,
+    },
+  );
 }
 
 function matchesQuery(

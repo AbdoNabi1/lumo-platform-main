@@ -1,18 +1,14 @@
 "use client";
 
-import { useEffect, useId, useState } from "react";
+import { useId, useState } from "react";
 import { SearchIcon, XIcon } from "lucide-react";
 import { Button, Card, CardContent, CardHeader, CardTitle, Input, Label } from "@platform/ui";
-import { ProductThumb } from "@/components/products/product-thumb";
 import { formatCurrency } from "@/lib/format";
 import type { Locale } from "@/lib/i18n";
 import type { DraftFormLine } from "@/lib/orders/draft-orders";
-import { normalizeDigits } from "@/lib/products/money";
 import type { Dictionary } from "@/messages/en";
 import { DraftProductPicker } from "./draft-product-picker";
-
-/** The API's per-line cap (`MAX_DRAFT_LINE_QUANTITY`). */
-const MAX_QUANTITY = 9999;
+import { MAX_QUANTITY, ProductLineRow, QuantityInput } from "./product-line";
 
 const sameLine = (a: DraftFormLine, b: DraftFormLine) =>
   a.productId === b.productId && a.variantId === b.variantId;
@@ -104,23 +100,19 @@ export function DraftProductsCard({
                   key={`${line.productId}:${line.variantId ?? ""}`}
                   className="flex flex-col gap-1"
                 >
-                  <div className="flex flex-wrap items-center gap-3">
-                    <ProductThumb url={line.imageUrl} alt="" className="size-12" />
-                    <div className="min-w-0 flex-1">
-                      <p dir="auto" className="truncate font-medium">
-                        {line.title}
-                      </p>
-                      <p dir="auto" className="text-muted-foreground text-sm">
-                        {[line.variantTitle, line.sku].filter((part) => part !== null).join(" · ")}
-                      </p>
-                      <p className="text-muted-foreground text-sm tabular-nums">
-                        {line.unitPriceMinor !== null && currency !== null
-                          ? e.each.replace("{price}", () =>
-                              formatCurrency(locale, line.unitPriceMinor ?? 0, currency),
-                            )
-                          : e.pricedOnSave}
-                      </p>
-                    </div>
+                  <ProductLineRow
+                    imageUrl={line.imageUrl}
+                    title={line.title}
+                    variantTitle={line.variantTitle}
+                    sku={line.sku}
+                    price={
+                      line.unitPriceMinor !== null && currency !== null
+                        ? e.each.replace("{price}", () =>
+                            formatCurrency(locale, line.unitPriceMinor ?? 0, currency),
+                          )
+                        : e.pricedOnSave
+                    }
+                  >
                     <QuantityInput
                       label={e.quantity.replace("{title}", () => line.title)}
                       value={line.quantity}
@@ -140,7 +132,7 @@ export function DraftProductsCard({
                         <XIcon aria-hidden="true" />
                       </Button>
                     )}
-                  </div>
+                  </ProductLineRow>
                   {error !== undefined && (
                     <p role="alert" className="text-destructive text-sm">
                       {error}
@@ -162,50 +154,5 @@ export function DraftProductsCard({
         />
       )}
     </Card>
-  );
-}
-
-/** A typed quantity ("3", "١٢") as a whole number 1–9999, else null. */
-function quantityOf(text: string): number | null {
-  const digits = normalizeDigits(text.trim());
-  if (!/^\d{1,4}$/.test(digits)) return null;
-  const quantity = Number(digits);
-  return quantity >= 1 && quantity <= MAX_QUANTITY ? quantity : null;
-}
-
-/**
- * A quantity the merchant can clear and retype, in any digit script (a text field: a number field
- * drops Arabic-Indic digits): only whole numbers 1–9999 reach the form.
- */
-function QuantityInput({
-  label,
-  value,
-  readOnly,
-  onChange,
-}: {
-  readonly label: string;
-  readonly value: number;
-  readonly readOnly: boolean;
-  readonly onChange: (quantity: number) => void;
-}) {
-  const [text, setText] = useState(String(value));
-  useEffect(() => setText(String(value)), [value]);
-  return (
-    <Input
-      type="text"
-      inputMode="numeric"
-      dir="ltr"
-      maxLength={4}
-      aria-label={label}
-      readOnly={readOnly}
-      value={text}
-      className="w-24"
-      onChange={(event) => {
-        setText(event.target.value);
-        const quantity = quantityOf(event.target.value);
-        if (quantity !== null) onChange(quantity);
-      }}
-      onBlur={() => setText(String(value))}
-    />
   );
 }

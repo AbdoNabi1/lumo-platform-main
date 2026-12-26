@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import type { TimelineEntryDto } from "@/lib/api/orders";
+import { formatCurrency } from "@/lib/format";
+import type { OrderEditRecordDto } from "@/lib/orders/order-edit";
 import { isolateName } from "@/lib/orders/order-timeline";
 import { ar } from "@/messages/ar";
-import { en } from "@/messages/en";
+import { en, type Dictionary } from "@/messages/en";
 import { OrderTimeline } from "./order-timeline";
 
 vi.mock("@/app/orders/annotation-actions", () => ({
@@ -255,5 +257,138 @@ describe("OrderTimeline — refunds (wave 3b-2b)", () => {
     expect(newest).toHaveTextContent(`${isolateName("Ahmed")} refunded $10.50`);
     expect(newest).toHaveTextContent("Toy · Red × 2");
     expect(newest).toHaveTextContent("torn <b>box</b>");
+  });
+});
+
+describe("OrderTimeline — edits (wave 3b-4a)", () => {
+  const at = (minute: number) => new Date(2026, 9, 9, 20, minute).toISOString();
+  const line = (name: string, from: number, to: number, variantTitle: string | null = null) => ({
+    name,
+    variantTitle,
+    from,
+    to,
+  });
+  const edit = (over: Partial<OrderEditRecordDto> = {}): OrderEditRecordDto => ({
+    at: at(30),
+    staffName: "Ahmed",
+    reason: "phoned",
+    added: [line("Cap", 0, 2)],
+    removed: [line("Mug", 1, 0)],
+    changed: [line("Tee", 2, 3, "Small")],
+    shippingFrom: 0,
+    shippingTo: 1000,
+    beforeTotalMinor: 170_000,
+    afterTotalMinor: 145_000,
+    ...over,
+  });
+  const show = (edits?: readonly OrderEditRecordDto[] | null, locale: "en" | "ar" = "en") =>
+    render(
+      <OrderTimeline
+        history={[entry("created")]}
+        totalMinor={145_000}
+        currency="EGP"
+        paymentProvider="cod"
+        t={locale === "en" ? en : ar}
+        locale={locale}
+        {...(edits === undefined ? {} : { edits })}
+      />,
+    );
+  const money = (minor: number, locale: "en" | "ar" = "en") =>
+    isolateName(formatCurrency(locale, minor, "EGP"));
+  const words = (li: Element | null | undefined) =>
+    [...(li?.querySelectorAll("p") ?? [])].slice(0, -1).map((p) => p.textContent);
+  const lineOf = (title: string) => screen.getByText(title).closest("li");
+  const titled = (name: string, t: Dictionary = en) =>
+    t.orderEdit.timeline.title.replace("{name}", () => isolateName(name));
+
+  it("says who, what was added, removed and changed, the fee, the totals and why", () => {
+    expect.hasAssertions();
+    show([edit()]);
+    expect(words(lineOf(titled("Ahmed")))).toEqual([
+      titled("Ahmed"),
+      `Added ${isolateName("Cap")} × 2`,
+      `Removed ${isolateName("Mug")} × 1`,
+      `${isolateName("Tee (Small)")}: 2 → 3`,
+      `Shipping fee: ${money(0)} → ${money(1000)}`,
+      `Total: ${money(170_000)} → ${money(145_000)}`,
+      "phoned",
+    ]);
+    expect(screen.queryByText(en.orderEdit.timeline.unavailable)).toBeNull();
+  });
+
+  it("without a name, a reason, a fee change or lines: only what there is", () => {
+    expect.hasAssertions();
+    show([
+      edit({
+        staffName: null,
+        reason: null,
+        added: [],
+        removed: [],
+        changed: [line("Tee", 3, 2)],
+        shippingFrom: undefined,
+        shippingTo: undefined,
+      }),
+    ]);
+    const title = titled(en.orderEdit.timeline.staff);
+    expect(words(lineOf(title))).toEqual([
+      title,
+      `${isolateName("Tee")}: 3 → 2`,
+      `Total: ${money(170_000)} → ${money(145_000)}`,
+    ]);
+  });
+
+  it("the SKU stands in where the server sends one and there is no variant title", () => {
+    expect.hasAssertions();
+    show([
+      edit({
+        added: [{ ...line("Train", 0, 1), sku: "TR-RED" }],
+        removed: [],
+        changed: [
+          { ...line("Train", 3, 6), sku: "TR-BLUE" },
+          { ...line("Tee", 1, 2, "Small"), sku: "TEE-S" },
+        ],
+      }),
+    ]);
+    const said = words(lineOf(titled("Ahmed")));
+    expect(said).toContain(`Added ${isolateName("Train (TR-RED)")} × 1`);
+    expect(said).toContain(`${isolateName("Train (TR-BLUE)")}: 3 → 6`);
+    expect(said).toContain(`${isolateName("Tee (Small)")}: 1 → 2`);
+  });
+
+  it("staff-written names go in literally", () => {
+    expect.hasAssertions();
+    show([edit({ staffName: "$& {name}", added: [line("{count} $1", 0, 2)] })]);
+    expect(words(lineOf(titled("$& {name}")))).toContain(`Added ${isolateName("{count} $1")} × 2`);
+  });
+
+  it("newest first, and above an event of the same instant", () => {
+    expect.hasAssertions();
+    show([edit({ staffName: "Second" }), edit({ staffName: "First", at: at(0) })]);
+    const titles = screen.getAllByRole("listitem").map((li) => li.querySelector("p")?.textContent);
+    expect(titles).toEqual([titled("Second"), titled("First"), "Order placed"]);
+  });
+
+  it("could not be read: says so, which is not the same as none", () => {
+    expect.hasAssertions();
+    show(null);
+    expect(screen.getByRole("note")).toHaveTextContent(en.orderEdit.timeline.unavailable);
+  });
+
+  it.each([
+    ["none", [] as readonly OrderEditRecordDto[]],
+    ["an older API", undefined],
+  ])("%s: nothing about edits", (_name, edits) => {
+    expect.hasAssertions();
+    show(edits);
+    expect(screen.queryByRole("note")).toBeNull();
+    expect(screen.getAllByRole("listitem")).toHaveLength(1);
+  });
+
+  it("in Arabic", () => {
+    expect.hasAssertions();
+    show([edit()], "ar");
+    const said = words(lineOf(titled("Ahmed", ar)));
+    expect(said).toContain(`ضاف ${isolateName("Cap")} × 2`);
+    expect(said).toContain(`الإجمالي: من ${money(170_000, "ar")} لـ ${money(145_000, "ar")}`);
   });
 });

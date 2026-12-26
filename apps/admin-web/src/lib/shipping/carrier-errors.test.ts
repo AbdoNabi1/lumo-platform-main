@@ -42,3 +42,10 @@ it("maps shipping codes first, with the review and not-enabled aliases", () => {
     expect(carrierErrorMessage("constructor", t)).toBe(t.formErrors.unexpected);
   }
 });
+
+it("an order that changed while its label was made has its own sentence (wave 3b-4a)", () => {
+  for (const t of [en, ar]) {
+    expect(carrierErrorMessage("ORDER_CHANGED", t)).toBe(t.carrierShipping.errors.ORDER_CHANGED);
+    expect(carrierErrorMessage("ORDER_CHANGED", t)).not.toBe(t.formErrors.unexpected);
+  }
+});

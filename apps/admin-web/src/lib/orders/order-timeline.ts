@@ -1,13 +1,15 @@
 import type { OrderHistoryEntryDto, OrderRefundDto, TimelineEntryDto } from "@/lib/api/orders";
 import type { Dictionary } from "@/messages/en";
+import type { OrderEditRecordDto } from "./order-edit";
 import { latePaymentOf } from "./late-payment";
 import { zonedDay } from "./zoned-time";
 
-/** One line of the merged timeline: a lifecycle event from `history`, a staff entry, or a recorded refund. */
+/** One line of the merged timeline: a lifecycle event from `history`, a staff entry, a refund, or an edit. */
 export type TimelineItem =
   | { readonly kind: "event"; readonly at: string; readonly event: OrderHistoryEntryDto }
   | { readonly kind: "entry"; readonly at: string; readonly entry: TimelineEntryDto }
-  | { readonly kind: "refund"; readonly at: string; readonly refund: OrderRefundDto };
+  | { readonly kind: "refund"; readonly at: string; readonly refund: OrderRefundDto }
+  | { readonly kind: "edit"; readonly at: string; readonly edit: OrderEditRecordDto };
 
 /** The lines of one shop calendar day (`yyyy-mm-dd`), newest first. */
 export interface TimelineDay {
@@ -25,9 +27,13 @@ export function mergeTimeline(
   entries: readonly TimelineEntryDto[],
   timeZone: string,
   refunds: readonly OrderRefundDto[] = [],
+  /** Newest first. */
+  edits: readonly OrderEditRecordDto[] = [],
 ): readonly TimelineDay[] {
   const repeated = latePaymentOf(history)?.repeated;
   const items: TimelineItem[] = [
+    // an edit is a staff line: at the same instant it sits above the event it follows
+    ...edits.map((edit): TimelineItem => ({ kind: "edit", at: edit.at, edit })),
     ...entries.map((entry): TimelineItem => ({ kind: "entry", at: entry.createdAt, entry })),
     ...[...refunds]
       .reverse()

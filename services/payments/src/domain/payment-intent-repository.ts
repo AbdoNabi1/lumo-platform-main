@@ -30,6 +30,18 @@ export interface PaymentIntentRepository {
 }
 
 /**
+ * Wave 3b-4a: the only write of a stored payment's amount (`PaymentIntent.reprice`). `save` never writes it. A
+ * separate port, like the batch reader below.
+ */
+export interface PaymentIntentRepricer {
+  /**
+   * `save` with the amount, by optimistic lock, only over a stored cash payment that is still `created`; otherwise
+   * `ConcurrencyError`.
+   */
+  saveRepriced(intent: PaymentIntent, tenantId: string, tx?: unknown): Promise<void>;
+}
+
+/**
  * Order operations Part 1: many intents in ONE read (the orders list, export rows, packing slips and
  * the bulk "Mark cash as received"). A separate port so the many `PaymentIntentRepository` doubles in
  * tests stay valid. Ids of other shops and unknown ids are simply absent from the answer.

@@ -4,6 +4,7 @@ import type { ReactNode } from "react";
 import type { OrderHistoryEntryDto, OrderRefundDto, TimelineEntryDto } from "@/lib/api/orders";
 import { formatCalendarDay, formatCurrency, formatDateTime } from "@/lib/format";
 import type { Locale } from "@/lib/i18n";
+import type { OrderEditRecordDto } from "@/lib/orders/order-edit";
 import {
   activityHref,
   activityLabel,
@@ -20,6 +21,7 @@ import { paymentMethodLabel } from "@/lib/payment-method-label";
 import type { Dictionary } from "@/messages/en";
 import { OrderCommentComposer } from "./order-comment-composer";
 import { OrderCommentItem } from "./order-comment-item";
+import { editTitle, OrderEditDetails } from "./order-edit-timeline";
 
 /**
  * One timeline line in words: "Order placed", "Payment of $19.99 pending (Cash on delivery)",
@@ -53,7 +55,7 @@ function Line({
   href,
   children,
 }: {
-  readonly label: string;
+  readonly label: ReactNode;
   /** An activity line that opens something (the draft an order came from). */
   readonly href?: string | null;
   readonly at: string;
@@ -114,6 +116,7 @@ export function OrderTimeline({
   canComment = false,
   refunds = [],
   items = [],
+  edits,
 }: {
   readonly history: readonly OrderHistoryEntryDto[];
   readonly totalMinor: number;
@@ -131,9 +134,17 @@ export function OrderTimeline({
   readonly refunds?: readonly OrderRefundDto[];
   /** The order's lines, to name what a refund was for. */
   readonly items?: readonly RefundedItem[];
+  /** Wave 3b-4a: the order's saved edits, newest first. `null`: they could not be read. Absent: an older API. */
+  readonly edits?: readonly OrderEditRecordDto[] | null | undefined;
 }) {
   const context = { total: formatCurrency(locale, totalMinor, currency), paymentProvider };
-  const days = mergeTimeline(history, entries, timeZone, timelineRefunds(refunds, history));
+  const days = mergeTimeline(
+    history,
+    entries,
+    timeZone,
+    timelineRefunds(refunds, history),
+    edits ?? [],
+  );
   const newest = days[0]?.items[0];
   return (
     <Card>
@@ -142,6 +153,11 @@ export function OrderTimeline({
       </CardHeader>
       <CardContent className="flex flex-col gap-6">
         {canComment && orderId !== undefined && <OrderCommentComposer orderId={orderId} t={t} />}
+        {edits === null && (
+          <p role="note" className="text-muted-foreground text-sm">
+            {t.orderEdit.timeline.unavailable}
+          </p>
+        )}
         {days.map((group) => {
           const dayLabel = formatCalendarDay(locale, group.day);
           return (
@@ -181,6 +197,20 @@ export function OrderTimeline({
                             {refund.detail.reason}
                           </p>
                         )}
+                      </Line>
+                    );
+                  }
+                  if (item.kind === "edit") {
+                    const { edit } = item;
+                    return (
+                      <Line
+                        key={`edit-${edit.at}`}
+                        label={editTitle(edit, t)}
+                        at={item.at}
+                        newest={item === newest}
+                        locale={locale}
+                      >
+                        <OrderEditDetails edit={edit} currency={currency} t={t} locale={locale} />
                       </Line>
                     );
                   }

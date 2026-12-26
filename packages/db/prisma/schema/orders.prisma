@@ -212,6 +212,23 @@ model OrderCancellation {
   @@schema("orders")
 }
 
+/// Wave 3b-4a: one edit of an order by staff: who, why, and the lines and totals before and after.
+model OrderEdit {
+  tenantId  String   @map("tenant_id")
+  attemptId String   @map("attempt_id") @db.Uuid
+  orderId   String   @map("order_id") @db.Uuid
+  actorId   String   @map("actor_id")
+  reason    String?
+  before    Json
+  after     Json
+  createdAt DateTime @map("created_at")
+
+  @@id([tenantId, attemptId])
+  @@index([tenantId, orderId, createdAt], map: "order_edits_tenant_order_idx")
+  @@map("order_edits")
+  @@schema("orders")
+}
+
 /// Wave 3b-2b: what staff chose for one refund, stored before any money moves. `id` is the client's attempt id;
 /// `refund_key` is the Payments refund's idempotency key. Paid money is `OrderRefund`, never this.
 model OrderRefundRequest {

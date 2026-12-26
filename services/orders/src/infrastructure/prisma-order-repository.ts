@@ -93,29 +93,91 @@ export class PrismaOrderRepository
       await client.orderShippingAddress.create({ data: OrderMapper.toAddressRow(order, tenantId) });
       await client.orderEvent.createMany({ data: OrderMapper.toEventRows(order, tenantId) });
     } else {
-      const updated = await client.order.updateMany({
-        where: { id: order.id.toString(), tenantId, version: order.version },
-        data: {
-          checkoutRef: row.checkoutRef,
-          paymentRef: row.paymentRef,
-          fulfillmentRef: row.fulfillmentRef,
-          billingAddress: jsonOrDbNull(row.billingAddress),
-          totals: jsonOrDbNull(row.totals),
-          version: { increment: 1 },
-        },
-      });
-      if (updated.count === 0) {
-        throw new ConcurrencyError(
-          `Order ${order.id.toString()} was modified concurrently (expected version ${order.version})`,
-        );
-      }
-      // Append-only history: only entries not yet persisted insert (PK = event id).
-      await client.orderEvent.createMany({
-        data: OrderMapper.toEventRows(order, tenantId),
-        skipDuplicates: true,
-      });
+      await this.updateRow(client, order, tenantId);
     }
 
+    await this.writeEvents(client, order, tenantId);
+  }
+
+  /**
+   * Stores an edited order (`Order.applyEdit`): like `save`, and its lines too. The version check comes first, so of
+   * two edits of one version the second writes nothing.
+   */
+  async saveEdited(order: Order, tenantId: string, tx?: unknown): Promise<void> {
+    const client = this.requireTx(tx);
+    await this.updateRow(client, order, tenantId);
+
+    const orderId = order.id.toString();
+    const stored = await client.orderItem.findMany({
+      where: { orderId, tenantId },
+      select: { id: true, quantity: true, discountMinor: true },
+    });
+    const before = new Map(stored.map((line) => [line.id, line]));
+    const lines = OrderMapper.toItemRows(order, tenantId);
+    const kept = new Set(lines.map((line) => line.id));
+
+    const deleted = await client.orderItem.deleteMany({
+      where: { tenantId, orderId, id: { notIn: [...kept] } },
+    });
+    this.expectRows(deleted.count, stored.filter((line) => !kept.has(line.id)).length, orderId);
+    for (const { id, quantity, discountMinor } of lines) {
+      const old = before.get(id);
+      if (old === undefined) continue;
+      if (old.quantity === quantity && old.discountMinor === discountMinor) continue;
+      const changed = await client.orderItem.updateMany({
+        where: { id, tenantId, orderId },
+        data: { quantity, discountMinor },
+      });
+      this.expectRows(changed.count, 1, orderId);
+    }
+    const added = lines.filter((line) => !before.has(line.id));
+    if (added.length > 0) await client.orderItem.createMany({ data: added });
+
+    await this.writeEvents(client, order, tenantId);
+  }
+
+  private expectRows(count: number, expected: number, orderId: string): void {
+    if (count !== expected) {
+      throw new ConcurrencyError(`The lines of order ${orderId} were modified concurrently`);
+    }
+  }
+
+  /** The order row of a stored order, by optimistic lock. */
+  private async updateRow(
+    client: TransactionClient,
+    order: Order,
+    tenantId: string,
+  ): Promise<void> {
+    const row = OrderMapper.toOrderRow(order, tenantId);
+    const updated = await client.order.updateMany({
+      where: { id: order.id.toString(), tenantId, version: order.version },
+      data: {
+        checkoutRef: row.checkoutRef,
+        paymentRef: row.paymentRef,
+        fulfillmentRef: row.fulfillmentRef,
+        billingAddress: jsonOrDbNull(row.billingAddress),
+        totals: jsonOrDbNull(row.totals),
+        version: { increment: 1 },
+      },
+    });
+    if (updated.count === 0) {
+      throw new ConcurrencyError(
+        `Order ${order.id.toString()} was modified concurrently (expected version ${order.version})`,
+      );
+    }
+  }
+
+  /** The history rows not yet stored and the events not yet published. */
+  private async writeEvents(
+    client: TransactionClient,
+    order: Order,
+    tenantId: string,
+  ): Promise<void> {
+    // Append-only history: only entries not yet persisted insert (PK = event id).
+    await client.orderEvent.createMany({
+      data: OrderMapper.toEventRows(order, tenantId),
+      skipDuplicates: true,
+    });
     await this.deps.outbox.write(
       order.pullDomainEvents(),
       { ...this.deps.context, tenantId },

@@ -70,7 +70,8 @@ function attemptId(intentId: string, position: number): string {
 
 interface PaymentIntentProps {
   readonly orderRef: string;
-  readonly amount: Money;
+  /** Changed only by {@link PaymentIntent.reprice}. */
+  amount: Money;
   /** The method the shopper selected — fixed at creation; selects the adapter for every later call. */
   readonly provider: PaymentProviderKey;
   /** The provider's id for the charge itself when it differs from `pspReference` (Paymob: the transaction id, learned from the signed callback). */
@@ -173,6 +174,29 @@ export class PaymentIntent extends AggregateRoot<PaymentIntentProps> {
       id,
       version,
     );
+  }
+
+  /**
+   * The cash to collect changed because the order was edited (wave 3b-4a). Only a cash payment that nothing has
+   * happened to; only `PaymentIntentRepricer.saveRepriced` stores it.
+   */
+  reprice(amount: Money): void {
+    const { provider, status, charges, refunds, authorizedAmount } = this.props;
+    if (
+      provider !== "cod" ||
+      status.value !== "created" ||
+      charges.length > 0 ||
+      refunds.length > 0 ||
+      authorizedAmount !== undefined
+    ) {
+      throw new BusinessRuleError(
+        "Only a cash payment that was not collected can change its amount",
+      );
+    }
+    if (amount.currency !== this.props.amount.currency || amount.amountMinor <= 0) {
+      throw new BusinessRuleError("A payment's new amount must be above zero, in its currency");
+    }
+    this.props.amount = amount;
   }
 
   capture(pspToken: PspToken, eventId: string, occurredAt: Date): void {

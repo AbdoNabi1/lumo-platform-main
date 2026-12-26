@@ -119,6 +119,7 @@ export default async function OrderDetailPage({ params }: OrderDetailPageProps) 
           canArchive={permissions.canArchive}
           mayRefund={permissions.canRefund}
           mayCancel={permissions.canCancel}
+          mayEdit={permissions.canEdit}
           identity={identity}
         />
 
@@ -204,6 +205,7 @@ export default async function OrderDetailPage({ params }: OrderDetailPageProps) 
               canComment={permissions.canComment}
               refunds={order.refunds ?? []}
               items={order.items}
+              edits={order.edits}
             />
 
             <OrderAdvancedSection

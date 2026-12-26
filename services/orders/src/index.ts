@@ -128,6 +128,36 @@ export type {
   OrderRefundSource,
 } from "./domain/order-refund-record";
 export {
+  addedLineSnapshot,
+  editedLines,
+  editedTotals,
+  MAX_ORDER_EDIT_LINES,
+  MAX_ORDER_EDIT_QUANTITY,
+  type OrderEditAddedLine,
+  type OrderEditChanges,
+  type OrderEditLine,
+  type OrderEditRefusal,
+} from "./domain/order-edit";
+export { OrderItem } from "./domain/order-item";
+export {
+  assertNewOrderEdit,
+  ORDER_EDIT_REASON_MAX,
+  orderEditSnapshot,
+  parseOrderEditSnapshot,
+  type OrderEdit,
+  type OrderEditSnapshot,
+  type OrderEditSnapshotLine,
+} from "./domain/order-edit-record";
+export type { OrderEditRepository } from "./domain/order-edit-repository";
+export { InMemoryOrderEditRepository } from "./infrastructure/in-memory-order-edit-repository";
+export {
+  PrismaOrderEditRepository,
+  type PrismaOrderEditRepositoryDeps,
+} from "./infrastructure/prisma-order-edit-repository";
+export { OrderTotalsSnapshot } from "./domain/value-objects/order-totals-snapshot";
+export { ProductSnapshot } from "./domain/value-objects/product-snapshot";
+export {
+  baseLineDiscounts,
   netLineAmounts,
   recordedLineDiscounts,
   unitsAmount,

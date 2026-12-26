@@ -2,6 +2,12 @@ import type { OrderPaymentStatusFilter, OrderRefundSource } from "@/lib/orders/p
 import { getAdminApi, mutateAdminApi, type MutationResult } from "./client";
 import { PROVIDER_TIMEOUT_MS } from "./provider-timeout";
 import {
+  isOrderEditBlockDto,
+  isOrderEditRecords,
+  type OrderEditBlockDto,
+  type OrderEditRecordDto,
+} from "@/lib/orders/order-edit";
+import {
   isOrderCancelDto,
   isOrderCancellationDto,
   type OrderCancelDto,
@@ -501,6 +507,10 @@ export interface OrderDetailDto {
   readonly refunds?: readonly OrderRefundDto[];
   /** Wave 3b-2a: absent when there is none, when the payment could not be read, and from an older API. */
   readonly unconfirmedRefund?: UnconfirmedRefundDto;
+  /** Wave 3b-4a: whether staff may edit the order; absent from an older API, which offers no edit. */
+  readonly edit?: OrderEditBlockDto;
+  /** Newest first. `null`: they could not be read, which is not none. Absent from an older API. */
+  readonly edits?: readonly OrderEditRecordDto[] | null;
   /** Wave 3b-3: absent from an older API, where the status alone decides. */
   readonly cancel?: OrderCancelDto;
   readonly cancellation?: OrderCancellationDto;
@@ -564,6 +574,21 @@ function isOrderDetailDto(value: unknown): value is OrderDetailDto {
   );
 }
 
+/**
+ * The edit blocks never fail the page. A malformed `edit` offers no edit (as an older API does), and a malformed
+ * `edits` is "could not be read", never "none".
+ */
+function withReadableEdits(order: OrderDetailDto): OrderDetailDto {
+  const { edit, edits, ...rest } = order;
+  return {
+    ...rest,
+    ...(edit === undefined || !isOrderEditBlockDto(edit) ? {} : { edit }),
+    ...(edits === undefined
+      ? {}
+      : { edits: edits !== null && isOrderEditRecords(edits) ? edits : null }),
+  };
+}
+
 export type FetchOrderResult =
   | { readonly outcome: "ok"; readonly order: OrderDetailDto }
   | { readonly outcome: "unauthorized" }
@@ -577,7 +602,7 @@ export async function fetchOrder(orderId: string): Promise<FetchOrderResult> {
     isOrderDetailDto,
   );
   if (result.outcome === "ok") {
-    return { outcome: "ok", order: result.data };
+    return { outcome: "ok", order: withReadableEdits(result.data) };
   }
   if (result.outcome === "error") {
     return { outcome: "error", message: result.message };

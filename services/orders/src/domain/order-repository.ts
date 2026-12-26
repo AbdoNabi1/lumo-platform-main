@@ -72,7 +72,10 @@ export interface OrderLinesQuery {
 
 /** Persistence port for {@link Order}. Implemented in infrastructure. The optional `tx` scopes the call to the caller's transaction (ADR-0003). ADR-0014 (WP-10, T10.3): `tenantId` is an explicit per-call parameter. */
 export interface OrderRepository {
+  /** Never writes the lines of a stored order: see {@link saveEdited}. */
   save(order: Order, tenantId: string, tx?: unknown): Promise<void>;
+  /** A stored order with its new lines (`Order.applyEdit`), by optimistic lock, in the caller's `tx`. */
+  saveEdited(order: Order, tenantId: string, tx?: unknown): Promise<void>;
   findById(id: string, tenantId: string, tx?: unknown): Promise<Order | null>;
   /** Cursor page, most-recently-placed first (id is UUIDv7 — time-ordered, D-022). */
   list(query: OrderListQuery, tenantId: string, tx?: unknown): Promise<Paginated<Order>>;

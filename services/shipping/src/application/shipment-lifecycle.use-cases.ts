@@ -123,6 +123,8 @@ export interface CreateLabelOutput extends ShipmentStatusOutput {
   readonly carrierKey?: string;
 }
 export const IN_FLIGHT_GRACE_MS = 120_000;
+/** `changed`: the work was stopped or the order's sum is another one, since the label's facts were read. */
+export type LabelGateVerdict = "ok" | "order_closed" | "changed";
 export interface CreateLabelDeps extends ShipmentLifecycleDeps {
   /**
    * The generic (non-carrier) label provider. ABSENT in production (Prisma graph): a generic label request is
@@ -132,11 +134,18 @@ export interface CreateLabelDeps extends ShipmentLifecycleDeps {
   readonly carrierProvider?: CarrierProviderPort | undefined;
   readonly carriers?: CarrierResolver;
   /**
-   * Whether the order behind this fulfilment may still ship. Runs in the transaction that stores the label attempt and
-   * holds the order's lock until it commits: an order being cancelled either sees the attempt, or is seen here.
+   * Whether the order behind this fulfilment may still ship, with this cash to collect. Runs in the transaction that
+   * stores the label attempt and holds the order's lock until it commits: an order being cancelled or edited either
+   * sees the attempt, or is seen here.
    */
   readonly labelGate?:
-    ((tenantId: string, fulfillmentRef: string, tx: unknown) => Promise<boolean>) | undefined;
+    | ((
+        tenantId: string,
+        fulfillmentRef: string,
+        cash: Pick<CarrierParcelRequest, "codAmountMinor" | "currency">,
+        tx: unknown,
+      ) => Promise<LabelGateVerdict>)
+    | undefined;
 }
 
 interface CreateLabelPrecheck {
@@ -305,10 +314,24 @@ export class CreateLabel implements UseCase<CreateLabelInput, CreateLabelOutput,
               `Cannot transition shipment from "${shipment.status.value}" to "label_created"`,
             ),
           );
-        const open = await this.deps.labelGate?.(input.tenantId, shipment.fulfillmentRef, tx);
-        if (open === false)
+        const { codAmountMinor, currency } = details;
+        const gate = await this.deps.labelGate?.(
+          input.tenantId,
+          shipment.fulfillmentRef,
+          { codAmountMinor, currency },
+          tx,
+        );
+        if (gate === "order_closed")
           return err(
             new CarrierError("ORDER_NOT_SHIPPABLE", "The order was cancelled or closed", 409),
+          );
+        if (gate === "changed")
+          return err(
+            new CarrierError(
+              "ORDER_CHANGED",
+              "The order changed while the label was being made. Try again.",
+              409,
+            ),
           );
         const reference = shipment.nextLabelReference(details.reference);
         shipment.beginLabelAttempt(reference, this.deps.clock.now());
