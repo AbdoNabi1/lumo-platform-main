@@ -108,6 +108,13 @@ describe("renderTemplate", () => {
     expect(render({ order: taxed, locale: "ar" }).text).toContain("الضرائب: ");
   });
 
+  it("says nothing of a tax inside the prices that comes to 0", () => {
+    expect.hasAssertions();
+    const none: OrderBlockData = { ...order, taxMinor: 0 };
+    expect(render({ order: { ...none, taxIncluded: true } }).text).not.toContain("Taxes");
+    expect(render({ order: none }).text).toContain("Taxes: ");
+  });
+
   it("treats the merchant's own body as plain text, never HTML", () => {
     expect.hasAssertions();
     const rendered = render({ body: "<h1>Hi</h1> {{customer_name}}\nline two" });

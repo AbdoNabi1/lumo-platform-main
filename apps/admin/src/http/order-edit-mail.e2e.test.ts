@@ -241,9 +241,7 @@ describe("the order updated mail", () => {
   it("shows free shipping as nothing, so that the rows add up", async () => {
     const order = await place({ freeShipping: true });
     expect((await (await prepared(order))()).status).toBe(200);
-    expect(textOf(await oneMail())).toContain(
-      "Shipping: EGP 0.00\nTaxes (included): EGP 0.00\nTotal: EGP 500.00",
-    );
+    expect(textOf(await oneMail())).toContain("Shipping: EGP 0.00\nTotal: EGP 500.00");
   });
 
   it("is written in the customer's language", async () => {

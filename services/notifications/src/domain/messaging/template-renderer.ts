@@ -187,7 +187,9 @@ function totalsBlock(order: OrderBlockData, locale: TemplateLocale): Block {
     add(labels.discount, -order.discountMinor);
   }
   add(labels.shipping, order.shippingMinor);
-  add(order.taxIncluded === true ? labels.taxIncluded : labels.tax, order.taxMinor);
+  if (order.taxIncluded !== true) add(labels.tax, order.taxMinor);
+  // inside the prices and nothing: there is no tax to tell of
+  else if (order.taxMinor !== 0) add(labels.taxIncluded, order.taxMinor);
   add(labels.total, order.totalMinor, true);
   if (entries.length === 0) return { html: "", text: "" };
   const html =
