@@ -18,6 +18,41 @@ beforeEach(() => onApply.mockReset());
 const type = (label: string, value: string) =>
   fireEvent.change(screen.getByLabelText(label), { target: { value } });
 
+describe("the draft discount percentage", () => {
+  const openAtPercentage = () =>
+    render(
+      <DraftDiscountDialog
+        current={{ valueType: "percentage", value: 10, reason: "" }}
+        currency="EGP"
+        onApply={onApply}
+        onClose={() => undefined}
+        t={en}
+      />,
+    );
+  const input = () => screen.getByLabelText(d.value);
+
+  it.each(["5,5", "٥,٥", "5.5"])("refuses %s with a message at the field", (typed) => {
+    openAtPercentage();
+    type(d.value, typed);
+
+    expect(input()).toHaveAttribute("aria-invalid", "true");
+    expect(input()).toHaveAccessibleDescription(en.formErrors.wholeNumber);
+    expect(screen.getByRole("button", { name: d.apply })).toBeDisabled();
+  });
+
+  it.each([
+    ["55", 55],
+    ["٥٥", 55],
+  ])("still applies %s as %i percent, with no message", (typed, value) => {
+    openAtPercentage();
+    type(d.value, typed);
+
+    expect(screen.queryByText(en.formErrors.wholeNumber)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: d.apply }));
+    expect(onApply).toHaveBeenCalledWith({ valueType: "percentage", value, reason: "" });
+  });
+});
+
 describe.each([
   [
     "discount",

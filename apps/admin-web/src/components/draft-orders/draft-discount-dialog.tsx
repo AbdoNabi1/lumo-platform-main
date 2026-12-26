@@ -53,7 +53,9 @@ export function DraftDiscountDialog({
       : /^\d{1,3}$/.test(percent)
         ? Number(percent)
         : null;
-  const unreadable = valueType === "fixed" && text.trim() !== "" && value === null;
+  // "1000" is a whole number that is only out of range, so it is not called unreadable.
+  const unreadable =
+    text.trim() !== "" && (valueType === "fixed" ? value === null : !/^\d+$/.test(percent));
   const valid =
     value !== null &&
     value >= 0 &&
@@ -91,7 +93,7 @@ export function DraftDiscountDialog({
           />
           {unreadable && (
             <p id="discount-value-error" role="alert" className="text-destructive text-xs">
-              {t.formErrors.amount}
+              {valueType === "fixed" ? t.formErrors.amount : t.formErrors.wholeNumber}
             </p>
           )}
         </div>
