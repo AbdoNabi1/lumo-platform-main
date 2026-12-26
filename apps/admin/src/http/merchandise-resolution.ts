@@ -36,7 +36,7 @@ export function variantTitleOf(
  * product-level Pricing row (the retired `resolvePrice`), which cannot price two sizes differently.
  */
 export async function resolveMerchandise(
-  admin: WiredAdmin,
+  admin: { readonly publicReads: Pick<WiredAdmin["publicReads"], "products"> },
   input: { readonly productId: string; readonly variantId?: string },
   tenantId: string,
 ): Promise<MerchandiseResolution> {

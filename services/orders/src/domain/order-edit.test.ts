@@ -2,7 +2,12 @@ import { BusinessRuleError, Money, UniqueEntityId } from "@platform/domain";
 import { describe, expect, it } from "vitest";
 import { id } from "../testing/order-refund-fixture";
 import { editableOrder, MUG, orderEditLine, snapshotOf, TEE } from "../testing/order-edit-fixture";
-import { editedLines, editedTotals, type OrderEditAddedLine } from "./order-edit";
+import {
+  addedLineSnapshot,
+  editedLines,
+  editedTotals,
+  type OrderEditAddedLine,
+} from "./order-edit";
 import { OrderItem } from "./order-item";
 import { netLineAmounts } from "./refund-quote";
 import { OrderTotalsSnapshot } from "./value-objects/order-totals-snapshot";
@@ -339,5 +344,29 @@ describe("Order.applyEdit", () => {
       next.items[1] as OrderItem,
     ];
     expect(() => order.applyEdit({ items, totals: next.totals })).toThrow(BusinessRuleError);
+  });
+});
+
+describe("addedLineSnapshot: a catalog variant as a new line of an order", () => {
+  const variant = {
+    productId: "p",
+    variantId: "v",
+    sku: "SKU-1",
+    title: "Cap",
+    variantTitle: "Red",
+    amountMinor: 2_000,
+    currency: "EGP",
+  };
+
+  it("keeps today's price, the variant and its names", () => {
+    const snapshot = addedLineSnapshot(variant);
+    expect([snapshot.productId, snapshot.name, snapshot.variantRef]).toEqual(["p", "Cap", "v"]);
+    expect([snapshot.sku, snapshot.variantTitle]).toEqual(["SKU-1", "Red"]);
+    expect([snapshot.unitPrice.amountMinor, snapshot.unitPrice.currency]).toEqual([2_000, "EGP"]);
+  });
+
+  it("refuses a variant the order could not hold", () => {
+    expect(() => addedLineSnapshot({ ...variant, title: " " })).toThrow();
+    expect(() => addedLineSnapshot({ ...variant, amountMinor: -1 })).toThrow();
   });
 });

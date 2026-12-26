@@ -51,20 +51,56 @@ const NO_LABEL: ReadonlySet<string> = new Set([
   "closed",
 ]);
 
-const labelMayExist = (shipment: Shipment | null): boolean =>
+export const labelMayExist = (shipment: Shipment | null): boolean =>
   shipment !== null &&
   (!NO_LABEL.has(shipment.status.value) || shipment.pendingLabelAttempt() !== undefined);
 
+/** What an order's work means for a change to it: the cancellation's and the edit's one reading of it. */
+export function classifyParts(parts: readonly CancelFulfilment[]): {
+  /** Something of the order left the shop or was delivered. */
+  readonly shipped: boolean;
+  /** Work that has not left; `startable`: it can still be stopped. */
+  readonly open: readonly (CancelFulfilment & { readonly startable: boolean })[];
+} {
+  const classes = parts.map((part) => ({
+    ...part,
+    kind: classifyFulfilment(quantityFulfilmentOf(part.fulfilment)).class,
+    startable: ORDER_CANCEL_START_STATUSES.includes(part.fulfilment.status.value),
+  }));
+  return {
+    shipped: classes.some(({ kind }) => kind === "shipped" || kind === "delivered"),
+    open: classes.filter(({ kind }) => kind === "allocated" || kind === "unknown"),
+  };
+}
+
+export interface OrderPartsDeps {
+  readonly fulfilments: Pick<FulfillmentOrderRepository, "findAllByOrderRefs">;
+  readonly shipments: Pick<ShipmentRepository, "findByFulfillmentRef">;
+  readonly aliases: OrderRefAliasReader;
+}
+
+/** Every fulfilment of an order with its parcel, read in the caller's transaction. */
+export async function readOrderParts(
+  deps: OrderPartsDeps,
+  tenantId: string,
+  orderId: string,
+  tx: unknown,
+): Promise<readonly CancelFulfilment[]> {
+  const refs = await deps.aliases.aliasesOf(tenantId, orderId, tx);
+  const byRef = await deps.fulfilments.findAllByOrderRefs(refs, tenantId, tx);
+  const parts: CancelFulfilment[] = [];
+  for (const fulfilment of [...byRef.values()].flat()) {
+    const ref = fulfilment.id.toString();
+    const shipment = await deps.shipments.findByFulfillmentRef(ref, tenantId, tx);
+    parts.push({ fulfilment, shipment });
+  }
+  return parts;
+}
+
 /** The one rule behind the order page's button and the cancellation itself. Pure. */
 export function cancelVerdictOf(order: Order, parts: readonly CancelFulfilment[]): CancelVerdict {
-  const classes = parts.map(({ fulfilment, shipment }) => ({
-    kind: classifyFulfilment(quantityFulfilmentOf(fulfilment)).class,
-    startable: ORDER_CANCEL_START_STATUSES.includes(fulfilment.status.value),
-    shipment,
-  }));
   const paid = derivePaymentStatus(order.history) === "paid";
-  const shipped = classes.some(({ kind }) => kind === "shipped" || kind === "delivered");
-  const open = classes.filter(({ kind }) => kind === "allocated" || kind === "unknown");
+  const { shipped, open } = classifyParts(parts);
   const verdict = (blockedBy: CancelBlock | null): CancelVerdict => ({
     blockedBy,
     paid,
@@ -214,19 +250,11 @@ export class OrderCancellations {
     return reserved.request;
   }
 
-  private async parts(
+  private parts(
     tenantId: string,
     orderId: string,
     tx: unknown,
   ): Promise<readonly CancelFulfilment[]> {
-    const refs = await this.deps.aliases.aliasesOf(tenantId, orderId, tx);
-    const byRef = await this.deps.fulfilments.findAllByOrderRefs(refs, tenantId, tx);
-    const parts: CancelFulfilment[] = [];
-    for (const fulfilment of [...byRef.values()].flat()) {
-      const ref = fulfilment.id.toString();
-      const shipment = await this.deps.shipments.findByFulfillmentRef(ref, tenantId, tx);
-      parts.push({ fulfilment, shipment });
-    }
-    return parts;
+    return readOrderParts(this.deps, tenantId, orderId, tx);
   }
 }

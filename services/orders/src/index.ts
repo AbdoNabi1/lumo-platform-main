@@ -128,6 +128,7 @@ export type {
   OrderRefundSource,
 } from "./domain/order-refund-record";
 export {
+  addedLineSnapshot,
   editedLines,
   editedTotals,
   MAX_ORDER_EDIT_LINES,

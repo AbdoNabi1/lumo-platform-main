@@ -31,6 +31,7 @@ import { ReceiveStock } from "./application/receive-stock.use-case";
 import type { TenantUnitOfWork } from "./application/ports/tenant-unit-of-work";
 import { ReleaseOrderReservations } from "./application/release-order-reservations.use-case";
 import { ReleaseOrderUnits } from "./application/release-order-units.use-case";
+import { HoldOrderUnits } from "./application/hold-order-units.use-case";
 import { ReleaseReservation } from "./application/release-reservation.use-case";
 import { RestockReturnedItems } from "./application/restock-returned-items.use-case";
 import { ReserveStock } from "./application/reserve-stock.use-case";
@@ -134,6 +135,8 @@ export interface WiredInventory {
   readonly releaseOrderReservations: ReleaseOrderReservations;
   /** Gives back the units a refund took off an order, inside the caller's (locked) transaction. */
   readonly releaseOrderUnits: ReleaseOrderUnits;
+  /** Holds the units an edit added to an order, inside the caller's (locked) transaction. */
+  readonly holdOrderUnits: HoldOrderUnits;
   /**
    * Puts the units of an accepted return back on the rows the order's ledger took them from: `executeIn` /
    * `previewIn` run inside the caller's tenant transaction, which must already hold the order lock (the Returns
@@ -166,6 +169,7 @@ function buildControllers(
   commitFulfillmentStock: CommitFulfillmentStock;
   releaseOrderReservations: ReleaseOrderReservations;
   releaseOrderUnits: ReleaseOrderUnits;
+  holdOrderUnits: HoldOrderUnits;
   restockReturnedItems: RestockReturnedItems;
 } {
   // The three STAFF stock writes (receive/adjust/transfer) run in a tenant-scoped transaction with the history
@@ -188,6 +192,11 @@ function buildControllers(
     clock: deps.clock,
   });
   const releaseOrderUnits = new ReleaseOrderUnits({
+    items,
+    idGenerator: deps.idGenerator,
+    clock: deps.clock,
+  });
+  const holdOrderUnits = new HoldOrderUnits({
     items,
     idGenerator: deps.idGenerator,
     clock: deps.clock,
@@ -255,6 +264,7 @@ function buildControllers(
     commitFulfillmentStock,
     releaseOrderReservations,
     releaseOrderUnits,
+    holdOrderUnits,
     restockReturnedItems,
   };
 }
@@ -363,6 +373,7 @@ export function wireInventory(deps: InventoryWiringDeps): WiredInventory {
       commitFulfillmentStock,
       releaseOrderReservations,
       releaseOrderUnits,
+      holdOrderUnits,
       restockReturnedItems,
     } = buildControllers(
       items,
@@ -384,6 +395,7 @@ export function wireInventory(deps: InventoryWiringDeps): WiredInventory {
       commitFulfillmentStock,
       releaseOrderReservations,
       releaseOrderUnits,
+      holdOrderUnits,
       restockReturnedItems,
       orderLedger: adjustments,
       tenantUnitOfWork,
@@ -415,6 +427,7 @@ export function wireInventory(deps: InventoryWiringDeps): WiredInventory {
     commitFulfillmentStock,
     releaseOrderReservations,
     releaseOrderUnits,
+    holdOrderUnits,
     restockReturnedItems,
   } = buildControllers(items, warehouses, unitOfWork, tenantUnitOfWork, adjustments, deps);
 
@@ -443,6 +456,7 @@ export function wireInventory(deps: InventoryWiringDeps): WiredInventory {
     commitFulfillmentStock,
     releaseOrderReservations,
     releaseOrderUnits,
+    holdOrderUnits,
     restockReturnedItems,
     orderLedger: adjustments,
     tenantUnitOfWork,

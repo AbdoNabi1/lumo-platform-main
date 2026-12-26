@@ -1,9 +1,9 @@
-import { BusinessRuleError, UniqueEntityId } from "@platform/domain";
+import { BusinessRuleError, Money, UniqueEntityId } from "@platform/domain";
 import type { Order } from "./order";
 import { OrderItem } from "./order-item";
 import { baseLineDiscounts, shareByWeight } from "./refund-quote";
 import { type OrderDiscountLine, OrderTotalsSnapshot } from "./value-objects/order-totals-snapshot";
-import type { ProductSnapshot } from "./value-objects/product-snapshot";
+import { ProductSnapshot } from "./value-objects/product-snapshot";
 
 export const MAX_ORDER_EDIT_LINES = 100;
 export const MAX_ORDER_EDIT_QUANTITY = 9999;
@@ -35,6 +35,28 @@ export type OrderEditRefusal =
 
 const isQuantity = (quantity: number, least: number): boolean =>
   Number.isInteger(quantity) && quantity >= least && quantity <= MAX_ORDER_EDIT_QUANTITY;
+
+/** The snapshot of a line added today, from what the catalog says of the variant. Throws on what no order could hold. */
+export function addedLineSnapshot(variant: {
+  readonly productId: string;
+  readonly variantId: string;
+  readonly sku: string;
+  readonly title: string;
+  readonly variantTitle: string | null;
+  readonly amountMinor: number;
+  readonly currency: string;
+}): ProductSnapshot {
+  const { productId, variantId, sku, title, variantTitle } = variant;
+  const price = Money.create(variant.amountMinor, variant.currency);
+  if (!price.ok) throw price.error;
+  const snapshot = ProductSnapshot.create(productId, title, price.value, {
+    variantRef: variantId,
+    sku,
+    variantTitle,
+  });
+  if (!snapshot.ok) throw snapshot.error;
+  return snapshot.value;
+}
 
 /** Lines of old orders have no variant: those are the same goods when the product is. */
 const sameGoods = (a: ProductSnapshot, b: ProductSnapshot): boolean =>

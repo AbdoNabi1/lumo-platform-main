@@ -48,6 +48,7 @@ import type { MerchantPaymentSettingsRepository } from "./domain/merchant-paymen
 import type {
   PaymentIntentBatchReader,
   PaymentIntentRepository,
+  PaymentIntentRepricer,
 } from "./domain/payment-intent-repository";
 import { composePaymentProviderRegistrations } from "./infrastructure/built-in-provider-registrations";
 import { InMemoryPaymentCredentialVault } from "./infrastructure/envelope-payment-credential-vault";
@@ -122,7 +123,7 @@ export interface PaymentsWiringDeps {
 export interface WiredPayments {
   readonly payments: PaymentController;
   /** For a read inside a caller's own transaction; every write goes through the controller. */
-  readonly intents: Pick<PaymentIntentRepository, "findById">;
+  readonly intents: Pick<PaymentIntentRepository, "findById"> & PaymentIntentRepricer;
   /**
    * The per-request provider resolver (ADR-0014). Exposed for the production boot guard
    * (`assertProductionPaymentProviderConfigured`), which asks it what really backs each method.

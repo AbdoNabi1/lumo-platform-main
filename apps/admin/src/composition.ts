@@ -207,6 +207,9 @@ import {
 } from "./infrastructure/cross-context/fulfillment-order-lines.adapter";
 import { labelGateOf } from "./infrastructure/cross-context/label-gate";
 import { OrderCancellations } from "./infrastructure/cross-context/order-cancellation";
+import { OrderEdits } from "./infrastructure/cross-context/order-edit";
+import { OrderEditAdminController } from "./interfaces/order-edit.admin-controller";
+import { merchandiseUnresolvedResponse, resolveMerchandise } from "./http/merchandise-resolution";
 import { OrderRefundRequests } from "./infrastructure/cross-context/order-refund-requests";
 import { OrderRefundRestock } from "./infrastructure/cross-context/order-refund-restock";
 import { OrderRefundSettlement } from "./infrastructure/cross-context/order-refund-settlement";
@@ -798,6 +801,7 @@ export interface WiredAdmin {
   readonly orderRefundPage: OrderRefundPageAdminController;
   /** Wave 3b-3: Shopify's "Cancel order". */
   readonly orderCancel: OrderCancelAdminController;
+  readonly orderEdit: OrderEditAdminController;
   /** Order operations Part 4: Orders → Drafts. */
   readonly draftOrders: DraftOrdersAdminController;
   /** Customers screen → Identity. */
@@ -2087,6 +2091,40 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
       tenantUnitOfWork: inventory.tenantUnitOfWork,
       guard,
       clock: deps.clock,
+    }),
+    orderEdit: new OrderEditAdminController({
+      edits: new OrderEdits({
+        edits: orders.editRepository,
+        orders: orders.orderRepository,
+        fulfilments: fulfillment.fulfillmentOrders,
+        shipments: shipping.shipmentRepository,
+        aliases: orderRefAliases,
+        payments: payments.intents,
+        refundRecords: orders.refundRepository,
+        refundRequests: orders.refundRequestRepository,
+        returns: returns.repository,
+        release: inventory.releaseOrderUnits,
+        hold: inventory.holdOrderUnits,
+        warehouses: inventory.warehouseRepository,
+        lockOrder,
+        idGenerator: deps.idGenerator,
+        clock: deps.clock,
+      }),
+      orders: orders.orderRepository,
+      stored: orders.editRepository,
+      merchandise: async (line, tenantId) => {
+        const admin = { publicReads: { products: catalog.products } };
+        const found = await resolveMerchandise(admin, line, tenantId);
+        return found.status === "ok" ? found : { refusal: merchandiseUnresolvedResponse(found) };
+      },
+      products: catalog.products,
+      // The shop's own tax settings, whatever Checkout was wired with offline.
+      taxes:
+        deps.taxCalculation ?? new CheckoutTaxCalculationAdapter(catalog.products, finance.taxes),
+      staff: staffDirectory,
+      tenantUnitOfWork: inventory.tenantUnitOfWork,
+      guard,
+      idGenerator: deps.idGenerator,
     }),
     draftOrders: new DraftOrdersAdminController({ orders: orders.orders, guard }),
     customers: new CustomersAdminController({ customers: identity.customers, guard }),
