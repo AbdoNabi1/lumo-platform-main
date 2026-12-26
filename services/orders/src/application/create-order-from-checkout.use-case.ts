@@ -7,6 +7,7 @@ import { type DomainError, ValidationError } from "@platform/utils";
 import { Order } from "../domain/order";
 import type { OrderRepository } from "../domain/order-repository";
 import { OrderItem } from "../domain/order-item";
+import { recordedLineDiscounts } from "../domain/refund-quote";
 import { AddressSnapshot } from "../domain/value-objects/address-snapshot";
 import { OrderNumber } from "../domain/value-objects/order-number";
 import {
@@ -47,6 +48,8 @@ export interface CreateOrderFromCheckoutItemInput {
   readonly variantRef?: string;
   readonly sku?: string;
   readonly variantTitle?: string | null;
+  /** What discounts took off the whole line. Recorded only when every line's adds up to the order's. */
+  readonly discountMinor?: number;
 }
 
 export interface CreateOrderFromCheckoutTotalsInput {
@@ -120,8 +123,17 @@ export class CreateOrderFromCheckout implements UseCase<
       );
     }
 
+    // All lines or none. A record that does not add up never refuses or changes the order.
+    const discounts = recordedLineDiscounts(
+      input.items.map((item) => ({
+        unitPriceMinor: item.unitPriceAmountMinor,
+        quantity: item.quantity,
+        discountMinor: item.discountMinor,
+      })),
+      input.totals.discountMinor,
+    );
     const items: OrderItem[] = [];
-    for (const item of input.items) {
+    for (const [index, item] of input.items.entries()) {
       if (!Number.isInteger(item.quantity) || item.quantity < 1) {
         return err(
           new ValidationError("Invalid quantity", [
@@ -149,6 +161,8 @@ export class CreateOrderFromCheckout implements UseCase<
           UniqueEntityId.from(this.deps.idGenerator.generate()),
           snapshot.value,
           item.quantity,
+          undefined,
+          discounts?.[index],
         ),
       );
     }

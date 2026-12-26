@@ -11,6 +11,8 @@ interface OrderItemProps {
   readonly snapshot: ProductSnapshot;
   readonly quantity: number;
   readonly refunded: RefundedUnits;
+  /** What discounts took off the whole line; absent when the order did not record it. */
+  readonly discountMinor?: number | undefined;
 }
 
 const NOTHING_REFUNDED: RefundedUnits = { unfulfilled: 0, fulfilled: 0 };
@@ -22,8 +24,18 @@ export class OrderItem extends Entity<OrderItemProps> {
     snapshot: ProductSnapshot,
     quantity: number,
     refunded: RefundedUnits = NOTHING_REFUNDED,
+    discountMinor?: number,
   ): OrderItem {
-    return new OrderItem({ snapshot, quantity, refunded }, id);
+    return new OrderItem({ snapshot, quantity, refunded, discountMinor }, id);
+  }
+
+  /** The same line with these refunded units; everything else stays. */
+  withRefunded(refunded: RefundedUnits = NOTHING_REFUNDED): OrderItem {
+    return new OrderItem({ ...this.props, refunded }, this.id);
+  }
+
+  get discountMinor(): number | undefined {
+    return this.props.discountMinor;
   }
 
   get snapshot(): ProductSnapshot {

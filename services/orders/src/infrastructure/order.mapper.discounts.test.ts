@@ -70,3 +70,32 @@ describe("OrderMapper — discounts (Phase 2)", () => {
     expect(back.totals?.shippingDiscountMinor).toBe(0);
   });
 });
+
+describe("OrderMapper — each line's own discount", () => {
+  const withLine = (discountMinor: number | undefined): Order => {
+    const base = order();
+    const [first] = base.items;
+    if (first === undefined) throw new Error("invalid fixture");
+    return Order.reconstitute(
+      base.id,
+      base.orderNumber,
+      base.customerRef,
+      base.currency,
+      [OrderItem.create(first.id, first.snapshot, first.quantity, undefined, discountMinor)],
+      base.shippingAddress,
+      base.history,
+      1,
+      { totals: base.totals },
+    );
+  };
+
+  it.each<[string, number | undefined, number | null]>([
+    ["zero", 0, 0],
+    ["an amount", 1_000, 1_000],
+    ["not recorded", undefined, null],
+  ])("round-trips %s", (_name, discountMinor, column) => {
+    const saved = withLine(discountMinor);
+    expect(OrderMapper.toItemRows(saved, "t1")[0]?.discountMinor).toBe(column);
+    expect(roundTrip(saved).items[0]?.discountMinor).toBe(discountMinor);
+  });
+});

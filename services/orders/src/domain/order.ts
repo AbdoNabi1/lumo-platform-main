@@ -10,7 +10,7 @@ import { OrderPlaced } from "./events/order-placed.event";
 import { OrderRefunded } from "./events/order-refunded.event";
 import { OrderTransitioned } from "./events/order-transitioned.event";
 import { canTransition, OrderEvent, type OrderEventType } from "./order-event";
-import { OrderItem, type RefundedUnits } from "./order-item";
+import type { OrderItem, RefundedUnits } from "./order-item";
 import { CANCELLED_EVENT_TYPE, PAID_EVENT_TYPES } from "./order-statuses";
 import type { RefundPolicy } from "./refund-policy";
 import type { AddressSnapshot } from "./value-objects/address-snapshot";
@@ -193,9 +193,7 @@ export class Order extends AggregateRoot<OrderProps> {
       {
         ...this.props,
         history: [...history],
-        items: items.map((item) =>
-          OrderItem.create(item.id, item.snapshot, item.quantity, units.get(item.id.toString())),
-        ),
+        items: items.map((item) => item.withRefunded(units.get(item.id.toString()))),
       },
       this.id,
       this.version,

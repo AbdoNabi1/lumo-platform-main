@@ -362,3 +362,130 @@ describe.runIf(Boolean(databaseUrl))(
     });
   },
 );
+
+describe.runIf(Boolean(databaseUrl))("PrismaOrderRepository line discounts (integration)", () => {
+  const tenantId = `tenant-line-discounts-${crypto.randomUUID()}`;
+  let prisma: ReturnType<typeof createTestPrismaClient>;
+  let repository: PrismaOrderRepository;
+  let unitOfWork: PrismaUnitOfWork;
+
+  beforeAll(() => {
+    prisma = createTestPrismaClient(databaseUrl);
+    unitOfWork = new PrismaUnitOfWork(prisma);
+    repository = new PrismaOrderRepository({
+      prisma,
+      outbox: new OutboxWriter({
+        store: new PrismaOutboxStore(prisma),
+        translator: new OrderEventTranslator(),
+        serializer: new InMemoryEventSerializer(),
+        clock: { now: () => new Date() },
+        producer: "orders",
+      }),
+      context: rootEventContext({ generate: () => crypto.randomUUID() }),
+    });
+  });
+
+  afterAll(async () => {
+    await prisma.orderRefundRequestLine.deleteMany({ where: { tenantId } });
+    await prisma.orderRefundRequest.deleteMany({ where: { tenantId } });
+    await prisma.$disconnect();
+  });
+
+  async function saved(discounts: readonly (number | undefined)[]): Promise<Order> {
+    const items = discounts.map((discountMinor) =>
+      OrderItem.create(
+        UniqueEntityId.from(crypto.randomUUID()),
+        unwrap(
+          ProductSnapshot.create(
+            crypto.randomUUID(),
+            "Toy Wagon",
+            unwrap(Money.create(1999, "USD")),
+          ),
+        ),
+        2,
+        undefined,
+        discountMinor,
+      ),
+    );
+    const order = Order.place(
+      UniqueEntityId.from(crypto.randomUUID()),
+      unwrap(OrderNumber.create(`ORD-${crypto.randomUUID()}`)),
+      crypto.randomUUID(),
+      "USD",
+      items,
+      unwrap(AddressSnapshot.create("1 Main St", "Town", "12345", "US")),
+      crypto.randomUUID(),
+      new Date(),
+    );
+    await unitOfWork.run((tx) => repository.save(order, tenantId, tx));
+    return order;
+  }
+
+  const byId = (order: Order) =>
+    new Map(order.items.map((item) => [item.id.toString(), item.discountMinor]));
+  const read = async (order: Order) => {
+    const found = await repository.findById(order.id.toString(), tenantId);
+    if (found === null) throw new Error("setup");
+    return found;
+  };
+
+  it("keeps each line's discount through reads, a second save and a recorded refund", async () => {
+    const order = await saved([500, 0, undefined]);
+    const expected = new Map(
+      order.items.map((item, index) => [item.id.toString(), [500, 0, undefined][index]]),
+    );
+    const first = await read(order);
+    expect(byId(first)).toEqual(expected);
+    const listed = await repository.list({ first: 100 }, tenantId);
+    const inList = listed.items.find((one) => one.id.toString() === order.id.toString());
+    if (inList === undefined) throw new Error("setup");
+    expect(byId(inList)).toEqual(expected);
+
+    first.markPaid(crypto.randomUUID(), crypto.randomUUID(), new Date());
+    await unitOfWork.run((tx) => repository.save(first, tenantId, tx));
+    expect(byId(await read(order))).toEqual(expected);
+
+    const lineId = order.items[0]?.id.toString() ?? "";
+    await prisma.orderRefundRequest.create({
+      data: {
+        id: crypto.randomUUID(),
+        tenantId,
+        orderId: order.id.toString(),
+        refundKey: crypto.randomUUID(),
+        state: "done",
+        currency: "USD",
+        amountMinor: 1,
+        shippingMinor: 0,
+        notifyCustomer: false,
+        actorId: "staff-1",
+        createdAt: new Date(),
+        settledAt: new Date(),
+        lines: {
+          create: [{ orderItemId: lineId, source: "unfulfilled", quantity: 1, amountMinor: 1 }],
+        },
+      },
+    });
+    const refunded = await read(order);
+    expect(byId(refunded)).toEqual(expected);
+    expect(refunded.items.find((item) => item.id.toString() === lineId)?.netQuantity).toBe(1);
+
+    expect(await repository.findById(order.id.toString(), `${tenantId}-other`)).toBeNull();
+    expect(
+      await prisma.orderItem.findMany({
+        where: { orderId: order.id.toString(), tenantId: `${tenantId}-other` },
+      }),
+    ).toEqual([]);
+  });
+
+  it.each([
+    ["below zero", -1],
+    ["above its line", 3999],
+  ])("the database refuses a discount %s", async (_name, discountMinor) => {
+    await expect(saved([discountMinor])).rejects.toThrow(/order_items_discount_check/);
+  });
+
+  it("the database takes a discount of the whole line", async () => {
+    const order = await saved([3998]);
+    expect((await read(order)).items[0]?.discountMinor).toBe(3998);
+  });
+});
