@@ -21,9 +21,20 @@ describe("ProductLineRow on a narrow screen", () => {
   it("wraps a long name instead of cutting it", () => {
     expect.hasAssertions();
     show();
-    const name = screen.getByText("Wooden Train Set");
+    const name = screen.getByText("Wooden Train Set").parentElement;
     expect(name).not.toHaveClass("truncate");
     expect(name).toHaveClass("break-words", "min-w-0");
+  });
+
+  it("lines the name and the SKU up with the page, whatever language they are in", () => {
+    expect.hasAssertions();
+    show();
+    // `dir` on the block itself would send a Latin SKU to the far side of an Arabic page
+    for (const text of ["Wooden Train Set", "TRAIN-1"]) {
+      const own = screen.getByText(text);
+      expect(own.tagName).toBe("BDI");
+      expect(own.closest("div")?.querySelector("p[dir], span[dir]")).toBeNull();
+    }
   });
 
   it("puts the controls on their own row under the text", () => {

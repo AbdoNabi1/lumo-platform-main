@@ -40,13 +40,15 @@ export function ProductLineRow({
       <ProductThumb url={imageUrl} alt="" className="size-12" />
       <div className="min-w-0 flex-1">
         <p className="flex flex-wrap items-center gap-x-2">
-          <span dir="auto" className={`min-w-0 break-words font-medium${through}`}>
-            {title}
+          <span className={`min-w-0 break-words font-medium${through}`}>
+            <bdi>{title}</bdi>
           </span>
           {badge}
         </p>
-        <p dir="auto" className={`text-muted-foreground break-words text-sm${through}`}>
-          {[variantTitle, sku].filter((part) => part !== null && part !== "").join(" · ")}
+        <p className={`text-muted-foreground break-words text-sm${through}`}>
+          <bdi>
+            {[variantTitle, sku].filter((part) => part !== null && part !== "").join(" · ")}
+          </bdi>
         </p>
         <p className={`text-muted-foreground text-sm tabular-nums${through}`}>{price}</p>
       </div>
