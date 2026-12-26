@@ -11,7 +11,13 @@ import { OrderRefunded } from "./events/order-refunded.event";
 import { OrderTransitioned } from "./events/order-transitioned.event";
 import { canTransition, OrderEvent, type OrderEventType } from "./order-event";
 import type { OrderItem, RefundedUnits } from "./order-item";
-import { CANCELLED_EVENT_TYPE, PAID_EVENT_TYPES } from "./order-statuses";
+import {
+  CANCELLED_EVENT_TYPE,
+  derivePaymentStatus,
+  isOpenOrder,
+  PAID_EVENT_TYPES,
+} from "./order-statuses";
+import { recordedLineDiscounts } from "./refund-quote";
 import type { RefundPolicy } from "./refund-policy";
 import type { AddressSnapshot } from "./value-objects/address-snapshot";
 import type { OrderNumber } from "./value-objects/order-number";
@@ -31,7 +37,7 @@ interface OrderProps {
   readonly orderNumber: OrderNumber;
   readonly customerRef: string;
   readonly currency: string;
-  readonly items: readonly OrderItem[];
+  items: readonly OrderItem[];
   readonly shippingAddress: AddressSnapshot;
   readonly history: OrderEvent[];
   billingAddress?: AddressSnapshot;
@@ -198,6 +204,43 @@ export class Order extends AggregateRoot<OrderProps> {
       this.id,
       this.version,
     );
+  }
+
+  /**
+   * Staff edited an order that still waits for its money (wave 3b-4a): these are its lines and totals now. Raises no
+   * event and adds no history row. Only `OrderRepository.saveEdited` stores the lines.
+   */
+  applyEdit(next: { readonly items: readonly OrderItem[]; readonly totals: OrderTotalsSnapshot }) {
+    const { items, totals } = next;
+    const refuse = (why: string): never => {
+      throw new BusinessRuleError(`The order cannot be edited: ${why}`);
+    };
+    if (!isOpenOrder(this.props.history)) refuse("it is cancelled or closed");
+    if (derivePaymentStatus(this.props.history) !== "pending") refuse("its payment was decided");
+    if (this.props.totals === undefined) refuse("it has no totals");
+    if (items.length === 0) refuse("no line would be left");
+    if (new Set(items.map((item) => item.id.toString())).size !== items.length) {
+      refuse("a line is there twice");
+    }
+    const { currency } = this.props;
+    if (
+      totals.currency !== currency ||
+      items.some((item) => item.snapshot.unitPrice.currency !== currency)
+    ) {
+      refuse("the currency differs");
+    }
+    const lines = items.map((item) => ({
+      unitPriceMinor: item.snapshot.unitPrice.amountMinor,
+      quantity: item.quantity,
+      discountMinor: item.discountMinor,
+    }));
+    const gross = lines.reduce((sum, line) => sum + line.unitPriceMinor * line.quantity, 0);
+    if (gross !== totals.subtotalMinor) refuse("the lines do not make the subtotal");
+    if (recordedLineDiscounts(lines, totals.discountMinor) === null) {
+      refuse("the lines' discounts do not make the discount");
+    }
+    this.props.items = [...items];
+    this.props.totals = totals;
   }
 
   markPaid(paymentRef: string, eventId: string, occurredAt: Date): void {

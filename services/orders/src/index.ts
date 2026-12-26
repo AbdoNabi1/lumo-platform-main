@@ -128,6 +128,20 @@ export type {
   OrderRefundSource,
 } from "./domain/order-refund-record";
 export {
+  editedLines,
+  editedTotals,
+  MAX_ORDER_EDIT_LINES,
+  MAX_ORDER_EDIT_QUANTITY,
+  type OrderEditAddedLine,
+  type OrderEditChanges,
+  type OrderEditLine,
+  type OrderEditRefusal,
+} from "./domain/order-edit";
+export { OrderItem } from "./domain/order-item";
+export { OrderTotalsSnapshot } from "./domain/value-objects/order-totals-snapshot";
+export { ProductSnapshot } from "./domain/value-objects/product-snapshot";
+export {
+  baseLineDiscounts,
   netLineAmounts,
   recordedLineDiscounts,
   unitsAmount,
