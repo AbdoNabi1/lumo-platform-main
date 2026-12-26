@@ -77,6 +77,8 @@ function setup(options: {
   startWithoutDiscount?: boolean;
   /** Tax was already requested, on the discounts the session started with. */
   taxRequested?: boolean;
+  /** Two lines of 5000 in place of one line of two. */
+  twoLines?: boolean;
 }) {
   const sessions = new FakeSessions();
   const session = CheckoutSession.start(
@@ -86,7 +88,14 @@ function setup(options: {
     "s-1",
     "EGP",
   );
-  session.loadItems([must(CheckoutItem.create("prod-1", 2, 5_000, "EGP"))]);
+  session.loadItems(
+    options.twoLines === true
+      ? [
+          must(CheckoutItem.create("prod-1", 1, 5_000, "EGP")),
+          must(CheckoutItem.create("prod-2", 1, 5_000, "EGP")),
+        ]
+      : [must(CheckoutItem.create("prod-1", 2, 5_000, "EGP"))],
+  );
   const address = must(
     CheckoutAddress.create({ line1: "1 Main St", city: "Cairo", postalCode: "", country: "EG" }),
   );
@@ -145,6 +154,17 @@ function setup(options: {
 }
 
 describe("CompleteCheckout — discounts (Phase 2)", () => {
+  it("hands the order each line's share from the last evaluation, not the stored one", async () => {
+    // Stored: all on line 0. Worked out again at the click: the same total, all on line 1.
+    const t = setup({
+      twoLines: true,
+      evaluateTo: { ...tenPercent, lineAllocations: [{ lineRef: "1", amountMinor: 1_000 }] },
+    });
+    const result = await t.run();
+    expect(result.ok).toBe(true);
+    expect(t.created[0]?.lineDiscounts).toEqual([{ lineRef: "1", amountMinor: 1_000 }]);
+  });
+
   it("places the order with its discounts and records their use once", async () => {
     const t = setup({ evaluateTo: tenPercent });
     const result = await t.run();

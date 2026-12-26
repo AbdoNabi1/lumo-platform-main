@@ -85,6 +85,7 @@ export function refundableLinesOf(
       orderItemId: item.id.toString(),
       unitPriceMinor: item.snapshot.unitPrice.amountMinor,
       quantity: item.quantity,
+      discountMinor: item.discountMinor,
     })),
     {
       discountMinor: totals?.discountMinor ?? 0,

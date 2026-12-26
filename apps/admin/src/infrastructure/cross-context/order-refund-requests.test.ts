@@ -26,7 +26,12 @@ interface Units {
  * Real in-memory Orders: 3 shirts at 10.00 and 1 cap at 5.00. Shipping 6.00 less 1.00. 3.50 off, and 4.40 tax on
  * top. The shirts come to 30.77, which three units cannot share evenly.
  */
-async function world() {
+async function world(
+  over: { readonly discounts?: readonly number[]; readonly taxMinor?: number } = {},
+) {
+  const taxMinor = over.taxMinor ?? 440;
+  const discountOf = (line: number) =>
+    over.discounts === undefined ? {} : { discountMinor: over.discounts[line] ?? 0 };
   const wired = wireOrders({
     serializer: new InMemoryEventSerializer(),
     idGenerator: { generate: () => crypto.randomUUID() },
@@ -39,19 +44,19 @@ async function world() {
     customerRef: "customer-1",
     currency: "EGP",
     items: [
-      { productId: P1, name: "Shirt", unitPriceAmountMinor: 1_000, quantity: 3 },
-      { productId: P2, name: "Cap", unitPriceAmountMinor: 500, quantity: 1 },
+      { productId: P1, name: "Shirt", unitPriceAmountMinor: 1_000, quantity: 3, ...discountOf(0) },
+      { productId: P2, name: "Cap", unitPriceAmountMinor: 500, quantity: 1, ...discountOf(1) },
     ],
     billingAddress: address,
     shippingAddress: address,
     totals: {
       subtotalMinor: 3_500,
       discountMinor: 350,
-      taxMinor: 440,
+      taxMinor,
       taxIncluded: false,
       shippingMinor: 600,
       shippingDiscountMinor: 100,
-      totalMinor: 4_090,
+      totalMinor: 3_650 + taxMinor,
     },
   });
   expect(created.status).toBe(201);
@@ -414,6 +419,22 @@ describe("reserving a refund", () => {
     expect(await w.reserve(1, [], { orderId: attempt(9) })).toEqual({
       reserved: false,
       reason: "order_not_found",
+    });
+  });
+});
+
+describe("a line that recorded its own discount", () => {
+  it("is refunded at what was paid for it: one full-price unit at the full price", async () => {
+    // All 3.50 off the shirts; the cap was bought at full price. No tax, so nothing else is shared.
+    const { reserve, refunds, orderId } = await world({ discounts: [350, 0], taxMinor: 0 });
+    const facts = await refunds.read(TENANT, orderId, undefined);
+    expect(facts?.lines.map((line) => line.netMinor)).toEqual([2_650, 500]);
+
+    const outcome = await reserve(1, [[1, "unfulfilled", 1]], { refundableMinor: 3_650 });
+
+    expect(outcome).toMatchObject({
+      reserved: true,
+      request: { lines: [{ quantity: 1, amountMinor: 500 }] },
     });
   });
 });

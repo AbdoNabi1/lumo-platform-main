@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RefundRefusedError } from "@platform/contracts";
 import type { InventoryController } from "@platform/inventory";
-import { InMemoryOrderRefundRequestRepository } from "@platform/orders";
+import { InMemoryOrderRefundRequestRepository, type OrderController } from "@platform/orders";
 import { logger } from "@platform/utils";
 import { adminStaff, HARNESS_TENANT } from "./testing/orders-harness";
 import {
@@ -402,5 +402,74 @@ describe("the request itself", () => {
   ])("a malformed body is a 422 and refunds nothing: %j", async (change) => {
     expect((await press(change)).status).toBe(422);
     expect(h.provider.refunds).toEqual([]);
+  });
+});
+
+describe("an order with a discount", () => {
+  /** Two lines of 500.00 with 100.00 off the order; `discounts` is what each line recorded. */
+  async function discounted(
+    discounts: readonly (number | undefined)[],
+    tax: { readonly taxMinor: number; readonly taxIncluded?: boolean } = { taxMinor: 0 },
+  ) {
+    const orders = (h.admin.orders as unknown as { readonly orders: OrderController }).orders;
+    const address = { line1: "1 Main St", city: "Cairo", postalCode: "11511", country: "EG" };
+    const onTop = tax.taxIncluded === true ? 0 : tax.taxMinor;
+    const placed = await orders.createFromCheckout({
+      tenantId: HARNESS_TENANT,
+      checkoutRef: "checkout-line-discounts",
+      customerRef: "customer-1",
+      currency: "EGP",
+      items: discounts.map((discountMinor, index) => ({
+        productId: `p-${String(index + 1)}`,
+        name: index === 0 ? "Tee" : "Cap",
+        unitPriceAmountMinor: 50_000,
+        quantity: 1,
+        ...(discountMinor === undefined ? {} : { discountMinor }),
+      })),
+      billingAddress: address,
+      shippingAddress: address,
+      totals: {
+        subtotalMinor: 100_000,
+        ...tax,
+        shippingMinor: 0,
+        discountMinor: 10_000,
+        totalMinor: 90_000 + onTop,
+      },
+    });
+    orderId = String((placed.body as { readonly orderId: string }).orderId);
+    const { body } = await context();
+    const lines = body["lines"] as readonly { readonly name: string; readonly netMinor: number }[];
+    return {
+      estimated: body["estimated"],
+      net: Object.fromEntries(lines.map((line) => [line.name, line.netMinor])),
+    };
+  }
+
+  it("recorded line by line: exact amounts, nothing to check", async () => {
+    expect(await discounted([10_000, 0])).toEqual({
+      estimated: false,
+      net: { Tee: 40_000, Cap: 50_000 },
+    });
+  });
+
+  it("recorded, with a tax added on top: the tax is shared, so still a suggestion", async () => {
+    expect(await discounted([10_000, 0], { taxMinor: 1_260 })).toEqual({
+      estimated: true,
+      net: { Tee: 40_560, Cap: 50_700 },
+    });
+  });
+
+  it("recorded, with the tax inside the prices: exact", async () => {
+    expect(await discounted([10_000, 0], { taxMinor: 1_260, taxIncluded: true })).toEqual({
+      estimated: false,
+      net: { Tee: 40_000, Cap: 50_000 },
+    });
+  });
+
+  it("not recorded: shared in proportion and marked, as before", async () => {
+    expect(await discounted([undefined, undefined])).toEqual({
+      estimated: true,
+      net: { Tee: 45_000, Cap: 45_000 },
+    });
   });
 });
