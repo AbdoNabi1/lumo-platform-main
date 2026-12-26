@@ -4,6 +4,11 @@ import type { IdGenerator, Principal } from "@platform/contracts";
 import { withTransactionRetry, type HoldUnits, type TenantUnitOfWork } from "@platform/inventory";
 import {
   addedLineSnapshot,
+  type AppliedCustomDiscount,
+  type CustomDiscount,
+  customDiscountAmount,
+  customDiscountOf,
+  type CustomDiscountTerms,
   editedLines,
   editedTotals,
   type Order,
@@ -13,6 +18,7 @@ import {
   type OrderItem,
   type OrderRepository,
   type OrderTotalsSnapshot,
+  sameCustomDiscountTerms,
   type StaffDirectoryPort,
 } from "@platform/orders";
 import { logger } from "@platform/utils";
@@ -26,6 +32,7 @@ import {
   type OrderEdits,
   type StockRaise,
 } from "../infrastructure/cross-context/order-edit";
+import type { OrderEditedMail } from "../infrastructure/cross-context/order-edited-notification.adapter";
 import type { AdminGuard } from "./admin-guard";
 import type { AdminResponse } from "./admin-response";
 
@@ -45,6 +52,8 @@ export interface OrderEditChangesInput {
   }[];
   /** Absent: the order's fee stays. */
   readonly shippingMinor?: number | undefined;
+  /** The custom discount. Absent: the present one stays; `null`: it goes. */
+  readonly discount?: CustomDiscountTerms | null | undefined;
 }
 
 export interface OrderEditSaveInput extends OrderEditChangesInput {
@@ -54,6 +63,8 @@ export interface OrderEditSaveInput extends OrderEditChangesInput {
   /** The total staff saw. */
   readonly expectedTotalMinor: number;
   readonly reason: string | null;
+  /** Mail the customer what was saved. Absent: no mail. */
+  readonly notifyCustomer?: boolean | undefined;
 }
 
 /** What the catalog says of an added line now, or the answer that says why it cannot be sold. */
@@ -89,6 +100,8 @@ export interface OrderEditView {
     readonly blockedBy?: EditBlock;
     /** Present when `allowed`: the version a preview answers while the order has not moved. */
     readonly orderVersion?: number;
+    /** Present when `allowed`: the order's custom discount. Its presence tells the web it may give one. */
+    readonly customDiscount?: CustomDiscount | null;
   };
   /** Newest first. `null`: they could not be read, which is not the same as none. */
   readonly edits:
@@ -103,6 +116,9 @@ export interface OrderEditView {
         /** Both present when the fee changed. */
         readonly shippingFrom?: number;
         readonly shippingTo?: number;
+        /** Both present when the custom discount's type, value or reason changed. */
+        readonly customDiscountFrom?: CustomDiscount | null;
+        readonly customDiscountTo?: CustomDiscount | null;
         readonly beforeTotalMinor: number;
         readonly afterTotalMinor: number;
       }[]
@@ -117,6 +133,7 @@ export interface OrderEditAdminControllerDeps {
   readonly products: Pick<ProductController, "get">;
   readonly taxes: TaxCalculationPort;
   readonly staff: StaffDirectoryPort;
+  readonly mail: OrderEditedMail;
   readonly tenantUnitOfWork: TenantUnitOfWork;
   readonly guard: AdminGuard;
   readonly idGenerator: IdGenerator;
@@ -169,6 +186,7 @@ const refuse = (code: QuoteRefusal): { readonly refusal: AdminResponse } => ({
 /** An edit worked out from one reading of the order; nothing of it is stored. */
 interface Quote {
   readonly items: readonly OrderItem[];
+  readonly custom: AppliedCustomDiscount | null;
   readonly totals: OrderTotalsSnapshot;
   readonly hold: readonly HoldUnits[];
 }
@@ -193,6 +211,28 @@ const lower = (input: OrderEditChangesInput) => ({
   })),
 });
 
+/** A custom discount as an answer shows it: without its shares of the lines. */
+const shownDiscount = (custom: AppliedCustomDiscount | null): CustomDiscount | null => {
+  if (custom === null) return null;
+  const { lines: _shares, ...shown } = custom;
+  return shown;
+};
+
+/**
+ * The discount the attempt asked for (without the key: the one the order had) is the one that was saved. Terms that
+ * come to nothing on the saved goods leave none, and a repeat of them is still the same edit.
+ */
+function sameDiscount({ before, after }: OrderEdit, input: OrderEditSaveInput): boolean {
+  const asked = input.discount === undefined ? (before.customDiscount ?? null) : input.discount;
+  const saved = after.customDiscount ?? null;
+  if (sameCustomDiscountTerms(asked, saved)) return true;
+  return (
+    saved === null &&
+    asked !== null &&
+    customDiscountAmount(asked, after.subtotalMinor - after.discountMinor) === 0
+  );
+}
+
 /** Whether a repeat of an attempt asks for what was stored under it. */
 function sameEdit(stored: OrderEdit, input: OrderEditSaveInput): boolean {
   const { before, after } = stored;
@@ -212,7 +252,8 @@ function sameEdit(stored: OrderEdit, input: OrderEditSaveInput): boolean {
           line.quantity === asked.quantity,
       ),
     ) &&
-    (input.shippingMinor === undefined || after.shippingMinor === input.shippingMinor)
+    (input.shippingMinor === undefined || after.shippingMinor === input.shippingMinor) &&
+    sameDiscount(stored, input)
   );
 }
 
@@ -251,7 +292,9 @@ export class OrderEditAdminController {
       return {
         edit: {
           allowed: verdict !== undefined && blockedBy === null,
-          ...(verdict !== undefined && blockedBy === null ? { orderVersion: order.version } : {}),
+          ...(verdict !== undefined && blockedBy === null
+            ? { orderVersion: order.version, customDiscount: customDiscountOf(order) }
+            : {}),
           ...(blockedBy === undefined || blockedBy === null ? {} : { blockedBy }),
         },
         edits,
@@ -336,6 +379,8 @@ export class OrderEditAdminController {
         attemptId,
         lines: outcome.edit.after.lines.length,
       });
+      // Only the call that stored the edit mails it, so a repeat never mails twice.
+      if (input.notifyCustomer === true) this.tell(tenantId, order, outcome.edit);
       return outcomeOf(outcome.edit);
     }
     switch (outcome.reason) {
@@ -347,6 +392,24 @@ export class OrderEditAdminController {
         return this.changed(input);
       case "order_not_found":
         return NOT_FOUND;
+    }
+  }
+
+  /** Never awaited (a mail can take 20 s) and never part of the answer: the edit is committed. */
+  private tell(tenantId: string, order: Order, edit: OrderEdit): void {
+    const failed = (error: unknown): void =>
+      this.log("mailing the customer failed", tenantId, edit.orderId, error);
+    try {
+      void this.deps.mail
+        .edited({
+          tenantId,
+          orderNumber: order.orderNumber.value,
+          customerRef: order.customerRef,
+          edit,
+        })
+        .catch(failed);
+    } catch (error) {
+      failed(error);
     }
   }
 
@@ -400,7 +463,7 @@ export class OrderEditAdminController {
     if (verdict.blockedBy !== null) return blocked(verdict.blockedBy);
     const quoted = await this.quote(tenantId, order, input);
     if ("refusal" in quoted) return quoted.refusal;
-    const { items, totals, hold } = quoted.quote;
+    const { items, custom, totals, hold } = quoted.quote;
     const shortages = await this.deps.tenantUnitOfWork.run(tenantId, (tx) =>
       this.deps.edits.shortages(tenantId, orderId, hold, tx),
     );
@@ -430,6 +493,7 @@ export class OrderEditAdminController {
         }),
         before: totalsOf(before),
         after: totalsOf(totals),
+        customDiscount: shownDiscount(custom),
         differenceMinor: totals.totalMinor - before.totalMinor,
         stopsFulfilment: verdict.stopsFulfilment,
         shortages: named(shortages, items),
@@ -456,24 +520,31 @@ export class OrderEditAdminController {
         quantity: line.quantity,
       });
     }
-    const items = editedLines(order, { lines: input.lines, add });
-    if (typeof items === "string") return refuse(items);
+    const { lines, discount } = input;
+    const edited = editedLines(order, {
+      lines,
+      add,
+      ...(discount === undefined ? {} : { discount }),
+    });
+    if (typeof edited === "string") return refuse(edited);
+    const { items, custom } = edited;
     const shippingMinor = input.shippingMinor ?? old.shippingMinor;
     const kept = new Map(order.items.map((item) => [item.id.toString(), item.quantity]));
     if (
       shippingMinor === old.shippingMinor &&
       items.length === order.items.length &&
-      items.every((item) => kept.get(item.id.toString()) === item.quantity)
+      items.every((item) => kept.get(item.id.toString()) === item.quantity) &&
+      sameCustomDiscountTerms(customDiscountOf(order), custom)
     ) {
       return refuse("NOTHING_CHANGED");
     }
     const tax = await this.taxOf(tenantId, order, items, shippingMinor);
     if (tax === null) return refuse("TOTAL_OUT_OF_RANGE");
-    const totals = editedTotals(order, items, { shippingMinor, tax });
+    const totals = editedTotals(order, items, { shippingMinor, tax, custom });
     if (totals === "TOTAL_OUT_OF_RANGE") return refuse(totals);
     const hold = await this.holdOf(tenantId, stockChangesOf(order.items, items).raise);
     if (hold === null) return refuse("PRODUCT_UNAVAILABLE");
-    return { quote: { items, totals, hold } };
+    return { quote: { items, custom, totals, hold } };
   }
 
   /** `null`: the goods alone are more than an order can hold. A failed calculation throws; it is never "no tax". */
@@ -589,6 +660,12 @@ export class OrderEditAdminController {
       ...(before.shippingMinor === after.shippingMinor
         ? {}
         : { shippingFrom: before.shippingMinor, shippingTo: after.shippingMinor }),
+      ...(sameCustomDiscountTerms(before.customDiscount ?? null, after.customDiscount ?? null)
+        ? {}
+        : {
+            customDiscountFrom: before.customDiscount ?? null,
+            customDiscountTo: after.customDiscount ?? null,
+          }),
       beforeTotalMinor: before.totalMinor,
       afterTotalMinor: after.totalMinor,
     };

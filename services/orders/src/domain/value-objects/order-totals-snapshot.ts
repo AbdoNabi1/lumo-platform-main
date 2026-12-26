@@ -1,4 +1,5 @@
 import { ValueObject } from "@platform/domain";
+import type { CustomDiscountTerms } from "../custom-discount";
 
 /** Phase 2: one discount the order was placed with, as the shopper saw it. */
 export interface OrderDiscountLine {
@@ -6,6 +7,11 @@ export interface OrderDiscountLine {
   readonly code?: string;
   readonly discountClass: string;
   readonly amountMinor: number;
+  /**
+   * Wave 3b-4b: only on the entry staff gave by hand on an edit: its rule, and its share of each line's discount.
+   * Never shown; `customDiscountEntry` says whether it still fits the order.
+   */
+  readonly custom?: CustomDiscountTerms & { readonly lines: Readonly<Record<string, number>> };
 }
 
 interface OrderTotalsSnapshotProps {

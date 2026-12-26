@@ -86,11 +86,13 @@ async function seed(layer: Layer) {
 }
 
 function edit(order: Order, changes: Partial<OrderEditChanges>): Order {
-  const items = editedLines(order, { lines: [], add: [], ...changes });
-  if (typeof items === "string") throw new Error(items);
+  const edited = editedLines(order, { lines: [], add: [], ...changes });
+  if (typeof edited === "string") throw new Error(edited);
+  const { items, custom } = edited;
   const totals = editedTotals(order, items, {
     shippingMinor: 0,
     tax: { taxMinor: 0, included: false },
+    custom,
   });
   if (typeof totals === "string") throw new Error(totals);
   order.applyEdit({ items, totals });
@@ -243,6 +245,7 @@ describe.runIf(url !== undefined)("saveEdited: Postgres only", () => {
     const totals = editedTotals(without, items, {
       shippingMinor: 0,
       tax: { taxMinor: 0, included: false },
+      custom: null,
     });
     if (typeof totals === "string") throw new Error(totals);
     // The stray row is not one of this order's lines, so it is left out of what is applied.

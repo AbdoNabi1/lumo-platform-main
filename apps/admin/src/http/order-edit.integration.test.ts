@@ -208,6 +208,7 @@ describe.runIf(Boolean(databaseUrl))("editing an order on a real database", () =
     readonly lines?: readonly { readonly orderItemId: string; readonly quantity: number }[];
     readonly add?: readonly (Product & { readonly quantity: number })[];
     readonly shippingMinor?: number;
+    readonly discount?: { readonly valueType: "percentage"; readonly value: number };
   }
   const units = (order: Placed, quantity: number): Changes => ({
     lines: [{ orderItemId: order.lineId, quantity }],
@@ -314,6 +315,76 @@ describe.runIf(Boolean(databaseUrl))("editing an order on a real database", () =
     expect((await save()).status).toBe(200);
     expect((await factsOf(order)).edits).toBe(1);
   });
+
+  it("a custom discount: the marker survives the database, older records read, the carrier and the cash ask for it", async () => {
+    const order = await place();
+    const TEN = { valueType: "percentage", value: 10 } as const;
+    expect((await (await prepared(order, { discount: TEN }))()).status).toBe(200);
+    const storedTotals = async () =>
+      (await prisma.order.findUniqueOrThrow({ where: { id: order.orderId } }))
+        .totals as unknown as {
+        readonly discounts: readonly Record<string, unknown>[];
+      };
+    expect((await storedTotals()).discounts).toEqual([
+      {
+        title: "Custom discount",
+        discountClass: "order",
+        amountMinor: 200,
+        custom: { ...TEN, reason: null, lines: { [order.lineId]: 200 } },
+      },
+    ]);
+    const page = async () => (await send("GET", `/orders/${order.orderId}`)).body;
+    const given = { ...TEN, reason: null, amountMinor: 200 };
+    expect(await page()).toMatchObject({
+      edit: { allowed: true, customDiscount: given },
+      edits: [{ customDiscountFrom: null, customDiscountTo: given }],
+    });
+
+    // A record written before this wave has no `customDiscount` key: it still reads, as no discount.
+    const older = { orderId: order.orderId, tenantId };
+    const [row] = await prisma.orderEdit.findMany({ where: older });
+    const without = (snapshot: unknown) => {
+      const { customDiscount: _key, ...rest } = snapshot as Record<string, unknown>;
+      return rest as Record<string, never>;
+    };
+    await prisma.orderEdit.updateMany({
+      where: older,
+      data: { before: without(row?.before), after: without(row?.after) },
+    });
+    const [entry] = (await page())["edits"] as Record<string, unknown>[];
+    expect(entry).toMatchObject({ afterTotalMinor: 1_800 });
+    expect(entry).not.toHaveProperty("customDiscountTo");
+
+    // A second edit works the percentage out again on the new quantity.
+    expect((await (await prepared(order, units(order, 3)))()).status).toBe(200);
+    expect(await consistent(order)).toMatchObject({ total: 2_700, amount: 2_700, held: 3 });
+    expect(await page()).toMatchObject({ edit: { customDiscount: { amountMinor: 300 } } });
+
+    const shipped = await send("POST", `/orders/${order.orderId}/carrier-shipments`, {
+      body: { carrierKey: "bosta" },
+    });
+    expect(shipped.status).toBe(200);
+    expect(carrier.record.createCalls.at(-1)?.request.codAmountMinor).toBe(2_700);
+    const collect = (collectedAmountMinor: number) =>
+      send("POST", `/payment-intents/${order.paymentIntentId}/cod-collection`, {
+        body: { collectedAmountMinor, currency: "EGP" },
+        headers: { "idempotency-key": crypto.randomUUID() },
+      });
+    expect((await collect(3_000)).status).not.toBe(200);
+    expect((await collect(2_700)).status).toBe(200);
+    expect(
+      (
+        await h.admin.orders.markOrderPaid(adminStaff, {
+          tenantId,
+          orderId: order.orderId,
+          paymentRef: order.paymentIntentId,
+        })
+      ).status,
+    ).toBe(200);
+    // The refund suggestion: the line at its price less its whole discount.
+    const context = (await send("GET", `/orders/${order.orderId}/refund-context`)).body;
+    expect(context).toMatchObject({ refundableMinor: 2_700, lines: [{ netMinor: 2_700 }] });
+  }, 60_000);
 
   it("not enough stock, found after the fulfilments were cancelled, rolls all of it back", async () => {
     const order = await place();

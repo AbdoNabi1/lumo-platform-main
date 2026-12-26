@@ -1044,6 +1044,27 @@ export const en = {
     retry: "Try again",
     promotions:
       "Promotions aren't checked again. Each line keeps its discount, and it shrinks if you lower the quantity.",
+    notify: "Send the customer the updated order",
+    notifyHint: "Sent by email, if the customer has one. Your reasons aren't in it.",
+    /** Wave 3b-4b: a discount staff give by hand. */
+    custom: {
+      title: "Discount",
+      add: "Add discount",
+      edit: "Edit",
+      editLabel: "Edit discount",
+      remove: "Remove",
+      removeLabel: "Remove discount",
+      removed: "Removed",
+      undo: "Undo",
+      undoLabel: "Undo removing the discount",
+      defaultName: "Custom discount",
+      takesOff: "Takes off {amount}",
+      follows: "A percentage discount you give follows the products; an amount stays as it is.",
+      amountError: "Enter an amount above 0, up to {max}.",
+      percentError: "Enter a whole number from 1 to 100.",
+      refused: "This discount wasn't accepted. Check it.",
+      nothingLeft: "This discount leaves nothing to collect. Lower it or remove it.",
+    },
     stopsFulfilment: "Preparing this order stops. Start it again after saving.",
     save: "Save",
     saving: "Saving…",
@@ -1086,6 +1107,9 @@ export const en = {
       added: "Added {item} × {count}",
       removed: "Removed {item} × {count}",
       changed: "{item}: {from} → {to}",
+      discountAdded: "Discount added: {name} ({value}), {amount}",
+      discountRemoved: "Discount removed: {name}",
+      discountChanged: "Discount: {from} → {to}",
       shipping: "Shipping fee: {from} → {to}",
       total: "Total: {from} → {to}",
       unavailable: "Edits could not be loaded",
@@ -3743,6 +3767,7 @@ export const en = {
     staffHint: "The emails your team gets.",
     templateNames: {
       order_confirmation: "Order confirmation",
+      order_updated: "Order updated",
       order_canceled: "Order canceled",
       order_refunded: "Order refunded",
       shipping_confirmation: "Shipping confirmation",
@@ -3751,6 +3776,7 @@ export const en = {
     },
     templateHints: {
       order_confirmation: "Sent when a customer places an order.",
+      order_updated: "Sent when you edit an order and choose to tell the customer.",
       order_canceled: "Sent when an order is canceled.",
       order_refunded: "Sent when a refund is issued.",
       shipping_confirmation:

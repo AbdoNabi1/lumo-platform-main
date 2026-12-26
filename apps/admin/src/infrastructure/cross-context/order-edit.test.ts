@@ -220,7 +220,7 @@ describe("OrderEdits.save: the order of its steps", () => {
       quantity: 2,
       discountMinor: 0,
     };
-    const totals = { discountMinor: 0, totalMinor: 100 };
+    const totals = { discountMinor: 0, totalMinor: 100, discounts: [] };
     Object.assign(stored, { items: [{ ...snapshot, ...line() }] });
     Object.assign(stored.totals ?? {}, totals, { totalMinor: 200 });
     const deps = {

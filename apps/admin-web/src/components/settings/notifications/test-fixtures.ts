@@ -148,6 +148,7 @@ export function template(overrides: Partial<TemplateDto> = {}): TemplateDto {
 
 export const TEMPLATES: readonly TemplateDto[] = [
   template(),
+  template({ key: "order_updated" }),
   template({ key: "order_canceled" }),
   template({ key: "order_refunded" }),
   template({ key: "shipping_confirmation" }),

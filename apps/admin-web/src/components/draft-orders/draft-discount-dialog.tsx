@@ -12,7 +12,7 @@ import {
   Label,
 } from "@platform/ui";
 import { MAX_DRAFT_AMOUNT_MINOR, type DraftForm } from "@/lib/orders/draft-orders";
-import { fromMinorUnits, toMinorUnits } from "@/lib/products/money";
+import { fromMinorUnits, toMinorUnits, typedMinorUnits } from "@/lib/products/money";
 import type { Dictionary } from "@/messages/en";
 
 /** Arabic-Indic and Persian digits to ASCII, for a percentage typed on an Arabic keyboard. */
@@ -29,12 +29,18 @@ export function DraftDiscountDialog({
   onApply,
   onClose,
   t,
+  errors,
 }: {
   readonly current: DraftForm["discount"];
   readonly currency: string;
   readonly onApply: (discount: DraftForm["discount"]) => void;
   readonly onClose: () => void;
   readonly t: Dictionary;
+  /**
+   * Wave 3b-4b — the edit of an order asks more: a value above nothing, a reason that is trimmed, and Apply says why
+   * not. Drafts pass none, and keep their rules.
+   */
+  readonly errors?: { readonly fixed: string; readonly percentage: string };
 }) {
   const d = t.draftOrders.editor.discountDialog;
   const [valueType, setValueType] = useState<"fixed" | "percentage">(current?.valueType ?? "fixed");
@@ -46,17 +52,23 @@ export function DraftDiscountDialog({
         : String(current.value),
   );
   const [reason, setReason] = useState(current?.reason ?? "");
+  const [tried, setTried] = useState(false);
+  const strict = errors !== undefined;
   const percent = asciiDigits(text.trim());
   const value =
     valueType === "fixed"
-      ? toMinorUnits(text, currency)
+      ? // an edit reads "10,50" as a mistake, not as 1050
+        strict
+        ? typedMinorUnits(asciiDigits(text), currency)
+        : toMinorUnits(text, currency)
       : /^\d{1,3}$/.test(percent)
         ? Number(percent)
         : null;
   const valid =
     value !== null &&
-    value >= 0 &&
+    value >= (strict ? 1 : 0) &&
     (valueType === "fixed" ? value <= MAX_DRAFT_AMOUNT_MINOR : value <= 100);
+  const problem = tried && !valid ? errors?.[valueType] : undefined;
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent aria-describedby={undefined}>
@@ -84,8 +96,15 @@ export function DraftDiscountDialog({
             inputMode="decimal"
             dir="ltr"
             value={text}
+            aria-invalid={problem === undefined ? undefined : true}
+            aria-describedby={problem === undefined ? undefined : "discount-value-error"}
             onChange={(event) => setText(event.target.value)}
           />
+          {problem !== undefined && (
+            <p id="discount-value-error" className="text-destructive text-xs">
+              {problem}
+            </p>
+          )}
         </div>
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="discount-reason">{d.reason}</Label>
@@ -116,9 +135,16 @@ export function DraftDiscountDialog({
           </Button>
           <Button
             type="button"
-            disabled={!valid}
+            disabled={!strict && !valid}
             onClick={() => {
-              if (value !== null) onApply({ valueType, value, reason });
+              if (strict && !valid) {
+                setTried(true);
+                document.getElementById("discount-value")?.focus();
+                return;
+              }
+              if (value !== null) {
+                onApply({ valueType, value, reason: strict ? reason.trim() : reason });
+              }
               onClose();
             }}
           >

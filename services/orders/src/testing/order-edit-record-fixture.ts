@@ -36,6 +36,7 @@ export const orderEditSnapshotFixture = (
   taxIncluded: false,
   totalMinor: 96_100,
   currency: "EGP",
+  customDiscount: null,
   ...overrides,
 });
 

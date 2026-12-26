@@ -7,6 +7,7 @@
 
 export const TEMPLATE_KEYS = [
   "order_confirmation",
+  "order_updated",
   "order_canceled",
   "order_refunded",
   "shipping_confirmation",

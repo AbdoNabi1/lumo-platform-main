@@ -128,11 +128,21 @@ export type {
   OrderRefundSource,
 } from "./domain/order-refund-record";
 export {
+  customDiscountAmount,
+  customDiscountOf,
+  isCustomDiscountTerms,
+  sameCustomDiscountTerms,
+  type AppliedCustomDiscount,
+  type CustomDiscount,
+  type CustomDiscountTerms,
+} from "./domain/custom-discount";
+export {
   addedLineSnapshot,
   editedLines,
   editedTotals,
   MAX_ORDER_EDIT_LINES,
   MAX_ORDER_EDIT_QUANTITY,
+  type EditedLines,
   type OrderEditAddedLine,
   type OrderEditChanges,
   type OrderEditLine,

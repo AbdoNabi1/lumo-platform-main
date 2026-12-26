@@ -105,9 +105,17 @@ function isTemplateDetail(value: unknown): value is TemplateDetailDto {
   );
 }
 
+/** A template a newer API lists and this page does not know: left out, so that it does not break the page. */
+function isUnknownTemplate(value: unknown): boolean {
+  return isRecord(value) && typeof value["key"] === "string" && !isTemplateKey(value["key"]);
+}
+
+/** The list may hold templates this page does not know; `fetchNotificationTemplates` leaves them out. */
 function isTemplateList(value: unknown): value is { readonly templates: readonly TemplateDto[] } {
   return (
-    isRecord(value) && Array.isArray(value["templates"]) && value["templates"].every(isTemplate)
+    isRecord(value) &&
+    Array.isArray(value["templates"]) &&
+    value["templates"].every((item) => isUnknownTemplate(item) || isTemplate(item))
   );
 }
 
@@ -199,7 +207,10 @@ export async function fetchNotificationTemplates(): Promise<
   FetchResult<readonly TemplateDto[], "templates">
 > {
   const result = await getAdminApi("/api/v1/notifications/templates", isTemplateList);
-  if (result.outcome === "ok") return { outcome: "ok", templates: result.data.templates };
+  if (result.outcome === "ok") {
+    const templates = result.data.templates.filter((template) => isTemplateKey(template.key));
+    return { outcome: "ok", templates };
+  }
   if (result.outcome === "error") return { outcome: "error", message: result.message };
   return result;
 }

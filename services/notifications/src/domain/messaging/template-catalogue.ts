@@ -7,6 +7,7 @@
 
 export const TEMPLATE_KEYS = [
   "order_confirmation",
+  "order_updated",
   "order_canceled",
   "order_refunded",
   "shipping_confirmation",
@@ -61,6 +62,22 @@ export const TEMPLATE_CATALOGUE: Readonly<Record<TemplateKey, TemplateDefinition
       ar: {
         subject: "تم تأكيد طلبك {{order_number}}",
         body: "أهلاً {{customer_name}}،\n\nشكراً لطلبك من {{store_name}}. استلمنا طلبك رقم {{order_number}} وسنخبرك عند شحنه.\n\n{{line_items}}\n\n{{order_totals}}\n\nلأي استفسار، ردّ على هذه الرسالة.",
+      },
+    },
+  },
+  // Wave 3b-4b: staff edited the order and chose to tell the customer.
+  order_updated: {
+    key: "order_updated",
+    audience: "customer",
+    variables: [CUSTOMER_NAME, ORDER_NUMBER, STORE_NAME, ORDER_TOTAL, LINE_ITEMS, ORDER_TOTALS],
+    defaults: {
+      en: {
+        subject: "Order {{order_number}} was updated",
+        body: "Hi {{customer_name}},\n\nWe updated your order {{order_number}} from {{store_name}}. This is your order now:\n\n{{line_items}}\n\n{{order_totals}}\n\nIf something is not right, just reply to this email.",
+      },
+      ar: {
+        subject: "تم تعديل طلبك {{order_number}}",
+        body: "أهلاً {{customer_name}}،\n\nعدّلنا طلبك رقم {{order_number}} من {{store_name}}. طلبك أصبح كالتالي:\n\n{{line_items}}\n\n{{order_totals}}\n\nإذا وجدت أي خطأ، ردّ على هذه الرسالة.",
       },
     },
   },

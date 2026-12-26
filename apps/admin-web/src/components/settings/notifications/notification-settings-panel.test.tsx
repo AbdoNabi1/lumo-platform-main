@@ -194,7 +194,16 @@ describe("NotificationSettingsPanel (Wave 2b)", () => {
     );
   });
 
-  it("lists the five customer notifications and the staff one, each with an Edit link", () => {
+  it.each([
+    ["en", en, "Order updated", "Sent when you edit an order and choose to tell the customer."],
+    ["ar", ar, "تعديل الطلب", "بتتبعت لما تعدّل طلب وتختار تبلّغ العميل."],
+  ])("names the order updated mail in %s", (_locale, messages, name, hint) => {
+    expect.hasAssertions();
+    expect(messages.notificationSettings.templateNames.order_updated).toBe(name);
+    expect(messages.notificationSettings.templateHints.order_updated).toBe(hint);
+  });
+
+  it("lists the six customer notifications and the staff one, each with an Edit link", () => {
     expect.hasAssertions();
     renderPanel();
 
@@ -206,6 +215,7 @@ describe("NotificationSettingsPanel (Wave 2b)", () => {
       .map((item) => item.querySelector("p")?.textContent);
     expect(names).toEqual([
       copy.templateNames.order_confirmation,
+      copy.templateNames.order_updated,
       copy.templateNames.order_canceled,
       copy.templateNames.order_refunded,
       copy.templateNames.shipping_confirmation,

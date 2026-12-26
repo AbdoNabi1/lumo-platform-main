@@ -143,6 +143,26 @@ describe("TemplatedNotifier + TemplatedEmailProvider (Wave 2b)", () => {
     expect(mail.idempotencyKey).toMatch(/:attempt:0$/);
   });
 
+  // Wave 3b-4b (D13): only a real `true` says the tax is inside the prices; stored rows without it read as before.
+  it.each([
+    [true, "Taxes (included): "],
+    [false, "Taxes: "],
+    ["true", "Taxes: "],
+    [1, "Taxes: "],
+    [undefined, "Taxes: "],
+  ])("stored taxIncluded %j reads as %j", async (taxIncluded, label) => {
+    expect.hasAssertions();
+    const { app, sent } = await setup();
+    const orderJson = JSON.stringify({
+      lines: [],
+      taxMinor: 100,
+      totalMinor: 95000,
+      ...(taxIncluded === undefined ? {} : { taxIncluded }),
+    });
+    await app.notifier.execute(request({ variables: { ...orderVars, order_json: orderJson } }));
+    expect(sent[0]?.text).toContain(label);
+  });
+
   it("a retried event never mails twice (idempotent)", async () => {
     expect.hasAssertions();
     const { app, sent } = await setup();

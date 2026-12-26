@@ -28,10 +28,12 @@ const added = (
 function lines(order: Order, change: Partial<Parameters<typeof editedLines>[1]>) {
   const result = editedLines(order, { lines: [], add: [], ...change });
   if (typeof result === "string") throw new Error(result);
-  return result.map((item) => [item.id.toString(), item.quantity, item.discountMinor]);
+  return result.items.map((item) => [item.id.toString(), item.quantity, item.discountMinor]);
 }
-const refusal = (order: Order, change: Partial<Parameters<typeof editedLines>[1]>) =>
-  editedLines(order, { lines: [], add: [], ...change });
+const refusal = (order: Order, change: Partial<Parameters<typeof editedLines>[1]>) => {
+  const result = editedLines(order, { lines: [], add: [], ...change });
+  return typeof result === "string" ? result : result.items;
+};
 const set = (n: number, quantity: number) => ({ orderItemId: id(n), quantity });
 
 describe("editedLines: discounts are kept, never worked out again", () => {
@@ -171,9 +173,9 @@ function totals(
   fee: number,
   tax = noTax,
 ) {
-  const items = editedLines(order, { lines: change, add: [] });
-  if (typeof items === "string") throw new Error(items);
-  return editedTotals(order, items, { shippingMinor: fee, tax });
+  const edited = editedLines(order, { lines: change, add: [] });
+  if (typeof edited === "string") throw new Error(edited);
+  return editedTotals(order, edited.items, { shippingMinor: fee, tax, custom: edited.custom });
 }
 function snapshot(value: ReturnType<typeof editedTotals>): OrderTotalsSnapshot {
   if (typeof value === "string") throw new Error(value);
@@ -251,11 +253,12 @@ describe("editedTotals", () => {
 
 describe("Order.applyEdit", () => {
   const edit = (order: Order) => {
-    const items = editedLines(order, { lines: [set(1, 1)], add: [] });
-    if (typeof items === "string") throw new Error(items);
+    const edited = editedLines(order, { lines: [set(1, 1)], add: [] });
+    if (typeof edited === "string") throw new Error(edited);
+    const { items, custom } = edited;
     return {
       items,
-      totals: snapshot(editedTotals(order, items, { shippingMinor: 0, tax: noTax })),
+      totals: snapshot(editedTotals(order, items, { shippingMinor: 0, tax: noTax, custom })),
     };
   };
 

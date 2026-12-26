@@ -249,6 +249,11 @@ interface Changes {
   readonly lines?: readonly { readonly orderItemId: string; readonly quantity: number }[];
   readonly add?: readonly (Seeded & { readonly quantity: number })[];
   readonly shippingMinor?: number;
+  readonly discount?: {
+    readonly valueType: "fixed" | "percentage";
+    readonly value: number;
+    readonly reason?: string | null;
+  } | null;
 }
 const set = (order: Placed, at: number, quantity: number) => ({
   orderItemId: order.lines[at] ?? "",
@@ -789,7 +794,7 @@ describe("what is refused as asked", () => {
     ["a total above the column", { expectedTotalMinor: 2_147_483_648 }],
     ["an empty reason", { reason: "   " }],
     ["a long reason", { reason: "x".repeat(501) }],
-    ["another field", { notifyCustomer: true }],
+    ["another field", { notify: true }],
   ])("the save refuses %s", async (_name, over) => {
     const order = await place();
     const changes = { lines: [set(order, 0, 1)] };
@@ -1115,6 +1120,7 @@ describe("what the order page is told", () => {
     expect(body["edit"]).toEqual({
       allowed: true,
       orderVersion: (await read(order.orderId)).version,
+      customDiscount: null,
     });
     expect(body["edits"]).toEqual([]);
   });
@@ -1241,6 +1247,199 @@ describe("what the order page is told", () => {
       expect.stringContaining("order edit"),
       expect.objectContaining({ orderId: order.orderId }),
     );
+  });
+});
+
+/** Wave 3b-4b: the one discount staff give by hand. Two tees and a mug are 1,300.00; shipping 50.00. */
+describe("a custom discount", () => {
+  const TEN = { valueType: "percentage", value: 10, reason: null } as const;
+  const goods = () =>
+    place(
+      [
+        { name: "tee", quantity: 2 },
+        { name: "mug", quantity: 1 },
+      ],
+      { shippingMinor: 5_000 },
+    );
+  const given = { ...TEN, amountMinor: 13_000 };
+  const pageEdit = async (order: Placed) =>
+    (await page(order.orderId))["edit"] as Record<string, unknown>;
+  const pageEdits = async (order: Placed) =>
+    (await page(order.orderId))["edits"] as Record<string, unknown>[];
+  const codeOf = async (answer: Promise<HttpAnswer>) => (await answer).body["code"];
+
+  it("is previewed, saved at the same figures, collected as cash and read back without its marker", async () => {
+    const order = await goods();
+    const changes: Changes = { discount: TEN };
+    const seen = await previewed(order, changes);
+    expect(seen).toMatchObject({
+      customDiscount: given,
+      after: { discountMinor: 13_000, totalMinor: 122_000 },
+      differenceMinor: -13_000,
+    });
+    expect(seen.lines).toMatchObject([{ discountMinor: 10_000 }, { discountMinor: 3_000 }]);
+    expect(await pageEdit(order)).toMatchObject({ allowed: true, customDiscount: null });
+
+    expect((await save(order, changes, seen)).status).toBe(200);
+    expect((await asStored(order.orderId)).totals).toEqual(seen.after);
+    expect((await read(order.orderId)).totals?.discounts[0]?.custom).toBeDefined();
+    expect((await page(order.orderId))["totals"]).toMatchObject({
+      discounts: [{}],
+    });
+    expect(
+      ((await page(order.orderId))["totals"] as { discounts: unknown }).discounts,
+    ).toStrictEqual([
+      { title: "Custom discount", code: null, discountClass: "order", amountMinor: 13_000 },
+    ]);
+    expect((await pageEdit(order))["customDiscount"]).toStrictEqual(given);
+    expect(await pageEdits(order)).toMatchObject([
+      { customDiscountFrom: null, customDiscountTo: given, changed: [] },
+    ]);
+    expect(await amountOf(order)).toBe(122_000);
+  });
+
+  it("stays through later edits, is named on the timeline only when its terms change, and can be removed", async () => {
+    const order = await goods();
+    await edit(order, { discount: { ...TEN, reason: "  Loyal  " } });
+    const loyal = { ...given, reason: "Loyal" };
+    expect((await pageEdit(order))["customDiscount"]).toEqual(loyal);
+
+    await edit(order, { lines: [set(order, 0, 3)] }, { attemptId: B });
+    expect((await pageEdit(order))["customDiscount"]).toEqual({ ...loyal, amountMinor: 18_000 });
+    expect((await pageEdits(order))[0]).not.toHaveProperty("customDiscountFrom");
+    expect((await pageEdits(order))[0]).not.toHaveProperty("customDiscountTo");
+
+    const C = "cccccccc-0000-4000-8000-00000000000c";
+    await edit(order, { discount: null }, { attemptId: C });
+    expect((await pageEdit(order))["customDiscount"]).toBeNull();
+    expect((await pageEdits(order))[0]).toMatchObject({
+      customDiscountFrom: { ...loyal, amountMinor: 18_000 },
+      customDiscountTo: null,
+    });
+    expect((await asStored(order.orderId)).totals).toMatchObject({
+      discountMinor: 0,
+      totalMinor: 185_000,
+    });
+  });
+
+  it("a change of the value, the type or the reason alone is an edit; asking for what is there is not", async () => {
+    const order = await goods();
+    expect(await codeOf(preview(order, { discount: null }))).toBe("NOTHING_CHANGED");
+    await edit(order, { discount: TEN });
+    expect(await codeOf(preview(order, { discount: TEN }))).toBe("NOTHING_CHANGED");
+    for (const discount of [
+      { ...TEN, value: 11 },
+      { ...TEN, reason: "Loyal" },
+      { valueType: "fixed", value: 13_000 } as const,
+      null,
+    ]) {
+      expect((await preview(order, { discount })).status).toBe(200);
+    }
+  });
+
+  it("the tax is asked for on what is left after it", async () => {
+    const order = await goods();
+    const calculate = vi.spyOn(CheckoutTaxCalculationAdapter.prototype, "calculate");
+    await previewed(order, { discount: TEN });
+    expect(calculate.mock.lastCall?.[5]).toEqual({ orderMinor: 13_000, shippingMinor: 0 });
+  });
+
+  it("100% leaves the shipping fee to pay, and nothing without one", async () => {
+    const all = { discount: { valueType: "percentage", value: 100 } } as const;
+    expect(await codeOf(preview(await place(), all))).toBe("TOTAL_OUT_OF_RANGE");
+    expect(await previewed(await goods(), all)).toMatchObject({ after: { totalMinor: 5_000 } });
+  });
+
+  it("an order that changed under the preview is answered with a new one, discount and all", async () => {
+    const order = await goods();
+    const changes: Changes = { discount: TEN };
+    const seen = await previewed(order, changes);
+    await edit(order, { shippingMinor: 6_000 }, { attemptId: B });
+    expect(await save(order, changes, seen)).toMatchObject({
+      status: 409,
+      body: {
+        code: "ORDER_EDIT_CHANGED",
+        preview: { customDiscount: given, after: { totalMinor: 123_000 } },
+      },
+    });
+  });
+
+  it("a repeat of the attempt asks for the stored terms, or it is refused", async () => {
+    const order = await goods();
+    const changes: Changes = { discount: TEN };
+    const seen = await previewed(order, changes);
+    const first = await save(order, changes, seen);
+    expect(first.status).toBe(200);
+    expect(await save(order, changes, seen)).toEqual(first);
+    for (const other of [
+      { discount: { ...TEN, value: 11 } },
+      { discount: { ...TEN, reason: "other" } },
+      { discount: { valueType: "fixed", value: 13_000 } as const },
+      { discount: null },
+      // Without the key it asks for an edit that leaves the discount as it was: the stored one added it.
+      { shippingMinor: 5_000 },
+    ]) {
+      expect(await codeOf(save(order, other, seen))).toBe("ORDER_EDIT_MISMATCH");
+    }
+  });
+
+  it("a repeat of an edit that left the discount alone is answered, also when it now comes to nothing", async () => {
+    const free = await seed("cap", { sku: "gift", price: 0 });
+    const order = await goods();
+    await edit(order, { discount: TEN });
+    const changes: Changes = { lines: [set(order, 0, 3)] };
+    const seen = await previewed(order, changes);
+    const first = await save(order, changes, seen, { attemptId: B });
+    expect(first.status).toBe(200);
+    expect(await save(order, changes, seen, { attemptId: B })).toEqual(first);
+
+    // Only a free line and the fee are left, so 10% is no discount at all.
+    const C = "cccccccc-0000-4000-8000-00000000000c";
+    const dropped: Changes = {
+      lines: [set(order, 0, 0), set(order, 1, 0)],
+      add: [add(free)],
+    };
+    const last = await previewed(order, dropped);
+    expect(last).toMatchObject({ customDiscount: null, after: { totalMinor: 5_000 } });
+    const answered = await save(order, dropped, last, { attemptId: C });
+    expect(answered.status).toBe(200);
+    expect(await save(order, dropped, last, { attemptId: C })).toEqual(answered);
+    expect((await pageEdits(order))[0]).toMatchObject({ customDiscountTo: null });
+  });
+
+  it.each([
+    ["nothing", { valueType: "fixed", value: 0 }],
+    ["above the merchant's limit", { valueType: "fixed", value: 10_000_001 }],
+    ["over 100%", { valueType: "percentage", value: 101 }],
+    ["a fraction", { valueType: "percentage", value: 1.5 }],
+    ["an unknown type", { valueType: "half", value: 1 }],
+    ["a blank reason", { valueType: "fixed", value: 1, reason: "   " }],
+    ["a long reason", { valueType: "fixed", value: 1, reason: "x".repeat(256) }],
+    ["an amount of the client's", { valueType: "fixed", value: 1, amountMinor: 1 }],
+    ["not an object", "10%"],
+  ])("refuses %s", async (_name, discount) => {
+    const order = await goods();
+    const changes = { discount } as unknown as Changes;
+    expect((await preview(order, changes)).status).toBe(422);
+    const seen = await previewed(order, { lines: [set(order, 0, 1)] });
+    expect((await save(order, changes, seen)).status).toBe(422);
+    expect(await amountOf(order)).toBe(order.total);
+  });
+
+  it("counts a reason in characters", async () => {
+    const reason = "😀".repeat(255);
+    const order = await goods();
+    expect(await previewed(order, { discount: { ...TEN, reason } })).toMatchObject({
+      customDiscount: { reason },
+    });
+  });
+
+  it("is not told to someone who may not edit, nor about an order that cannot be", async () => {
+    const order = await goods();
+    await edit(order, { discount: TEN });
+    expect((await page(order.orderId, { role: "viewer" }))["edit"]).toEqual({ allowed: false });
+    expect((await collect(order, 122_000)).status).toBe(200);
+    expect(await pageEdit(order)).not.toHaveProperty("customDiscount");
   });
 });
 

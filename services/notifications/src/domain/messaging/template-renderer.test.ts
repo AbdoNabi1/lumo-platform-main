@@ -31,6 +31,52 @@ function render(overrides: Partial<Parameters<typeof renderTemplate>[0]> = {}) {
   });
 }
 
+/** Wave 3b-4b: the mail a customer gets when staff edit their order. */
+describe("the order_updated template", () => {
+  const variables = { order_number: "#1042", customer_name: "Sara", store_name: "Nusuj" };
+  const updated = (locale: "en" | "ar") => {
+    const definition = TEMPLATE_CATALOGUE.order_updated;
+    return renderTemplate({
+      subject: definition.defaults[locale].subject,
+      body: definition.defaults[locale].body,
+      locale,
+      storeName: "Nusuj",
+      variables,
+      catalogueVariables: definition.variables,
+    });
+  };
+
+  it("is a customer mail with the order's lines and totals", () => {
+    expect.hasAssertions();
+    const definition = TEMPLATE_CATALOGUE.order_updated;
+    expect(definition.audience).toBe("customer");
+    expect(definition.variables.map((variable) => variable.name)).toEqual([
+      "customer_name",
+      "order_number",
+      "store_name",
+      "order_total",
+      "line_items",
+      "order_totals",
+    ]);
+  });
+
+  it("says in English and in Arabic that the order was updated", () => {
+    expect.hasAssertions();
+    expect(definitionOf("en")).toEqual({
+      subject: "Order {{order_number}} was updated",
+      body: "Hi {{customer_name}},\n\nWe updated your order {{order_number}} from {{store_name}}. This is your order now:\n\n{{line_items}}\n\n{{order_totals}}\n\nIf something is not right, just reply to this email.",
+    });
+    expect(definitionOf("ar")).toEqual({
+      subject: "تم تعديل طلبك {{order_number}}",
+      body: "أهلاً {{customer_name}}،\n\nعدّلنا طلبك رقم {{order_number}} من {{store_name}}. طلبك أصبح كالتالي:\n\n{{line_items}}\n\n{{order_totals}}\n\nإذا وجدت أي خطأ، ردّ على هذه الرسالة.",
+    });
+    expect(updated("en").subject).toBe("Order #1042 was updated");
+    expect(updated("ar").subject).toBe("تم تعديل طلبك #1042");
+    expect([...updated("en").unknownVariables, ...updated("ar").unknownVariables]).toEqual([]);
+  });
+  const definitionOf = (locale: "en" | "ar") => TEMPLATE_CATALOGUE.order_updated.defaults[locale];
+});
+
 describe("renderTemplate", () => {
   it("escapes a <script> in a product name inside the line-items block", () => {
     expect.hasAssertions();
@@ -50,6 +96,23 @@ describe("renderTemplate", () => {
     expect(rendered.html).not.toContain("<b>x</b>");
     expect(rendered.html).toContain("&quot;&gt;&lt;b&gt;x&lt;/b&gt;");
     expect(rendered.html).toContain("a&amp;b");
+  });
+
+  it("labels a tax that is inside the prices as included, in both languages", () => {
+    expect.hasAssertions();
+    const taxed: OrderBlockData = { ...order, taxMinor: 100 };
+    const inside: OrderBlockData = { ...taxed, taxIncluded: true };
+    expect(render({ order: inside }).text).toContain("Taxes (included): ");
+    expect(render({ order: inside, locale: "ar" }).text).toContain("الضرائب (ضمن الأسعار): ");
+    expect(render({ order: taxed }).text).toContain("Taxes: ");
+    expect(render({ order: taxed, locale: "ar" }).text).toContain("الضرائب: ");
+  });
+
+  it("says nothing of a tax inside the prices that comes to 0", () => {
+    expect.hasAssertions();
+    const none: OrderBlockData = { ...order, taxMinor: 0 };
+    expect(render({ order: { ...none, taxIncluded: true } }).text).not.toContain("Taxes");
+    expect(render({ order: none }).text).toContain("Taxes: ");
   });
 
   it("treats the merchant's own body as plain text, never HTML", () => {

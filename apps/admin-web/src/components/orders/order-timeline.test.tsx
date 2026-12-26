@@ -392,3 +392,82 @@ describe("OrderTimeline — edits (wave 3b-4a)", () => {
     expect(said).toContain(`الإجمالي: من ${money(170_000, "ar")} لـ ${money(145_000, "ar")}`);
   });
 });
+
+describe("OrderTimeline — the discount given by hand (wave 3b-4b)", () => {
+  const terms = (
+    valueType: "fixed" | "percentage",
+    value: number,
+    reason: string | null,
+    amountMinor: number,
+  ) => ({ valueType, value, reason, amountMinor });
+  const tenth = terms("percentage", 10, "Loyal", 5_000);
+  const flat = terms("fixed", 2_500, null, 2_500);
+  const edit = (over: Partial<OrderEditRecordDto> = {}): OrderEditRecordDto => ({
+    at: new Date(2026, 9, 9, 20, 30).toISOString(),
+    staffName: "Ahmed",
+    reason: null,
+    added: [],
+    removed: [],
+    changed: [],
+    beforeTotalMinor: 80_000,
+    afterTotalMinor: 75_000,
+    ...over,
+  });
+  /** What the edit's entry says between its title and its total. */
+  const said = (over: Partial<OrderEditRecordDto>, locale: "en" | "ar" = "en") => {
+    const t = locale === "en" ? en : ar;
+    render(
+      <OrderTimeline
+        history={[]}
+        totalMinor={75_000}
+        currency="EGP"
+        paymentProvider="cod"
+        edits={[edit(over)]}
+        t={t}
+        locale={locale}
+      />,
+    );
+    const entry = screen.getByRole("listitem");
+    return [...entry.querySelectorAll("p")].slice(1, -2).map((p) => p.textContent);
+  };
+  const money = (minor: number, locale: "en" | "ar" = "en") =>
+    isolateName(formatCurrency(locale, minor, "EGP"));
+  const named = (name: string, value: string) => `${isolateName(name)} (${value})`;
+  const percent = isolateName("10%");
+
+  it("added: its name, value and what it took off", () => {
+    expect.hasAssertions();
+    expect(said({ customDiscountFrom: null, customDiscountTo: tenth })).toEqual([
+      `Discount added: ${named("Loyal", percent)}, ${money(5_000)}`,
+    ]);
+  });
+
+  it("removed: its name, the default one without a reason", () => {
+    expect.hasAssertions();
+    expect(said({ customDiscountFrom: flat, customDiscountTo: null })).toEqual([
+      `Discount removed: ${isolateName("Custom discount")}`,
+    ]);
+  });
+
+  it("changed: from one to the other", () => {
+    expect.hasAssertions();
+    expect(said({ customDiscountFrom: flat, customDiscountTo: tenth })).toEqual([
+      `Discount: ${named("Custom discount", money(2_500))} → ${named("Loyal", percent)}`,
+    ]);
+  });
+
+  it.each([
+    ["an older record, or one that kept the discount", {}],
+    ["none before and none after", { customDiscountFrom: null, customDiscountTo: null }],
+  ])("%s: nothing about a discount", (_name, over) => {
+    expect.hasAssertions();
+    expect(said(over)).toEqual([]);
+  });
+
+  it("in Arabic", () => {
+    expect.hasAssertions();
+    expect(said({ customDiscountFrom: null, customDiscountTo: flat }, "ar")).toEqual([
+      `ضاف خصم: ${named("خصم مخصص", money(2_500, "ar"))}، ${money(2_500, "ar")}`,
+    ]);
+  });
+});

@@ -23,6 +23,7 @@ export interface InvoiceDraft {
     readonly discountMinor: number;
     readonly shippingMinor: number;
     readonly taxMinor: number | null;
+    readonly taxIncluded: boolean;
     readonly totalMinor: number;
   };
 }
@@ -87,7 +88,9 @@ export class DraftInvoiceNotificationAdapter {
             subtotalMinor: draft.totals.subtotalMinor,
             discountMinor: draft.totals.discountMinor,
             shippingMinor: draft.totals.shippingMinor,
-            ...(draft.totals.taxMinor === null ? {} : { taxMinor: draft.totals.taxMinor }),
+            ...(draft.totals.taxMinor === null
+              ? {}
+              : { taxMinor: draft.totals.taxMinor, taxIncluded: draft.totals.taxIncluded }),
             totalMinor: draft.totals.totalMinor,
           }),
         },
