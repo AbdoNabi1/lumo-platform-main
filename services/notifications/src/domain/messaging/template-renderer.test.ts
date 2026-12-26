@@ -52,6 +52,16 @@ describe("renderTemplate", () => {
     expect(rendered.html).toContain("a&amp;b");
   });
 
+  it("labels a tax that is inside the prices as included, in both languages", () => {
+    expect.hasAssertions();
+    const taxed: OrderBlockData = { ...order, taxMinor: 100 };
+    const inside: OrderBlockData = { ...taxed, taxIncluded: true };
+    expect(render({ order: inside }).text).toContain("Taxes (included): ");
+    expect(render({ order: inside, locale: "ar" }).text).toContain("الضرائب (ضمن الأسعار): ");
+    expect(render({ order: taxed }).text).toContain("Taxes: ");
+    expect(render({ order: taxed, locale: "ar" }).text).toContain("الضرائب: ");
+  });
+
   it("treats the merchant's own body as plain text, never HTML", () => {
     expect.hasAssertions();
     const rendered = render({ body: "<h1>Hi</h1> {{customer_name}}\nline two" });

@@ -58,6 +58,7 @@ function parseOrderBlock(
       discountMinor?: unknown;
       shippingMinor?: unknown;
       taxMinor?: unknown;
+      taxIncluded?: unknown;
       totalMinor?: unknown;
     };
     if (!Array.isArray(data.lines)) return undefined;
@@ -89,6 +90,7 @@ function parseOrderBlock(
     if (discount !== undefined) block.discountMinor = discount;
     if (shipping !== undefined) block.shippingMinor = shipping;
     if (tax !== undefined) block.taxMinor = tax;
+    if (data.taxIncluded === true) block.taxIncluded = true;
     if (total !== undefined) block.totalMinor = total;
     return block;
   } catch {

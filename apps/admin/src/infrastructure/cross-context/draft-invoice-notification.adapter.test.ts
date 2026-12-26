@@ -17,6 +17,7 @@ const draft: InvoiceDraft = {
     discountMinor: 0,
     shippingMinor: 5000,
     taxMinor: null,
+    taxIncluded: false,
     totalMinor: 95000,
   },
 };
@@ -66,6 +67,29 @@ describe("DraftInvoiceNotificationAdapter", () => {
       path: "/c/SECRET-TOKEN",
     });
     expect(requests[0]).toMatchObject({ recipientRef: "draft:d-1" });
+  });
+
+  it("says the tax is inside the prices only when the draft's is", async () => {
+    expect.hasAssertions();
+    const { notifier, requests } = fakeNotifier();
+    const adapter = new DraftInvoiceNotificationAdapter(notifier);
+    for (const [linkId, taxIncluded] of [
+      ["link-7", true],
+      ["link-8", false],
+    ] as const) {
+      await adapter.sendInvoice({
+        tenantId: "t1",
+        draft: { ...draft, totals: { ...draft.totals, taxMinor: 11_667, taxIncluded } },
+        linkId,
+        url: LINK,
+        path: "/c/SECRET-TOKEN",
+      });
+    }
+    const stored = requests.map(
+      (request) => JSON.parse(request.variables["order_json"] ?? "{}") as Record<string, unknown>,
+    );
+    expect(stored[0]?.["taxIncluded"]).toBe(true);
+    expect(stored[1]).not.toHaveProperty("taxIncluded");
   });
 
   it("with no email at all nothing is sent", async () => {

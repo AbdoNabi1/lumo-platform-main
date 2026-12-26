@@ -27,6 +27,8 @@ export interface OrderBlockData {
   readonly discountMinor?: number;
   readonly shippingMinor?: number;
   readonly taxMinor?: number;
+  /** The tax is inside the prices: its row says so, as it is not part of the sum. */
+  readonly taxIncluded?: boolean;
   readonly totalMinor?: number;
 }
 
@@ -120,6 +122,7 @@ const LABELS: Readonly<
       discount: string;
       shipping: string;
       tax: string;
+      taxIncluded: string;
       total: string;
       qty: string;
     }
@@ -130,6 +133,7 @@ const LABELS: Readonly<
     discount: "Discount",
     shipping: "Shipping",
     tax: "Taxes",
+    taxIncluded: "Taxes (included)",
     total: "Total",
     qty: "Qty",
   },
@@ -138,6 +142,7 @@ const LABELS: Readonly<
     discount: "الخصم",
     shipping: "الشحن",
     tax: "الضرائب",
+    taxIncluded: "الضرائب (ضمن الأسعار)",
     total: "الإجمالي",
     qty: "الكمية",
   },
@@ -182,7 +187,7 @@ function totalsBlock(order: OrderBlockData, locale: TemplateLocale): Block {
     add(labels.discount, -order.discountMinor);
   }
   add(labels.shipping, order.shippingMinor);
-  add(labels.tax, order.taxMinor);
+  add(order.taxIncluded === true ? labels.taxIncluded : labels.tax, order.taxMinor);
   add(labels.total, order.totalMinor, true);
   if (entries.length === 0) return { html: "", text: "" };
   const html =

@@ -18,11 +18,15 @@ export interface MailTotals {
   readonly discountMinor?: number;
   readonly shippingMinor?: number;
   readonly taxMinor?: number;
+  /** True when the tax is inside the prices: it is shown, but it is not part of the sum. */
+  readonly taxIncluded?: boolean;
   readonly totalMinor: number;
 }
 
+/** `taxIncluded` is kept only when it is true: rows without it read as they always did. */
 export function orderJson(lines: readonly MailLine[], totals: MailTotals): string {
-  return JSON.stringify({ lines, ...totals });
+  const { taxIncluded, ...amounts } = totals;
+  return JSON.stringify({ lines, ...amounts, ...(taxIncluded === true ? { taxIncluded } : {}) });
 }
 
 export function orderMailVariables(order: Order): Record<string, string> {
@@ -46,8 +50,10 @@ export function orderMailVariables(order: Order): Record<string, string> {
         : {
             subtotalMinor: totals.subtotalMinor,
             discountMinor: totals.discountMinor,
-            shippingMinor: totals.shippingMinor,
+            // What the shopper pays for shipping, so that the rows add up to the total.
+            shippingMinor: totals.shippingMinor - totals.shippingDiscountMinor,
             taxMinor: totals.taxMinor,
+            taxIncluded: totals.taxIncluded,
           }),
     }),
   };
