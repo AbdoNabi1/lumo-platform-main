@@ -205,6 +205,7 @@ export default async function OrderDetailPage({ params }: OrderDetailPageProps) 
               canComment={permissions.canComment}
               refunds={order.refunds ?? []}
               items={order.items}
+              edits={order.edits}
             />
 
             <OrderAdvancedSection
