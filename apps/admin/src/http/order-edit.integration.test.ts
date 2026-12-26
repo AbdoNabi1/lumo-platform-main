@@ -2,9 +2,13 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import type { ProductController } from "@platform/catalog";
 import type { Database } from "@platform/db";
 import { createTestPrismaClient } from "@platform/db/testing";
-import type { FulfillmentController } from "@platform/fulfillment";
+import {
+  PrismaFulfillmentOrderRepository,
+  type FulfillmentController,
+} from "@platform/fulfillment";
 import type { InventoryController } from "@platform/inventory";
 import { PrismaOrderEditRepository } from "@platform/orders";
+import { PrismaPaymentIntentRepository } from "@platform/payments";
 import { InMemoryCarrierCredentialVault, type ShippingController } from "@platform/shipping";
 import { fakeRegistration } from "@platform/shipping/testing";
 import { logger } from "@platform/utils";
@@ -467,6 +471,66 @@ describe.runIf(Boolean(databaseUrl))("editing an order on a real database", () =
     });
     expect(seen).toEqual(BOTH);
   }, 120_000);
+
+  const confirmCash = (order: Placed) =>
+    send("POST", `/payment-intents/${order.paymentIntentId}/cod-collection`, {
+      body: { collectedAmountMinor: TOTAL, currency: "EGP" },
+      headers: { "idempotency-key": crypto.randomUUID() },
+    }).catch(() => ({ status: 409 }));
+  /** One unit less and the fee raised by its price: the order's total stays. */
+  const sameTotal = (order: Placed): Changes => ({ ...units(order, 1), shippingMinor: UNIT });
+  const paymentOf = async ({ paymentIntentId }: Placed) =>
+    (await prisma.paymentIntent.findUniqueOrThrow({ where: { id: paymentIntentId } })).status;
+
+  it("keeping the total, with the cash confirmed in the middle of the edit: the edit is refused", async () => {
+    const order = await place();
+    const save = await prepared(order, sameTotal(order));
+    let confirming: Promise<{ readonly status: number }> | undefined;
+    const stopWork = PrismaFulfillmentOrderRepository.prototype.save;
+    // The edit has read the payment and not written it: hold it here until the confirmation got through.
+    vi.spyOn(PrismaFulfillmentOrderRepository.prototype, "save").mockImplementationOnce(
+      async function (this: PrismaFulfillmentOrderRepository, ...args) {
+        confirming = confirmCash(order);
+        await vi.waitFor(async () => expect(await paymentOf(order)).not.toBe("created"), 3_000);
+        return stopWork.apply(this, args);
+      },
+    );
+
+    const answer = await save();
+
+    expect((await confirming)?.status).toBe(200);
+    expect(answer).toMatchObject({
+      status: 409,
+      body: { code: "ORDER_NOT_EDITABLE", blockedBy: "payment" },
+    });
+    expect(await consistent(order)).toMatchObject({ ...UNTOUCHED, payment: "captured" });
+  }, 30_000);
+
+  it("keeping the total, saved in the middle of a cash confirmation: the confirmation is refused", async () => {
+    const order = await place();
+    const save = await prepared(order, sameTotal(order));
+    let saved: HttpAnswer | undefined;
+    const write = PrismaPaymentIntentRepository.prototype.save;
+    // The confirmation has read the payment and not written it.
+    vi.spyOn(PrismaPaymentIntentRepository.prototype, "save").mockImplementationOnce(
+      async function (this: PrismaPaymentIntentRepository, ...args) {
+        saved = await save();
+        return write.apply(this, args);
+      },
+    );
+
+    const collected = await confirmCash(order);
+
+    expect(saved?.status).toBe(200);
+    expect([200, 404]).not.toContain(collected.status);
+    expect(await consistent(order)).toMatchObject({
+      total: TOTAL,
+      lines: 1,
+      held: 1,
+      payment: "created",
+      edits: 1,
+    });
+  }, 30_000);
 
   it("against a second edit: one is saved and the other is told that the order changed", async () => {
     const seen = await race(async (after, first) => {

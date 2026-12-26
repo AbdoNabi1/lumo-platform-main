@@ -82,7 +82,12 @@ interface EditedLineChange {
 
 /** What the order page is told about editing. For staff only: the reason never reaches the customer. */
 export interface OrderEditView {
-  readonly edit: { readonly allowed: boolean; readonly blockedBy?: EditBlock };
+  readonly edit: {
+    readonly allowed: boolean;
+    readonly blockedBy?: EditBlock;
+    /** Present when `allowed`: the version a preview answers while the order has not moved. */
+    readonly orderVersion?: number;
+  };
   /** Newest first. `null`: they could not be read, which is not the same as none. */
   readonly edits:
     | readonly {
@@ -244,6 +249,7 @@ export class OrderEditAdminController {
       return {
         edit: {
           allowed: verdict !== undefined && blockedBy === null,
+          ...(verdict !== undefined && blockedBy === null ? { orderVersion: order.version } : {}),
           ...(blockedBy === undefined || blockedBy === null ? {} : { blockedBy }),
         },
         edits,

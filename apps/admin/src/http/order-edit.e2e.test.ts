@@ -501,13 +501,14 @@ describe("what a save does", () => {
     ]);
   });
 
-  it("a change that leaves the total leaves the payment alone", async () => {
+  it("a change that keeps the total still writes the payment, at the same sum", async () => {
     const order = await place();
     const before = (await h.intentOf(order.paymentIntentId)).version;
     const changes = { lines: [set(order, 0, 1)], shippingMinor: TEE };
     await edit(order, changes);
     expect(await amountOf(order)).toBe(order.total);
-    expect((await h.intentOf(order.paymentIntentId)).version).toBe(before);
+    // The write is what a cash confirmation in the middle of the edit runs into.
+    expect((await h.intentOf(order.paymentIntentId)).version).toBe(before + 1);
     expect((await asStored(order.orderId)).totals).toMatchObject({ shippingMinor: TEE });
   });
 
@@ -1103,8 +1104,22 @@ describe("what the order page is told", () => {
   it("an unpaid cash order may be edited, and has no edit yet", async () => {
     const order = await place();
     const body = await page(order.orderId);
-    expect(body["edit"]).toEqual({ allowed: true });
+    expect(body["edit"]).toEqual({
+      allowed: true,
+      orderVersion: (await read(order.orderId)).version,
+    });
     expect(body["edits"]).toEqual([]);
+  });
+
+  it("the page's order version is the preview's, and it moves with an edit", async () => {
+    const order = await place();
+    const versionOnPage = async () =>
+      ((await page(order.orderId))["edit"] as { orderVersion?: number }).orderVersion;
+    const changes = { lines: [set(order, 0, 1)] };
+    const first = await versionOnPage();
+    expect(first).toBe((await previewed(order, changes)).orderVersion);
+    await edit(order, changes);
+    expect(await versionOnPage()).toBeGreaterThan(first ?? Number.POSITIVE_INFINITY);
   });
 
   it("someone who may not edit is offered nothing and told no reason", async () => {

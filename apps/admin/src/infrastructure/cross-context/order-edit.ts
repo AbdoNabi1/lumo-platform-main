@@ -297,10 +297,10 @@ export class OrderEdits {
       createdAt: this.deps.clock.now(),
     };
     order.applyEdit({ items: input.items, totals: input.totals });
-    if (input.totals.totalMinor !== old.totalMinor) {
-      payment.reprice(order.totalAmount());
-      await this.deps.payments.saveRepriced(payment, tenantId, tx);
-    }
+    // Also when the total stays: the write's version check is what refuses this edit when the cash is confirmed
+    // meanwhile, and the confirmation when this commits first.
+    payment.reprice(order.totalAmount());
+    await this.deps.payments.saveRepriced(payment, tenantId, tx);
     await this.deps.orders.saveEdited(order, tenantId, tx);
     if (!(await this.deps.edits.insertIfAbsent(edit, tenantId, tx))) {
       throw new Error("the edit was stored by another transaction");
