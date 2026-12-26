@@ -80,6 +80,30 @@ export class InventoryItem extends AggregateRoot<InventoryItemProps> {
     this.recordAdjustment("reserved", eventId, occurredAt);
   }
 
+  /** Holds `quantity` MORE units under a reservation, which keeps its identity (one hold per row and order). */
+  increaseReservation(
+    reservationId: string,
+    quantity: number,
+    eventId: string,
+    occurredAt: Date,
+  ): void {
+    const index = this.props.reservations.findIndex((r) => r.id.toString() === reservationId);
+    const reservation = this.props.reservations[index];
+    if (reservation === undefined) throw new BusinessRuleError("Reservation not found");
+    const total = Quantity.create(reservation.quantity.value + quantity);
+    if (!Number.isInteger(quantity) || quantity < 1 || !total.ok) {
+      throw new BusinessRuleError("Reserve quantity must be a positive integer");
+    }
+    // Throws when not that many are available, before anything changed.
+    this.props.stockLevel = this.props.stockLevel.reserve(quantity);
+    this.props.reservations[index] = Reservation.create(
+      reservation.id,
+      total.value,
+      reservation.reference,
+    );
+    this.recordAdjustment("reserved", eventId, occurredAt);
+  }
+
   releaseReservation(reservationId: string, eventId: string, occurredAt: Date): void {
     const reservation = this.props.reservations.find((r) => r.id.toString() === reservationId);
     if (reservation === undefined) {

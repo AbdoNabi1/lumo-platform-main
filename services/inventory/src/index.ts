@@ -11,6 +11,15 @@ export { WarehouseController } from "./interfaces/warehouse.controller";
 export type { ControllerResponse } from "./interfaces/presenter";
 export type { WarehouseOutput } from "./application/warehouse.use-cases";
 export { InventoryItem } from "./domain/inventory-item";
+export { pickLocation, type LocationLevel } from "./domain/pick-location";
+export {
+  HoldOrderUnits,
+  StockShortageError,
+  type HoldOrderUnitsDeps,
+  type HoldOrderUnitsInput,
+  type HoldUnits,
+  type StockShortage,
+} from "./application/hold-order-units.use-case";
 export type { InventoryItemRepository } from "./domain/inventory-item-repository";
 export type {
   InventoryAdjustmentLog,
