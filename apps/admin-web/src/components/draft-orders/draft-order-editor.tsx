@@ -290,15 +290,7 @@ export function DraftOrderEditor({
   const title = saved === null ? e.newTitle : <bdi dir="ltr">{`#${saved.draftNumber}`}</bdi>;
   const orderNumber = saved?.order?.orderNumber ?? null;
   return (
-    <div
-      className="mx-auto flex w-full max-w-6xl flex-col gap-6"
-      // A press on a button would first leave a quantity box, which puts its last number back and
-      // releases the hold: an emptied "35" would be saved as the "3" passed on the way. Keep the focus.
-      onMouseDownCapture={(event) => {
-        if (refusedQuantities.current.size === 0) return;
-        if ((event.target as Element).closest("button") !== null) event.preventDefault();
-      }}
-    >
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-6">
       <div className="flex flex-wrap items-center gap-3">
         <Button variant="ghost" size="sm" asChild className="-ms-2">
           <Link href="/draft-orders">

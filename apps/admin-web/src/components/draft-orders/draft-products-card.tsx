@@ -188,8 +188,9 @@ function quantityOf(text: string): number | null {
  * A quantity the merchant can clear and retype, in any digit script (a text field: a number field
  * drops Arabic-Indic digits): only whole numbers 1–9999 reach the form. Any other text ("3.5",
  * "3,5", "0") stays in the box with its message, and `onRefused` holds the save. An emptied box holds
- * the save too, without a message, until leaving it brings the last quantity back. There is no
- * `maxLength`: the browser would cut a long paste to a shorter quantity that reads fine.
+ * the save too: quietly while the merchant is still in it, with the message once it has been left. It
+ * never takes a number back, which would be one passed on the way ("35" erased leaves "3"). There is
+ * no `maxLength`: the browser would cut a long paste to a shorter quantity that reads fine.
  */
 function QuantityInput({
   label,
@@ -209,9 +210,14 @@ function QuantityInput({
   readonly error: string;
 }) {
   const [text, setText] = useState(String(value));
-  useEffect(() => setText(String(value)), [value, resetKey]);
+  /** The box was left holding text that does not read; typing a number that does clears it. */
+  const [left, setLeft] = useState(false);
+  useEffect(() => {
+    setText(String(value));
+    setLeft(false);
+  }, [value, resetKey]);
   const unread = quantityOf(text) === null;
-  const refused = unread && text.trim() !== "";
+  const refused = unread && (left || text.trim() !== "");
   const report = useRef(onRefused);
   useEffect(() => {
     report.current = onRefused;
@@ -236,10 +242,13 @@ function QuantityInput({
         onChange={(event) => {
           setText(event.target.value);
           const quantity = quantityOf(event.target.value);
-          if (quantity !== null) onChange(quantity);
+          if (quantity === null) return;
+          setLeft(false);
+          onChange(quantity);
         }}
         onBlur={() => {
-          if (!refused) setText(String(value));
+          if (unread) setLeft(true);
+          else setText(String(value));
         }}
       />
       {refused && (

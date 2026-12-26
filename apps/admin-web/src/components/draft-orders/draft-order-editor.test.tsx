@@ -582,59 +582,207 @@ describe("DraftOrderEditor", () => {
     expect(saveDraftOrderAction.mock.calls[0]?.[2]).toMatchObject({ lines: [{ quantity: 4 }] });
   });
 
-  /** A mouse press as a browser does it: the focused box is left first, unless the press is cancelled. */
-  const press = async (button: HTMLElement, focused: HTMLElement) => {
-    if (fireEvent.mouseDown(button)) fireEvent.blur(focused);
+  const quantityBox = () => screen.getByLabelText("Quantity of Tee");
+  const button = (name: string) => screen.getByRole("button", { name });
+  const typeQuantity = (value: string) => fireEvent.change(quantityBox(), { target: { value } });
+  const enter = () => act(() => quantityBox().focus());
+  /** Focus moves as a browser moves it, so the box is left before anything else happens. */
+  const focusOn = (element: HTMLElement) => act(() => element.focus());
+  /** A mouse press or a tap: down, the focus moves, up, click. */
+  const press = async (element: HTMLElement) => {
+    if (fireEvent.mouseDown(element)) focusOn(element);
+    fireEvent.mouseUp(element);
     await act(async () => {
-      fireEvent.click(button);
+      fireEvent.click(element);
     });
   };
+  /** "35" erased with Backspace: the "3" passed on the way is what the form still holds. */
+  const erase35 = () => {
+    enter();
+    typeQuantity("35");
+    typeQuantity("3");
+    typeQuantity("");
+  };
+  const expectRefusedEmpty = () => {
+    expect(quantityBox()).toHaveValue("");
+    expect(quantityBox()).toHaveAttribute("aria-invalid", "true");
+    expect(quantityBox()).toHaveAccessibleDescription(en.formErrors.wholeNumber);
+  };
+  const expectNothingSent = () => {
+    expect(saveDraftOrderAction).not.toHaveBeenCalled();
+    expect(sendDraftInvoiceAction).not.toHaveBeenCalled();
+    expect(completeDraftOrderAction).not.toHaveBeenCalled();
+    expect(actions.draftShippingRatesAction).not.toHaveBeenCalled();
+    expect(screen.getByText(en.draftOrders.editor.errors.invalid)).toBeInTheDocument();
+  };
+  const renderDraft = (draft: DraftOrderDto = DTO) =>
+    render(<DraftOrderEditor draft={draft} canEdit canMarkPaid t={en} locale="en" />);
 
-  // Backspacing 35 leaves "3" behind on the way to empty; a press on Save must not send that 3.
+  it("an emptied box says nothing while the person is in it, and already holds Save", async () => {
+    renderDraft();
+    erase35();
+
+    expect(screen.queryByText(en.formErrors.wholeNumber)).toBeNull();
+    expect(quantityBox()).not.toHaveAttribute("aria-invalid");
+    await act(async () => {
+      fireEvent.click(button("Save"));
+    });
+    expectNothingSent();
+  });
+
+  it("Tab to Save then Enter sends nothing: the box stays empty, with its message", async () => {
+    renderDraft();
+    erase35();
+
+    focusOn(button("Save"));
+    expectRefusedEmpty();
+    // Enter on a focused button clicks it.
+    fireEvent.keyDown(button("Save"), { key: "Enter" });
+    await act(async () => {
+      fireEvent.click(button("Save"));
+    });
+
+    expectNothingSent();
+    expectRefusedEmpty();
+  });
+
   it.each(["Save", "Send invoice"])(
-    "pressing %s with an emptied box sends nothing and leaves the box empty",
-    async (name) => {
-      render(<DraftOrderEditor draft={DTO} canEdit canMarkPaid t={en} locale="en" />);
-      const box = () => screen.getByLabelText("Quantity of Tee");
-      fireEvent.change(box(), { target: { value: "35" } });
-      fireEvent.change(box(), { target: { value: "3" } });
-      fireEvent.change(box(), { target: { value: "" } });
+    "a press on %s with an emptied box sends nothing",
+    async (n) => {
+      renderDraft();
+      erase35();
 
-      await press(screen.getByRole("button", { name }), box());
+      await press(button(n));
 
-      expect(saveDraftOrderAction).not.toHaveBeenCalled();
-      expect(sendDraftInvoiceAction).not.toHaveBeenCalled();
-      expect(box()).toHaveValue("");
+      expectNothingSent();
+      expectRefusedEmpty();
     },
   );
 
-  it("a press with nothing held still leaves the box", async () => {
-    render(<DraftOrderEditor draft={DTO} canEdit canMarkPaid t={en} locale="en" />);
-    typeNote("a");
+  it("a press on Mark as paid with an emptied box sends and confirms nothing", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    renderDraft();
+    erase35();
 
-    expect(fireEvent.mouseDown(screen.getByRole("button", { name: "Save" }))).toBe(true);
+    await press(button(p.collectPayment));
+    expectRefusedEmpty();
+    // jsdom has no pointer events, which is what opens the menu under a mouse.
+    await openCollect();
+    await press(screen.getByRole("menuitem", { name: p.markAsPaid }));
+
+    expectNothingSent();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(quantityBox()).toHaveValue("");
   });
 
-  it("an emptied box says nothing, holds Save, and takes its last quantity back on blur", async () => {
-    saveDraftOrderAction.mockResolvedValue({ ok: true, draft: DTO });
-    render(<DraftOrderEditor draft={DTO} canEdit canMarkPaid t={en} locale="en" />);
-    const box = () => screen.getByLabelText("Quantity of Tee");
-    fireEvent.change(box(), { target: { value: "3" } });
-    fireEvent.change(box(), { target: { value: "" } });
+  it("a press on Add shipping with an emptied box saves nothing and asks for no rates", async () => {
+    renderDraft({ ...DTO, shipping: null });
+    erase35();
 
+    await press(button(p.addShipping));
+
+    expectNothingSent();
+    // The dialog hides the page behind it from assistive queries; the box itself is what is checked.
+    expect(screen.getByLabelText("Quantity of Tee")).toHaveValue("");
+    expect(screen.getByText(en.formErrors.wholeNumber)).toBeInTheDocument();
+  });
+
+  it("leaving an emptied box for the page keeps it empty, and coming back keeps the message", () => {
+    renderDraft();
+    erase35();
+    act(() => quantityBox().blur());
+    expectRefusedEmpty();
+
+    enter();
+    expectRefusedEmpty();
+
+    // Once a number has been typed, clearing again is quiet until the box is left again. It is the
+    // number the line already holds, so nothing but the typing itself can have unmarked the box.
+    typeQuantity("3");
+    typeQuantity("");
     expect(screen.queryByText(en.formErrors.wholeNumber)).toBeNull();
-    expect(box()).not.toHaveAttribute("aria-invalid");
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    });
-    expect(saveDraftOrderAction).not.toHaveBeenCalled();
+  });
 
-    fireEvent.blur(box());
-    expect(box()).toHaveValue("3");
-    await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: "Save" }));
-    });
-    expect(saveDraftOrderAction.mock.calls[0]?.[2]).toMatchObject({ lines: [{ quantity: 3 }] });
+  it("the number typed into an emptied box is what is sent", async () => {
+    saveDraftOrderAction.mockResolvedValue({ ok: true, draft: DTO });
+    renderDraft();
+    erase35();
+    await press(button("Save"));
+
+    enter();
+    typeQuantity("4");
+    expect(screen.queryByText(en.formErrors.wholeNumber)).toBeNull();
+    await press(button("Save"));
+
+    expect(saveDraftOrderAction).toHaveBeenCalledTimes(1);
+    expect(saveDraftOrderAction.mock.calls[0]?.[2]).toMatchObject({ lines: [{ quantity: 4 }] });
+  });
+
+  it("removing the emptied line lets Save work", async () => {
+    saveDraftOrderAction.mockResolvedValue({ ok: true, draft: DTO });
+    renderDraft();
+    erase35();
+
+    await press(button("Remove Tee"));
+    await press(button("Save"));
+
+    expect(saveDraftOrderAction).toHaveBeenCalledTimes(1);
+    expect(saveDraftOrderAction.mock.calls[0]?.[2]).toMatchObject({ lines: [] });
+  });
+
+  // The second case leaves the line's quantity where the saved draft has it.
+  it.each([
+    ["35 erased", ["35", "3", ""]],
+    ["the saved 2 erased", [""]],
+  ])("Discard brings back the saved number and no message (%s)", async (_name, keys) => {
+    renderDraft();
+    typeNote("call first!");
+    enter();
+    for (const key of keys) typeQuantity(key);
+
+    await press(button("Discard"));
+
+    expect(quantityBox()).toHaveValue("2");
+    expect(quantityBox()).not.toHaveAttribute("aria-invalid");
+    expect(screen.queryByText(en.formErrors.wholeNumber)).toBeNull();
+    // Cleared anew, it is quiet again until it is left.
+    enter();
+    typeQuantity("");
+    expect(screen.queryByText(en.formErrors.wholeNumber)).toBeNull();
+  });
+
+  it("a new quantity from the server replaces an emptied box and its message", () => {
+    const view = renderDraft();
+    enter();
+    typeQuantity("");
+    act(() => quantityBox().blur());
+    expectRefusedEmpty();
+
+    view.rerender(
+      <DraftOrderEditor
+        draft={{ ...DTO, version: 3, lines: [{ ...DTO.lines[0]!, quantity: 7 }] }}
+        canEdit
+        canMarkPaid
+        t={en}
+        locale="en"
+      />,
+    );
+
+    expect(quantityBox()).toHaveValue("7");
+    expect(screen.queryByText(en.formErrors.wholeNumber)).toBeNull();
+  });
+
+  it.each([
+    ["٢", "2"],
+    ["02", "2"],
+  ])("leaving a box holding %j shows %j", (typed, shown) => {
+    renderDraft();
+    enter();
+    typeQuantity(typed);
+
+    act(() => quantityBox().blur());
+
+    expect(quantityBox()).toHaveValue(shown);
   });
 
   it.each(["2,5", "3.5"])("Discard clears a refused quantity (%s)", (typed) => {
