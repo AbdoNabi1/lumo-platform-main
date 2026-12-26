@@ -7,8 +7,9 @@
 export async function whenReachable(refresh: () => void): Promise<void> {
   try {
     const answer = await fetch("/api/healthz", { cache: "no-store", redirect: "error" });
-    const body = answer.ok ? ((await answer.json()) as { status?: unknown } | null) : null;
-    if (body?.status === "ok") refresh();
+    const body =
+      answer.status === 200 ? ((await answer.json()) as { status?: unknown } | null) : null;
+    if (body?.status === "ok" && Object.keys(body).length === 1) refresh();
   } catch {
     // not reachable, or not our answer: the screen stays as it is
   }

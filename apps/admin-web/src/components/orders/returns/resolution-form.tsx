@@ -164,9 +164,8 @@ export function ResolutionForm(
       reenterHint={t.returnOps.reenter}
       noticeId={inNotice ? refusedId : undefined}
       recoveryExtra={
-        // a restored attempt says nothing of what it was: nothing of it is stored but its key. An answer to an attempt
-        // speaks for it; a press that sent nothing does not
-        handle.notice?.state.status === "error" ? null : <p>{copy.ifRefund}</p>
+        // nothing stored of an attempt says whether it was a refund, and only a check-Payments answer says to check
+        state?.status === "error" && state.kind === "check_payments" ? null : <p>{copy.ifRefund}</p>
       }
       notice={
         !gone &&
