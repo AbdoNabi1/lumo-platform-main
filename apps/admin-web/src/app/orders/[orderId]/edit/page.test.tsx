@@ -3,7 +3,12 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OrderDetailDto } from "@/lib/api/orders";
 import { formatCurrency } from "@/lib/format";
-import type { OrderEditBody, OrderEditChanges, OrderEditPreview } from "@/lib/orders/order-edit";
+import {
+  orderEditFactsOf,
+  type OrderEditBody,
+  type OrderEditChanges,
+  type OrderEditPreview,
+} from "@/lib/orders/order-edit";
 import { ar } from "@/messages/ar";
 import { en, type Dictionary } from "@/messages/en";
 
@@ -50,6 +55,7 @@ vi.mock("@/components/app-shell", () => ({
 }));
 
 const { default: OrderEditPage } = await import("./page");
+const { OrderEditForm } = await import("@/components/orders/edit/order-edit-form");
 
 const ORDER_ID = "aaaaaaaa-0000-4000-8000-000000000001";
 const SMALL = "bbbbbbbb-0000-4000-8000-000000000001";
@@ -307,6 +313,15 @@ describe("who sees what", () => {
     mocks.fetchOrder.mockResolvedValue({ outcome, message: "x" });
     render(await page());
     expect(screen.getByRole("note")).toHaveTextContent(message);
+    // a reload after a lost save can land here, without the form that said it was lost
+    expect(screen.queryByText(k.unread) !== null).toBe(outcome === "error");
+  });
+
+  it("the same in Arabic", async () => {
+    mocks.locale = "ar";
+    mocks.fetchOrder.mockResolvedValue({ outcome: "error", message: "x" });
+    render(await page());
+    expect(screen.getByText(ar.orderEdit.unread)).toBeInTheDocument();
   });
 });
 
@@ -836,6 +851,155 @@ describe("saving", () => {
     await pressSave();
     await alert();
     expect(sent(3).attemptId).not.toBe(sent(2).attemptId);
+  });
+});
+
+/** Longer than the preview's debounce: whatever was going to be asked has been asked. */
+const settle = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 600)));
+
+/** The server draws the page again under the form: the same words and facts, in new objects. */
+function formUnderRereads() {
+  const facts = orderEditFactsOf(order());
+  if (facts === null) throw new Error("the order is not editable");
+  const identity = { tenantId: "tenant-1", principalId: "staff-1" };
+  const form = () => (
+    <OrderEditForm
+      facts={structuredClone(facts)}
+      identity={identity}
+      locale="en"
+      t={structuredClone(en)}
+    />
+  );
+  const view = render(form());
+  return () => view.rerender(form());
+}
+
+describe("a read made again under the form", () => {
+  const previews = () => mocks.previewOrderEdit.mock.calls.length;
+  const nothingChanged = () =>
+    mocks.previewOrderEdit.mockResolvedValue({
+      outcome: "invalid",
+      code: "NOTHING_CHANGED",
+      message: "x",
+      fields: [],
+    });
+  async function changed() {
+    const reread = formUnderRereads();
+    type(quantityOf(SMALL_NAME), "3");
+    await toCollect(215_000);
+    return reread;
+  }
+
+  it("before Save: nothing is previewed again", async () => {
+    const reread = await changed();
+    reread();
+    await settle();
+    expect(previews()).toBe(1);
+    await toCollect(215_000);
+  });
+
+  it("after a refusal: the refusal and the summary stay", async () => {
+    const reread = await changed();
+    mocks.saveOrderEdit.mockResolvedValue({ outcome: "not_found" });
+    await pressSave();
+    expect(await alert()).toHaveTextContent(k.errors.ORDER_NOT_FOUND);
+    reread();
+    await settle();
+    expect(previews()).toBe(1);
+    expect(screen.getByRole("alert")).toHaveTextContent(k.errors.ORDER_NOT_FOUND);
+    expect(screen.getByTestId("collect-after").textContent).toBe(money(215_000));
+  });
+
+  it("after a lost answer: the last summary and Try again stay", async () => {
+    const reread = await changed();
+    mocks.saveOrderEdit.mockResolvedValue({ outcome: "error", message: "down" });
+    await pressSave();
+    expect(await alert()).toHaveTextContent(k.lost);
+    // it had gone through
+    nothingChanged();
+    reread();
+    await settle();
+    expect(previews()).toBe(1);
+    expect(within(summary()).queryByText(k.nothing)).toBeNull();
+    expect(screen.getByTestId("collect-after").textContent).toBe(money(215_000));
+    expect(screen.getByRole("button", { name: k.retry })).toBeInTheDocument();
+  });
+
+  it("after a save: nothing is previewed", async () => {
+    const reread = await changed();
+    await pressSave();
+    expect(await screen.findByText(k.saved)).toBeInTheDocument();
+    answersPreview({ orderVersion: 4 });
+    reread();
+    await settle();
+    expect(previews()).toBe(1);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
+describe("a preview that Save overtook", () => {
+  /** Previewed at 3, then 4 and back to 3: Save is on while the form asks about 3 once more. */
+  async function askingAgain(wait: boolean) {
+    await ready();
+    const waiting: ((answer: unknown) => void)[] = [];
+    mocks.previewOrderEdit.mockImplementation(
+      () => new Promise((resolve) => waiting.push(resolve)),
+    );
+    type(quantityOf(SMALL_NAME), "4");
+    type(quantityOf(SMALL_NAME), "3");
+    if (wait) await waitFor(() => expect(waiting).toHaveLength(1));
+    expect(save()).not.toHaveAttribute("aria-disabled");
+    return waiting;
+  }
+  const lostAnswer = { outcome: "error", message: "down" };
+  const moved = previewOf({ lines: [], add: [] }, { orderVersion: 4 });
+  const LATE: readonly (readonly [string, unknown])[] = [
+    ["another version", { outcome: "ok", data: moved }],
+    ["nothing changed", { outcome: "invalid", code: "NOTHING_CHANGED", message: "x", fields: [] }],
+    [
+      "no longer editable",
+      { outcome: "conflict", code: "ORDER_NOT_EDITABLE", message: "x", body: {} },
+    ],
+  ];
+  const untouched = () => {
+    expect(screen.getByRole("alert")).toHaveTextContent(k.lost);
+    expect(screen.getByRole("button", { name: k.retry })).toBeInTheDocument();
+    expect(within(summary()).queryByText(k.nothing)).toBeNull();
+    expect(screen.getByTestId("collect-after").textContent).toBe(money(215_000));
+    expect(screen.queryByRole("button", { name: k.reload })).toBeNull();
+  };
+
+  it.each(LATE)("answers %s after the answer was lost: dropped", async (_name, answer) => {
+    const waiting = await askingAgain(true);
+    mocks.saveOrderEdit.mockResolvedValue(lostAnswer);
+    await pressSave();
+    expect(await alert()).toHaveTextContent(k.lost);
+    await act(async () => waiting[0]?.(answer));
+    untouched();
+  });
+
+  it.each(LATE)("answers %s while the save runs: dropped", async (_name, answer) => {
+    const waiting = await askingAgain(true);
+    let finish: (() => void) | undefined;
+    mocks.saveOrderEdit.mockImplementation(
+      () => new Promise((resolve) => (finish = () => resolve(lostAnswer))),
+    );
+    await pressSave();
+    await act(async () => waiting[0]?.(answer));
+    expect(screen.queryByRole("alert")).toBeNull();
+    await act(async () => finish?.());
+    expect(await alert()).toHaveTextContent(k.lost);
+    untouched();
+  });
+
+  it("one not sent yet is never sent", async () => {
+    const waiting = await askingAgain(false);
+    mocks.saveOrderEdit.mockResolvedValue(lostAnswer);
+    await pressSave();
+    expect(await alert()).toHaveTextContent(k.lost);
+    await settle();
+    expect(waiting).toHaveLength(0);
+    untouched();
   });
 });
 

@@ -1057,6 +1057,8 @@ export const en = {
     moved: "Someone changed this order.",
     reload: "Reload the order",
     lost: "We don't know whether it was saved.",
+    unread:
+      "If you just saved an edit, we don't know here whether it went through. Open the order and check its timeline.",
     errors: {
       ORDER_NOT_FOUND: "This order couldn't be found.",
       ORDER_NOT_EDITABLE: "This order can no longer be edited.",

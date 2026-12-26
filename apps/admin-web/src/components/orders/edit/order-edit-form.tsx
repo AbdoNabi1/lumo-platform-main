@@ -27,6 +27,7 @@ import {
   type OrderEditLine,
   type OrderEditPreview,
   type OrderEditPreviewAnswer,
+  type OrderEditRefusal,
   type OrderEditSaveState,
 } from "@/lib/orders/order-edit";
 import { fromMinorUnits } from "@/lib/products/money";
@@ -45,10 +46,11 @@ const PREVIEW_DEBOUNCE_MS = 400;
 type Shown = { readonly basis: string } & (
   | { readonly status: "ok"; readonly preview: OrderEditPreview }
   | { readonly status: "nothing" }
-  | { readonly status: "failed"; readonly sentence: string }
+  /** `null`: it did not answer. */
+  | { readonly status: "failed"; readonly refusal: OrderEditRefusal | null }
 );
 /** Nothing more can be done from this page: what it was built from no longer holds. */
-type Lock = { readonly sentence: string; readonly reload: boolean };
+type Lock = { readonly said: OrderEditRefusal | "moved"; readonly reload: boolean };
 /** One request and what came of it. */
 interface Sent {
   readonly data: FormData;
@@ -62,6 +64,9 @@ interface Outcome {
 /**
  * Wave 3b-4a — Shopify's "Edit order" for an unpaid cash order. Every change is previewed by the server; Save sends
  * exactly the previewed changes. After an answer that was lost, only the very same request may be sent again.
+ *
+ * Only a change, a retry and the lock start a preview, and pressing Save drops whatever preview is still on its way:
+ * after a save that may have gone through, a new one would be of another order.
  *
  * It is built from the facts the page was opened with and keeps them: a read made again under the form never changes
  * what is being edited. An order that moved is found by its version, and the form then locks.
@@ -139,32 +144,33 @@ export function OrderEditForm({
     if (basis === null || stopped) return;
     const mine = ++previews.current;
     const timer = setTimeout(() => {
+      if (mine !== previews.current) return;
       void previewOrderEditAction(orderId, JSON.parse(basis) as unknown)
         .catch((): OrderEditPreviewAnswer => ({ status: "failed" }))
         .then((answer) => {
-          // an older answer says nothing about what is on screen now
+          // an older answer, or one Save overtook, says nothing about what is on screen now
           if (mine !== previews.current) return;
           if (answer.status === "failed") {
-            setShown({ basis, status: "failed", sentence: k.previewFailed });
+            setShown({ basis, status: "failed", refusal: null });
           } else if (answer.status === "ok") {
             if (answer.preview.orderVersion === orderVersion) {
               setShown({ basis, status: "ok", preview: answer.preview });
             } else {
-              setLock({ sentence: k.moved, reload: true });
+              setLock({ said: "moved", reload: true });
               setFocusOn({ id: reloadId });
             }
           } else if (answer.code === "ORDER_NOT_EDITABLE") {
-            setLock({ sentence: orderEditSentence(answer, t), reload: false });
+            setLock({ said: answer, reload: false });
             setFocusOn({ id: messageId });
           } else if (answer.code === "NOTHING_CHANGED") {
             setShown({ basis, status: "nothing" });
           } else {
-            setShown({ basis, status: "failed", sentence: orderEditSentence(answer, t) });
+            setShown({ basis, status: "failed", refusal: answer });
           }
         });
     }, PREVIEW_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [basis, stopped, retries, orderId, orderVersion, messageId, reloadId, k, t]);
+  }, [basis, stopped, retries, orderId, orderVersion, messageId, reloadId]);
 
   const { answer } = outcome;
   const saved = answer.status === "saved";
@@ -196,14 +202,14 @@ export function OrderEditForm({
       if (preview !== undefined && preview.orderVersion === orderVersion) {
         setShown({ basis: outcome.basis, status: "ok", preview });
       } else {
-        setLock({ sentence: k.moved, reload: true });
+        setLock({ said: "moved", reload: true });
         target = reloadId;
       }
     } else if (said.code === "ORDER_EDIT_MISMATCH") {
-      setLock({ sentence: k.errors.ORDER_EDIT_MISMATCH, reload: true });
+      setLock({ said, reload: true });
       target = reloadId;
     } else if (said.code === "ORDER_NOT_EDITABLE") {
-      setLock({ sentence: orderEditSentence(said, t), reload: false });
+      setLock({ said, reload: false });
     } else if (said.shortages !== undefined) {
       const { shortages } = said;
       setShown((before) =>
@@ -218,8 +224,6 @@ export function OrderEditForm({
     orderHref,
     orderVersion,
     router,
-    k,
-    t,
     messageId,
     reloadId,
     statusId,
@@ -246,16 +250,19 @@ export function OrderEditForm({
   const current = basis !== null && shown?.basis === basis ? shown : null;
   const preview = current?.status === "ok" ? current.preview : undefined;
   const shortages = preview?.shortages ?? [];
+  // a lock never takes the place of "we don't know", nor of its "Try again"
   const lostSentence = lost ? k.lost : null;
+  const lockSentence =
+    lock === null ? null : lock.said === "moved" ? k.moved : orderEditSentence(lock.said, t);
   const message =
-    lock?.sentence ?? lostSentence ?? (refusal === null ? null : orderEditSentence(refusal, t));
+    lostSentence ?? lockSentence ?? (refusal === null ? null : orderEditSentence(refusal, t));
   /** Why Save is off; `null` when it is on. */
   const why = busy
     ? k.saving
     : saved
       ? k.saved
-      : (lock?.sentence ??
-        lostSentence ??
+      : (lostSentence ??
+        lockSentence ??
         (feeMinor === null
           ? k.why.fee
           : basis === null || current?.status === "nothing"
@@ -280,6 +287,8 @@ export function OrderEditForm({
     change((before) => before.map((one) => (one.key === line.key ? { ...one, ...over } : one)));
 
   const send = (sent: Sent) => {
+    // a preview on its way is dropped, one still waiting is never asked
+    previews.current += 1;
     sending.current = true;
     last.current = sent;
     startTransition(() => dispatch(sent));
@@ -425,7 +434,7 @@ export function OrderEditForm({
             aria-live="polite"
             className="flex flex-col gap-3"
           >
-            {stopped ? null : feeInvalid ? (
+            {stopped && !lost ? null : feeInvalid ? (
               <p className="text-muted-foreground text-sm">{k.why.fee}</p>
             ) : basis === null || current?.status === "nothing" ? (
               <p className="text-muted-foreground text-sm">{k.nothing}</p>
@@ -433,7 +442,11 @@ export function OrderEditForm({
               <p className="text-muted-foreground text-sm">{k.working}</p>
             ) : current.status === "failed" ? (
               <>
-                <p className="text-destructive text-sm">{current.sentence}</p>
+                <p className="text-destructive text-sm">
+                  {current.refusal === null
+                    ? k.previewFailed
+                    : orderEditSentence(current.refusal, t)}
+                </p>
                 <Button
                   type="button"
                   variant="outline"

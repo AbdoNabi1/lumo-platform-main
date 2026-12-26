@@ -143,6 +143,15 @@ export async function previewOrderEditAction(
     : { status: "refused", ...refusal };
 }
 
+/**
+ * Only after an answer that says something about the order. Revalidating reads the edit page again in the same
+ * response: with the API away, that read fails and takes the form, and its "Try again", with it.
+ */
+function orderMoved(orderId: string): void {
+  revalidatePath("/orders");
+  revalidatePath(`/orders/${orderId}`);
+}
+
 /** Saves exactly the previewed edit, once per attempt id. */
 export async function saveOrderEditAction(formData: FormData): Promise<OrderEditSaveState> {
   const stored = (await cookies()).get(LOCALE_COOKIE)?.value;
@@ -155,11 +164,13 @@ export async function saveOrderEditAction(formData: FormData): Promise<OrderEdit
   if (account !== null) return { status: "refused", code: "ACCOUNT", message: account.message };
 
   const result = await saveOrderEdit(orderId, body).catch(() => null);
-  // whatever the answer was: it may have been saved, or the order is not what the pages show
-  revalidatePath("/orders");
-  revalidatePath(`/orders/${orderId}`);
   if (result === null) return { status: "lost" };
-  if (result.outcome === "ok") return { status: "saved", outcome: result.data };
+  if (result.outcome === "ok") {
+    orderMoved(orderId);
+    return { status: "saved", outcome: result.data };
+  }
   const refusal = refusalOf(result);
-  return refusal === null ? { status: "lost" } : { status: "refused", ...refusal };
+  if (refusal === null) return { status: "lost" };
+  if (refusal.code !== "ORDER_EDIT_UNAVAILABLE") orderMoved(orderId);
+  return { status: "refused", ...refusal };
 }

@@ -55,6 +55,8 @@ export default async function OrderEditPage({ params }: OrderEditPageProps) {
               ? t.orderDetail.unauthorized
               : t.orderDetail.error
         }
+        // a reload after a lost save can land here, without the form that said it was lost
+        note={missing || denied ? undefined : k.unread}
         backLabel={t.orderDetail.back}
       />,
     );

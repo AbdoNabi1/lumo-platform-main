@@ -143,12 +143,28 @@ describe("what goes stale", () => {
   });
 
   it.each([
-    ["saved", () => Promise.resolve({ outcome: "ok", data: {} })],
-    ["refused", () => Promise.resolve({ outcome: "conflict", code: "ORDER_EDIT_CHANGED" })],
-    ["lost", () => Promise.reject(new Error("gone"))],
+    ["saved", { outcome: "ok", data: {} }],
+    ["moved", { outcome: "conflict", code: "ORDER_EDIT_CHANGED" }],
+    ["refused as asked", { outcome: "invalid", code: "EMPTY_ORDER", fields: [] }],
+    ["gone", { outcome: "not_found" }],
   ])("%s: the orders list and the order", async (_name, answer) => {
-    mocks.saveOrderEdit.mockImplementation(answer);
+    mocks.saveOrderEdit.mockResolvedValue(answer);
     await saveOrderEditAction(form());
     expect(mocks.revalidatePath.mock.calls).toEqual([["/orders"], [`/orders/${ORDER}`]]);
+  });
+
+  // a page read again now may fail too, and would take the form and its "Try again" with it
+  it.each([
+    ["the call threw", () => Promise.reject(new Error("gone"))],
+    ["the API did not answer", () => Promise.resolve({ outcome: "error", message: "down" })],
+    [
+      "the API said it saved nothing",
+      () => Promise.resolve({ outcome: "error", status: 503, code: "ORDER_EDIT_UNAVAILABLE" }),
+    ],
+  ])("%s: nothing is read again", async (_name, answer) => {
+    mocks.saveOrderEdit.mockImplementation(answer);
+    await saveOrderEditAction(form());
+    expect(mocks.saveOrderEdit).toHaveBeenCalled();
+    expect(mocks.revalidatePath).not.toHaveBeenCalled();
   });
 });
