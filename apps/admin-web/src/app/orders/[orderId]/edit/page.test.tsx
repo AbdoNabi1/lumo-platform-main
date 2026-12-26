@@ -589,6 +589,17 @@ describe("the preview", () => {
     expect(within(summary()).getByText(k.promotions)).toBeInTheDocument();
   });
 
+  it("the summary's amounts stand apart, and may wrap only at the space after the currency", async () => {
+    await ready();
+    const table = within(summary()).getByRole("table");
+    expect(table).toHaveClass("gap-x-3");
+    const amounts = within(table)
+      .getAllByRole("cell")
+      .map((cell) => cell.textContent ?? "");
+    expect(amounts).toContain(money(215_000).replace(/\u00a0/g, " "));
+    expect(amounts.join("")).not.toContain("\u00a0");
+  });
+
   it("a shortage is named under its line and Save is off", async () => {
     await show();
     answersPreview({

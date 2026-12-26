@@ -10,7 +10,8 @@ export const MAX_QUANTITY = 9999;
 
 /**
  * One product line: picture, name, variant and SKU, price, and the caller's controls. Used by the draft editor and by
- * the edit of an order.
+ * the edit of an order. A name wraps and is never cut, so that two products can be told apart; on a narrow screen the
+ * controls take their own row under the text.
  */
 export function ProductLineRow({
   imageUrl,
@@ -38,18 +39,18 @@ export function ProductLineRow({
     <div className="flex flex-wrap items-center gap-3">
       <ProductThumb url={imageUrl} alt="" className="size-12" />
       <div className="min-w-0 flex-1">
-        <p className="flex items-center gap-2">
-          <span dir="auto" className={`truncate font-medium${through}`}>
+        <p className="flex flex-wrap items-center gap-x-2">
+          <span dir="auto" className={`min-w-0 break-words font-medium${through}`}>
             {title}
           </span>
           {badge}
         </p>
-        <p dir="auto" className={`text-muted-foreground text-sm${through}`}>
+        <p dir="auto" className={`text-muted-foreground break-words text-sm${through}`}>
           {[variantTitle, sku].filter((part) => part !== null && part !== "").join(" · ")}
         </p>
         <p className={`text-muted-foreground text-sm tabular-nums${through}`}>{price}</p>
       </div>
-      {children}
+      <div className="flex w-full items-center justify-end gap-3 sm:w-auto">{children}</div>
     </div>
   );
 }

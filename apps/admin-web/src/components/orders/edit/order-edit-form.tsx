@@ -326,9 +326,10 @@ export function OrderEditForm({
       ref={form}
       noValidate
       onSubmit={submit}
-      className="grid gap-6 lg:grid-cols-3 [&>*]:min-w-0"
+      // two fifths for the summary: two 7-digit amounts and their label fit beside each other
+      className="grid gap-6 lg:grid-cols-5 [&>*]:min-w-0"
     >
-      <fieldset disabled={locked} className="flex min-w-0 flex-col gap-6 lg:col-span-2">
+      <fieldset disabled={locked} className="flex min-w-0 flex-col gap-6 lg:col-span-3">
         <Card>
           <CardHeader>
             <CardTitle as="h2">{k.products}</CardTitle>
@@ -422,7 +423,7 @@ export function OrderEditForm({
         </Card>
       </fieldset>
 
-      <Card className="self-start">
+      <Card className="self-start lg:col-span-2">
         <CardHeader>
           <CardTitle as="h2" id={`${id}-summary`}>
             {k.summary}

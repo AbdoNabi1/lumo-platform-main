@@ -18,6 +18,9 @@ export function OrderEditSummaryTable({
   const k = t.orderEdit;
   const { before, after, currency } = preview;
   const money = (minor: number) => formatCurrency(locale, minor, currency);
+  // In the table an amount may break after its currency, which `Intl` forbids: the grid gives each amount its whole
+  // width first, so that happens only when nothing else fits.
+  const cell = (text: string) => text.replace(/\u00a0/g, " ");
   const discount = (totals: OrderEditTotals) => totals.discountMinor + totals.shippingDiscountMinor;
   const rows: readonly (readonly [string, (totals: OrderEditTotals) => string])[] = [
     [k.subtotal, (totals) => money(totals.subtotalMinor)],
@@ -28,9 +31,10 @@ export function OrderEditSummaryTable({
   ];
   return (
     <div className="flex flex-col gap-2 text-sm">
-      <table className="w-full table-auto tabular-nums">
-        <thead>
-          <tr className="text-muted-foreground">
+      {/* a grid, not table layout: the labels wrap before any amount does */}
+      <table className="grid w-full grid-cols-[minmax(min-content,1fr)_auto_auto] items-baseline gap-x-3 tabular-nums">
+        <thead className="contents">
+          <tr className="text-muted-foreground contents">
             <td />
             <th scope="col" className="text-end font-normal">
               {k.before}
@@ -40,17 +44,17 @@ export function OrderEditSummaryTable({
             </th>
           </tr>
         </thead>
-        <tbody>
+        <tbody className="contents">
           {rows.map(([label, value]) => (
-            <tr key={label}>
-              <th scope="row" className="py-0.5 pe-2 text-start font-normal">
+            <tr key={label} className="contents">
+              <th scope="row" className="py-0.5 text-start font-normal">
                 {label}
               </th>
               <td className="text-muted-foreground text-end">
-                <bdi>{value(before)}</bdi>
+                <bdi>{cell(value(before))}</bdi>
               </td>
               <td className="text-end font-medium">
-                <bdi>{value(after)}</bdi>
+                <bdi>{cell(value(after))}</bdi>
               </td>
             </tr>
           ))}
