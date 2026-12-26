@@ -72,7 +72,7 @@ export {
   type SetStaffActiveInput,
   type SetStaffActiveStatus,
 } from "./application/staff-commands.use-cases";
-export { STAFF_IDENTIFIER_PREFIX } from "./application/staff-support";
+export { isStaffIdentifier, STAFF_IDENTIFIER_PREFIX } from "./application/staff-support";
 // Zero-trust access decision types — reused by the H-4 edge guard (decision stays in EvaluateAccess).
 export type { EvaluateAccessInput, AccessDecisionOutput } from "./application/access.use-cases";
 
