@@ -132,6 +132,8 @@ interface Line {
   readonly name: Name | Seeded;
   readonly quantity: number;
   readonly discountMinor?: number;
+  readonly variantTitle?: string;
+  readonly sku?: string;
   /** An old line that does not name its variant. */
   readonly legacy?: boolean;
 }
@@ -171,7 +173,13 @@ async function place(
       const { productId, variantId } = seededOf(line.name);
       return {
         productId,
-        ...(line.legacy ? {} : { variantRef: variantId, sku: "sku", variantTitle: null }),
+        ...(line.legacy
+          ? {}
+          : {
+              variantRef: variantId,
+              sku: line.sku ?? "sku",
+              variantTitle: line.variantTitle ?? null,
+            }),
         name: typeof line.name === "string" ? line.name : "other",
         unitPriceAmountMinor: priceOf(line),
         quantity: line.quantity,
@@ -1168,6 +1176,56 @@ describe("what the order page is told", () => {
       },
     ]);
     expect(JSON.stringify(edits)).not.toContain("staff-op");
+  });
+
+  const lastEdit = async (order: Placed) =>
+    ((await page(order.orderId))["edits"] as Record<string, unknown>[])[0];
+  const cap = { name: "cap", variantTitle: null };
+
+  it("two variants without a title carry their SKU, so that they can be told apart", async () => {
+    const order = await place([
+      { name: "cap", quantity: 1 },
+      { name: "tee", quantity: 1 },
+    ]);
+    const red = await seed("cap", { sku: "cap-red" });
+    await edit(order, { lines: [set(order, 0, 2), set(order, 1, 2)], add: [add(red)] });
+    const said = await lastEdit(order);
+    expect(said?.["added"]).toEqual([{ ...cap, sku: "cap-red-1", from: 0, to: 1 }]);
+    // the tee's name is its own: it carries no SKU
+    expect(said?.["changed"]).toEqual([
+      { ...cap, sku: "sku", from: 1, to: 2 },
+      { name: "tee", variantTitle: null, from: 1, to: 2 },
+    ]);
+  });
+
+  it("one variant swapped for another: each side of the edit counts", async () => {
+    const order = await place([{ name: "cap", quantity: 1 }]);
+    const red = await seed("cap", { sku: "cap-red" });
+    await edit(order, { lines: [set(order, 0, 0)], add: [add(red)] });
+    const said = await lastEdit(order);
+    expect(said?.["removed"]).toEqual([{ ...cap, sku: "sku", from: 1, to: 0 }]);
+    expect(said?.["added"]).toEqual([{ ...cap, sku: "cap-red-1", from: 0, to: 1 }]);
+  });
+
+  it("a line with a variant title, and a line without a SKU, carry none", async () => {
+    const [one, two] = [await seed("cap", { sku: "a" }), await seed("cap", { sku: "b" })];
+    const titled = await place([
+      { name: one, quantity: 1, variantTitle: "Red", sku: "R-1" },
+      { name: two, quantity: 1, sku: "B-1" },
+    ]);
+    await edit(titled, { lines: [set(titled, 0, 2), set(titled, 1, 2)] });
+    expect((await lastEdit(titled))?.["changed"]).toEqual([
+      { name: "other", variantTitle: "Red", from: 1, to: 2 },
+      { name: "other", variantTitle: null, sku: "B-1", from: 1, to: 2 },
+    ]);
+    const old = await place([
+      { name: "tee", quantity: 1, legacy: true },
+      { name: "tee", quantity: 1, legacy: true },
+    ]);
+    await edit(old, { lines: [set(old, 0, 2)] }, { attemptId: B });
+    expect((await lastEdit(old))?.["changed"]).toEqual([
+      { name: "tee", variantTitle: null, from: 1, to: 2 },
+    ]);
   });
 
   it("the page still opens when this cannot be read: no edit offered, and the list is unknown, not empty", async () => {

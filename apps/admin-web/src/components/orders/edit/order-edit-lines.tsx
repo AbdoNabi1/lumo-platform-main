@@ -59,7 +59,8 @@ export function OrderEditLines({
   return (
     <ul className="flex flex-col gap-3">
       {lines.map((line) => {
-        const label = lineLabel(line);
+        const alike = lines.some((other) => other.key !== line.key && other.name === line.name);
+        const label = lineLabel({ ...line, sku: alike ? line.sku : null });
         const shortage = shortageOf(line, shortages);
         const problem = idOf(line, "shortage");
         return (

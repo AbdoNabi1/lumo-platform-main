@@ -456,6 +456,44 @@ describe("what is changed", () => {
   );
 });
 
+describe("two variants of one product without a variant title", () => {
+  const untitled = (id: string, variantRef: string, sku: string, name = "Tee") => ({
+    ...item(id, variantRef, "x", 1),
+    name,
+    sku,
+    variantTitle: null,
+  });
+
+  it("are told apart by their SKU in every label, the removed one too", async () => {
+    await show({
+      items: [untitled(SMALL, V_SMALL, "TEE-A"), untitled(LARGE, V_LARGE, "TEE-B")],
+    });
+    expect(quantityOf("Tee (TEE-A)").value).toBe("1");
+    expect(quantityOf("Tee (TEE-B)").value).toBe("1");
+    remove("Tee (TEE-B)");
+    expect(
+      screen.getByRole("button", { name: fill(k.undo, { item: "Tee (TEE-B)" }) }),
+    ).toBeInTheDocument();
+    expect(quantityOf("Tee (TEE-A)").value).toBe("1");
+  });
+
+  it("also when the second one is only now added", async () => {
+    await show({ items: [untitled(SMALL, V_SMALL, "CAP-RED", "Cap")] });
+    expect(quantityOf("Cap").value).toBe("1");
+    await choose({ id: CAP, title: "Cap" }, V_CAP);
+    expect(quantityOf("Cap (CAP-RED)").value).toBe("1");
+    expect(quantityOf("Cap (CAP-1)").value).toBe("1");
+  });
+
+  it("a product with one variant on the order shows no SKU in its labels", async () => {
+    await show({
+      items: [untitled(SMALL, V_SMALL, "TEE-A"), untitled(LARGE, V_LARGE, "CAP-9", "Cap")],
+    });
+    expect(quantityOf("Tee").value).toBe("1");
+    expect(quantityOf("Cap").value).toBe("1");
+  });
+});
+
 describe("the preview", () => {
   const held = () => {
     const waiting: ((preview?: Partial<OrderEditPreview>) => void)[] = [];

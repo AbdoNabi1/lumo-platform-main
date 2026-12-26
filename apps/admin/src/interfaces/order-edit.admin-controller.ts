@@ -76,6 +76,8 @@ export type EditMerchandise = (
 interface EditedLineChange {
   readonly name: string;
   readonly variantTitle: string | null;
+  /** Only when the line has no variant title and another line of the edit has its name. */
+  readonly sku?: string;
   readonly from: number;
   readonly to: number;
 }
@@ -553,11 +555,21 @@ export class OrderEditAdminController {
     const { before, after } = row;
     const old = new Map(before.lines.map((line) => [line.orderItemId, line]));
     const kept = new Set(after.lines.map((line) => line.orderItemId));
+    // Every line of the edit once, whichever side it is on: two that read the same are told apart by their SKU.
+    const lines = new Map(
+      [...before.lines, ...after.lines].map((line) => [line.orderItemId, line]),
+    );
+    const named = new Map<string, number>();
+    for (const { name } of lines.values()) named.set(name, (named.get(name) ?? 0) + 1);
     const change = (
-      line: { readonly name: string; readonly variantTitle: string | null },
+      line: (typeof after.lines)[number],
       from: number,
       to: number,
-    ): EditedLineChange => ({ name: line.name, variantTitle: line.variantTitle, from, to });
+    ): EditedLineChange => {
+      const { name, variantTitle, sku } = line;
+      const alike = !variantTitle && (named.get(name) ?? 0) > 1;
+      return { name, variantTitle, ...(alike && sku ? { sku } : {}), from, to };
+    };
     return {
       at: row.createdAt.toISOString(),
       staffName: await this.staffName(row.actorId, tenantId),

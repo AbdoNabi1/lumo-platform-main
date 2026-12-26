@@ -77,6 +77,12 @@ describe("the edit blocks of an order", () => {
     expect(order.edits).toEqual([record]);
   });
 
+  it("a line with a SKU passes, and one with a bad SKU is not believed", async () => {
+    const withSku = (sku: unknown) => [{ ...record, added: [{ ...record.added[0], sku }] }];
+    expect((await read({ edits: withSku("CAP-1") })).edits).toEqual(withSku("CAP-1"));
+    expect((await read({ edits: withSku(7) })).edits).toBeNull();
+  });
+
   it('`null` stays "could not be read"', async () => {
     expect((await read({ edits: null })).edits).toBeNull();
   });

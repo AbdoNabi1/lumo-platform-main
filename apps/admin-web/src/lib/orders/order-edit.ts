@@ -33,6 +33,8 @@ export interface OrderEditBlockDto {
 export interface OrderEditedLineDto {
   readonly name: string;
   readonly variantTitle: string | null;
+  /** Sent only when the name alone does not say which line it was. Absent from an older API. */
+  readonly sku?: string;
   readonly from: number;
   readonly to: number;
 }
@@ -60,6 +62,7 @@ const blockDto = shape({
 const editedLine = shape({
   name: text,
   variantTitle: nullable(text),
+  sku: optional(text),
   from: count,
   to: count,
 });
@@ -286,12 +289,22 @@ export function orderEditFactsOf(order: OrderDetailDto): OrderEditFacts | null {
   };
 }
 
-/** Two sizes of one product must never read the same. */
+/**
+ * Two variants of one product must never read the same. Without a variant title the SKU stands in: give it only when
+ * another line has the same name.
+ */
 export const lineLabel = ({
   name,
   variantTitle,
-}: Pick<OrderEditLine, "name" | "variantTitle">): string =>
-  variantTitle === null || variantTitle === "" ? name : `${name} (${variantTitle})`;
+  sku,
+}: {
+  readonly name: string;
+  readonly variantTitle: string | null;
+  readonly sku?: string | null;
+}): string => {
+  const which = variantTitle || sku;
+  return which ? `${name} (${which})` : name;
+};
 
 /** A typed fee in minor units; `null` when it is empty or not money, never 0 for that. */
 export function feeMinorOf(typed: string, currency: string): number | null {
