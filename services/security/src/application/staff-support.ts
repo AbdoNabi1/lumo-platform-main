@@ -12,6 +12,14 @@ import { normalizeIdentifier } from "./password-credentials";
 /** The credential identifier prefix of staff sign-in (`staff:<email>`), shared with the admin app. */
 export const STAFF_IDENTIFIER_PREFIX = "staff:";
 
+/**
+ * Whether a caller's text names a staff login once the password provider has normalised it. Shoppers'
+ * logins share the credential table with staff ones, so every shopper path must refuse these.
+ */
+export function isStaffIdentifier(identifier: string): boolean {
+  return normalizeIdentifier(identifier).startsWith(STAFF_IDENTIFIER_PREFIX);
+}
+
 /** Higher rank wins when a staff member holds several staff role keys. */
 const ROLE_RANK: Readonly<Record<StaffRole, number>> = { admin: 3, operator: 2, viewer: 1 };
 
