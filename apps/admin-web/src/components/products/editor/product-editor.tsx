@@ -28,16 +28,16 @@ import type { OpeningStockLine } from "@/lib/products/opening-stock";
 import type { StockView } from "@/lib/products/stock";
 import { rowKey } from "@/lib/products/variant-matrix";
 import type { Dictionary } from "@/messages/en";
-import { PRODUCT_FORM_ID } from "./field";
+import { PageChangedContext, PRODUCT_FORM_ID } from "./field";
 import { InventoryCard } from "./inventory-card";
 import { OrganizationCard } from "./organization-card";
+import { readPageFields, rebasePageFields, samePageFields, type PageFields } from "./page-fields";
 import { PricingCard } from "./pricing-card";
 import { SeoCard } from "./seo-card";
 import { ShippingCard } from "./shipping-card";
 import { StatusCard } from "./status-card";
 import {
   identityOfLine,
-  isQuantityField,
   parseStockIdentity,
   prepareQuantities,
   stockIdentity,
@@ -101,21 +101,6 @@ export interface ProductEditorProps {
  * editor, the variants table and the inventory card all join it: options, prices, quantities and
  * every other field save together.
  */
-/**
- * Every field joined to the page's form, in page order — two equal snapshots mean nothing changed.
- * Quantities are left out: what was typed into them is tracked per target, against what was
- * saved (see `useStockDrafts`), so a refresh or an older save can never make one look saved.
- */
-function formSnapshot(): string {
-  const form = document.getElementById(PRODUCT_FORM_ID);
-  if (!(form instanceof HTMLFormElement)) return "";
-  return JSON.stringify(
-    [...new FormData(form)]
-      .filter(([name]) => !isQuantityField(name))
-      .map(([name, value]) => [name, typeof value === "string" ? value : value.name]),
-  );
-}
-
 /**
  * The opening quantities a creation could not write, as drafts of the new product's single
  * variant at their locations, each with the failure said on it.
@@ -237,6 +222,11 @@ export function ProductEditor(props: ProductEditorProps) {
   const stockAttempts = useRef(new Map<string, StockAttempt>());
   // What each Save sent, found again by the very FormData it posted.
   const stockSends = useRef(new WeakMap<FormData, StockSend>());
+  // The page's other fields as each Save posted them.
+  const pageSends = useRef(new WeakMap<FormData, PageFields>());
+  // What a successful save posted, until its answer is drawn, and the fields as last read.
+  const acknowledged = useRef<PageFields | null>(null);
+  const shown = useRef<PageFields>(new Map());
   // The action wrapper settles a send's stock outcome BEFORE it hands the answer to React: once the
   // answer renders, Save is enabled, and a press then must already find the attempt (key, frozen
   // text, location) the answer left in doubt. Nothing here waits for an effect.
@@ -272,6 +262,7 @@ export function ProductEditor(props: ProductEditorProps) {
     async (previous: FormState, data: FormData): Promise<FormState> => {
       const send = stockSends.current.get(data);
       stockSends.current.delete(data);
+      const sent = pageSends.current.get(data);
       let result: FormState;
       try {
         result = await action(previous, data);
@@ -299,6 +290,9 @@ export function ProductEditor(props: ProductEditorProps) {
         };
       }
       if (send !== undefined && send.posted.size > 0) settleStock(send, result);
+      // Read before the answer is drawn: it still holds what was typed while the save ran.
+      shown.current = readPageFields();
+      acknowledged.current = result.status === "success" ? (sent ?? null) : null;
       return result;
     },
     INITIAL_STATE,
@@ -327,13 +321,22 @@ export function ProductEditor(props: ProductEditorProps) {
     [],
   );
 
-  // What the page's fields (the quantities aside) held when it was loaded or last saved. Save stays
-  // off until the fields differ from it, and goes off again when a change is undone.
-  const saved = useRef<string | null>(null);
+  // What the page's fields (the quantities aside) hold as far as the server knows them. Save stays
+  // off until the fields differ from it, and goes off again when a change is undone. A new answer
+  // or a new `product` moves it, never over an edit that was not sent.
+  const saved = useRef<PageFields | null>(null);
+  const answered = useRef(state);
   useEffect(() => {
-    if (state.status === "error") return;
-    saved.current = formSnapshot();
-    setFieldsDirty(false);
+    const now = readPageFields();
+    const isAnswer = answered.current !== state;
+    answered.current = state;
+    // A refused save leaves what was saved as it was.
+    if (!isAnswer || state.status !== "error") {
+      const reference = (isAnswer ? acknowledged.current : null) ?? saved.current;
+      saved.current = reference === null ? now : rebasePageFields(reference, shown.current, now);
+      setFieldsDirty(!samePageFields(saved.current, now));
+    }
+    shown.current = now;
   }, [state, product]);
 
   // The first refused quantity gets the focus. Purely visual: what the answer means for each
@@ -367,12 +370,14 @@ export function ProductEditor(props: ProductEditorProps) {
   // when what a click changed is on the page.
   const root = useRef<HTMLDivElement>(null);
   const pendingCompare = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const compareLater = () => {
+  const compareLater = useCallback(() => {
     clearTimeout(pendingCompare.current);
     pendingCompare.current = setTimeout(() => {
-      if (saved.current !== null) setFieldsDirty(formSnapshot() !== saved.current);
+      if (saved.current === null) return;
+      shown.current = readPageFields();
+      setFieldsDirty(!samePageFields(saved.current, shown.current));
     });
-  };
+  }, []);
   useEffect(() => () => clearTimeout(pendingCompare.current), []);
 
   // The dialog switched a variant's tracking on and the page now shows it as tracked: say where
@@ -536,6 +541,7 @@ export function ProductEditor(props: ProductEditorProps) {
       if (existing !== undefined) data.set(`stock-retry-${field}`, "1");
     }
     stockSends.current.set(data, { posted, attempts });
+    pageSends.current.set(data, readPageFields());
     beginSubmission(posted);
     trackingVariant.current = null;
     setFocusRequest(null);
@@ -553,6 +559,8 @@ export function ProductEditor(props: ProductEditorProps) {
       onChange={compareLater}
       onClick={compareLater}
       onKeyUp={compareLater}
+      // Leaving a box can commit what it holds (a typed tag).
+      onBlur={compareLater}
     >
       {/* noValidate: the quantity pattern is a hint for the keyboard and the first check, never the
           last one; a malformed number goes to the server's own localized message instead of a
@@ -614,7 +622,9 @@ export function ProductEditor(props: ProductEditorProps) {
             errors={errors}
             t={t}
           />
-          {slots.media}
+          <PageChangedContext.Provider value={compareLater}>
+            {slots.media}
+          </PageChangedContext.Provider>
           {showSingleVariantCards && (
             <>
               <PricingCard

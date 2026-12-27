@@ -2,6 +2,7 @@
 
 import {
   useCallback,
+  useContext,
   useEffect,
   useId,
   useRef,
@@ -29,6 +30,7 @@ import {
   DropdownMenuTrigger,
   cn,
 } from "@platform/ui";
+import { PageChangedContext } from "./field";
 import {
   attachProductMediaAction,
   detachProductMediaAction,
@@ -147,6 +149,12 @@ export function ProductMediaCard({
   }, [mediaKey, productId]);
 
   const ready = items.filter((item) => item.status === "ready" && item.image !== null);
+  // A new product's images join the page's form as hidden fields, some when an upload ends.
+  const pageChanged = useContext(PageChangedContext);
+  const joined = productId === null ? ready.map((item) => item.image!.id).join() : "";
+  useEffect(() => {
+    pageChanged();
+  }, [joined, pageChanged]);
   const pending = items.filter((item) => item.status !== "ready");
 
   const patch = useCallback((key: string, next: Partial<Item>) => {

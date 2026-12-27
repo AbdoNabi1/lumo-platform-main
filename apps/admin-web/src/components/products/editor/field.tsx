@@ -1,10 +1,13 @@
 "use client";
 
-import { useId, type ComponentProps, type ReactNode } from "react";
+import { createContext, useId, type ComponentProps, type ReactNode } from "react";
 import { Label, cn } from "@platform/ui";
 
 /** The `id` of the editor's one `<form>`. Every input in a form card joins it with `form=`. */
 export const PRODUCT_FORM_ID = "product-editor";
+
+/** For a card whose fields in the page's form change with no event of their own. */
+export const PageChangedContext = createContext<() => void>(() => undefined);
 
 const CONTROL_CLASS =
   "border-input bg-card text-foreground hover:border-foreground/40 duration-(--duration-fast) rounded-md border text-sm transition-colors ease-out aria-invalid:border-destructive";
