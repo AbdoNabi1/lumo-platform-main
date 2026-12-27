@@ -129,6 +129,7 @@ import { wireSearch } from "@platform/search";
 import {
   wireSecurity,
   HashedPasswordAuthProvider,
+  isStaffIdentifier,
   type AuthenticationProviderPort,
   type MfaProviderResolver,
   type PasswordRegistrar,
@@ -1681,6 +1682,10 @@ export function wireAdmin(deps: AdminWiringDeps): WiredAdmin {
       security.identityDirectory.register(subjectRef);
     },
     setPassword: async (identifier, password, principalExternalId, tenantId) => {
+      // Second line of defence: this adapter is the shoppers', whoever calls it.
+      if (isStaffIdentifier(identifier)) {
+        throw new Error("a shopper credential cannot use a staff sign-in name");
+      }
       await security.passwordRegistrar.setPassword({
         tenantId,
         identifier,

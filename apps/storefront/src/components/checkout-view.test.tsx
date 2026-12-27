@@ -80,7 +80,8 @@ const STANDARD = /Standard shipping/;
 const EXPRESS = /Express shipping/;
 
 beforeEach(() => {
-  vi.clearAllMocks();
+  // Reset, not clear: `mockClear` keeps unused `...Once` answers, so one failed test would feed them to the next ones.
+  vi.resetAllMocks();
   calls.length = 0;
   // Attempt keys outlive a test in sessionStorage and in memory: every test starts a fresh attempt.
   clearAttemptKey("complete", "checkout-1");
@@ -290,7 +291,9 @@ describe("CheckoutView — shipping methods follow a complete address", () => {
     fireEvent.blur(field(en.checkout.address.phone));
 
     const standard = await screen.findByRole("radio", { name: STANDARD }, { timeout: 3000 });
-    expect(standard).toBeChecked();
+    // The methods are listed before the first one is selected and priced.
+    await waitFor(() => expect(standard).toBeChecked());
+    await waitFor(() => expect(recalculate).toHaveBeenCalled());
     expect(screen.getByRole("radio", { name: EXPRESS })).not.toBeChecked();
     expect(setShippingAddress).toHaveBeenCalledWith("checkout-1", {
       name: "Mona Ali",
@@ -304,7 +307,6 @@ describe("CheckoutView — shipping methods follow a complete address", () => {
     });
     expect(selectShipping).toHaveBeenCalledTimes(1);
     expect(selectShipping).toHaveBeenCalledWith("checkout-1", "rate-standard");
-    expect(recalculate).toHaveBeenCalled();
     expect(screen.queryByText(en.checkout.shippingMethodHint)).not.toBeInTheDocument();
   });
 
@@ -2060,7 +2062,10 @@ describe("CheckoutView — an unresolved completion never lets a preparation wri
 
     fireEvent.click(submit());
 
-    expect(await screen.findByRole("alert")).toHaveTextContent(en.checkout.outOfStock);
+    // The mount already shows the "unresolved" banner: wait for the refusal to replace it, not for any alert.
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(en.checkout.outOfStock),
+    );
     expect(peekAttemptKey("complete", "checkout-1")).toBeNull();
     expect(preparationWrites()).toEqual([]);
     await waitFor(() => expect(screen.getByLabelText(en.checkout.address.line1)).toBeEnabled());
