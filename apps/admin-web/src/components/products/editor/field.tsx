@@ -9,6 +9,9 @@ export const PRODUCT_FORM_ID = "product-editor";
 /** For a card whose fields in the page's form change with no event of their own. */
 export const PageChangedContext = createContext<() => void>(() => undefined);
 
+/** For a card to say that a new product is not ready to be created yet. */
+export const HoldCreateContext = createContext<(held: boolean) => void>(() => undefined);
+
 const CONTROL_CLASS =
   "border-input bg-card text-foreground hover:border-foreground/40 duration-(--duration-fast) rounded-md border text-sm transition-colors ease-out aria-invalid:border-destructive";
 

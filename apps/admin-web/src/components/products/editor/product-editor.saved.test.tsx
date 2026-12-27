@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { ar } from "@/messages/ar";
 import { en } from "@/messages/en";
 import type { CategoryDto } from "@/lib/api/categories";
 import type { FormState } from "@/lib/api/mutation";
@@ -88,7 +89,9 @@ function draw(
   media?: "existing" | "new",
   first: ProductDetailDto = product,
   categories: readonly CategoryDto[] = [],
+  locale: "en" | "ar" = "en",
 ) {
+  const dictionary = locale === "ar" ? ar : en;
   const page = (current: ProductDetailDto) => (
     <>
       <button type="button">outside</button>
@@ -99,8 +102,8 @@ function draw(
         categories={categories}
         defaultCurrency="EGP"
         weightUnit="kg"
-        t={en}
-        locale="en"
+        t={dictionary}
+        locale={locale}
         stock={stock}
         storefrontUrl={null}
         slots={
@@ -112,7 +115,7 @@ function draw(
                     productId={media === "new" ? null : "p1"}
                     productName="Plush Bear"
                     media={[]}
-                    t={en}
+                    t={dictionary}
                     formId={PRODUCT_FORM_ID}
                   />
                 ),
@@ -483,5 +486,102 @@ describe("ProductEditor while a new product is being created", () => {
 
     expect(frozen()).toBeNull();
     await answer();
+  });
+});
+
+describe("ProductEditor creating while an image is on its way", () => {
+  const image = { id: "img-1", url: "https://cdn.example.test/1.webp", alt: null };
+
+  /** An upload whose answer the test gives when it chooses. */
+  function heldUpload() {
+    let finish: (result: unknown) => void = () => undefined;
+    actions.uploadProductImageAction.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    return (result: unknown) =>
+      act(async () => {
+        finish(result);
+      });
+  }
+
+  async function startUpload() {
+    fireEvent.drop(screen.getByTestId("media-dropzone"), {
+      dataTransfer: { files: [new File(["x"], "a.png", { type: "image/png" })], types: ["Files"] },
+    });
+    await waitFor(() => expect(actions.uploadProductImageAction).toHaveBeenCalled());
+    await settled();
+  }
+
+  /** What Enter in a box does, whatever the button says. */
+  const submitByKey = async () => {
+    fireEvent.submit(document.getElementById(PRODUCT_FORM_ID)!);
+    await settled();
+  };
+  const createButton = () => screen.getByRole("button", { name: t.create });
+
+  it("holds Create back and says why, then sends the image once it is there", async () => {
+    const finish = heldUpload();
+    actions.createProductAction.mockResolvedValue({
+      status: "error",
+      message: "x",
+      fieldErrors: {},
+    });
+    draw("create", "new");
+    await type(t.title, "New");
+    await startUpload();
+
+    expect(createButton()).toBeDisabled();
+    expect(screen.getByText(t.imagesUploading)).toBeInTheDocument();
+    await submitByKey();
+    expect(actions.createProductAction).not.toHaveBeenCalled();
+
+    await finish({ status: "ok", image });
+    await settled();
+
+    expect(screen.queryByText(t.imagesUploading)).not.toBeInTheDocument();
+    fireEvent.click(createButton());
+    await waitFor(() => expect(actions.createProductAction).toHaveBeenCalled());
+    const data = actions.createProductAction.mock.calls[0]![1] as FormData;
+    expect(data.getAll("mediaAssetId")).toEqual(["img-1"]);
+  });
+
+  it("says why in Arabic too", async () => {
+    heldUpload();
+    draw("create", "new", product, [], "ar");
+    await startUpload();
+
+    expect(screen.getByText(ar.productEditor.imagesUploading)).toBeInTheDocument();
+  });
+
+  it("is not held by an upload that failed", async () => {
+    const finish = heldUpload();
+    actions.createProductAction.mockResolvedValue({
+      status: "error",
+      message: "x",
+      fieldErrors: {},
+    });
+    draw("create", "new");
+    await type(t.title, "New");
+    await startUpload();
+
+    await finish({ status: "error", reason: "failed" });
+    await settled();
+
+    expect(createButton()).toBeEnabled();
+    fireEvent.click(createButton());
+    await waitFor(() => expect(actions.createProductAction).toHaveBeenCalled());
+  });
+
+  it("leaves the Save of an existing product alone", async () => {
+    heldUpload();
+    draw("edit", "existing");
+    await type(t.title, "Bear B");
+    await startUpload();
+
+    expect(saveButton()).toBeEnabled();
+    expect(screen.queryByText(t.imagesUploading)).not.toBeInTheDocument();
   });
 });

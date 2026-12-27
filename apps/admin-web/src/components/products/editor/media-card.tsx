@@ -30,7 +30,7 @@ import {
   DropdownMenuTrigger,
   cn,
 } from "@platform/ui";
-import { PageChangedContext } from "./field";
+import { HoldCreateContext, PageChangedContext } from "./field";
 import {
   attachProductMediaAction,
   detachProductMediaAction,
@@ -156,6 +156,13 @@ export function ProductMediaCard({
     pageChanged();
   }, [joined, pageChanged]);
   const pending = items.filter((item) => item.status !== "ready");
+  // A new product is created with the ids of its stored images: one still on its way would be
+  // left out, so Create waits for it. A failed one holds nothing back.
+  const holdCreate = useContext(HoldCreateContext);
+  const onTheWay = productId === null && items.some((item) => item.status === "uploading");
+  useEffect(() => {
+    holdCreate(onTheWay);
+  }, [onTheWay, holdCreate]);
 
   const patch = useCallback((key: string, next: Partial<Item>) => {
     setItems((current) => current.map((item) => (item.key === key ? { ...item, ...next } : item)));

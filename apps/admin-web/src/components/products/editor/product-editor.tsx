@@ -28,7 +28,7 @@ import type { OpeningStockLine } from "@/lib/products/opening-stock";
 import type { StockView } from "@/lib/products/stock";
 import { rowKey } from "@/lib/products/variant-matrix";
 import type { Dictionary } from "@/messages/en";
-import { PageChangedContext, PRODUCT_FORM_ID } from "./field";
+import { HoldCreateContext, PageChangedContext, PRODUCT_FORM_ID } from "./field";
 import { InventoryCard } from "./inventory-card";
 import { OrganizationCard } from "./organization-card";
 import { readPageFields, rebasePageFields, samePageFields, type PageFields } from "./page-fields";
@@ -514,6 +514,9 @@ export function ProductEditor(props: ProductEditorProps) {
   const [createdFrom, setCreatedFrom] = useState<FormState | null>(null);
   const leaving = createdFrom !== null && (createdFrom === state || state.status !== "error");
 
+  // Set by the media card while a new product's images are still uploading.
+  const [imagesUploading, setImagesUploading] = useState(false);
+
   const saveLabel = isPending ? editor.saving : mode === "create" ? editor.create : editor.save;
   // Shown after every successful save and gone with the next edit.
   const showSaved = state.status === "success" && !dirty && !isPending;
@@ -524,7 +527,8 @@ export function ProductEditor(props: ProductEditorProps) {
   // remembers can never overwrite stock that changed since.
   function submit(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
-    if (isPending) return;
+    // The button is off in both cases; a submit by Enter still arrives here.
+    if (isPending || imagesUploading) return;
     if (
       pendingRemovals > 0 &&
       !window.confirm(editor.confirmRemoveVariants.replace("{count}", String(pendingRemovals)))
@@ -607,6 +611,9 @@ export function ProductEditor(props: ProductEditorProps) {
           </p>
         )}
         {dirty && <span className="text-muted-foreground text-sm">{editor.unsaved}</span>}
+        {imagesUploading && (
+          <span className="text-muted-foreground text-sm">{editor.imagesUploading}</span>
+        )}
         <span role="status" className={showSaved ? "text-muted-foreground text-sm" : "sr-only"}>
           {showSaved ? editor.saved : ""}
         </span>
@@ -614,7 +621,7 @@ export function ProductEditor(props: ProductEditorProps) {
           type="submit"
           form={PRODUCT_FORM_ID}
           loading={isPending}
-          disabled={!dirty || isPending}
+          disabled={!dirty || isPending || imagesUploading}
         >
           {saveLabel}
         </Button>
@@ -637,7 +644,9 @@ export function ProductEditor(props: ProductEditorProps) {
             t={t}
           />
           <PageChangedContext.Provider value={compareLater}>
-            {slots.media}
+            <HoldCreateContext.Provider value={setImagesUploading}>
+              {slots.media}
+            </HoldCreateContext.Provider>
           </PageChangedContext.Provider>
           {showSingleVariantCards && (
             <>

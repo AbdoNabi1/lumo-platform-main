@@ -1629,6 +1629,7 @@ export const en = {
     create: "Save product",
     unsaved: "Unsaved changes",
     saved: "Saved",
+    imagesUploading: "Images are still uploading",
     partiallySaved: "Some changes were saved before an error. Review and save again.",
     pageOutOfDate: "This page is out of date. Reload and try again.",
     shopLocation: "Shop location",
