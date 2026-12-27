@@ -359,31 +359,21 @@ export function ProductEditor(props: ProductEditorProps) {
   const currency = variant?.currency ?? defaultCurrency;
 
   // Only the editor's own fields count: the media card and the variant dialog submit their own
-  // forms, so typing there never changes the snapshot. Typing is compared at once; a click (Done,
-  // remove a value, a switch) is compared again after React has drawn its result.
+  // forms, so typing there never changes the snapshot.
+  // React's handlers, never `addEventListener` here: a listener of our own runs before React's, a
+  // browser draws React's pending updates between the two, and state set there gives a controlled
+  // field its old value back before `onChange` has read the key. React's handlers also hear the
+  // menus, which are drawn outside this element. The comparison itself waits for the next task,
+  // when what a click changed is on the page.
   const root = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const element = root.current;
-    if (element === null) return;
-    const timers = new Set<ReturnType<typeof setTimeout>>();
-    const compare = () => {
+  const pendingCompare = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const compareLater = () => {
+    clearTimeout(pendingCompare.current);
+    pendingCompare.current = setTimeout(() => {
       if (saved.current !== null) setFieldsDirty(formSnapshot() !== saved.current);
-    };
-    const recheck = () => {
-      compare();
-      const timer = setTimeout(() => {
-        timers.delete(timer);
-        compare();
-      }, 0);
-      timers.add(timer);
-    };
-    const events = ["input", "change", "click", "keyup"] as const;
-    for (const name of events) element.addEventListener(name, recheck);
-    return () => {
-      for (const name of events) element.removeEventListener(name, recheck);
-      for (const timer of timers) clearTimeout(timer);
-    };
-  }, []);
+    });
+  };
+  useEffect(() => () => clearTimeout(pendingCompare.current), []);
 
   // The dialog switched a variant's tracking on and the page now shows it as tracked: say where
   // the quantity is entered, and point at the variant's own quantity input.
@@ -554,7 +544,16 @@ export function ProductEditor(props: ProductEditorProps) {
   }
 
   return (
-    <div ref={root} className="flex flex-col gap-6">
+    <div
+      ref={root}
+      className="flex flex-col gap-6"
+      // Not a control: it only hears the events of the controls inside it.
+      role="presentation"
+      onInput={compareLater}
+      onChange={compareLater}
+      onClick={compareLater}
+      onKeyUp={compareLater}
+    >
       {/* noValidate: the quantity pattern is a hint for the keyboard and the first check, never the
           last one; a malformed number goes to the server's own localized message instead of a
           browser tooltip in the browser's language. */}

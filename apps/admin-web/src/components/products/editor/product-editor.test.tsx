@@ -85,6 +85,10 @@ const base = {
 
 const t = en.productEditor;
 
+/** The page compares its fields in the next task: Save is on just after a change. */
+const saveTurnsOn = (name: string = t.save) =>
+  waitFor(() => expect(screen.getByRole("button", { name })).toBeEnabled());
+
 beforeEach(() => {
   saveProductAction.mockReset();
   createProductAction.mockReset();
@@ -103,6 +107,7 @@ describe("ProductEditor", () => {
     render(<ProductEditor mode="edit" product={single} {...base} />);
 
     fireEvent.change(screen.getByLabelText(t.title), { target: { value: "Plush Bear XL" } });
+    await saveTurnsOn();
     fireEvent.click(screen.getByRole("button", { name: t.save }));
 
     await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(1));
@@ -168,6 +173,7 @@ describe("ProductEditor", () => {
     fireEvent.click(screen.getAllByRole("button", { name: t.edit })[0]!);
     fireEvent.click(screen.getByRole("button", { name: t.removeValue.replace("{value}", "M") }));
 
+    await saveTurnsOn();
     fireEvent.click(screen.getByRole("button", { name: t.save }));
 
     expect(confirm).toHaveBeenCalledWith(t.confirmRemoveVariants.replace("{count}", "1"));
@@ -188,6 +194,7 @@ describe("ProductEditor", () => {
     render(<ProductEditor mode="edit" product={multi} {...base} />);
 
     fireEvent.change(screen.getByLabelText(t.title), { target: { value: "Plush Bear XL" } });
+    await saveTurnsOn();
     fireEvent.click(screen.getByRole("button", { name: t.save }));
 
     await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(1));
@@ -203,6 +210,7 @@ describe("ProductEditor", () => {
     render(<ProductEditor mode="edit" product={single} {...base} />);
 
     fireEvent.change(screen.getByLabelText(t.price), { target: { value: "abc" } });
+    await saveTurnsOn();
     fireEvent.click(screen.getByRole("button", { name: t.save }));
 
     expect(
@@ -212,25 +220,25 @@ describe("ProductEditor", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("Please check the highlighted fields.");
   });
 
-  it("flags unsaved changes once anything is typed", () => {
+  it("flags unsaved changes once anything is typed", async () => {
     render(<ProductEditor mode="edit" product={single} {...base} />);
     expect(screen.queryByText(t.unsaved)).not.toBeInTheDocument();
 
     fireEvent.change(screen.getByLabelText(t.barcode), { target: { value: "123" } });
 
-    expect(screen.getByText(t.unsaved)).toBeInTheDocument();
+    expect(await screen.findByText(t.unsaved)).toBeInTheDocument();
   });
 
-  it("keeps Save off until something changes, and off again once the change is undone", () => {
+  it("keeps Save off until something changes, and off again once the change is undone", async () => {
     render(<ProductEditor mode="edit" product={single} {...base} />);
     const save = screen.getByRole("button", { name: t.save });
     expect(save).toBeDisabled();
 
     fireEvent.change(screen.getByLabelText(t.title), { target: { value: "Plush Bear XL" } });
-    expect(save).toBeEnabled();
+    await waitFor(() => expect(save).toBeEnabled());
 
     fireEvent.change(screen.getByLabelText(t.title), { target: { value: "Plush Bear" } });
-    expect(save).toBeDisabled();
+    await waitFor(() => expect(save).toBeDisabled());
   });
 
   it("turns Save on for a change made by a click, not only by typing", async () => {
@@ -244,6 +252,7 @@ describe("ProductEditor", () => {
   it("turns Save off again after a successful save", async () => {
     render(<ProductEditor mode="edit" product={single} {...base} />);
     fireEvent.change(screen.getByLabelText(t.title), { target: { value: "Plush Bear XL" } });
+    await saveTurnsOn();
     fireEvent.click(screen.getByRole("button", { name: t.save }));
 
     await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(1));
@@ -273,6 +282,7 @@ describe("ProductEditor", () => {
 
     fireEvent.change(screen.getByLabelText(t.title), { target: { value: "New thing" } });
     fireEvent.change(screen.getByLabelText(t.price), { target: { value: "10" } });
+    await saveTurnsOn(t.create);
     fireEvent.click(screen.getByRole("button", { name: t.create }));
 
     await waitFor(() => expect(createProductAction).toHaveBeenCalledTimes(1));

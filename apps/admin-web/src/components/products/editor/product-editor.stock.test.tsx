@@ -158,8 +158,11 @@ function renderEditor(
 }
 
 const save = () => screen.getByRole("button", { name: t.save });
-const rename = (name: string) =>
+/** The page compares its fields in the next task: Save is on just after the change. */
+const rename = async (name: string) => {
   fireEvent.change(screen.getByLabelText(t.title), { target: { value: name } });
+  await waitFor(() => expect(save()).toBeEnabled());
+};
 const lastPosted = () => saveProductAction.mock.calls.at(-1)![1];
 /**
  * Waits until the editor has APPLIED the last answer, not just drawn it. The editor records what an
@@ -230,13 +233,13 @@ describe("ProductEditor saved status (T4)", () => {
     renderEditor(single, stockOf(5));
     expect(screen.getByRole("status")).toHaveTextContent("");
 
-    rename("Plush Bear XL");
+    await rename("Plush Bear XL");
     fireEvent.click(save());
     await answered(1);
 
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(t.saved));
 
-    rename("Plush Bear XXL");
+    await rename("Plush Bear XXL");
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(""));
   });
 
@@ -245,7 +248,7 @@ describe("ProductEditor saved status (T4)", () => {
     saveProductAction.mockResolvedValue({ status: "error", message: "No.", fieldErrors: {} });
     renderEditor(single, stockOf(5));
 
-    rename("Plush Bear XL");
+    await rename("Plush Bear XL");
     fireEvent.click(save());
     await answered(1);
 
@@ -379,7 +382,7 @@ describe("ProductEditor posts only the quantities that were touched (R14)", () =
         fieldErrors: {},
         stock: [savedLine({ value: 7, outcome: "notAttempted", available: undefined })],
       });
-      rename("Plush Bear XL");
+      await rename("Plush Bear XL");
       await retryAndSettle(2);
       expect(inShop()).toHaveAttribute("readonly");
       await retryAndSettle(3);
@@ -468,7 +471,7 @@ describe("ProductEditor posts only the quantities that were touched (R14)", () =
 
       // an earlier step stops the retry; the answer names W1 for the stock line (not attempted)
       saveProductAction.mockResolvedValueOnce(stoppedAtShop());
-      rename("Plush Bear XL");
+      await rename("Plush Bear XL");
       fireEvent.click(save());
       await settle(2);
       expect(lastPosted().get("stock-key-available")).toBe(first.get("stock-key-available"));
@@ -499,7 +502,7 @@ describe("ProductEditor posts only the quantities that were touched (R14)", () =
       saveProductAction.mockResolvedValueOnce(
         stoppedAtShop({ outcome: "refused", unresolved: true }),
       );
-      rename("Plush Bear XL");
+      await rename("Plush Bear XL");
       fireEvent.click(save());
       await settle(2);
 
@@ -577,12 +580,12 @@ describe("ProductEditor posts only the quantities that were touched (R14)", () =
       });
       renderEditor(single, stockOf(0));
       fireEvent.change(inShop(), { target: { value: "7" } });
-      rename("");
+      await rename("");
       fireEvent.click(save());
       await settle(1);
       expect(lastPosted().get("available-w1")).toBe("7");
 
-      rename("Plush Bear XL");
+      await rename("Plush Bear XL");
       fireEvent.change(inShop(), { target: { value: "9" } });
       fireEvent.click(save());
       await settle(2);
@@ -625,7 +628,7 @@ describe("ProductEditor posts only the quantities that were touched (R14)", () =
     view.refresh(single, stockOf(9));
     // Untouched, so it follows the server instead of holding the number it was loaded with.
     expect(input).toHaveValue("9");
-    rename("Plush Bear XL");
+    await rename("Plush Bear XL");
     fireEvent.click(save());
 
     await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(1));
@@ -640,7 +643,7 @@ describe("ProductEditor posts only the quantities that were touched (R14)", () =
 
     view.refresh(multi, stockOf(9, 6));
     expect(rowInput("S")).toHaveValue("9");
-    rename("Plush Bear XL");
+    await rename("Plush Bear XL");
     fireEvent.click(save());
 
     await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(1));
@@ -670,7 +673,7 @@ describe("ProductEditor posts only the quantities that were touched (R14)", () =
 
     fireEvent.change(rowInput("S"), { target: { value: "7" } });
     fireEvent.change(rowInput("S"), { target: { value: "5" } });
-    rename("Plush Bear XL");
+    await rename("Plush Bear XL");
     fireEvent.click(save());
 
     await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(1));
@@ -684,7 +687,7 @@ describe("ProductEditor posts only the quantities that were touched (R14)", () =
 
     fireEvent.change(screen.getByLabelText(t.location), { target: { value: "w2" } });
     expect(rowInput("S")).toHaveValue("50");
-    rename("Plush Bear XL");
+    await rename("Plush Bear XL");
     fireEvent.click(save());
 
     await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(1));
@@ -719,6 +722,7 @@ describe("ProductEditor posts only the quantities that were touched (R14)", () =
 
     fireEvent.change(screen.getByLabelText(t.title), { target: { value: "New thing" } });
     fireEvent.change(screen.getByLabelText(t.price), { target: { value: "10" } });
+    await waitFor(() => expect(screen.getByRole("button", { name: t.create })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: t.create }));
     await waitFor(() => expect(createProductAction).toHaveBeenCalledTimes(1));
     expect(createProductAction.mock.calls[0]![1].get("available")).toBe("");
@@ -1185,7 +1189,7 @@ describe("F4: a variants-table quantity kept while tracking is off", () => {
     view.refresh(sOff, stockOf(5, 6));
 
     expect(screen.getByText(t.stockNotTrackedWarning)).toBeInTheDocument();
-    rename("Plush Bear XL");
+    await rename("Plush Bear XL");
     fireEvent.click(save());
     await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(1));
     expect(quantityNames(lastPosted())).toEqual([]);
@@ -1343,7 +1347,7 @@ describe("F7: an untouched quantity follows the server again", () => {
     expect(input()).toHaveValue("9");
     view.refresh({ ...p }, stockOf(11, 6));
     expect(input()).toHaveValue("11");
-    rename("Plush Bear XL");
+    await rename("Plush Bear XL");
     fireEvent.click(save());
     await waitFor(() => expect(saveProductAction).toHaveBeenCalledTimes(1));
     expect(quantityNames(lastPosted())).toEqual([]);
