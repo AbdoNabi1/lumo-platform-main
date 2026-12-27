@@ -185,6 +185,31 @@ describe.runIf(Boolean(databaseUrl))("PrismaPromotionRepository (integration)", 
     await prisma.$disconnect();
   });
 
+  it("loses a guarded archive to an activation that lands after its read", async () => {
+    const tenantId = `tenant-itest-promotions-${crypto.randomUUID()}`;
+    const { prisma, repository, deps, status } = useCases(tenantId);
+    const created = await new CreatePromotion(deps).execute({ ...fields, tenantId });
+    if (!created.ok) throw created.error;
+    const { promotionId } = created.value;
+    const activatedMeanwhile = Object.create(repository) as typeof repository;
+    activatedMeanwhile.findById = async (id, tenant, tx) => {
+      const read = await repository.findById(id, tenant, tx);
+      await new AdvancePromotion(deps).execute({ tenantId, promotionId, toStatus: "active" });
+      return read;
+    };
+
+    const archive = new AdvancePromotion({ ...deps, promotions: activatedMeanwhile }).execute({
+      tenantId,
+      promotionId,
+      toStatus: "archived",
+      expectedStatus: "draft",
+    });
+
+    await expect(archive).rejects.toThrow(ConcurrencyError);
+    expect(await status(promotionId)).toBe("active");
+    await prisma.$disconnect();
+  });
+
   it("refuses the second of two writes from the same version 0 read", async () => {
     const tenantId = `tenant-itest-promotions-${crypto.randomUUID()}`;
     const wired = useCases(tenantId);

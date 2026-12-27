@@ -1,8 +1,9 @@
+import { randomUUID } from "node:crypto";
 import type { Clock, Principal } from "@platform/contracts";
 import type { Coupon, CouponsController } from "@platform/coupons";
 import type { Promotion, PromotionsController } from "@platform/promotions";
 import type { Paginated } from "@platform/types";
-import { NotFoundError, ValidationError, toErrorEnvelope } from "@platform/utils";
+import { NotFoundError, ValidationError, logger, toErrorEnvelope } from "@platform/utils";
 import type { AdminGuard } from "../admin-guard";
 import type { AdminResponse } from "../admin-response";
 import { discountMethodOf, discountTypeOf, toDiscountDto, toPromotionFields } from "./discount-dto";
@@ -117,8 +118,9 @@ export class DiscountsAdminController {
     if (created.status !== 201) return created;
     const { promotionId } = created.body as { readonly promotionId: string };
     // Promotion, code and activation are three writes in two modules, with no transaction around
-    // them: what a failed step leaves is taken back. A stop in between (a crash) still leaves a
-    // draft that holds its code; deleting that discount frees the code.
+    // them: what a failed step leaves is taken back, unless the discount turns out to have
+    // started. A stop in between (a crash) leaves a draft that holds its code; deleting that
+    // discount frees the code.
     let failure: AdminResponse | undefined;
     try {
       failure = await this.addCodeAndActivate(tenantId, promotionId, discount);
@@ -156,43 +158,82 @@ export class DiscountsAdminController {
   }
 
   /**
-   * Takes back a creation that failed half way: the code is freed and the promotion archived.
-   * Says `true`, and touches nothing, when the promotion is active all the same (the write landed,
-   * its reply did not).
+   * Takes back a creation that failed half way. A promotion archived while still a draft gives its
+   * code back. One that cannot be archived that way is left as it is, and the answer is `true` when
+   * it is active all the same (the write landed, its reply did not).
    */
   private async withdrawUnlessActive(tenantId: string, promotionId: string): Promise<boolean> {
     try {
-      const response = await this.deps.promotions.get({ tenantId, promotionId });
-      if (response.status !== 200) return false;
-      if ((response.body as Promotion).status.value === "active") return true;
-      const coupon = (await this.couponsOf(tenantId, [promotionId])).get(promotionId);
-      if (coupon !== undefined) {
-        await this.releaseCode(tenantId, coupon);
-        await this.deps.coupons.advance({
-          tenantId,
-          couponId: coupon.id.toString(),
-          toStatus: "disabled",
-        });
+      const archived = await this.deps.promotions.advance({
+        tenantId,
+        promotionId,
+        toStatus: "archived",
+        expectedStatus: "draft",
+      });
+      if (isOk(archived)) {
+        await this.freeCode(tenantId, promotionId);
+        return false;
       }
-      await this.deps.promotions.advance({ tenantId, promotionId, toStatus: "archived" });
-    } catch {
-      // The failure being reported is the one that matters; what stays is a draft to delete.
+    } catch (error) {
+      logger.error("failed discount not archived", { tenantId, promotionId, error: reason(error) });
     }
-    return false;
+    try {
+      const response = await this.deps.promotions.get({ tenantId, promotionId });
+      return response.status === 200 && (response.body as Promotion).status.value === "active";
+    } catch {
+      // The failure being reported is the one that matters.
+      return false;
+    }
   }
 
   /**
-   * Frees the code of a discount that never ran. The coupon row stays, under a code of its own:
-   * one code per shop is a unique key.
+   * Gives back the code of a promotion that was just archived from `draft`: nothing can activate it
+   * now and it never ran. The coupon row stays, under a code of its own (one code per shop is a
+   * unique key), and is switched off. Only the one coupon of the promotion, and only unused. What
+   * cannot be done is logged and leaves the code taken. Says whether the coupon was switched off.
    */
-  private releaseCode(tenantId: string, coupon: Coupon): Promise<AdminResponse> {
-    return this.deps.coupons.reconfigure({
-      tenantId,
-      couponId: coupon.id.toString(),
-      code: `VOID-${coupon.id.toString().replaceAll("-", "").slice(-27)}`,
-      multiUse: coupon.multiUse,
-      ...(coupon.usageLimit === undefined ? {} : { usageLimit: coupon.usageLimit }),
-    });
+  private async freeCode(tenantId: string, promotionId: string): Promise<boolean> {
+    try {
+      const found = await this.deps.coupons.listByPromotionRefs({
+        tenantId,
+        promotionRefs: [promotionId],
+      });
+      if (!isOk(found)) throw new Error(`the coupon lookup answered ${found.status}`);
+      const { items } = found.body as { readonly items: readonly Coupon[] };
+      const [coupon] = items;
+      if (coupon === undefined) return false;
+      if (items.length > 1 || coupon.usageCount > 0) {
+        throw new Error(`${items.length} coupon(s), ${coupon.usageCount} use(s): left as it is`);
+      }
+      await this.retireCode(tenantId, coupon);
+      if (coupon.status.value !== "active") return false;
+      const disabled = await this.deps.coupons.advance({
+        tenantId,
+        couponId: coupon.id.toString(),
+        toStatus: "disabled",
+      });
+      return isOk(disabled);
+    } catch (error) {
+      logger.error("discount code not freed", { tenantId, promotionId, error: reason(error) });
+      return false;
+    }
+  }
+
+  /** Renames the coupon to a value nobody types; a value already taken is drawn again. */
+  private async retireCode(tenantId: string, coupon: Coupon): Promise<void> {
+    for (let attempt = 1; ; attempt += 1) {
+      const renamed = await this.deps.coupons.reconfigure({
+        tenantId,
+        couponId: coupon.id.toString(),
+        code: `VOID-${randomUUID().replaceAll("-", "").slice(0, 27)}`,
+        multiUse: coupon.multiUse,
+        ...(coupon.usageLimit === undefined ? {} : { usageLimit: coupon.usageLimit }),
+      });
+      if (isOk(renamed)) return;
+      if (renamed.status !== 409 || attempt === 3) {
+        throw new Error(`the rename answered ${renamed.status}`);
+      }
+    }
   }
 
   async update(
@@ -275,21 +316,18 @@ export class DiscountsAdminController {
     if (denied) return denied;
     const loaded = await this.load(input.tenantId, input.discountId);
     if (loaded === null) return notFound();
-    const { promotion, coupon } = loaded;
-    // A discount that never ran must not keep its code from the next one. Before the archive, so
-    // that a delete which fails here can be repeated.
-    const neverRan = ["draft", "cancelled"].includes(promotion.status.value);
-    if (neverRan && coupon !== undefined && coupon.usageCount === 0) {
-      const released = await this.releaseCode(input.tenantId, coupon);
-      if (!isOk(released)) return released;
-    }
+    // A draft never ran. Archived in a write that holds only while it is still a draft, it never
+    // will, and its code can go to the next discount. Any other status may have run: code kept.
+    const draft = loaded.promotion.status.value === "draft";
     const archived = await this.deps.promotions.advance({
       tenantId: input.tenantId,
       promotionId: input.discountId,
       toStatus: "archived",
+      ...(draft ? { expectedStatus: "draft" as const } : {}),
     });
     if (!isOk(archived)) return archived;
-    if (loaded.coupon !== undefined && loaded.coupon.status.value === "active") {
+    const switchedOff = draft && (await this.freeCode(input.tenantId, input.discountId));
+    if (!switchedOff && loaded.coupon !== undefined && loaded.coupon.status.value === "active") {
       await this.deps.coupons.advance({
         tenantId: input.tenantId,
         couponId: loaded.coupon.id.toString(),
@@ -360,4 +398,9 @@ export class DiscountsAdminController {
     if (loaded === null) return notFound();
     return { status, body: toDiscountDto(loaded.promotion, loaded.coupon, this.deps.clock.now()) };
   }
+}
+
+/** What a log line says of a caught failure. */
+function reason(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
 }

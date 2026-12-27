@@ -101,3 +101,22 @@ describe("promotions — discount use cases (Phase 2)", () => {
     expect(promotion.eligibility.customerRefs).toEqual(["c-1"]);
   });
 });
+
+describe("promotions — an advance that expects a status", () => {
+  it("answers a conflict and writes nothing when the promotion is in another", async () => {
+    const c = build();
+    const promotionId = await create(c, {});
+    const before = (await c.get({ tenantId: TENANT, promotionId })).body as Promotion;
+
+    const response = await c.advance({
+      tenantId: TENANT,
+      promotionId,
+      toStatus: "archived",
+      expectedStatus: "draft",
+    });
+
+    expect(response.status).toBe(409);
+    const after = (await c.get({ tenantId: TENANT, promotionId })).body as Promotion;
+    expect([after.status.value, after.version]).toEqual(["active", before.version]);
+  });
+});

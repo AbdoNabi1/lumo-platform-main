@@ -1,9 +1,10 @@
 import type { Principal } from "@platform/contracts";
-import { wireCoupons, type CouponsController } from "@platform/coupons";
+import { wireCoupons, type Coupon, type CouponsController } from "@platform/coupons";
 import { createTestPrismaClient } from "@platform/db/testing";
 import { InMemoryEventSerializer } from "@platform/domain-events/testing";
 import { wirePromotions, type PromotionsController } from "@platform/promotions";
-import { afterAll, describe, expect, it } from "vitest";
+import { logger } from "@platform/utils";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AdminGuard } from "../admin-guard";
 import type { AdminResponse } from "../admin-response";
 import { discountInputSchema } from "./discount-input";
@@ -11,7 +12,8 @@ import { DiscountsAdminController } from "./discounts.admin-controller";
 
 /**
  * A discount is stored in three steps (promotion, code, activation) in two modules, with no
- * transaction around them. What a failure leaves behind must not keep the code.
+ * transaction around them. A code is given back only by a discount that was archived while still a
+ * draft: it never ran and never will.
  *
  *   DATABASE_URL_TEST=postgresql://lumo:***@localhost:5432/lumo_test pnpm --filter @platform/admin test
  */
@@ -31,13 +33,20 @@ const input = discountInputSchema.parse({
 
 type Advance = PromotionsController["advance"];
 
+/** `real` with some of its methods replaced. */
+function over<T extends object>(real: T, changes: Partial<T>): T {
+  return Object.assign(Object.create(real) as T, changes);
+}
+
 /** The controller over `real`, with `advance` to "active" replaced. */
 function activating(real: PromotionsController, activate: Advance): PromotionsController {
-  const wrapped = Object.create(real) as PromotionsController;
-  wrapped.advance = (request) =>
-    request.toStatus === "active" ? activate(request) : real.advance(request);
-  return wrapped;
+  return over(real, {
+    advance: (request) =>
+      request.toStatus === "active" ? activate(request) : real.advance(request),
+  } as Partial<PromotionsController>);
 }
+
+const refused: Advance = async () => ({ status: 409, body: { code: "NO" } });
 
 const stores = [
   { store: "in memory", url: undefined },
@@ -46,6 +55,13 @@ const stores = [
 
 describe.each(stores)("a discount code and a creation that fails ($store)", ({ url }) => {
   const prisma = url === undefined ? undefined : createTestPrismaClient(url);
+  let logged: ReturnType<typeof vi.spyOn>;
+  beforeEach(() => {
+    logged = vi.spyOn(logger, "error").mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    logged.mockRestore();
+  });
   afterAll(async () => {
     await prisma?.$disconnect();
   });
@@ -60,28 +76,87 @@ describe.each(stores)("a discount code and a creation that fails ($store)", ({ u
     };
     const { promotions } = wirePromotions(deps);
     const { coupons } = wireCoupons(deps);
-    const admin = (over: { promotions?: PromotionsController; coupons?: CouponsController } = {}) =>
+    const admin = (
+      replaced: { promotions?: PromotionsController; coupons?: CouponsController } = {},
+    ) =>
       new DiscountsAdminController({
-        promotions: over.promotions ?? promotions,
-        coupons: over.coupons ?? coupons,
+        promotions: replaced.promotions ?? promotions,
+        coupons: replaced.coupons ?? coupons,
         guard: { ensure: async () => undefined } as unknown as AdminGuard,
         clock: deps.clock,
       });
     const create = (controller = admin()) => controller.create(principal, { tenantId, input });
+    const remove = (discountId: string, controller = admin()) =>
+      controller.remove(principal, { tenantId, discountId });
     const statuses = async () => {
       const page = await promotions.listForAdmin({ tenantId, view: "all" });
       return (page.body as { items: { status: { value: string } }[] }).items.map(
         (item) => item.status.value,
       );
     };
-    return { tenantId, promotions, coupons, admin, create, statuses };
+    const couponsOf = async (promotionId: string) => {
+      const found = await coupons.listByPromotionRefs({ tenantId, promotionRefs: [promotionId] });
+      return (found.body as { items: Coupon[] }).items
+        .map((coupon) => ({ code: coupon.code.value, status: coupon.status.value }))
+        .sort((a, b) => a.code.localeCompare(b.code));
+    };
+    /** A discount that stopped after its code: a draft holding SAVE10. */
+    const draft = async () => {
+      const created = await promotions.create({
+        tenantId,
+        method: "code",
+        name: "SAVE10",
+        ruleType: "automatic",
+        scope: "cart",
+        targetRefs: [],
+        rewardType: "percentage",
+        rewardValue: 10,
+        stackable: false,
+        priority: 0,
+        startsAt: new Date("2026-01-01T00:00:00.000Z"),
+      });
+      const { promotionId } = created.body as { promotionId: string };
+      await coupons.create({ tenantId, code: "SAVE10", promotionRef: promotionId, multiUse: true });
+      return promotionId;
+    };
+    /** Coupons where the first `times` renames find their new value already taken. */
+    const collidingCoupons = (times: number) => {
+      const tried: string[] = [];
+      const wrapped = over(coupons, {
+        reconfigure: async (request: Parameters<CouponsController["reconfigure"]>[0]) => {
+          tried.push(request.code);
+          if (tried.length <= times) {
+            await coupons.create({
+              tenantId,
+              code: request.code,
+              promotionRef: crypto.randomUUID(),
+              multiUse: true,
+            });
+          }
+          return coupons.reconfigure(request);
+        },
+      } as Partial<CouponsController>);
+      return { coupons: wrapped, tried };
+    };
+    return {
+      tenantId,
+      promotions,
+      coupons,
+      admin,
+      create,
+      remove,
+      statuses,
+      couponsOf,
+      draft,
+      collidingCoupons,
+    };
   }
 
   const idOf = (response: AdminResponse) => (response.body as { id: string }).id;
 
   it("is free again when the activation is refused", async () => {
     const { promotions, admin, create, statuses } = setup();
-    const refusing = activating(promotions, async () => ({ status: 409, body: { code: "NO" } }));
+    const refusing = activating(promotions, refused);
 
     expect((await create(admin({ promotions: refusing }))).status).toBe(409);
 
@@ -98,21 +173,20 @@ describe.each(stores)("a discount code and a creation that fails ($store)", ({ u
 
     await expect(create(admin({ promotions: failing }))).rejects.toThrow("lost");
 
-    // Archived: gone from the list.
     expect(await statuses()).toEqual([]);
     expect((await create()).status).toBe(201);
   });
 
   it("is free again when storing the code throws", async () => {
     const { coupons, admin, create, statuses } = setup();
-    const failing = Object.create(coupons) as CouponsController;
-    failing.create = async () => {
-      throw new Error("lost");
-    };
+    const failing = over(coupons, {
+      create: async () => {
+        throw new Error("lost");
+      },
+    } as Partial<CouponsController>);
 
     await expect(create(admin({ coupons: failing }))).rejects.toThrow("lost");
 
-    // Archived: gone from the list.
     expect(await statuses()).toEqual([]);
     expect((await create()).status).toBe(201);
   });
@@ -132,45 +206,188 @@ describe.each(stores)("a discount code and a creation that fails ($store)", ({ u
     expect((await create()).status).toBe(422);
   });
 
-  it("is free again once a draft that was never activated is deleted", async () => {
-    const { tenantId, promotions, coupons, admin, create } = setup();
-    // What the old code left behind: a draft stored with version 0, and its code.
-    const draft = await promotions.create({
-      tenantId,
-      method: "code",
-      name: "SAVE10",
-      ruleType: "automatic",
-      scope: "cart",
-      targetRefs: [],
-      rewardType: "percentage",
-      rewardValue: 10,
-      stackable: false,
-      priority: 0,
-      startsAt: new Date("2026-01-01T00:00:00.000Z"),
+  it("goes to the discount that is activated while a failed creation is taken back", async () => {
+    const { tenantId, promotions, admin, create, statuses, couponsOf } = setup();
+    let promotionId = "";
+    const racing = over(promotions, {
+      advance: async (request: Parameters<Advance>[0]) => {
+        if (request.toStatus === "active") return { status: 409, body: { code: "NO" } };
+        ({ promotionId } = request);
+        await promotions.advance({ tenantId, promotionId, toStatus: "active" });
+        return promotions.advance(request);
+      },
+    } as Partial<PromotionsController>);
+
+    const response = await create(admin({ promotions: racing }));
+
+    expect(response.status).toBe(201);
+    expect(response.body).toMatchObject({ code: "SAVE10", status: "active" });
+    expect(await statuses()).toEqual(["active"]);
+    expect(await couponsOf(promotionId)).toEqual([{ code: "SAVE10", status: "active" }]);
+  });
+
+  it("leaves a discount that was paused before the recovery read as it is", async () => {
+    const { tenantId, promotions, admin, create, statuses, couponsOf } = setup();
+    let promotionId = "";
+    const unheard = activating(promotions, async (request) => {
+      ({ promotionId } = request);
+      await promotions.advance(request);
+      await promotions.advance({ tenantId, promotionId, toStatus: "paused" });
+      throw new Error("lost");
     });
-    const { promotionId } = draft.body as { promotionId: string };
-    await coupons.create({ tenantId, code: "SAVE10", promotionRef: promotionId, multiUse: true });
+
+    await expect(create(admin({ promotions: unheard }))).rejects.toThrow("lost");
+
+    expect(await statuses()).toEqual(["paused"]);
+    expect(await couponsOf(promotionId)).toEqual([{ code: "SAVE10", status: "active" }]);
+  });
+
+  it("is not touched when the failed creation cannot be archived, and freed by deleting", async () => {
+    const { promotions, admin, create, remove, statuses, couponsOf } = setup();
+    let promotionId = "";
+    const stuck = over(promotions, {
+      advance: async (request: Parameters<Advance>[0]) => {
+        ({ promotionId } = request);
+        if (request.toStatus === "archived") throw new Error("lost");
+        return { status: 409, body: { code: "NO" } };
+      },
+    } as Partial<PromotionsController>);
+
+    expect((await create(admin({ promotions: stuck }))).status).toBe(409);
+
+    expect(await statuses()).toEqual(["draft"]);
+    expect(await couponsOf(promotionId)).toEqual([{ code: "SAVE10", status: "active" }]);
+    expect((await remove(promotionId)).status).toBe(200);
+    expect((await create()).status).toBe(201);
+  });
+
+  it("is free again once a draft that was never activated is deleted", async () => {
+    const { tenantId, create, remove, draft, couponsOf } = setup();
+    // What the old code left behind: a draft stored with version 0, and its code.
+    const promotionId = await draft();
     await prisma?.promotion.updateMany({
       where: { id: promotionId, tenantId },
       data: { version: 0 },
     });
     expect((await create()).status).toBe(422);
 
-    expect((await admin().remove(principal, { tenantId, discountId: promotionId })).status).toBe(
-      200,
-    );
+    expect((await remove(promotionId)).status).toBe(200);
 
+    expect(await couponsOf(promotionId)).toEqual([
+      { code: expect.stringMatching(/^VOID-[0-9A-F]{27}$/), status: "disabled" },
+    ]);
     const again = await create();
     expect(again.status).toBe(201);
     expect(idOf(again)).not.toBe(promotionId);
   });
 
+  it("is not taken from a draft that is activated while its delete runs", async () => {
+    const { tenantId, promotions, admin, remove, statuses, draft, couponsOf } = setup();
+    const promotionId = await draft();
+    const racing = over(promotions, {
+      advance: async (request: Parameters<Advance>[0]) => {
+        await promotions.advance({ tenantId, promotionId, toStatus: "active" });
+        return promotions.advance(request);
+      },
+    } as Partial<PromotionsController>);
+
+    const response = await remove(promotionId, admin({ promotions: racing }));
+
+    expect(response.status).toBe(409);
+    expect(await statuses()).toEqual(["active"]);
+    expect(await couponsOf(promotionId)).toEqual([{ code: "SAVE10", status: "active" }]);
+  });
+
   it("stays taken by a deleted discount that had run", async () => {
-    const { tenantId, admin, create } = setup();
+    const { create, remove } = setup();
     const created = await create();
 
-    await admin().remove(principal, { tenantId, discountId: idOf(created) });
+    await remove(idOf(created));
 
     expect((await create()).status).toBe(422);
+  });
+
+  it.each(["paused", "cancelled"] as const)(
+    "stays taken by a deleted discount that was %s after it ran",
+    async (toStatus) => {
+      const { tenantId, promotions, create, remove, statuses, couponsOf } = setup();
+      const discountId = idOf(await create());
+      await promotions.advance({ tenantId, promotionId: discountId, toStatus });
+
+      expect((await remove(discountId)).status).toBe(200);
+
+      expect(await statuses()).toEqual([]);
+      expect(await couponsOf(discountId)).toEqual([{ code: "SAVE10", status: "disabled" }]);
+      expect((await create()).status).toBe(422);
+    },
+  );
+
+  it("stays taken by a draft whose code was already redeemed", async () => {
+    const { tenantId, coupons, create, remove, draft } = setup();
+    const promotionId = await draft();
+    const redeemed = await coupons.redeem({
+      tenantId,
+      code: "SAVE10",
+      customerRef: "customer-1",
+      idempotencyKey: "order-1",
+    });
+    expect(redeemed.status).toBe(200);
+
+    expect((await remove(promotionId)).status).toBe(200);
+
+    expect((await create()).status).toBe(422);
+  });
+
+  it("frees no code of a discount that two coupons point at", async () => {
+    const { tenantId, coupons, remove, draft, couponsOf } = setup();
+    const promotionId = await draft();
+    await coupons.create({ tenantId, code: "OTHER", promotionRef: promotionId, multiUse: true });
+
+    expect((await remove(promotionId)).status).toBe(200);
+
+    expect((await couponsOf(promotionId)).map((coupon) => coupon.code)).toEqual([
+      "OTHER",
+      "SAVE10",
+    ]);
+  });
+
+  it("keeps the code when the coupon lookup fails: the delete still answers success", async () => {
+    const { coupons, admin, create, remove, statuses, draft } = setup();
+    const promotionId = await draft();
+    const blind = over(coupons, {
+      listByPromotionRefs: async () => ({ status: 500, body: {} }),
+    } as Partial<CouponsController>);
+
+    expect((await remove(promotionId, admin({ coupons: blind }))).status).toBe(200);
+
+    expect(await statuses()).toEqual([]);
+    expect((await create()).status).toBe(422);
+    expect(logged).toHaveBeenCalledTimes(1);
+  });
+
+  it("picks another value when the one it picked for the retired code is taken", async () => {
+    const { admin, create, remove, draft, collidingCoupons } = setup();
+    const promotionId = await draft();
+    const { coupons, tried } = collidingCoupons(2);
+
+    expect((await remove(promotionId, admin({ coupons }))).status).toBe(200);
+
+    expect(new Set(tried).size).toBe(3);
+    expect((await create()).status).toBe(201);
+  });
+
+  it("gives up after three taken values: the delete still answers success", async () => {
+    const { admin, create, remove, statuses, draft, couponsOf, collidingCoupons } = setup();
+    const promotionId = await draft();
+    const { coupons, tried } = collidingCoupons(Number.POSITIVE_INFINITY);
+
+    expect((await remove(promotionId, admin({ coupons }))).status).toBe(200);
+
+    expect(tried).toHaveLength(3);
+    expect(await statuses()).toEqual([]);
+    // Left as a delete on the old code left it: the code kept, the coupon off.
+    expect(await couponsOf(promotionId)).toEqual([{ code: "SAVE10", status: "disabled" }]);
+    expect((await create()).status).toBe(422);
+    expect(logged).toHaveBeenCalledTimes(1);
   });
 });

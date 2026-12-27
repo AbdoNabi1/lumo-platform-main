@@ -3,7 +3,7 @@ import type { Clock, IdGenerator } from "@platform/contracts";
 import { Guard, isDomainError, UniqueEntityId } from "@platform/domain";
 import type { TransactionalUnitOfWork } from "@platform/repository";
 import { err, ok, type CursorPage, type Paginated, type Result } from "@platform/types";
-import { type DomainError, NotFoundError, ValidationError } from "@platform/utils";
+import { ConflictError, type DomainError, NotFoundError, ValidationError } from "@platform/utils";
 import type { PromotionDetermination } from "../domain/promotion";
 import { Promotion } from "../domain/promotion";
 import type { AdminPromotionQuery, PromotionRepository } from "../domain/promotion-repository";
@@ -73,6 +73,8 @@ export interface PromotionIdInput {
 
 export interface AdvancePromotionInput extends PromotionIdInput {
   readonly toStatus: PromotionStatusValue;
+  /** Move only from this status. For callers inside the platform: no route takes it. */
+  readonly expectedStatus?: PromotionStatusValue;
 }
 
 export interface PromotionDeps {
@@ -275,6 +277,11 @@ export class AdvancePromotion implements UseCase<
     return this.deps.unitOfWork.run<Result<PromotionStatusOutput, DomainError>>(async (tx) => {
       const promotion = await this.deps.promotions.findById(input.promotionId, input.tenantId, tx);
       if (promotion === null) return err(new NotFoundError("Promotion not found"));
+      // The save's version guard makes this compare hold until the write.
+      const { expectedStatus } = input;
+      if (expectedStatus !== undefined && promotion.status.value !== expectedStatus) {
+        return err(new ConflictError(`The promotion is no longer ${expectedStatus}`));
+      }
 
       try {
         promotion.transition(
