@@ -38,10 +38,15 @@ const claims = new Set<string>();
 const responseStore = new Map<string, unknown>();
 /** Snapshots under an idempotency key holding this text cannot be stored. */
 let unstorable: string | null = null;
+/** As in Redis, where the claim and the snapshot share one key: reading a claim fails to parse. */
+let oneKeyspace = false;
 
 async function buildApp(): Promise<FastifyInstance> {
   const cache: Cache = {
-    get: async <T>(k: string) => (responseStore.get(k) as T | undefined) ?? null,
+    get: async <T>(k: string) => {
+      if (oneKeyspace && claims.has(k) && !responseStore.has(k)) JSON.parse("claim-token");
+      return (responseStore.get(k) as T | undefined) ?? null;
+    },
     set: async (k, v) => {
       if (unstorable !== null && k.includes(unstorable)) throw new Error("store down");
       responseStore.set(k, JSON.parse(JSON.stringify(v)));
@@ -866,7 +871,7 @@ describe("POST /inventory/transfer — sent twice", () => {
 });
 
 describe("POST /inventory/transfer — the answer cannot be stored", () => {
-  it("answers the move, refuses the key afterwards, and moves once", async () => {
+  it("answers the move, runs nothing under the key again, and moves once", async () => {
     const { productId, variantId, warehouseId } = await stocked();
     const other = await registerLocation();
     const body = {
@@ -877,12 +882,15 @@ describe("POST /inventory/transfer — the answer cannot be stored", () => {
       quantity: 2,
     };
     unstorable = `unstored-${warehouseId}`;
+    oneKeyspace = true;
 
     const first = await post("/inventory/transfer", body, undefined, unstorable);
     const second = await post("/inventory/transfer", body, undefined, unstorable);
     unstorable = null;
+    oneKeyspace = false;
 
-    expect([first.statusCode, second.statusCode]).toEqual([200, 409]);
+    // The kept claim reads as a broken snapshot: a 500, on which the form keeps its key.
+    expect([first.statusCode, second.statusCode]).toEqual([200, 500]);
     expect((await stockOf(productId, variantId, other))?.onHand).toBe(2);
   });
 });

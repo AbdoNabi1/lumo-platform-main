@@ -90,6 +90,8 @@ interface TestOverrides {
   readonly responseCache?: Cache;
   /** The widget handler's first run throws. */
   readonly failFirst?: boolean;
+  /** The widget route asks to keep its claim when its answer cannot be stored. */
+  readonly keepClaim?: boolean;
 }
 
 let handled: unknown[] = [];
@@ -152,6 +154,7 @@ async function buildServer(overrides: TestOverrides = {}): Promise<FastifyInstan
       version: 1,
       permission: "widgets:create",
       idempotent: true,
+      ...(overrides.keepClaim === true ? { keepClaimWhenUnstored: true } : {}),
       summary: "Create a widget",
       schema: {
         body: z.object({ name: z.string().min(1), quantity: z.number().int().positive() }),
@@ -747,7 +750,22 @@ describe("an Idempotency-Key when something fails around the handler", () => {
     await app.close();
   });
 
-  it("stays claimed when the answer cannot be stored: the work is not done twice", async () => {
+  it("is freed when the answer of an ordinary route cannot be stored, so the retry runs", async () => {
+    const cache: Cache = {
+      ...fakeCache(),
+      set: async () => {
+        throw new Error("store down");
+      },
+    };
+    const app = await buildServer({ responseCache: cache });
+
+    expect((await send(app, "k-3")).statusCode).toBe(500);
+    expect((await send(app, "k-3")).statusCode).toBe(500);
+    expect(handled).toHaveLength(2);
+    await app.close();
+  });
+
+  it("stays claimed, where the route asks, when the answer cannot be stored", async () => {
     const lines: string[] = [];
     const logger: Logger = {
       debug: () => undefined,
@@ -762,7 +780,7 @@ describe("an Idempotency-Key when something fails around the handler", () => {
         throw new Error("store down");
       },
     };
-    const app = await buildServer({ responseCache: cache, logger });
+    const app = await buildServer({ responseCache: cache, logger, keepClaim: true });
 
     const first = await send(app, "k-2");
 

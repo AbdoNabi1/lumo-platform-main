@@ -63,6 +63,15 @@ export interface RouteDefinition<TBody = unknown, TParams = unknown, TQuery = un
   /** Idempotency-key support for unsafe methods (Sprint 2.3 store; replay via cache). */
   readonly idempotent?: boolean;
   /**
+   * What happens to the claim when the handler has answered and the answer cannot be stored.
+   * Absent: the claim is released and the request fails, so the client may send it again and the
+   * handler runs again. `true`: the handler's answer is returned and the claim kept, so the key
+   * runs nothing more until the claim expires. Only for a route that would do its work twice if it
+   * ran again: a kept claim also blocks a request that did nothing, such as a refusal, for as long
+   * as the claim lives.
+   */
+  readonly keepClaimWhenUnstored?: boolean;
+  /**
    * Phase 9 hardening (public storefront reads): when `true`, the route skips authentication and
    * the permission guard entirely — anonymous traffic is accepted, resolved to a fixed `customer`
    * principal (`id: "public"`, no roles), and rate-limited per caller IP rather than per principal

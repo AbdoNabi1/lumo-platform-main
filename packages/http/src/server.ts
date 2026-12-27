@@ -602,6 +602,10 @@ async function executeRoute(
         IDEMPOTENCY_TTL_SECONDS,
       );
     } catch (error) {
+      if (route.keepClaimWhenUnstored !== true) {
+        await claim.release(); // the client may send it again
+        throw error;
+      }
       // The handler has answered, so what it wrote stands. Releasing would let a retry do it again:
       // the claim is kept, and the key runs nothing until the claim expires.
       deps.logger.error("idempotency snapshot not stored", {

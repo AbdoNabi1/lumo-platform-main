@@ -30,11 +30,20 @@ const clock: Clock = { now: () => new Date("2026-10-11T00:00:00.000Z") };
 const staff: AuthenticatedIdentity = { id: "staff-1", kind: "staff", roles: ["admin"] };
 const TENANT = "t-1";
 
-function infra() {
+/** `down`: snapshots cannot be stored while it is set. */
+function infra(store: { down: boolean }) {
   const kv = new Map<string, unknown>();
   const cache: Cache = {
-    get: async <T>(k: string) => (kv.get(`cache:${k}`) as T | undefined) ?? null,
-    set: async (k, v) => void kv.set(`cache:${k}`, JSON.parse(JSON.stringify(v))),
+    // As in Redis, where the claim and the snapshot share one key: a claim that stays is read
+    // back where a snapshot is expected, and fails to parse.
+    get: async <T>(k: string) => {
+      if (kv.has(`idem:${k}`) && !kv.has(`cache:${k}`)) JSON.parse("claim-token");
+      return (kv.get(`cache:${k}`) as T | undefined) ?? null;
+    },
+    set: async (k, v) => {
+      if (store.down) throw new Error("store down");
+      kv.set(`cache:${k}`, JSON.parse(JSON.stringify(v)));
+    },
     delete: async (k) => void kv.delete(`cache:${k}`),
     has: async (k) => kv.has(`cache:${k}`),
   };
@@ -72,8 +81,11 @@ describe("the stock is reserved when the order is placed (Plan 3C, G-114)", () =
     await app.close();
   });
 
+  const store = { down: false };
+
   async function start(options: { inventoryValidation?: InventoryValidationPort } = {}) {
-    const fx = infra();
+    store.down = false;
+    const fx = infra(store);
     app = await createAdminHttpApi({
       serializer: new InMemoryEventSerializer(),
       idGenerator,
@@ -101,12 +113,13 @@ describe("the stock is reserved when the order is placed (Plan 3C, G-114)", () =
     url: string,
     headers: Record<string, string>,
     payload?: unknown,
+    key?: string,
   ) {
     keys += 1;
     return app.inject({
       method,
       url: `/api/v1${url}`,
-      headers: method === "GET" ? headers : { ...headers, "idempotency-key": `e2e-${keys}` },
+      headers: method === "GET" ? headers : { ...headers, "idempotency-key": key ?? `e2e-${keys}` },
       ...(payload === undefined ? {} : { payload: payload as object }),
     });
   }
@@ -192,11 +205,14 @@ describe("the stock is reserved when the order is placed (Plan 3C, G-114)", () =
     ok(await send("POST", `${base}/recalculate`, shopper, { sessionRef }), "recalculate");
     return {
       id: started.id,
-      complete: () =>
-        send("POST", `${base}/complete`, shopper, {
-          sessionRef,
-          idempotencyKey: `k-${sessionRef}`,
-        }),
+      complete: (key?: string) =>
+        send(
+          "POST",
+          `${base}/complete`,
+          shopper,
+          { sessionRef, idempotencyKey: `k-${sessionRef}` },
+          key,
+        ),
       read: async () =>
         ok<{ status: string; orderRef: string | null }>(
           await send("GET", base, { ...shopper, "x-cart-session": sessionRef }),
@@ -243,6 +259,29 @@ describe("the stock is reserved when the order is placed (Plan 3C, G-114)", () =
       "current cart",
     );
     expect(current.cart).toMatchObject({ status: "active" });
+  });
+
+  it("a completion whose answer could not be stored can be sent again under the same key", async () => {
+    await start({ inventoryValidation: { validate: async () => ({ valid: true }) } });
+    const mug = await productWithStock(2);
+    const c = await checkout("s-lost", mug, 3);
+    // Refused for stock, and the refusal is never stored: no order stands behind this key.
+    store.down = true;
+    const first = await c.complete("lost-1");
+    store.down = false;
+    await seedStock(
+      httpStockDriver(async (method, url, payload) =>
+        method === "GET"
+          ? send("GET", url, staffHeaders)
+          : send("POST", url, staffHeaders, payload ?? {}),
+      ),
+      { productId: mug.productId, variantId: mug.variantId, quantity: 5 },
+    );
+
+    const again = await c.complete("lost-1");
+
+    expect([first.statusCode, again.statusCode]).toEqual([500, 200]);
+    expect(await c.read()).toMatchObject({ orderRef: expect.any(String) });
   });
 
   it("cancelling the order gives its stock back", async () => {
