@@ -116,6 +116,27 @@ export class DiscountsAdminController {
     });
     if (created.status !== 201) return created;
     const { promotionId } = created.body as { readonly promotionId: string };
+    // Promotion, code and activation are three writes in two modules, with no transaction around
+    // them: what a failed step leaves is taken back. A stop in between (a crash) still leaves a
+    // draft that holds its code; deleting that discount frees the code.
+    let failure: AdminResponse | undefined;
+    try {
+      failure = await this.addCodeAndActivate(tenantId, promotionId, discount);
+    } catch (error) {
+      if (!(await this.withdrawUnlessActive(tenantId, promotionId))) throw error;
+    }
+    if (failure !== undefined && !(await this.withdrawUnlessActive(tenantId, promotionId))) {
+      return failure;
+    }
+    return this.read(tenantId, promotionId, 201);
+  }
+
+  /** The second and third write of a creation; the answer to give when one is refused. */
+  private async addCodeAndActivate(
+    tenantId: string,
+    promotionId: string,
+    discount: DiscountInput,
+  ): Promise<AdminResponse | undefined> {
     if (discount.method === "code") {
       const coupon = await this.deps.coupons.create({
         tenantId,
@@ -124,18 +145,54 @@ export class DiscountsAdminController {
         multiUse: !discount.oncePerCustomer,
         ...(discount.usageLimit === undefined ? {} : { usageLimit: discount.usageLimit }),
       });
-      if (coupon.status !== 201) {
-        await this.deps.promotions.advance({ tenantId, promotionId, toStatus: "cancelled" });
-        return coupon.status === 409 ? codeTaken() : coupon;
-      }
+      if (coupon.status !== 201) return coupon.status === 409 ? codeTaken() : coupon;
     }
     const activated = await this.deps.promotions.advance({
       tenantId,
       promotionId,
       toStatus: "active",
     });
-    if (!isOk(activated)) return activated;
-    return this.read(tenantId, promotionId, 201);
+    return isOk(activated) ? undefined : activated;
+  }
+
+  /**
+   * Takes back a creation that failed half way: the code is freed and the promotion archived.
+   * Says `true`, and touches nothing, when the promotion is active all the same (the write landed,
+   * its reply did not).
+   */
+  private async withdrawUnlessActive(tenantId: string, promotionId: string): Promise<boolean> {
+    try {
+      const response = await this.deps.promotions.get({ tenantId, promotionId });
+      if (response.status !== 200) return false;
+      if ((response.body as Promotion).status.value === "active") return true;
+      const coupon = (await this.couponsOf(tenantId, [promotionId])).get(promotionId);
+      if (coupon !== undefined) {
+        await this.releaseCode(tenantId, coupon);
+        await this.deps.coupons.advance({
+          tenantId,
+          couponId: coupon.id.toString(),
+          toStatus: "disabled",
+        });
+      }
+      await this.deps.promotions.advance({ tenantId, promotionId, toStatus: "archived" });
+    } catch {
+      // The failure being reported is the one that matters; what stays is a draft to delete.
+    }
+    return false;
+  }
+
+  /**
+   * Frees the code of a discount that never ran. The coupon row stays, under a code of its own:
+   * one code per shop is a unique key.
+   */
+  private releaseCode(tenantId: string, coupon: Coupon): Promise<AdminResponse> {
+    return this.deps.coupons.reconfigure({
+      tenantId,
+      couponId: coupon.id.toString(),
+      code: `VOID-${coupon.id.toString().replaceAll("-", "").slice(-27)}`,
+      multiUse: coupon.multiUse,
+      ...(coupon.usageLimit === undefined ? {} : { usageLimit: coupon.usageLimit }),
+    });
   }
 
   async update(
@@ -218,6 +275,14 @@ export class DiscountsAdminController {
     if (denied) return denied;
     const loaded = await this.load(input.tenantId, input.discountId);
     if (loaded === null) return notFound();
+    const { promotion, coupon } = loaded;
+    // A discount that never ran must not keep its code from the next one. Before the archive, so
+    // that a delete which fails here can be repeated.
+    const neverRan = ["draft", "cancelled"].includes(promotion.status.value);
+    if (neverRan && coupon !== undefined && coupon.usageCount === 0) {
+      const released = await this.releaseCode(input.tenantId, coupon);
+      if (!isOk(released)) return released;
+    }
     const archived = await this.deps.promotions.advance({
       tenantId: input.tenantId,
       promotionId: input.discountId,
