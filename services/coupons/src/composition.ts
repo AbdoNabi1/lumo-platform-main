@@ -20,6 +20,7 @@ import {
   ListCouponsByPromotionRefs,
   ReconfigureCoupon,
   RedeemCoupon,
+  RetireCouponCode,
 } from "./application/coupon.use-cases";
 import type { PromotionsPort } from "./application/ports";
 import type { CouponRepository } from "./domain/coupon-repository";
@@ -72,6 +73,7 @@ function buildController(
     listCouponsByPromotionRefs: new ListCouponsByPromotionRefs({ coupons }),
     findPromotionRefsByCode: new FindPromotionRefsByCode({ coupons }),
     reconfigureCoupon: new ReconfigureCoupon(couponDeps),
+    retireCouponCode: new RetireCouponCode(couponDeps),
   });
 }
 

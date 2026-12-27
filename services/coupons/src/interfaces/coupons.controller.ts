@@ -12,6 +12,8 @@ import type {
   ReconfigureCouponInput,
   RedeemCoupon,
   RedeemCouponInput,
+  RetireCouponCode,
+  RetireCouponCodeInput,
 } from "../application/coupon.use-cases";
 import { type ControllerResponse, present } from "./presenter";
 
@@ -24,6 +26,7 @@ export interface CouponsControllerDeps {
   readonly listCouponsByPromotionRefs: ListCouponsByPromotionRefs;
   readonly findPromotionRefsByCode: FindPromotionRefsByCode;
   readonly reconfigureCoupon: ReconfigureCoupon;
+  readonly retireCouponCode: RetireCouponCode;
 }
 
 /** Framework-agnostic interface boundary for coupons use-cases (no HTTP server). */
@@ -69,6 +72,11 @@ export class CouponsController {
     readonly fragment: string;
   }): Promise<ControllerResponse> {
     return present(await this.deps.findPromotionRefsByCode.execute(input), 200);
+  }
+
+  /** For callers inside the platform: no route. */
+  async retire(input: RetireCouponCodeInput): Promise<ControllerResponse> {
+    return present(await this.deps.retireCouponCode.execute(input), 200);
   }
 
   async reconfigure(input: ReconfigureCouponInput): Promise<ControllerResponse> {

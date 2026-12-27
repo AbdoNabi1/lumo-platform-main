@@ -3,7 +3,7 @@ import type { Clock, IdGenerator } from "@platform/contracts";
 import { Guard, isDomainError, UniqueEntityId } from "@platform/domain";
 import type { TransactionalUnitOfWork } from "@platform/repository";
 import { err, ok, type CursorPage, type Paginated, type Result } from "@platform/types";
-import { type DomainError, ConflictError, NotFoundError } from "@platform/utils";
+import { ConflictError, DomainError, NotFoundError } from "@platform/utils";
 import { Coupon } from "../domain/coupon";
 import type { CouponRepository } from "../domain/coupon-repository";
 import { CouponCode } from "../domain/value-objects/coupon-code";
@@ -286,6 +286,71 @@ export class ReconfigureCoupon implements UseCase<
         multiUse: input.multiUse,
         usageLimit: input.usageLimit,
       });
+      await this.deps.coupons.save(coupon, input.tenantId, tx);
+      return ok({ couponId: coupon.id.toString(), status: coupon.status.value });
+    });
+  }
+}
+
+/** The value asked for is another coupon's code: draw another. */
+export class CouponCodeTakenError extends DomainError {
+  readonly retryable = false;
+
+  constructor(code: string) {
+    super(`Coupon code "${code}" already exists`, { code: "COUPON_CODE_TAKEN" });
+  }
+}
+
+export interface RetireCouponCodeInput extends CouponIdInput {
+  /** The promotion the caller believes the coupon authorizes. */
+  readonly promotionRef: string;
+  /** The value that takes the place of the code. */
+  readonly code: string;
+}
+
+/**
+ * Takes an unused coupon's code away, so that it can be given to another: the coupon is renamed
+ * and disabled in one write. For callers inside the platform; no route runs it. Everything it
+ * checks holds until that write, or the save's version guard refuses it.
+ */
+export class RetireCouponCode implements UseCase<
+  RetireCouponCodeInput,
+  CouponStatusOutput,
+  DomainError
+> {
+  private readonly deps: CouponDeps;
+
+  constructor(deps: CouponDeps) {
+    this.deps = deps;
+  }
+
+  async execute(input: RetireCouponCodeInput): Promise<Result<CouponStatusOutput, DomainError>> {
+    const code = CouponCode.create(input.code);
+    if (!code.ok) return err(code.error);
+    return this.deps.unitOfWork.run<Result<CouponStatusOutput, DomainError>>(async (tx) => {
+      const coupon = await this.deps.coupons.findById(input.couponId, input.tenantId, tx);
+      if (coupon === null) return err(new NotFoundError("Coupon not found"));
+      const status = coupon.status.value;
+      if (
+        coupon.promotionRef !== input.promotionRef ||
+        coupon.usageCount > 0 ||
+        coupon.redemptions.length > 0 ||
+        (status !== "active" && status !== "disabled")
+      ) {
+        return err(new ConflictError("This coupon's code cannot be taken away"));
+      }
+      const holder = await this.deps.coupons.findByCode(code.value.value, input.tenantId, tx);
+      if (holder !== null && holder.id.toString() !== coupon.id.toString()) {
+        return err(new CouponCodeTakenError(code.value.value));
+      }
+      coupon.reconfigure({
+        code: code.value,
+        multiUse: coupon.multiUse,
+        usageLimit: coupon.usageLimit,
+      });
+      if (status === "active") {
+        coupon.disable(this.deps.idGenerator.generate(), this.deps.clock.now());
+      }
       await this.deps.coupons.save(coupon, input.tenantId, tx);
       return ok({ couponId: coupon.id.toString(), status: coupon.status.value });
     });

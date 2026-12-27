@@ -189,8 +189,9 @@ export class DiscountsAdminController {
   /**
    * Gives back the code of a promotion that was just archived from `draft`: nothing can activate it
    * now and it never ran. The coupon row stays, under a code of its own (one code per shop is a
-   * unique key), and is switched off. Only the one coupon of the promotion, and only unused. What
-   * cannot be done is logged and leaves the code taken. Says whether the coupon was switched off.
+   * unique key), and is switched off, in one write that refuses a coupon used meanwhile. Only the
+   * one coupon of the promotion. What cannot be done is logged and leaves the code taken. Says
+   * whether it was done.
    */
   private async freeCode(tenantId: string, promotionId: string): Promise<boolean> {
     try {
@@ -202,37 +203,50 @@ export class DiscountsAdminController {
       const { items } = found.body as { readonly items: readonly Coupon[] };
       const [coupon] = items;
       if (coupon === undefined) return false;
-      if (items.length > 1 || coupon.usageCount > 0) {
-        throw new Error(`${items.length} coupon(s), ${coupon.usageCount} use(s): left as it is`);
-      }
-      await this.retireCode(tenantId, coupon);
-      if (coupon.status.value !== "active") return false;
-      const disabled = await this.deps.coupons.advance({
-        tenantId,
-        couponId: coupon.id.toString(),
-        toStatus: "disabled",
-      });
-      return isOk(disabled);
+      if (items.length > 1) throw new Error(`${items.length} coupons: left as they are`);
+      await this.retireCode(tenantId, promotionId, coupon.id.toString());
+      return true;
     } catch (error) {
       logger.error("discount code not freed", { tenantId, promotionId, error: reason(error) });
       return false;
     }
   }
 
-  /** Renames the coupon to a value nobody types; a value already taken is drawn again. */
-  private async retireCode(tenantId: string, coupon: Coupon): Promise<void> {
-    for (let attempt = 1; ; attempt += 1) {
-      const renamed = await this.deps.coupons.reconfigure({
+  /**
+   * Gives the coupon a code nobody types and switches it off. Only a value already taken is drawn
+   * again (3 draws at most): a coupon used or changed meanwhile is left as it is.
+   */
+  private async retireCode(tenantId: string, promotionId: string, couponId: string): Promise<void> {
+    for (let draw = 1; ; draw += 1) {
+      const retired = await this.deps.coupons.retire({
         tenantId,
-        couponId: coupon.id.toString(),
+        couponId,
+        promotionRef: promotionId,
         code: `VOID-${randomUUID().replaceAll("-", "").slice(0, 27)}`,
-        multiUse: coupon.multiUse,
-        ...(coupon.usageLimit === undefined ? {} : { usageLimit: coupon.usageLimit }),
       });
-      if (isOk(renamed)) return;
-      if (renamed.status !== 409 || attempt === 3) {
-        throw new Error(`the rename answered ${renamed.status}`);
+      if (isOk(retired)) return;
+      const { code } = retired.body as { readonly code?: string };
+      if (code !== "COUPON_CODE_TAKEN" || draw === 3) {
+        throw new Error(`the retirement answered ${retired.status} ${code}`);
       }
+    }
+  }
+
+  /** Switches a deleted discount's coupon off. The discount is gone: a failure is only logged. */
+  private async disableCoupon(tenantId: string, couponId: string): Promise<void> {
+    try {
+      const disabled = await this.deps.coupons.advance({
+        tenantId,
+        couponId,
+        toStatus: "disabled",
+      });
+      if (!isOk(disabled)) throw new Error(`the coupon answered ${disabled.status}`);
+    } catch (error) {
+      logger.error("deleted discount's coupon not disabled", {
+        tenantId,
+        couponId,
+        error: reason(error),
+      });
     }
   }
 
@@ -326,13 +340,10 @@ export class DiscountsAdminController {
       ...(draft ? { expectedStatus: "draft" as const } : {}),
     });
     if (!isOk(archived)) return archived;
-    const switchedOff = draft && (await this.freeCode(input.tenantId, input.discountId));
-    if (!switchedOff && loaded.coupon !== undefined && loaded.coupon.status.value === "active") {
-      await this.deps.coupons.advance({
-        tenantId: input.tenantId,
-        couponId: loaded.coupon.id.toString(),
-        toStatus: "disabled",
-      });
+    // The discount is deleted from here on: what fails with its coupon does not change the answer.
+    const freed = draft && (await this.freeCode(input.tenantId, input.discountId));
+    if (!freed && loaded.coupon !== undefined && loaded.coupon.status.value === "active") {
+      await this.disableCoupon(input.tenantId, loaded.coupon.id.toString());
     }
     return { status: 200, body: { id: input.discountId, deleted: true } };
   }

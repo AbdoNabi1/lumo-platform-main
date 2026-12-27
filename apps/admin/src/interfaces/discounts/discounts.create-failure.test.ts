@@ -3,7 +3,7 @@ import { wireCoupons, type Coupon, type CouponsController } from "@platform/coup
 import { createTestPrismaClient } from "@platform/db/testing";
 import { InMemoryEventSerializer } from "@platform/domain-events/testing";
 import { wirePromotions, type PromotionsController } from "@platform/promotions";
-import { logger } from "@platform/utils";
+import { ConcurrencyError, logger } from "@platform/utils";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AdminGuard } from "../admin-guard";
 import type { AdminResponse } from "../admin-response";
@@ -119,11 +119,22 @@ describe.each(stores)("a discount code and a creation that fails ($store)", ({ u
       await coupons.create({ tenantId, code: "SAVE10", promotionRef: promotionId, multiUse: true });
       return promotionId;
     };
-    /** Coupons where the first `times` renames find their new value already taken. */
+    const usage = async (code: string) => {
+      const found = await coupons.getByCode({ tenantId, code });
+      return (found.body as Coupon).usageCount;
+    };
+    const redeem = () =>
+      coupons.redeem({
+        tenantId,
+        code: "SAVE10",
+        customerRef: "customer-1",
+        idempotencyKey: "order-1",
+      });
+    /** Coupons where the first `times` retirements find their new value already taken. */
     const collidingCoupons = (times: number) => {
       const tried: string[] = [];
       const wrapped = over(coupons, {
-        reconfigure: async (request: Parameters<CouponsController["reconfigure"]>[0]) => {
+        retire: async (request: Parameters<CouponsController["retire"]>[0]) => {
           tried.push(request.code);
           if (tried.length <= times) {
             await coupons.create({
@@ -133,7 +144,7 @@ describe.each(stores)("a discount code and a creation that fails ($store)", ({ u
               multiUse: true,
             });
           }
-          return coupons.reconfigure(request);
+          return coupons.retire(request);
         },
       } as Partial<CouponsController>);
       return { coupons: wrapped, tried };
@@ -149,6 +160,8 @@ describe.each(stores)("a discount code and a creation that fails ($store)", ({ u
       couponsOf,
       draft,
       collidingCoupons,
+      usage,
+      redeem,
     };
   }
 
@@ -390,4 +403,86 @@ describe.each(stores)("a discount code and a creation that fails ($store)", ({ u
     expect((await create()).status).toBe(422);
     expect(logged).toHaveBeenCalledTimes(1);
   });
+
+  it("keeps the code redeemed between the coupon list and the retirement", async () => {
+    const { coupons, admin, create, remove, draft, couponsOf, usage, redeem } = setup();
+    const promotionId = await draft();
+    let listings = 0;
+    const racing = over(coupons, {
+      listByPromotionRefs: async (
+        request: Parameters<CouponsController["listByPromotionRefs"]>[0],
+      ) => {
+        const listed = await coupons.listByPromotionRefs(request);
+        // The delete reads the discount first; the second listing is the one the freeing uses.
+        if ((listings += 1) === 2) expect((await redeem()).status).toBe(200);
+        return listed;
+      },
+    } as Partial<CouponsController>);
+
+    expect((await remove(promotionId, admin({ coupons: racing }))).status).toBe(200);
+
+    expect(await couponsOf(promotionId)).toEqual([{ code: "SAVE10", status: "disabled" }]);
+    expect(await usage("SAVE10")).toBe(1);
+    expect((await create()).status).toBe(422);
+  });
+
+  it.each([
+    [
+      "lost to another write",
+      async () => {
+        throw new ConcurrencyError("busy");
+      },
+    ],
+    ["was refused for a used coupon", async () => ({ status: 409, body: { code: "CONFLICT" } })],
+  ])("never retries a retirement that %s", async (_name, answer) => {
+    const { coupons, admin, remove, draft, couponsOf } = setup();
+    const promotionId = await draft();
+    const retire = vi.fn(answer);
+    const busy = over(coupons, { retire } as unknown as Partial<CouponsController>);
+
+    expect((await remove(promotionId, admin({ coupons: busy }))).status).toBe(200);
+
+    expect(retire).toHaveBeenCalledTimes(1);
+    expect(await couponsOf(promotionId)).toEqual([{ code: "SAVE10", status: "disabled" }]);
+    expect(logged).toHaveBeenCalledTimes(1);
+  });
+
+  it("frees and switches off a code in one write: no later step can be lost", async () => {
+    const { coupons, admin, create, remove, draft, couponsOf } = setup();
+    const promotionId = await draft();
+    const noLaterStep = over(coupons, {
+      advance: async () => {
+        throw new Error("lost");
+      },
+    } as Partial<CouponsController>);
+
+    expect((await remove(promotionId, admin({ coupons: noLaterStep }))).status).toBe(200);
+
+    expect(await couponsOf(promotionId)).toEqual([
+      { code: expect.stringMatching(/^VOID-/), status: "disabled" },
+    ]);
+    expect((await create()).status).toBe(201);
+  });
+
+  it.each([
+    [
+      "throws",
+      async () => {
+        throw new Error("lost");
+      },
+    ],
+    ["is refused", async () => ({ status: 409, body: { code: "CONCURRENCY" } })],
+  ])(
+    "answers a delete with success when switching the coupon off afterwards %s",
+    async (_name, advance) => {
+      const { coupons, admin, create, remove, statuses } = setup();
+      const discountId = idOf(await create());
+      const failing = over(coupons, { advance } as Partial<CouponsController>);
+
+      expect((await remove(discountId, admin({ coupons: failing }))).status).toBe(200);
+
+      expect(await statuses()).toEqual([]);
+      expect(logged).toHaveBeenCalledTimes(1);
+    },
+  );
 });
