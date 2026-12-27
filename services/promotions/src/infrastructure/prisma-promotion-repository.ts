@@ -66,8 +66,15 @@ export class PrismaPromotionRepository implements PromotionRepository {
       discountClass: row.discountClass,
       combinesWith: row.combinesWith as Prisma.InputJsonValue,
     };
-    if (promotion.version === 0) {
-      await client.promotion.create({ data: { id: row.id, tenantId, ...data } });
+    // Version 0 is a new promotion, or a row stored while the create left the version out: that
+    // row exists and is updated like any other.
+    const isNew =
+      promotion.version === 0 &&
+      (await client.promotion.count({ where: { id: promotionId, tenantId } })) === 0;
+    if (isNew) {
+      await client.promotion.create({
+        data: { id: row.id, tenantId, ...data, version: row.version },
+      });
     } else {
       const updated = await client.promotion.updateMany({
         where: { id: promotionId, tenantId, version: promotion.version },

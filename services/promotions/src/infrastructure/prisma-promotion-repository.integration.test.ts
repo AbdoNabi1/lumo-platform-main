@@ -5,6 +5,12 @@ import { createTestPrismaClient } from "@platform/db/testing";
 import { UniqueEntityId } from "@platform/domain";
 import { InMemoryEventSerializer } from "@platform/domain-events/testing";
 import { OutboxWriter, rootEventContext } from "@platform/messaging";
+import { ConcurrencyError } from "@platform/utils";
+import {
+  AdvancePromotion,
+  CreatePromotion,
+  UpdatePromotion,
+} from "../application/promotion.use-cases";
 import { Promotion } from "../domain/promotion";
 import {
   PromotionCondition,
@@ -91,6 +97,107 @@ describe.runIf(Boolean(databaseUrl))("PrismaPromotionRepository (integration)", 
 
     const otherPage = await otherRepository.list({ first: 10 }, other);
     expect(otherPage.items).toHaveLength(1);
+    await prisma.$disconnect();
+  });
+
+  function useCases(tenantId: string) {
+    const { prisma, repository, save } = wire(tenantId);
+    const deps = {
+      promotions: repository,
+      unitOfWork: new PrismaUnitOfWork(prisma),
+      idGenerator: ids,
+      clock,
+    };
+    const version = async (id: string) =>
+      (await repository.findById(id, tenantId))?.version ?? null;
+    const status = async (id: string) =>
+      (await repository.findById(id, tenantId))?.status.value ?? null;
+    return { prisma, repository, save, deps, version, status };
+  }
+
+  const fields = {
+    name: "SAVE10",
+    ruleType: "automatic" as const,
+    scope: "cart" as const,
+    targetRefs: [],
+    rewardType: "percentage" as const,
+    rewardValue: 10,
+    stackable: false,
+    priority: 0,
+    startsAt: new Date("2026-01-01T00:00:00.000Z"),
+  };
+
+  it("create, activate, edit and deactivate each move the version up by one", async () => {
+    const tenantId = `tenant-itest-promotions-${crypto.randomUUID()}`;
+    const { prisma, deps, version, status } = useCases(tenantId);
+
+    const created = await new CreatePromotion(deps).execute({ ...fields, tenantId });
+    if (!created.ok) throw created.error;
+    const { promotionId } = created.value;
+    expect(await version(promotionId)).toBe(1);
+
+    const advance = new AdvancePromotion(deps);
+    expect((await advance.execute({ tenantId, promotionId, toStatus: "active" })).ok).toBe(true);
+    expect(await version(promotionId)).toBe(2);
+
+    const edited = await new UpdatePromotion(deps).execute({
+      ...fields,
+      rewardValue: 15,
+      tenantId,
+      promotionId,
+    });
+    expect(edited.ok).toBe(true);
+    expect(await version(promotionId)).toBe(3);
+
+    expect((await advance.execute({ tenantId, promotionId, toStatus: "paused" })).ok).toBe(true);
+    expect(await version(promotionId)).toBe(4);
+    expect(await status(promotionId)).toBe("paused");
+    await prisma.$disconnect();
+  });
+
+  /** A row as the old create left it: the column default, 0, instead of 1. */
+  async function storeStuckDraft(tenantId: string, wired: ReturnType<typeof useCases>) {
+    const promotion = newPromotion("STUCK");
+    await wired.save(promotion);
+    const id = promotion.id.toString();
+    await wired.prisma.promotion.updateMany({ where: { id, tenantId }, data: { version: 0 } });
+    return id;
+  }
+
+  it("a draft stored with version 0 is not applied, and can be archived", async () => {
+    const tenantId = `tenant-itest-promotions-${crypto.randomUUID()}`;
+    const wired = useCases(tenantId);
+    const { prisma, repository, deps, version, status } = wired;
+    const promotionId = await storeStuckDraft(tenantId, wired);
+    expect(await version(promotionId)).toBe(0);
+    expect(await repository.findActive(tenantId)).toHaveLength(0);
+    expect(await repository.findActiveAutomatic(tenantId)).toHaveLength(0);
+
+    const result = await new AdvancePromotion(deps).execute({
+      tenantId,
+      promotionId,
+      toStatus: "archived",
+    });
+
+    expect(result.ok).toBe(true);
+    expect(await status(promotionId)).toBe("archived");
+    expect(await version(promotionId)).toBe(1);
+    await prisma.$disconnect();
+  });
+
+  it("refuses the second of two writes from the same version 0 read", async () => {
+    const tenantId = `tenant-itest-promotions-${crypto.randomUUID()}`;
+    const wired = useCases(tenantId);
+    const { prisma, repository, save, version } = wired;
+    const promotionId = await storeStuckDraft(tenantId, wired);
+    const first = await repository.findById(promotionId, tenantId);
+    const second = await repository.findById(promotionId, tenantId);
+    if (first === null || second === null) throw new Error("test setup: not stored");
+
+    await save(first);
+
+    await expect(save(second)).rejects.toThrow(ConcurrencyError);
+    expect(await version(promotionId)).toBe(1);
     await prisma.$disconnect();
   });
 });

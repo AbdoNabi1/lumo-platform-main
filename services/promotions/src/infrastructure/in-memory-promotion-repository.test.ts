@@ -4,6 +4,7 @@ import { UniqueEntityId } from "@platform/domain";
 import { InMemoryEventSerializer } from "@platform/domain-events/testing";
 import { InMemoryOutboxStore, OutboxWriter, rootEventContext } from "@platform/messaging";
 import { assertWriteTimeTenant } from "@platform/messaging/testing";
+import { ConcurrencyError } from "@platform/utils";
 import { Promotion } from "../domain/promotion";
 import {
   PromotionCondition,
@@ -68,6 +69,31 @@ describe("InMemoryPromotionRepository tenant isolation (ADR-0014, WP-10 T10.3)",
     expect(await promotions.findActive("tenant-b")).toHaveLength(0);
     expect((await promotions.list({ first: 10 }, "tenant-b")).items).toHaveLength(1);
     expect((await promotions.list({ first: 10 }, "tenant-c")).items).toHaveLength(0);
+  });
+});
+
+describe("InMemoryPromotionRepository versions, as the database keeps them (ADR-0003)", () => {
+  it("stores version 1 on create and one more on each save of what was read", async () => {
+    const promotions = repository();
+    await promotions.save(newPromotion("promo-1", "First"), "tenant-a");
+    const created = await promotions.findById("promo-1", "tenant-a");
+    expect(created?.version).toBe(1);
+
+    created?.activate("evt-a", new Date(0));
+    await promotions.save(created!, "tenant-a");
+
+    expect((await promotions.findById("promo-1", "tenant-a"))?.version).toBe(2);
+  });
+
+  it("refuses a stale write, and a second create of the same id", async () => {
+    const promotions = repository();
+    const fresh = newPromotion("promo-1", "First");
+    await promotions.save(fresh, "tenant-a");
+    await expect(promotions.save(fresh, "tenant-a")).rejects.toThrow(ConcurrencyError);
+    const first = await promotions.findById("promo-1", "tenant-a");
+    const second = await promotions.findById("promo-1", "tenant-a");
+    await promotions.save(first!, "tenant-a");
+    await expect(promotions.save(second!, "tenant-a")).rejects.toThrow(ConcurrencyError);
   });
 });
 
