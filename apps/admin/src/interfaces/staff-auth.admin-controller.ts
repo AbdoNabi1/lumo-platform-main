@@ -1,19 +1,23 @@
 import { randomBytes } from "node:crypto";
 import type { NativeTokenIssuer } from "@platform/auth";
 import type { Clock } from "@platform/contracts";
-import type {
-  PasswordCredentialStore,
-  PasswordRegistrar,
-  PasswordResetService,
-  SecurityController,
+import {
+  STAFF_IDENTIFIER_PREFIX,
+  type PasswordCredentialStore,
+  type PasswordRegistrar,
+  type PasswordResetService,
+  type SecurityController,
 } from "@platform/security";
 import { AppError, ValidationError, toErrorEnvelope } from "@platform/utils";
 import { passwordResetEmail } from "../infrastructure/email-templates";
 import type { AdminResponse } from "./admin-response";
 import type { EmailSender } from "./email-sender.port";
 
-/** Staff logins live in their own identifier namespace so a shop's customer and staff never collide. */
-export const STAFF_IDENTIFIER_PREFIX = "staff:";
+/**
+ * Staff logins live in their own identifier namespace; the shoppers' routes refuse it
+ * (`isStaffIdentifier`), so a shop's customer and staff never collide.
+ */
+export { STAFF_IDENTIFIER_PREFIX };
 
 export function staffIdentifier(email: string): string {
   return `${STAFF_IDENTIFIER_PREFIX}${email.trim().toLowerCase()}`;

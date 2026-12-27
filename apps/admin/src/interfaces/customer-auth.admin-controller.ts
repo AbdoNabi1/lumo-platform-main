@@ -1,6 +1,11 @@
 import type { IdGenerator } from "@platform/contracts";
 import type { Customer, CustomerController, RequestSignupLinkOutput } from "@platform/identity";
-import type { SecurityController, SessionSubject } from "@platform/security";
+import {
+  isStaffIdentifier,
+  type SecurityController,
+  type SessionSubject,
+} from "@platform/security";
+import { toErrorEnvelope, ValidationError } from "@platform/utils";
 import type { AdminResponse } from "./admin-response";
 import { CustomerGuard, type CustomerSession } from "./customer-guard";
 import type { CustomerCredentialsPort } from "./customer-credentials.port";
@@ -34,6 +39,19 @@ export function emailNotConnectedResponse(): AdminResponse {
       retryable: false,
       fields: [],
     },
+  };
+}
+
+/**
+ * A staff sign-in name is not a shopper's email. It gets the 422 an invalid email gets from
+ * Identity's `Email`, which itself stays as it is: stored rows are read back through it.
+ */
+function invalidEmailResponse(): AdminResponse {
+  return {
+    status: 422,
+    body: toErrorEnvelope(
+      new ValidationError("Invalid email", [{ field: "email", message: "must be a valid email" }]),
+    ),
   };
 }
 
@@ -159,6 +177,7 @@ export class CustomerAuthAdminController {
     readonly password: string;
     readonly tenantId: string;
   }): Promise<AdminResponse> {
+    if (isStaffIdentifier(input.email)) return invalidEmailResponse();
     const registered = await this.deps.customers.register({
       email: input.email,
       name: input.name,
@@ -237,6 +256,7 @@ export class CustomerAuthAdminController {
     readonly password: string;
     readonly tenantId: string;
   }): Promise<AdminResponse> {
+    if (isStaffIdentifier(input.email)) return invalidEmailResponse();
     // D51: no working email connection for this store, no sign-up (before anything is looked up).
     if (!(await this.deps.signupEmail.isAvailable(input.tenantId))) {
       return emailNotConnectedResponse();
@@ -295,6 +315,8 @@ export class CustomerAuthAdminController {
     if (completed.status < 200 || completed.status >= 300) return completed;
 
     const { customerId, email } = completed.body as { customerId: string; email: string };
+    // The email is only known now, with the token already used: no principal, no credential.
+    if (isStaffIdentifier(email)) return invalidEmailResponse();
     const failure = await this.provisionCredentials(
       customerId,
       email,
@@ -322,6 +344,8 @@ export class CustomerAuthAdminController {
     readonly deviceFingerprint?: string;
     readonly ip?: string;
   }): Promise<AdminResponse> {
+    // Never handed to `Authenticate`: it would count the failure against the staff login and lock it.
+    if (isStaffIdentifier(input.email)) return CustomerAuthAdminController.failedLogin();
     await this.ensurePasswordMethod(input.tenantId);
     const outcome = await this.deps.security.authenticate({
       tenantId: input.tenantId,
