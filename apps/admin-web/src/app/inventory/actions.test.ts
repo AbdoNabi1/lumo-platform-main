@@ -493,10 +493,8 @@ describe("transferStockAction: the same values sent again", () => {
     ["no reply", lost],
     ["a server error", { outcome: "error", message: "500", status: 500 }],
     ["a session that ended", { outcome: "unauthorized" }],
-    [
-      "the first still running",
-      { outcome: "conflict", message: "A request with this Idempotency-Key is already in flight" },
-    ],
+    ["the first still running", { outcome: "conflict", message: "Busy", retryable: true }],
+    ["a 409 that could not be read", { outcome: "conflict", message: "Conflict" }],
   ])("goes out under the same key after %s", async (_name, answer) => {
     const [first, second] = await twice(answer);
 
@@ -510,7 +508,7 @@ describe("transferStockAction: the same values sent again", () => {
   });
 
   it.each([
-    ["conflict", { outcome: "conflict", message: "Not enough stock" }],
+    ["conflict", { outcome: "conflict", message: "Not enough stock", retryable: false }],
     ["invalid", { outcome: "invalid", message: "Refused", fields: [] }],
     ["not_found", { outcome: "not_found" }],
   ])("goes out under a new key after a refusal (%s), which the API would replay", async (_n, a) => {

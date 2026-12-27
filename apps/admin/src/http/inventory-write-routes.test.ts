@@ -36,11 +36,16 @@ const TENANT = "t-1";
 
 const claims = new Set<string>();
 const responseStore = new Map<string, unknown>();
+/** Snapshots under an idempotency key holding this text cannot be stored. */
+let unstorable: string | null = null;
 
 async function buildApp(): Promise<FastifyInstance> {
   const cache: Cache = {
     get: async <T>(k: string) => (responseStore.get(k) as T | undefined) ?? null,
-    set: async (k, v) => void responseStore.set(k, JSON.parse(JSON.stringify(v))),
+    set: async (k, v) => {
+      if (unstorable !== null && k.includes(unstorable)) throw new Error("store down");
+      responseStore.set(k, JSON.parse(JSON.stringify(v)));
+    },
     delete: async (k) => void responseStore.delete(k),
     has: async (k) => responseStore.has(k),
   };
@@ -857,5 +862,27 @@ describe("POST /inventory/transfer — sent twice", () => {
     expect(await moved()).toBe(2);
     await post("/inventory/transfer", body, undefined, `new-${warehouseId}`);
     expect(await moved()).toBe(4);
+  });
+});
+
+describe("POST /inventory/transfer — the answer cannot be stored", () => {
+  it("answers the move, refuses the key afterwards, and moves once", async () => {
+    const { productId, variantId, warehouseId } = await stocked();
+    const other = await registerLocation();
+    const body = {
+      productId,
+      variantId,
+      sourceWarehouseId: warehouseId,
+      destinationWarehouseId: other,
+      quantity: 2,
+    };
+    unstorable = `unstored-${warehouseId}`;
+
+    const first = await post("/inventory/transfer", body, undefined, unstorable);
+    const second = await post("/inventory/transfer", body, undefined, unstorable);
+    unstorable = null;
+
+    expect([first.statusCode, second.statusCode]).toEqual([200, 409]);
+    expect((await stockOf(productId, variantId, other))?.onHand).toBe(2);
   });
 });

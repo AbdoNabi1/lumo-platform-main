@@ -285,10 +285,11 @@ export async function transferStockAction(
   }
   const state = toFormState(result, t);
   // A refusal is stored under the key and would be replayed for a day, so it ends the attempt.
+  // Only one that says it is final does: after anything else the first send may still move stock.
   const refused =
     result.outcome === "invalid" ||
     result.outcome === "not_found" ||
-    (result.outcome === "conflict" && !result.message.includes("already in flight"));
+    (result.outcome === "conflict" && result.retryable === false);
   return refused || state.status !== "error" ? state : { ...state, attempt: { values, key } };
 }
 

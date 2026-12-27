@@ -66,7 +66,13 @@ export type MutationResult<T> =
     }
   | { readonly outcome: "forbidden" }
   | { readonly outcome: "not_found" }
-  | { readonly outcome: "conflict"; readonly message: string; readonly code?: string }
+  | {
+      readonly outcome: "conflict";
+      readonly message: string;
+      readonly code?: string;
+      /** The reply's own word on whether sending it again may work; absent if it said nothing. */
+      readonly retryable?: boolean;
+    }
   | {
       readonly outcome: "invalid";
       readonly message: string;
@@ -257,7 +263,8 @@ export async function mutateAdminApi<T>(
     readonly message?: unknown;
     readonly code?: unknown;
     readonly fields?: unknown;
-    readonly error?: { readonly code?: unknown } | null;
+    readonly retryable?: unknown;
+    readonly error?: { readonly code?: unknown; readonly retryable?: unknown } | null;
   } | null;
   // Two envelope shapes exist: the flat `{ code, message }` and the nested `{ error: { code, message } }`.
   const rawCode = envelope?.code ?? envelope?.error?.code;
@@ -270,10 +277,12 @@ export async function mutateAdminApi<T>(
   if (response.status === 403) return { outcome: "forbidden" };
   if (response.status === 404) return { outcome: "not_found" };
   if (response.status === 409) {
+    const retryable = envelope?.retryable ?? envelope?.error?.retryable;
     return {
       outcome: "conflict",
       message: typeof envelope?.message === "string" ? envelope.message : "Conflict",
       ...code,
+      ...(typeof retryable === "boolean" ? { retryable } : {}),
     };
   }
   if (response.status === 422) {

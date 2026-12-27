@@ -490,3 +490,18 @@ describe("two error envelopes, and the opt-in 401 code (Wave 1e)", () => {
     });
   });
 });
+
+describe("mutateAdminApi — whether a 409 is final", () => {
+  it.each([
+    ["the flat shape", { code: "BUSINESS_RULE", message: "m", retryable: false }, false],
+    ["the nested shape", { error: { code: "CONFLICT", retryable: true } }, true],
+    ["a reply that does not say", { code: "CONFLICT", message: "m" }, undefined],
+    ["a reply that says something else", { code: "CONFLICT", retryable: "no" }, undefined],
+  ])("is read from %s", async (_name, body, retryable) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse(409, body)));
+
+    const result = await mutateAdminApi("/x", { method: "POST" }, isRecord);
+
+    expect(result.outcome === "conflict" ? result.retryable : null).toBe(retryable);
+  });
+});

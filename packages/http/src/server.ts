@@ -588,18 +588,31 @@ async function executeRoute(
         },
       };
     }
+    let response: Awaited<ReturnType<typeof route.handle>>;
     try {
-      const response = await route.handle({ body, params, query, context });
+      response = await route.handle({ body, params, query, context });
+    } catch (error) {
+      await claim.release(); // failed execution frees the client's retry path
+      throw error;
+    }
+    try {
       await deps.responseCache.set<ReplaySnapshot>(
         cacheKey,
         { status: response.status, body: response.body },
         IDEMPOTENCY_TTL_SECONDS,
       );
-      return response;
     } catch (error) {
-      await claim.release(); // failed execution frees the client's retry path
-      throw error;
+      // The handler has answered, so what it wrote stands. Releasing would let a retry do it again:
+      // the claim is kept, and the key runs nothing until the claim expires.
+      deps.logger.error("idempotency snapshot not stored", {
+        requestId: request.requestId,
+        correlationId: request.correlationId,
+        tenantId,
+        path: route.path,
+        error: error instanceof Error ? error.message : String(error),
+      });
     }
+    return response;
   }
 
   return route.handle({ body, params, query, context });

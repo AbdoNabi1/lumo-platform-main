@@ -87,6 +87,9 @@ interface TestOverrides {
   readonly logger?: Logger;
   /** Registers a route whose handler throws, to exercise the 5xx error log. */
   readonly explode?: boolean;
+  readonly responseCache?: Cache;
+  /** The widget handler's first run throws. */
+  readonly failFirst?: boolean;
 }
 
 let handled: unknown[] = [];
@@ -128,7 +131,7 @@ async function buildServer(overrides: TestOverrides = {}): Promise<FastifyInstan
       } satisfies RateLimiter),
     rateLimit: overrides.rateLimit ?? { limit: 100, windowMs: 60_000 },
     idempotencyKeys: fakeIdempotencyStore(),
-    responseCache: fakeCache(),
+    responseCache: overrides.responseCache ?? fakeCache(),
     health: new HealthRegistry(),
     api: { title: "Morbeh Admin API", description: "test" },
     ...(overrides.metrics === undefined ? {} : { metrics: overrides.metrics }),
@@ -155,6 +158,7 @@ async function buildServer(overrides: TestOverrides = {}): Promise<FastifyInstan
       },
       handle: async ({ body, context }) => {
         handled.push({ body, tenantId: context.tenantId });
+        if (overrides.failFirst === true && handled.length === 1) throw new Error("not done");
         return { status: 201, body: { id: "w-1", name: body.name } };
       },
     }),
@@ -722,5 +726,51 @@ describe("HTTP transport — log lines name the tenant (T10.7)", () => {
     }
     const failed = lines.filter((line) => line.message === "http request failed");
     expect(failed.map((line) => line.fields["tenantId"])).toEqual(["t-1", "t-2"]);
+  });
+});
+
+describe("an Idempotency-Key when something fails around the handler", () => {
+  const send = (app: FastifyInstance, key: string) =>
+    app.inject({
+      method: "POST",
+      url: "/api/v1/widgets",
+      headers: { ...good.headers, "idempotency-key": key },
+      payload: { name: "Once", quantity: 1 },
+    });
+
+  it("is freed by a handler that throws, so the retry runs", async () => {
+    const app = await buildServer({ failFirst: true });
+
+    expect((await send(app, "k-1")).statusCode).toBe(500);
+    expect((await send(app, "k-1")).statusCode).toBe(201);
+    expect(handled).toHaveLength(2);
+    await app.close();
+  });
+
+  it("stays claimed when the answer cannot be stored: the work is not done twice", async () => {
+    const lines: string[] = [];
+    const logger: Logger = {
+      debug: () => undefined,
+      info: () => undefined,
+      warn: () => undefined,
+      error: (message) => void lines.push(message),
+      child: () => logger,
+    };
+    const cache: Cache = {
+      ...fakeCache(),
+      set: async () => {
+        throw new Error("store down");
+      },
+    };
+    const app = await buildServer({ responseCache: cache, logger });
+
+    const first = await send(app, "k-2");
+
+    expect(first.statusCode).toBe(201);
+    expect(first.json()).toEqual({ id: "w-1", name: "Once" });
+    expect((await send(app, "k-2")).statusCode).toBe(409);
+    expect(handled).toHaveLength(1);
+    expect(lines).toEqual(["idempotency snapshot not stored"]);
+    await app.close();
   });
 });
