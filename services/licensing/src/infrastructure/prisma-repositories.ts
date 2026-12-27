@@ -645,9 +645,14 @@ export class PrismaBillingPaymentMethodRepository implements BillingPaymentMetho
       maskedPan: state.maskedPan ?? null,
       cardSubtype: state.cardSubtype ?? null,
     };
-    if (state.version === 0) {
+    // Version 0 is a new enrolment, or a row stored while the create left the version out:
+    // that row exists and is updated like any other.
+    const isNew =
+      state.version === 0 &&
+      (await client.billingPaymentMethod.count({ where: { id: state.id, tenantId } })) === 0;
+    if (isNew) {
       await client.billingPaymentMethod.create({
-        data: { id: state.id, tenantId, ...columns, createdAt: state.createdAt },
+        data: { id: state.id, tenantId, ...columns, version: 1, createdAt: state.createdAt },
       });
       return;
     }

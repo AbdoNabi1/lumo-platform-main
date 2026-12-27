@@ -6,10 +6,16 @@ import { UniqueEntityId } from "@platform/domain";
 import { InMemoryEventSerializer } from "@platform/domain-events/testing";
 import { OutboxWriter, rootEventContext } from "@platform/messaging";
 import { ConcurrencyError } from "@platform/utils";
+import { RecordCardToken } from "../application/payment-method.use-cases";
+import { BILLING_PROVIDER, BillingPaymentMethod } from "../domain/billing-payment-method";
 import { Credit } from "../domain/credit";
 import { Subscription } from "../domain/subscription";
 import { LicensingEventTranslator } from "./licensing-event-translator";
-import { PrismaCreditRepository, PrismaSubscriptionRepository } from "./prisma-repositories";
+import {
+  PrismaBillingPaymentMethodRepository,
+  PrismaCreditRepository,
+  PrismaSubscriptionRepository,
+} from "./prisma-repositories";
 
 /**
  * Phase A.25 Task 10 — real-PostgreSQL integration coverage for Licensing (previously none).
@@ -38,10 +44,12 @@ describe.runIf(Boolean(databaseUrl))("Prisma Licensing repositories (integration
     const context = rootEventContext(ids, tenantId);
     const credits = new PrismaCreditRepository({ prisma, outbox, context });
     const subscriptions = new PrismaSubscriptionRepository({ prisma, outbox, context });
+    const cards = new PrismaBillingPaymentMethodRepository({ prisma, outbox, context });
     return {
       prisma,
       credits,
       subscriptions,
+      cards,
       unitOfWork: new PrismaUnitOfWork(prisma),
       outboxStore,
     };
@@ -67,6 +75,72 @@ describe.runIf(Boolean(databaseUrl))("Prisma Licensing repositories (integration
       clock.now(),
     );
   }
+
+  // --- The saved card -------------------------------------------------------------------------
+
+  const card = { tokenId: "tok-1", maskedPan: "xxxx-1234", cardSubtype: "Visa" };
+
+  function enrolment(orderId: string): BillingPaymentMethod {
+    return BillingPaymentMethod.begin(
+      ids.generate(),
+      `tenant-ref-${ids.generate()}`,
+      BILLING_PROVIDER,
+      orderId,
+      ids.generate(),
+      clock.now(),
+    );
+  }
+
+  /** The PSP's card-token callback for `orderId`, through the use case. */
+  function callback(orderId: string, { cards, unitOfWork }: ReturnType<typeof wire>) {
+    return new RecordCardToken({
+      methods: cards,
+      unitOfWork,
+      idGenerator: ids,
+      clock,
+      cardTokenVerifier: {
+        verify: () => ({ ...card, providerOrderId: orderId, token: "raw" }),
+      },
+      sealer: { seal: async () => "sealed" } as never,
+      invoices: undefined as never,
+      enrolment: undefined as never,
+    }).execute({ rawBody: new Uint8Array(), signature: "s", tenantId });
+  }
+
+  it("activates a saved card when the card callback arrives after the enrolment", async () => {
+    const wired = wire();
+    const { prisma, cards, unitOfWork } = wired;
+    const orderId = ids.generate();
+    await unitOfWork.run((tx) => cards.save(enrolment(orderId), tenantId, tx));
+
+    const result = await callback(orderId, wired);
+
+    expect(result.ok).toBe(true);
+    const stored = await cards.findByProviderOrder(BILLING_PROVIDER, orderId, tenantId);
+    expect([stored?.status, stored?.version]).toEqual(["active", 2]);
+    await prisma.$disconnect();
+  });
+
+  it("activates an enrolment already stored with version 0, and refuses a stale write of it", async () => {
+    const wired = wire();
+    const { prisma, cards, unitOfWork } = wired;
+    const orderId = ids.generate();
+    const pending = enrolment(orderId);
+    await unitOfWork.run((tx) => cards.save(pending, tenantId, tx));
+    await prisma.billingPaymentMethod.updateMany({
+      where: { id: pending.id, tenantId },
+      data: { version: 0 },
+    });
+    const stale = await cards.findByProviderOrder(BILLING_PROVIDER, orderId, tenantId);
+
+    const result = await callback(orderId, wired);
+
+    expect(result.ok).toBe(true);
+    await expect(unitOfWork.run((tx) => cards.save(stale!, tenantId, tx))).rejects.toThrow(
+      ConcurrencyError,
+    );
+    await prisma.$disconnect();
+  });
 
   // --- CRUD -----------------------------------------------------------------------------------
 
