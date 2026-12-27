@@ -211,6 +211,13 @@ export function TagsInput({
       .join(" ") || undefined;
   const [tags, setTags] = useState<readonly string[]>(defaultTags);
   const [draft, setDraft] = useState("");
+  // New default tags (a save's answer, a refresh) are taken only while nothing was changed here.
+  // Never by remounting: a tag added or half typed meanwhile must stay.
+  const [taken, setTaken] = useState<readonly string[]>(defaultTags);
+  if (!sameTags(taken, defaultTags)) {
+    setTaken(defaultTags);
+    if (sameTags(tags, taken)) setTags(defaultTags);
+  }
 
   function commit(raw: string): void {
     const next = [...tags];
@@ -285,6 +292,10 @@ export function TagsInput({
       )}
     </div>
   );
+}
+
+function sameTags(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((tag, index) => tag === b[index]);
 }
 
 export interface StatusOption {

@@ -326,6 +326,8 @@ export function ProductEditor(props: ProductEditorProps) {
   // or a new `product` moves it, never over an edit that was not sent.
   const saved = useRef<PageFields | null>(null);
   const answered = useRef(state);
+  // An event was heard and the page not yet compared for it.
+  const unread = useRef(false);
   useEffect(() => {
     const now = readPageFields();
     const isAnswer = answered.current !== state;
@@ -333,7 +335,10 @@ export function ProductEditor(props: ProductEditorProps) {
     // A refused save leaves what was saved as it was.
     if (!isAnswer || state.status !== "error") {
       const reference = (isAnswer ? acknowledged.current : null) ?? saved.current;
-      saved.current = reference === null ? now : rebasePageFields(reference, shown.current, now);
+      // While an edit is uncompared, nothing that differs from the reference can be taken for the
+      // server's: rather unsaved once too often than saved once too often.
+      const before = unread.current ? now : shown.current;
+      saved.current = reference === null ? now : rebasePageFields(reference, before, now);
       setFieldsDirty(!samePageFields(saved.current, now));
     }
     shown.current = now;
@@ -371,8 +376,10 @@ export function ProductEditor(props: ProductEditorProps) {
   const root = useRef<HTMLDivElement>(null);
   const pendingCompare = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const compareLater = useCallback(() => {
+    unread.current = true;
     clearTimeout(pendingCompare.current);
     pendingCompare.current = setTimeout(() => {
+      unread.current = false;
       if (saved.current === null) return;
       shown.current = readPageFields();
       setFieldsDirty(!samePageFields(saved.current, shown.current));
@@ -502,6 +509,11 @@ export function ProductEditor(props: ProductEditorProps) {
       ? `${storefrontUrl.replace(/\/+$/, "")}/products/${product.slug}`
       : null;
 
+  // Creating ends on another page: from the press until a refusal nothing more can be typed here,
+  // as the redirect would drop it.
+  const [createdFrom, setCreatedFrom] = useState<FormState | null>(null);
+  const leaving = createdFrom !== null && (createdFrom === state || state.status !== "error");
+
   const saveLabel = isPending ? editor.saving : mode === "create" ? editor.create : editor.save;
   // Shown after every successful save and gone with the next edit.
   const showSaved = state.status === "success" && !dirty && !isPending;
@@ -546,12 +558,14 @@ export function ProductEditor(props: ProductEditorProps) {
     trackingVariant.current = null;
     setFocusRequest(null);
     setHint(null);
+    if (mode === "create") setCreatedFrom(state);
     startTransition(() => formAction(data));
   }
 
   return (
     <div
       ref={root}
+      inert={leaving}
       className="flex flex-col gap-6"
       // Not a control: it only hears the events of the controls inside it.
       role="presentation"

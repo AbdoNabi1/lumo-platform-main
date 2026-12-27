@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { en } from "@/messages/en";
+import type { CategoryDto } from "@/lib/api/categories";
 import type { FormState } from "@/lib/api/mutation";
 import type { ProductDetailDto } from "@/lib/api/products";
 import type { StockView } from "@/lib/products/stock";
 import { ProductMediaCard } from "./media-card";
+import type * as PageFieldsModule from "./page-fields";
 import { PRODUCT_FORM_ID, ProductEditor } from "./product-editor";
 
 const actions = vi.hoisted(() => ({
@@ -18,6 +20,21 @@ const actions = vi.hoisted(() => ({
   updateMediaAltAction: vi.fn(),
 }));
 vi.mock("@/app/products/actions", () => actions);
+/** Runs right after the next read of the page: what is typed between that read and a redraw. */
+const afterRead = vi.hoisted(() => ({ run: null as (() => void) | null }));
+vi.mock("./page-fields", async (original) => {
+  const actual = await original<typeof PageFieldsModule>();
+  return {
+    ...actual,
+    readPageFields: () => {
+      const fields = actual.readPageFields();
+      const run = afterRead.run;
+      afterRead.run = null;
+      run?.();
+      return fields;
+    },
+  };
+});
 vi.mock("@/lib/media/prepare-image", () => ({
   prepareImage: async (file: File) => ({ ok: true, file }),
 }));
@@ -66,7 +83,12 @@ const stock: StockView = {
 
 const t = en.productEditor;
 
-function draw(mode: "create" | "edit" = "edit", media?: "existing" | "new") {
+function draw(
+  mode: "create" | "edit" = "edit",
+  media?: "existing" | "new",
+  first: ProductDetailDto = product,
+  categories: readonly CategoryDto[] = [],
+) {
   const page = (current: ProductDetailDto) => (
     <>
       <button type="button">outside</button>
@@ -74,7 +96,7 @@ function draw(mode: "create" | "edit" = "edit", media?: "existing" | "new") {
         mode={mode}
         product={mode === "edit" ? current : null}
         brands={[]}
-        categories={[]}
+        categories={categories}
         defaultCurrency="EGP"
         weightUnit="kg"
         t={en}
@@ -99,7 +121,7 @@ function draw(mode: "create" | "edit" = "edit", media?: "existing" | "new") {
       />
     </>
   );
-  const view = render(page(product));
+  const view = render(page(first));
   return { refresh: (next: ProductDetailDto) => view.rerender(page(next)) };
 }
 
@@ -304,5 +326,162 @@ describe("ProductEditor changes that come with no event inside the page", () => 
     await drop("existing");
 
     expect(unsaved()).not.toBeInTheDocument();
+  });
+});
+
+describe("ProductEditor when the product arrives anew before an edit was compared", () => {
+  const repriced = {
+    ...product,
+    variants: [{ ...product.variants[0]!, priceAmountMinor: 99900 }],
+  };
+
+  it("keeps what was typed just before as unsaved", async () => {
+    const view = draw();
+    await settled();
+
+    fireEvent.input(screen.getByLabelText(t.title), { target: { value: "Unsent" } });
+    view.refresh(repriced);
+    await settled();
+
+    expect(unsaved()).toBeInTheDocument();
+    await type(t.title, product.name);
+    expect(unsaved()).not.toBeInTheDocument();
+  });
+
+  it("keeps what was typed between a save's answer and its redraw as unsaved", async () => {
+    const answer = heldSave();
+    draw();
+    await type(t.title, "Bear B");
+    await press();
+    await settled();
+    afterRead.run = () =>
+      fireEvent.input(screen.getByLabelText(t.title), { target: { value: "Bear C" } });
+
+    await answer();
+    await settled();
+
+    expect(screen.getByLabelText(t.title)).toHaveValue("Bear C");
+    expect(unsaved()).toBeInTheDocument();
+    await type(t.title, "Bear B");
+    expect(unsaved()).not.toBeInTheDocument();
+  });
+
+  it("keeps a category ticked here when the server adds another", async () => {
+    const categories = [
+      { id: "c-x", name: "Kept", slug: "kept", parentId: null },
+      { id: "c-y", name: "Ticked", slug: "ticked", parentId: null },
+    ];
+    const assigned = { ...product, categoryIds: ["c-x"] };
+    const view = draw("edit", undefined, assigned, categories);
+    fireEvent.click(screen.getByRole("checkbox", { name: "Ticked" }));
+    await settled();
+
+    view.refresh({ ...assigned, categoryIds: ["c-x", "c-added"] });
+    await settled();
+
+    expect(unsaved()).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Ticked" }));
+    await settled();
+    expect(unsaved()).not.toBeInTheDocument();
+  });
+});
+
+describe("ProductEditor tags when the product arrives anew", () => {
+  const box = () => screen.getByLabelText(t.tags);
+  const removeButton = (tag: string) =>
+    screen.queryByRole("button", { name: t.removeTag.replace("{tag}", tag) });
+
+  async function add(tag: string) {
+    fireEvent.change(box(), { target: { value: tag } });
+    fireEvent.keyDown(box(), { key: "Enter" });
+    await settled();
+  }
+
+  it("keeps the tag added, and the one half typed, while a save ran", async () => {
+    const answer = heldSave();
+    const view = draw();
+    await add("alpha");
+    await press();
+    await add("beta");
+    fireEvent.change(box(), { target: { value: "gam" } });
+
+    await answer();
+    view.refresh({ ...product, tags: ["alpha"] });
+    await settled();
+
+    expect(removeButton("alpha")).toBeInTheDocument();
+    expect(removeButton("beta")).toBeInTheDocument();
+    expect(box()).toHaveValue("gam");
+    expect(unsaved()).toBeInTheDocument();
+    await press();
+    expect(posted(1).get("tags")).toBe("alpha, beta");
+    await answer();
+  });
+
+  it("takes the server's tags while none was changed here", async () => {
+    const view = draw();
+
+    view.refresh({ ...product, tags: ["from-server"] });
+    await settled();
+
+    expect(removeButton("from-server")).toBeInTheDocument();
+    expect(unsaved()).not.toBeInTheDocument();
+  });
+});
+
+describe("ProductEditor while a new product is being created", () => {
+  const frozen = () => screen.getByLabelText(t.title).closest("[inert]");
+
+  function heldCreate() {
+    let release: (state: FormState) => void = () => undefined;
+    actions.createProductAction.mockImplementation(
+      () =>
+        new Promise<FormState>((resolve) => {
+          release = resolve;
+        }),
+    );
+    return (state: FormState) =>
+      act(async () => {
+        release(state);
+      });
+  }
+
+  async function pressCreate() {
+    fireEvent.click(screen.getByRole("button", { name: t.create }));
+    await waitFor(() => expect(actions.createProductAction).toHaveBeenCalled());
+  }
+
+  it("takes no input from the press, and takes it again after a refusal", async () => {
+    const answer = heldCreate();
+    draw("create");
+    await type(t.title, "New");
+    expect(frozen()).toBeNull();
+
+    await pressCreate();
+    expect(frozen()).not.toBeNull();
+
+    await answer({ status: "error", message: "Refused", fieldErrors: {} });
+    expect(frozen()).toBeNull();
+  });
+
+  it("stays so after a success, until the next page replaces it", async () => {
+    const answer = heldCreate();
+    draw("create");
+    await type(t.title, "New");
+    await pressCreate();
+
+    await answer({ status: "success" });
+
+    expect(frozen()).not.toBeNull();
+  });
+
+  it("is not done to an existing product while it saves", async () => {
+    const answer = heldSave();
+    draw();
+    await type(t.title, "Bear B");
+    await press();
+
+    expect(frozen()).toBeNull();
+    await answer();
   });
 });

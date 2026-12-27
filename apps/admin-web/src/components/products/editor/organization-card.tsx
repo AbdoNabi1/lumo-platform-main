@@ -105,7 +105,6 @@ export function OrganizationCard({
         </fieldset>
 
         <TagsInput
-          key={tags.join("\n")}
           name="tags"
           form={PRODUCT_FORM_ID}
           label={editor.tags}

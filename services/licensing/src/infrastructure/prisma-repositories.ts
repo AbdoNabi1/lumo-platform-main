@@ -657,7 +657,8 @@ export class PrismaBillingPaymentMethodRepository implements BillingPaymentMetho
       return;
     }
     const updated = await client.billingPaymentMethod.updateMany({
-      where: { id: state.id, tenantId, version: state.version },
+      // `tenantRef` never changes: a row of another shop is never this enrolment.
+      where: { id: state.id, tenantId, tenantRef: state.tenantRef, version: state.version },
       data: { ...columns, version: { increment: 1 } },
     });
     if (updated.count === 0) {

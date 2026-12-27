@@ -142,6 +142,33 @@ describe.runIf(Boolean(databaseUrl))("Prisma Licensing repositories (integration
     await prisma.$disconnect();
   });
 
+  it("never writes one shop's enrolment over another's that has the same id", async () => {
+    const wired = wire();
+    const { prisma, cards, unitOfWork } = wired;
+    const first = enrolment(ids.generate());
+    await unitOfWork.run((tx) => cards.save(first, tenantId, tx));
+    await prisma.billingPaymentMethod.updateMany({
+      where: { id: first.id, tenantId },
+      data: { version: 0 },
+    });
+    const clash = BillingPaymentMethod.begin(
+      first.id,
+      `tenant-ref-${ids.generate()}`,
+      BILLING_PROVIDER,
+      ids.generate(),
+      ids.generate(),
+      clock.now(),
+    );
+
+    await expect(unitOfWork.run((tx) => cards.save(clash, tenantId, tx))).rejects.toThrow(
+      ConcurrencyError,
+    );
+
+    const kept = await prisma.billingPaymentMethod.findFirst({ where: { id: first.id, tenantId } });
+    expect(kept?.tenantRef).toBe(first.tenantRef);
+    await prisma.$disconnect();
+  });
+
   // --- CRUD -----------------------------------------------------------------------------------
 
   it("creates and reads a Credit back exactly (create)", async () => {

@@ -14,9 +14,12 @@ export function readPageFields(): PageFields {
   if (form instanceof HTMLFormElement) {
     for (const [name, value] of new FormData(form)) {
       if (isQuantityField(name)) continue;
-      const list = values.get(name) ?? [];
-      list.push(typeof value === "string" ? value : value.name);
-      values.set(name, list);
+      const text = typeof value === "string" ? value : value.name;
+      // Each ticked box is a field of its own: one the server adds cannot hide another's change.
+      const key = name === "categoryIds" ? `${name}:${text}` : name;
+      const list = values.get(key) ?? [];
+      list.push(text);
+      values.set(key, list);
     }
   }
   return new Map([...values].map(([name, list]) => [name, JSON.stringify(list)]));
