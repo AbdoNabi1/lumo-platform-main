@@ -170,6 +170,18 @@ describe("ZoneDialogContent (Plan 3C)", () => {
     expect(data?.has("zoneId")).toBe(false);
   });
 
+  it("keeps the countries ticked when the server refuses", async () => {
+    saveZoneAction.mockResolvedValue({ status: "error", message: "Refused", fieldErrors: {} });
+    renderDialog();
+    fireEvent.click(countryBox("Saudi Arabia"));
+
+    fireEvent.click(screen.getByRole("button", { name: t.save }));
+
+    expect(await screen.findByText("Refused", {}, { timeout: 5000 })).toBeInTheDocument();
+    expect(countryBox("Saudi Arabia")).toBeChecked();
+    expect(countriesField()).toEqual([{ code: "SA", provinces: null }]);
+  });
+
   it("shows the server's message, for example the zone that already holds a country", async () => {
     saveZoneAction.mockResolvedValue({
       status: "error",

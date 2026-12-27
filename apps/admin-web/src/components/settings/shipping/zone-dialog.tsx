@@ -13,6 +13,7 @@ import { COUNTRY_CODES, PROVINCES, hasProvinces, provinceName } from "@platform/
 import { saveZoneAction } from "@/app/settings/shipping/actions";
 import { MoneyInput, Switch } from "@/components/products/editor/controls";
 import { CheckboxRow, Field } from "@/components/products/editor/field";
+import { useKeptForm } from "@/components/use-kept-form";
 import type { FormState } from "@/lib/api/mutation";
 import type { Locale } from "@/lib/i18n";
 import { countryName } from "@/lib/shipping/display";
@@ -102,6 +103,7 @@ export function ZoneDialogContent({
 }) {
   const copy = t.shippingSettings;
   const [state, formAction, isPending] = useActionState(saveZoneAction, INITIAL_STATE);
+  const form = useKeptForm(formAction, state);
   const [typedName, setTypedName] = useState(zone?.name ?? "");
   // The name follows the selection until the merchant types; an existing zone's name is never touched.
   const [nameTyped, setNameTyped] = useState(zone !== null);
@@ -176,7 +178,7 @@ export function ZoneDialogContent({
         <DialogDescription className="sr-only">{copy.countries}</DialogDescription>
       </DialogHeader>
 
-      <form action={formAction} className="flex flex-col gap-4">
+      <form {...form} action={formAction} className="flex flex-col gap-4">
         {zone !== null && <input type="hidden" name="zoneId" value={zone.id} />}
         <input type="hidden" name="countries" value={selectedJson} />
         {zone === null && <input type="hidden" name="rates" value={ratesJson} />}

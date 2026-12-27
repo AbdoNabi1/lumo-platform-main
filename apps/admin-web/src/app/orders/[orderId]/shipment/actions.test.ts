@@ -268,12 +268,11 @@ describe("createShipmentAction — package weight in grams", () => {
     },
   );
 
-  it("still refuses zero as before", async () => {
-    const result = await open("0");
+  it("refuses zero at that row's weight field", async () => {
+    const result = await open("100", "0");
 
-    expect(result).toMatchObject({
-      status: "error",
-      fieldErrors: { packages: ar.formErrors.invalid },
+    expect(result.status === "error" && result.fieldErrors).toEqual({
+      "packageWeightGrams-1": ar.formErrors.invalid,
     });
     expect(shipping.createShipment).not.toHaveBeenCalled();
   });

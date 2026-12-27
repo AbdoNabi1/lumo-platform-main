@@ -113,10 +113,12 @@ async function reachShipmentApi<T>(
  */
 function parseShipmentCreatePackages(formData: FormData): {
   readonly packages: readonly CreateShipmentPackageInput[] | null;
-  /** False when the rows do not line up, or one lacks a field or weighs zero. */
+  /** False when the rows do not line up, or one lacks a reference or its item refs. */
   readonly complete: boolean;
   /** The rows whose weight is not a whole number of grams. */
   readonly unreadWeights: readonly number[];
+  /** The rows that weigh nothing. */
+  readonly zeroWeights: readonly number[];
 } {
   const references = formData
     .getAll("packageReference")
@@ -133,11 +135,12 @@ function parseShipmentCreatePackages(formData: FormData): {
     references.length !== itemRefsRaw.length ||
     references.length !== weights.length
   ) {
-    return { packages: null, complete: false, unreadWeights: [] };
+    return { packages: null, complete: false, unreadWeights: [], zeroWeights: [] };
   }
 
   const packages: CreateShipmentPackageInput[] = [];
   const unreadWeights: number[] = [];
+  const zeroWeights: number[] = [];
   let complete = true;
   for (let index = 0; index < references.length; index += 1) {
     const reference = references[index] ?? "";
@@ -147,13 +150,16 @@ function parseShipmentCreatePackages(formData: FormData): {
       .filter((ref) => ref.length > 0);
     const weightGrams = toWholeNumber(weights[index] ?? "");
     if (weightGrams === null) unreadWeights.push(index);
-    if (reference.length === 0 || itemRefs.length === 0 || weightGrams === 0) complete = false;
+    if (weightGrams === 0) zeroWeights.push(index);
+    if (reference.length === 0 || itemRefs.length === 0) complete = false;
     else if (weightGrams !== null) packages.push({ reference, itemRefs, weightGrams });
   }
+  const sendable = complete && unreadWeights.length === 0 && zeroWeights.length === 0;
   return {
-    packages: complete && unreadWeights.length === 0 ? packages : null,
+    packages: sendable ? packages : null,
     complete,
     unreadWeights,
+    zeroWeights,
   };
 }
 
@@ -165,9 +171,10 @@ export async function createShipmentAction(
   const t = await formErrorDictionary();
   const orderId = stringField(formData, "orderId");
   const fulfillmentRef = stringField(formData, "fulfillmentRef");
-  const { packages, complete, unreadWeights } = parseShipmentCreatePackages(formData);
+  const { packages, complete, unreadWeights, zeroWeights } = parseShipmentCreatePackages(formData);
   if (orderId.length === 0 || fulfillmentRef.length === 0 || packages === null) {
     const fieldErrors: Record<string, string> = complete ? {} : { packages: t.invalid };
+    for (const index of zeroWeights) fieldErrors[`packageWeightGrams-${index}`] = t.invalid;
     for (const index of unreadWeights) {
       fieldErrors[`packageWeightGrams-${index}`] = t.wholeNumber;
     }

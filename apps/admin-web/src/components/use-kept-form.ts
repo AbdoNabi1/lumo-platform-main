@@ -16,6 +16,11 @@ export function useKeptForm(
   const onSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
+    // Which button was pressed is part of the answer (Approve / Reject); `FormData` leaves it out.
+    const { submitter } = event.nativeEvent as SubmitEvent;
+    if (submitter instanceof HTMLButtonElement && submitter.name !== "") {
+      data.append(submitter.name, submitter.value);
+    }
     startTransition(() => dispatch(data));
   };
   return { ref, onSubmit };

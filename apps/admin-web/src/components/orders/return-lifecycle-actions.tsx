@@ -11,6 +11,7 @@ import {
   recordInspectionAction,
   resolveReturnAction,
 } from "@/app/orders/[orderId]/returns/actions";
+import { useKeptForm } from "@/components/use-kept-form";
 import type { FormState } from "@/lib/api/mutation";
 import type { ReturnItemDto } from "@/lib/api/returns";
 import { advanceableReturnStatusesFrom } from "@/lib/return-lifecycle";
@@ -42,10 +43,11 @@ function DecisionForm({
   readonly t: Dictionary;
 }) {
   const [state, formAction, isPending] = useActionState(decideReturnAction, INITIAL_STATE);
+  const form = useKeptForm(formAction, state);
   const formId = useId();
 
   return (
-    <form action={formAction} className="flex flex-col items-start gap-2">
+    <form {...form} action={formAction} className="flex flex-col items-start gap-2">
       <input type="hidden" name="orderId" value={orderId} />
       <input type="hidden" name="returnId" value={returnId} />
       <div className="flex flex-col gap-1">
@@ -93,11 +95,12 @@ function RmaForm({
   readonly t: Dictionary;
 }) {
   const [state, formAction, isPending] = useActionState(generateRmaAction, INITIAL_STATE);
+  const form = useKeptForm(formAction, state);
   const formId = useId();
   const fieldErrors = state.status === "error" ? state.fieldErrors : {};
 
   return (
-    <form action={formAction} className="flex flex-col items-start gap-1">
+    <form {...form} action={formAction} className="flex flex-col items-start gap-1">
       <input type="hidden" name="orderId" value={orderId} />
       <input type="hidden" name="returnId" value={returnId} />
       <div className="flex items-end gap-2">
@@ -132,11 +135,12 @@ function ReceiveForm({
   readonly t: Dictionary;
 }) {
   const [state, formAction, isPending] = useActionState(receiveReturnAction, INITIAL_STATE);
+  const form = useKeptForm(formAction, state);
   const formId = useId();
   const fieldErrors = state.status === "error" ? state.fieldErrors : {};
 
   return (
-    <form action={formAction} className="flex flex-col items-start gap-1">
+    <form {...form} action={formAction} className="flex flex-col items-start gap-1">
       <input type="hidden" name="orderId" value={orderId} />
       <input type="hidden" name="returnId" value={returnId} />
       <div className="flex items-end gap-2">
@@ -188,10 +192,12 @@ function InspectionForm({
   readonly t: Dictionary;
 }) {
   const [state, formAction, isPending] = useActionState(recordInspectionAction, INITIAL_STATE);
+  const form = useKeptForm(formAction, state);
   const formId = useId();
 
   return (
     <form
+      {...form}
       action={formAction}
       className="border-border flex flex-col items-start gap-2 rounded-xl border p-3"
     >
@@ -255,11 +261,12 @@ function AcceptForm({
   readonly t: Dictionary;
 }) {
   const [state, formAction, isPending] = useActionState(acceptReturnItemsAction, INITIAL_STATE);
+  const form = useKeptForm(formAction, state);
   const formId = useId();
   const fieldErrors = state.status === "error" ? state.fieldErrors : {};
 
   return (
-    <form action={formAction} className="flex flex-col gap-3">
+    <form {...form} action={formAction} className="flex flex-col gap-3">
       <input type="hidden" name="orderId" value={orderId} />
       <input type="hidden" name="returnId" value={returnId} />
       {fieldErrors["items"] !== undefined && (
@@ -306,11 +313,12 @@ function ResolutionForm({
   readonly t: Dictionary;
 }) {
   const [state, formAction, isPending] = useActionState(resolveReturnAction, INITIAL_STATE);
+  const form = useKeptForm(formAction, state);
   const formId = useId();
   const fieldErrors = state.status === "error" ? state.fieldErrors : {};
 
   return (
-    <form action={formAction} className="flex flex-col items-start gap-2">
+    <form {...form} action={formAction} className="flex flex-col items-start gap-2">
       <input type="hidden" name="orderId" value={orderId} />
       <input type="hidden" name="returnId" value={returnId} />
       <div className="flex flex-wrap items-end gap-2">

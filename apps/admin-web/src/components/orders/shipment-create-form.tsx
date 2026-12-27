@@ -4,6 +4,7 @@ import { useActionState, useId, useState } from "react";
 import { AlertTriangleIcon, PlusIcon, XIcon } from "lucide-react";
 import { Button, Card, CardContent, CardHeader, CardTitle, Input, Label } from "@platform/ui";
 import { createShipmentAction } from "@/app/orders/[orderId]/shipment/actions";
+import { useKeptForm } from "@/components/use-kept-form";
 import type { FormState } from "@/lib/api/mutation";
 import type { Dictionary } from "@/messages/en";
 
@@ -45,6 +46,7 @@ export function ShipmentCreateForm({
   readonly t: Dictionary;
 }) {
   const [state, formAction, isPending] = useActionState(createShipmentAction, INITIAL_STATE);
+  const form = useKeptForm(formAction, state);
   const [rows, setRows] = useState<readonly PackageRow[]>([{ key: newPackageRowKey() }]);
   const formId = useId();
   const fieldErrors = state.status === "error" ? state.fieldErrors : {};
@@ -63,7 +65,7 @@ export function ShipmentCreateForm({
         <CardTitle>{t.shipmentCreateForm.title}</CardTitle>
       </CardHeader>
       <CardContent>
-        <form action={formAction} className="flex flex-col gap-6">
+        <form {...form} action={formAction} className="flex flex-col gap-6">
           <input type="hidden" name="orderId" value={orderId} />
           <input type="hidden" name="fulfillmentRef" value={fulfillmentOrderId} />
           <p className="text-muted-foreground text-sm">{t.shipmentCreateForm.subtitle}</p>

@@ -4,6 +4,7 @@ import { useActionState, useId } from "react";
 import { AlertTriangleIcon } from "lucide-react";
 import { Button, Input, Label } from "@platform/ui";
 import { createOrderFromCheckoutAction } from "@/app/orders/actions";
+import { useKeptForm } from "@/components/use-kept-form";
 import type { FormState } from "@/lib/api/mutation";
 import type { Dictionary } from "@/messages/en";
 import { OrderAddressFields } from "./order-address-fields";
@@ -23,11 +24,12 @@ export function OrderFromCheckoutForm({ t }: { readonly t: Dictionary }) {
     createOrderFromCheckoutAction,
     INITIAL_STATE,
   );
+  const form = useKeptForm(formAction, state);
   const formId = useId();
   const fieldErrors = state.status === "error" ? state.fieldErrors : {};
 
   return (
-    <form action={formAction} className="flex flex-col gap-6">
+    <form {...form} action={formAction} className="flex flex-col gap-6">
       {state.status === "error" && (
         <div
           role="alert"

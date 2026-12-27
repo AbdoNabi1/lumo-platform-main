@@ -182,11 +182,12 @@ export function ReserveStockForm({ t }: { readonly t: Dictionary }) {
 
 export function ReleaseReservationForm({ t }: { readonly t: Dictionary }) {
   const [state, formAction, isPending] = useActionState(releaseReservationAction, INITIAL_STATE);
+  const form = useKeptForm(formAction, state);
   const formId = useId();
   const fieldErrors = state.status === "error" ? state.fieldErrors : {};
 
   return (
-    <form action={formAction} className="flex flex-col gap-2">
+    <form {...form} action={formAction} className="flex flex-col gap-2">
       <h3 className="text-sm font-medium">{t.inventoryPage.releaseTitle}</h3>
       <div className="flex flex-wrap items-end gap-2">
         <div className="flex flex-col gap-1">
@@ -234,11 +235,12 @@ export function ReleaseReservationForm({ t }: { readonly t: Dictionary }) {
 
 export function CommitReservationForm({ t }: { readonly t: Dictionary }) {
   const [state, formAction, isPending] = useActionState(commitReservationAction, INITIAL_STATE);
+  const form = useKeptForm(formAction, state);
   const formId = useId();
   const fieldErrors = state.status === "error" ? state.fieldErrors : {};
 
   return (
-    <form action={formAction} className="flex flex-col gap-2">
+    <form {...form} action={formAction} className="flex flex-col gap-2">
       <h3 className="text-sm font-medium">{t.inventoryPage.commitTitle}</h3>
       <div className="flex flex-wrap items-end gap-2">
         <div className="flex flex-col gap-1">

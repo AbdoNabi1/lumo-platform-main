@@ -93,11 +93,12 @@ export function CreatePriceListForm({ t }: { readonly t: Dictionary }) {
     createPriceListAction,
     INITIAL_CREATE_STATE,
   );
+  const form = useKeptForm(formAction, state);
   const formId = useId();
   const fieldErrors = state.status === "error" ? state.fieldErrors : {};
 
   return (
-    <form action={formAction} className="flex flex-col gap-2">
+    <form {...form} action={formAction} className="flex flex-col gap-2">
       <h3 className="text-sm font-medium">{t.pricingPage.createPriceListTitle}</h3>
       <div className="flex flex-wrap items-end gap-2">
         <div className="flex flex-col gap-1">
@@ -135,11 +136,12 @@ export function CreatePriceListForm({ t }: { readonly t: Dictionary }) {
 
 export function ActivatePriceListForm({ t }: { readonly t: Dictionary }) {
   const [state, formAction, isPending] = useActionState(activatePriceListAction, INITIAL_STATE);
+  const form = useKeptForm(formAction, state);
   const formId = useId();
   const fieldErrors = state.status === "error" ? state.fieldErrors : {};
 
   return (
-    <form action={formAction} className="flex flex-col gap-2">
+    <form {...form} action={formAction} className="flex flex-col gap-2">
       <h3 className="text-sm font-medium">{t.pricingPage.activatePriceListTitle}</h3>
       <div className="flex flex-wrap items-end gap-2">
         <div className="flex flex-col gap-1">
@@ -165,11 +167,12 @@ export function ActivatePriceListForm({ t }: { readonly t: Dictionary }) {
 
 export function CreatePriceForm({ t }: { readonly t: Dictionary }) {
   const [state, formAction, isPending] = useActionState(createPriceAction, INITIAL_CREATE_STATE);
+  const form = useKeptForm(formAction, state);
   const formId = useId();
   const fieldErrors = state.status === "error" ? state.fieldErrors : {};
 
   return (
-    <form action={formAction} className="flex flex-col gap-2">
+    <form {...form} action={formAction} className="flex flex-col gap-2">
       <h3 className="text-sm font-medium">{t.pricingPage.createPriceTitle}</h3>
       <div className="flex flex-wrap items-end gap-2">
         <div className="flex flex-col gap-1">
@@ -308,11 +311,12 @@ export function CreatePriceForm({ t }: { readonly t: Dictionary }) {
 
 export function ChangePriceForm({ t }: { readonly t: Dictionary }) {
   const [state, formAction, isPending] = useActionState(changePriceAction, INITIAL_STATE);
+  const form = useKeptForm(formAction, state);
   const formId = useId();
   const fieldErrors = state.status === "error" ? state.fieldErrors : {};
 
   return (
-    <form action={formAction} className="flex flex-col gap-2">
+    <form {...form} action={formAction} className="flex flex-col gap-2">
       <h3 className="text-sm font-medium">{t.pricingPage.changePriceTitle}</h3>
       <div className="flex flex-wrap items-end gap-2">
         <div className="flex flex-col gap-1">
@@ -403,11 +407,12 @@ export function ChangePriceForm({ t }: { readonly t: Dictionary }) {
 
 export function PublishPriceForm({ t }: { readonly t: Dictionary }) {
   const [state, formAction, isPending] = useActionState(publishPriceAction, INITIAL_STATE);
+  const form = useKeptForm(formAction, state);
   const formId = useId();
   const fieldErrors = state.status === "error" ? state.fieldErrors : {};
 
   return (
-    <form action={formAction} className="flex flex-col gap-2">
+    <form {...form} action={formAction} className="flex flex-col gap-2">
       <h3 className="text-sm font-medium">{t.pricingPage.publishPriceTitle}</h3>
       <div className="flex flex-wrap items-end gap-2">
         <div className="flex flex-col gap-1">
@@ -433,11 +438,12 @@ export function PublishPriceForm({ t }: { readonly t: Dictionary }) {
 
 export function CreateTaxClassForm({ t }: { readonly t: Dictionary }) {
   const [state, formAction, isPending] = useActionState(createTaxClassAction, INITIAL_CREATE_STATE);
+  const form = useKeptForm(formAction, state);
   const formId = useId();
   const fieldErrors = state.status === "error" ? state.fieldErrors : {};
 
   return (
-    <form action={formAction} className="flex flex-col gap-2">
+    <form {...form} action={formAction} className="flex flex-col gap-2">
       <div className="flex flex-wrap items-end gap-2">
         <div className="flex flex-col gap-1">
           <Label htmlFor={`${formId}-code`} className="text-xs">
