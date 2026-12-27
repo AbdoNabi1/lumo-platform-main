@@ -186,8 +186,8 @@ export interface TransferStockInput {
 }
 
 /**
- * `POST /inventory/transfer` (`idempotent: false`, `inventory:transfer`). Same `Idempotency-Key`
- * note as `reserveStock` above.
+ * `POST /inventory/transfer` (`idempotent: true`, `inventory:transfer`): a key sent again
+ * replays the first answer and moves nothing.
  */
 export function transferStock(
   input: TransferStockInput,

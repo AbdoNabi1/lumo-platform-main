@@ -237,10 +237,17 @@ export async function commitReservationAction(
   return toFormState(result, t);
 }
 
+/** A transfer's state: `attempt` is kept while its values may already have moved the stock. */
+export type TransferState =
+  | Exclude<FormState, { status: "error" }>
+  | (Extract<FormState, { status: "error" }> & {
+      readonly attempt?: { readonly values: string; readonly key: string };
+    });
+
 export async function transferStockAction(
-  _previous: FormState,
+  previous: TransferState,
   formData: FormData,
-): Promise<FormState> {
+): Promise<TransferState> {
   const t = await formErrorDictionary();
   const productId = stringField(formData, "productId");
   const sourceWarehouseId = stringField(formData, "sourceWarehouseId");
@@ -261,18 +268,28 @@ export async function transferStockAction(
     if (destinationWarehouseId.length === 0) fieldErrors["destinationWarehouseId"] = t.invalid;
     if (quantity === null) fieldErrors["quantity"] = t.wholeNumber;
     else if (Number.isNaN(quantity) || quantity <= 0) fieldErrors["quantity"] = t.invalid;
-    return { status: "error", message: t.invalid, fieldErrors };
+    const held = previous.status === "error" ? previous.attempt : undefined;
+    return { status: "error", message: t.invalid, fieldErrors, ...(held && { attempt: held }) };
   }
 
-  const result = await transferStock(
-    { productId, sourceWarehouseId, destinationWarehouseId, quantity },
-    newIdempotencyKey(),
-  );
+  const input = { productId, sourceWarehouseId, destinationWarehouseId, quantity };
+  // One key for one set of values until the transfer itself has answered for them: sent again
+  // after a lost reply, the API replays instead of moving the stock twice.
+  const values = JSON.stringify(input);
+  const held = previous.status === "error" ? previous.attempt : undefined;
+  const key = held?.values === values ? held.key : newIdempotencyKey();
+  const result = await transferStock(input, key);
   if (result.outcome === "ok") {
     revalidateProductInventory(productId);
     return { status: "success" };
   }
-  return toFormState(result, t);
+  const state = toFormState(result, t);
+  // A refusal is stored under the key and would be replayed for a day, so it ends the attempt.
+  const refused =
+    result.outcome === "invalid" ||
+    result.outcome === "not_found" ||
+    (result.outcome === "conflict" && !result.message.includes("already in flight"));
+  return refused || state.status !== "error" ? state : { ...state, attempt: { values, key } };
 }
 
 /**

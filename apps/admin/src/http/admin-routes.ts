@@ -2472,6 +2472,8 @@ export function adminRoutes(
     defineRoute({
       method: "POST",
       path: "/inventory/transfer",
+      // The same transfer sent again (a lost reply, a second press) must not move stock twice.
+      idempotent: true,
       version: 1,
       permission: "inventory:transfer",
       summary: "Transfer unreserved stock between warehouses",

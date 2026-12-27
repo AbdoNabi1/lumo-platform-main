@@ -836,3 +836,26 @@ describe("ConcurrencyError through the real HTTP stack (C7/R12 retry classificat
     expect(await stockOf(productId, variantId, warehouseId)).toMatchObject({ onHand: 8 });
   });
 });
+
+describe("POST /inventory/transfer — sent twice", () => {
+  it("moves the stock once under one Idempotency-Key, and again under another", async () => {
+    const { productId, variantId, warehouseId } = await stocked();
+    const other = await registerLocation();
+    const body = {
+      productId,
+      variantId,
+      sourceWarehouseId: warehouseId,
+      destinationWarehouseId: other,
+      quantity: 2,
+    };
+    const moved = async () => (await stockOf(productId, variantId, other))?.onHand;
+
+    const first = await post("/inventory/transfer", body, undefined, `again-${warehouseId}`);
+    const second = await post("/inventory/transfer", body, undefined, `again-${warehouseId}`);
+
+    expect([first.statusCode, second.statusCode]).toEqual([200, 200]);
+    expect(await moved()).toBe(2);
+    await post("/inventory/transfer", body, undefined, `new-${warehouseId}`);
+    expect(await moved()).toBe(4);
+  });
+});

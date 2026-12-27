@@ -6,6 +6,7 @@ const inventory = vi.hoisted(() => ({
   deactivateWarehouse: vi.fn(),
   adjustStock: vi.fn(),
   receiveStock: vi.fn(),
+  transferStock: vi.fn(),
   fetchAdjustments: vi.fn(),
 }));
 const session = vi.hoisted(() => ({ readSession: vi.fn() }));
@@ -20,7 +21,7 @@ vi.mock("@/lib/api/inventory", () => ({
   registerWarehouse: inventory.registerWarehouse,
   releaseReservation: vi.fn(),
   reserveStock: vi.fn(),
-  transferStock: vi.fn(),
+  transferStock: inventory.transferStock,
 }));
 vi.mock("next/cache", () => ({ revalidatePath }));
 vi.mock("@/lib/auth/session", () => ({
@@ -39,6 +40,7 @@ const {
   loadAdjustmentsAction,
   receiveStockAction,
   saveStockBatchAction,
+  transferStockAction,
 } = await import("./actions");
 const { en } = await import("@/messages/en");
 
@@ -462,5 +464,73 @@ describe("loadAdjustmentsAction — the shipped-order opt-in (wave 3b-1b)", () =
       variantId: "v1",
       first: 30,
     });
+  });
+});
+
+describe("transferStockAction: the same values sent again", () => {
+  const values = {
+    productId: "p1",
+    sourceWarehouseId: "w1",
+    destinationWarehouseId: "w2",
+    quantity: "3",
+  };
+  const lost = { outcome: "error", message: "timeout" } as const;
+  const keyOf = (call: number) => inventory.transferStock.mock.calls[call]![1] as string;
+
+  beforeEach(() => {
+    inventory.transferStock.mockReset().mockResolvedValue({ outcome: "ok", data: {} });
+  });
+
+  /** Sends `first`, gets `answer`, sends `next` from the state that came back. */
+  async function twice(answer: unknown, next: Record<string, string> = values) {
+    inventory.transferStock.mockResolvedValueOnce(answer);
+    const state = await transferStockAction(idle, form(values));
+    await transferStockAction(state, form(next));
+    return [keyOf(0), keyOf(1)] as const;
+  }
+
+  it.each([
+    ["no reply", lost],
+    ["a server error", { outcome: "error", message: "500", status: 500 }],
+    ["a session that ended", { outcome: "unauthorized" }],
+    [
+      "the first still running",
+      { outcome: "conflict", message: "A request with this Idempotency-Key is already in flight" },
+    ],
+  ])("goes out under the same key after %s", async (_name, answer) => {
+    const [first, second] = await twice(answer);
+
+    expect(second).toBe(first);
+  });
+
+  it("goes out under a new key after a success", async () => {
+    const [first, second] = await twice({ outcome: "ok", data: {} });
+
+    expect(second).not.toBe(first);
+  });
+
+  it.each([
+    ["conflict", { outcome: "conflict", message: "Not enough stock" }],
+    ["invalid", { outcome: "invalid", message: "Refused", fields: [] }],
+    ["not_found", { outcome: "not_found" }],
+  ])("goes out under a new key after a refusal (%s), which the API would replay", async (_n, a) => {
+    const [first, second] = await twice(a);
+
+    expect(second).not.toBe(first);
+  });
+
+  it("goes out under a new key when a value changed", async () => {
+    const [first, second] = await twice(lost, { ...values, quantity: "4" });
+
+    expect(second).not.toBe(first);
+  });
+
+  it("keeps the key across a send refused in the browser's own checks", async () => {
+    inventory.transferStock.mockResolvedValueOnce(lost);
+    const state = await transferStockAction(idle, form(values));
+    const refused = await transferStockAction(state, form({ ...values, quantity: "x" }));
+    await transferStockAction(refused, form(values));
+
+    expect(keyOf(1)).toBe(keyOf(0));
   });
 });
