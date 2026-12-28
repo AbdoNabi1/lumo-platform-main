@@ -1457,7 +1457,13 @@ export async function createProductAction(
   const unwrittenParam =
     unwritten.length === 0 ? "" : `&stock=${encodeURIComponent(encodeOpeningStock(unwritten))}`;
   const target = partial ? `/products/${id}?saved=partial${unwrittenParam}` : `/products/${id}`;
-  if (formData.get("clientRedirect") === "1") return { status: "success", redirectTo: target };
+  if (formData.get("clientRedirect") === "1") {
+    return {
+      status: "success",
+      redirectTo: target,
+      ...(partial ? { partial: true as const } : {}),
+    };
+  }
   redirect(target);
 }
 

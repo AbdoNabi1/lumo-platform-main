@@ -21,6 +21,8 @@ const actions = vi.hoisted(() => ({
   updateMediaAltAction: vi.fn(),
 }));
 vi.mock("@/app/products/actions", () => actions);
+const wake = vi.hoisted(() => vi.fn());
+vi.mock("@/components/wake-while-pending", () => ({ WakeWhilePending: wake }));
 /** Runs right after the next read of the page: what is typed between that read and a redraw. */
 const afterRead = vi.hoisted(() => ({ run: null as (() => void) | null }));
 vi.mock("./page-fields", async (original) => {
@@ -467,7 +469,7 @@ describe("ProductEditor while a new product is being created", () => {
     expect(frozen()).toBeNull();
   });
 
-  it("unlocks after a success but does not allow creating twice", async () => {
+  it("stays locked after a success and does not allow creating twice", async () => {
     const answer = heldCreate();
     draw("create");
     await type(t.title, "New");
@@ -475,7 +477,8 @@ describe("ProductEditor while a new product is being created", () => {
 
     await answer({ status: "success" });
 
-    expect(frozen()).toBeNull();
+    expect(frozen()).not.toBeNull();
+    expect(screen.getByRole("button", { name: t.create })).toBeDisabled();
     fireEvent.submit(document.getElementById(PRODUCT_FORM_ID)!);
     expect(actions.createProductAction).toHaveBeenCalledTimes(1);
   });
@@ -511,6 +514,84 @@ describe("ProductEditor while a new product is being created", () => {
       }
     },
   );
+
+  it.each([
+    ["en", "Open the product"],
+    ["ar", "افتح المنتج"],
+  ] as const)("offers the exact partial recovery destination (%s)", async (locale, label) => {
+    const answer = heldCreate();
+    const dict = locale === "ar" ? ar : en;
+    draw("create", undefined, product, [], locale);
+    await type(dict.productEditor.title, "New");
+    fireEvent.click(screen.getByRole("button", { name: dict.productEditor.create }));
+    await waitFor(() => expect(actions.createProductAction).toHaveBeenCalled());
+    vi.useFakeTimers();
+    try {
+      const target = "/products/new-1?saved=partial&stock=w1%3A6";
+      await answer({ status: "success", redirectTo: target, partial: true } as FormState);
+      act(() => vi.advanceTimersByTime(10_000));
+      const link = screen.getByRole("link", { name: label });
+      expect(link).toHaveAttribute("href", target);
+      expect(link.closest("[inert]")).toBeNull();
+      expect(screen.getByRole("alert")).toHaveTextContent(dict.productEditor.partiallySaved);
+      expect(screen.queryByText(dict.productEditor.saved)).toBeNull();
+      fireEvent.submit(document.getElementById(PRODUCT_FORM_ID)!);
+      expect(actions.createProductAction).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("offers the created product for a complete creation", async () => {
+    const answer = heldCreate();
+    draw("create");
+    await type(t.title, "New");
+    await pressCreate();
+    vi.useFakeTimers();
+    try {
+      await answer({ status: "success", redirectTo: "/products/new-1" });
+      act(() => vi.advanceTimersByTime(10_000));
+      expect(screen.getByRole("link", { name: "Open the product" })).toHaveAttribute(
+        "href",
+        "/products/new-1",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reloads a created page only when restored from the back-forward cache", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const answer = heldCreate();
+      draw("create");
+      await type(t.title, "New");
+      await pressCreate();
+      await answer({ status: "success" });
+      act(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: false })));
+      expect(error).not.toHaveBeenCalled();
+      act(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
+      expect(error).toHaveBeenCalledWith(expect.stringContaining("LocationImpl.reload"), undefined);
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it("wakes while the separate duplicate form is pending", async () => {
+    let release: (value: FormState) => void = () => undefined;
+    actions.duplicateProductAction.mockImplementation(
+      () =>
+        new Promise<FormState>((resolve) => {
+          release = resolve;
+        }),
+    );
+    draw();
+    wake.mockClear();
+    fireEvent.click(screen.getByRole("button", { name: t.duplicate }));
+    await waitFor(() => expect(wake).toHaveBeenCalledWith({ pending: true }, undefined));
+    await act(async () => release({ status: "error", message: "Refused", fieldErrors: {} }));
+    expect(wake).toHaveBeenLastCalledWith({ pending: false }, undefined);
+  });
 
   it("is not done to an existing product while it saves", async () => {
     const answer = heldSave();

@@ -406,6 +406,7 @@ function AdvanceForm({
 
   return (
     <form action={formAction} className="flex flex-col items-start gap-1">
+      <WakeWhilePending pending={isPending} />
       <input type="hidden" name="orderId" value={orderId} />
       <input type="hidden" name="returnId" value={returnId} />
       <div className="flex items-end gap-2">

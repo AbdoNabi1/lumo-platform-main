@@ -523,6 +523,17 @@ describe("createProductAction", () => {
       expect(api.createProduct).not.toHaveBeenCalled();
     });
 
+    it("returns the partial destination and flag when an opening quantity is refused", async () => {
+      inventory.adjustStock.mockResolvedValue({ outcome: "error", message: "boom" });
+      expect(
+        await createProductAction(idle, createForm({ available: "6", clientRedirect: "1" })),
+      ).toEqual({
+        status: "success",
+        partial: true,
+        redirectTo: "/products/new-1?saved=partial&stock=w1%3A6",
+      });
+    });
+
     it("flags the redirect as partial when the quantity could not be saved", async () => {
       inventory.adjustStock.mockResolvedValue({ outcome: "error", message: "boom" });
       const target = await redirectOf(createProductAction(idle, createForm({ available: "6" })));

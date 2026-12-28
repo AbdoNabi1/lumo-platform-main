@@ -530,13 +530,21 @@ export function ProductEditor(props: ProductEditorProps) {
     const timer = setTimeout(() => setShowCreatedNotice(true), 10_000);
     return () => clearTimeout(timer);
   }, [created]);
+  useEffect(() => {
+    if (!created) return;
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) window.location.reload();
+    };
+    window.addEventListener("pageshow", onPageShow);
+    return () => window.removeEventListener("pageshow", onPageShow);
+  }, [created]);
 
   // Set by the media card while a new product's images are still uploading.
   const [imagesUploading, setImagesUploading] = useState(false);
 
   const saveLabel = isPending ? editor.saving : mode === "create" ? editor.create : editor.save;
   // Shown after every successful save and gone with the next edit.
-  const showSaved = state.status === "success" && !dirty && !isPending;
+  const showSaved = state.status === "success" && !state.partial && !dirty && !isPending;
 
   // A prevented submit with the form's data and an explicit transition, never a native form
   // action: React resets a form's controls when its action finishes, and a refused save must keep
@@ -586,14 +594,20 @@ export function ProductEditor(props: ProductEditorProps) {
 
   return (
     <>
-      {showCreatedNotice && (
-        <p role="status">
-          {editor.createdNotice} <Link href="/products">{editor.openProducts}</Link>.
+      {showCreatedNotice && state.status === "success" && (
+        <p role={state.partial ? "alert" : "status"}>
+          {state.partial ? editor.partiallySaved : editor.createdNotice}{" "}
+          <Link href={state.redirectTo ?? "/products"}>
+            {state.redirectTo && state.redirectTo !== "/products"
+              ? editor.openProduct
+              : editor.openProducts}
+          </Link>
+          .
         </p>
       )}
       <div
         ref={root}
-        inert={leaving}
+        inert={leaving || created}
         className="flex flex-col gap-6"
         // Not a control: it only hears the events of the controls inside it.
         role="presentation"
@@ -783,6 +797,7 @@ function DuplicateForm({
   const [state, formAction, isPending] = useActionState(duplicateProductAction, INITIAL_STATE);
   return (
     <form action={formAction} className="flex items-center gap-2">
+      <WakeWhilePending pending={isPending} />
       <input type="hidden" name="productId" value={productId} />
       <Button type="submit" variant="outline" size="sm" loading={isPending} disabled={isPending}>
         <CopyIcon aria-hidden="true" />
