@@ -14,6 +14,7 @@ import { saveZoneAction } from "@/app/settings/shipping/actions";
 import { MoneyInput, Switch } from "@/components/products/editor/controls";
 import { CheckboxRow, Field } from "@/components/products/editor/field";
 import { useKeptForm } from "@/components/use-kept-form";
+import { WakeWhilePending } from "@/components/wake-while-pending";
 import type { FormState } from "@/lib/api/mutation";
 import type { Locale } from "@/lib/i18n";
 import { countryName } from "@/lib/shipping/display";
@@ -179,6 +180,7 @@ export function ZoneDialogContent({
       </DialogHeader>
 
       <form {...form} action={formAction} className="flex flex-col gap-4">
+        <WakeWhilePending pending={isPending} />
         {zone !== null && <input type="hidden" name="zoneId" value={zone.id} />}
         <input type="hidden" name="countries" value={selectedJson} />
         {zone === null && <input type="hidden" name="rates" value={ratesJson} />}

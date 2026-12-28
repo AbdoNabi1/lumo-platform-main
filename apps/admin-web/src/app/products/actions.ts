@@ -1370,6 +1370,8 @@ export async function createProductAction(
   const id = result.data.id;
   if (id.length === 0) {
     revalidatePath("/products");
+    if (formData.get("clientRedirect") === "1")
+      return { status: "success", redirectTo: "/products" };
     redirect("/products");
   }
 
@@ -1454,7 +1456,9 @@ export async function createProductAction(
   revalidatePath("/products");
   const unwrittenParam =
     unwritten.length === 0 ? "" : `&stock=${encodeURIComponent(encodeOpeningStock(unwritten))}`;
-  redirect(partial ? `/products/${id}?saved=partial${unwrittenParam}` : `/products/${id}`);
+  const target = partial ? `/products/${id}?saved=partial${unwrittenParam}` : `/products/${id}`;
+  if (formData.get("clientRedirect") === "1") return { status: "success", redirectTo: target };
+  redirect(target);
 }
 
 /** What a copy keeps of a variant: every attribute but its SKU (made fresh) and its stock. */

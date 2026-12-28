@@ -10,6 +10,7 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
+import Link from "next/link";
 import { CopyIcon, ExternalLinkIcon } from "lucide-react";
 import { Button, Card, CardContent } from "@platform/ui";
 import {
@@ -17,6 +18,7 @@ import {
   duplicateProductAction,
   saveProductAction,
 } from "@/app/products/actions";
+import { WakeWhilePending } from "@/components/wake-while-pending";
 import type { BrandDto } from "@/lib/api/brands";
 import type { CategoryDto } from "@/lib/api/categories";
 import type { FormState } from "@/lib/api/mutation";
@@ -293,6 +295,9 @@ export function ProductEditor(props: ProductEditorProps) {
       // Read before the answer is drawn: it still holds what was typed while the save ran.
       shown.current = readPageFields();
       acknowledged.current = result.status === "success" ? (sent ?? null) : null;
+      if (mode === "create" && result.status === "success" && result.redirectTo !== undefined) {
+        window.location.assign(result.redirectTo);
+      }
       return result;
     },
     INITIAL_STATE,
@@ -512,7 +517,19 @@ export function ProductEditor(props: ProductEditorProps) {
   // Creating ends on another page: from the press until a refusal nothing more can be typed here,
   // as the redirect would drop it.
   const [createdFrom, setCreatedFrom] = useState<FormState | null>(null);
-  const leaving = createdFrom !== null && (createdFrom === state || state.status !== "error");
+  const created =
+    mode === "create" &&
+    createdFrom !== null &&
+    state.status === "success" &&
+    state !== createdFrom;
+  const leaving =
+    createdFrom !== null && !created && (createdFrom === state || state.status !== "error");
+  const [showCreatedNotice, setShowCreatedNotice] = useState(false);
+  useEffect(() => {
+    if (!created) return;
+    const timer = setTimeout(() => setShowCreatedNotice(true), 10_000);
+    return () => clearTimeout(timer);
+  }, [created]);
 
   // Set by the media card while a new product's images are still uploading.
   const [imagesUploading, setImagesUploading] = useState(false);
@@ -528,7 +545,7 @@ export function ProductEditor(props: ProductEditorProps) {
   function submit(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
     // The button is off in both cases; a submit by Enter still arrives here.
-    if (isPending || imagesUploading) return;
+    if (isPending || imagesUploading || created) return;
     if (
       pendingRemovals > 0 &&
       !window.confirm(editor.confirmRemoveVariants.replace("{count}", String(pendingRemovals)))
@@ -537,6 +554,7 @@ export function ProductEditor(props: ProductEditorProps) {
     }
     const form = event.currentTarget;
     const data = new FormData(form);
+    if (mode === "create") data.set("clientRedirect", "1");
     const posted = new Map(prepareQuantities(form, data, drafts, mode));
     const attempts = new Map<
       string,
@@ -567,177 +585,187 @@ export function ProductEditor(props: ProductEditorProps) {
   }
 
   return (
-    <div
-      ref={root}
-      inert={leaving}
-      className="flex flex-col gap-6"
-      // Not a control: it only hears the events of the controls inside it.
-      role="presentation"
-      onInput={compareLater}
-      onChange={compareLater}
-      onClick={compareLater}
-      onKeyUp={compareLater}
-      // Leaving a box can commit what it holds (a typed tag).
-      onBlur={compareLater}
-    >
-      {/* noValidate: the quantity pattern is a hint for the keyboard and the first check, never the
-          last one; a malformed number goes to the server's own localized message instead of a
-          browser tooltip in the browser's language. */}
-      <form id={PRODUCT_FORM_ID} onSubmit={submit} noValidate>
-        {product !== null && <input type="hidden" name="productId" value={product.id} />}
-        {variant !== undefined && <input type="hidden" name="variantId" value={variant.id} />}
-        {hasVariantFields && <input type="hidden" name="hasVariantFields" value="1" />}
-      </form>
-
-      {/* top-16: below the app shell's sticky 64px header (h-16, z-30). At top-0 the header
-          covered this bar once the page scrolled, so clicking Save hit the header instead. */}
-      <div className="bg-background/95 sticky top-16 z-20 flex flex-wrap items-center justify-end gap-3 py-2 backdrop-blur">
-        {product !== null && (
-          <div className="me-auto flex flex-wrap items-center gap-2">
-            {previewHref !== null && (
-              <Button variant="outline" size="sm" asChild>
-                <a href={previewHref} target="_blank" rel="noopener noreferrer">
-                  <ExternalLinkIcon aria-hidden="true" />
-                  {editor.preview}
-                </a>
-              </Button>
-            )}
-            <DuplicateForm productId={product.id} label={editor.duplicate} />
-          </div>
-        )}
-        {state.status === "error" && (
-          <p role="alert" className="text-destructive text-sm">
-            {state.message}
-          </p>
-        )}
-        {dirty && <span className="text-muted-foreground text-sm">{editor.unsaved}</span>}
-        {imagesUploading && (
-          <span className="text-muted-foreground text-sm">{editor.imagesUploading}</span>
-        )}
-        <span role="status" className={showSaved ? "text-muted-foreground text-sm" : "sr-only"}>
-          {showSaved ? editor.saved : ""}
-        </span>
-        <Button
-          type="submit"
-          form={PRODUCT_FORM_ID}
-          loading={isPending}
-          disabled={!dirty || isPending || imagesUploading}
-        >
-          {saveLabel}
-        </Button>
-      </div>
-
-      {hint !== null && (
-        <p role="note" className="text-muted-foreground text-sm">
-          {hint === "quantity" ? editor.trackingOnQuantityHint : editor.stockUnavailable}
+    <>
+      {showCreatedNotice && (
+        <p role="status">
+          {editor.createdNotice} <Link href="/products">{editor.openProducts}</Link>.
         </p>
       )}
+      <div
+        ref={root}
+        inert={leaving}
+        className="flex flex-col gap-6"
+        // Not a control: it only hears the events of the controls inside it.
+        role="presentation"
+        onInput={compareLater}
+        onChange={compareLater}
+        onClick={compareLater}
+        onKeyUp={compareLater}
+        // Leaving a box can commit what it holds (a typed tag).
+        onBlur={compareLater}
+      >
+        <WakeWhilePending pending={isPending} />
+        {/* noValidate: the quantity pattern is a hint for the keyboard and the first check, never the
+          last one; a malformed number goes to the server's own localized message instead of a
+          browser tooltip in the browser's language. */}
+        <form id={PRODUCT_FORM_ID} onSubmit={submit} noValidate>
+          {product !== null && <input type="hidden" name="productId" value={product.id} />}
+          {variant !== undefined && <input type="hidden" name="variantId" value={variant.id} />}
+          {hasVariantFields && <input type="hidden" name="hasVariantFields" value="1" />}
+        </form>
 
-      <div className="grid gap-6 xl:grid-cols-3 [&>*]:min-w-0">
-        <div className="flex flex-col gap-6 xl:col-span-2">
-          <TitleDescriptionCard
-            title={title}
-            description={description}
-            onTitleChange={setTitle}
-            onDescriptionChange={setDescription}
-            errors={errors}
-            t={t}
-          />
-          <PageChangedContext.Provider value={compareLater}>
-            <HoldCreateContext.Provider value={setImagesUploading}>
-              {slots.media}
-            </HoldCreateContext.Provider>
-          </PageChangedContext.Provider>
-          {showSingleVariantCards && (
-            <>
-              <PricingCard
-                initial={{
-                  price:
-                    variant === undefined ? "" : fromMinorUnits(variant.priceAmountMinor, currency),
-                  compareAtPrice:
-                    variant?.compareAtAmountMinor == null
-                      ? ""
-                      : fromMinorUnits(variant.compareAtAmountMinor, currency),
-                  costPerItem:
-                    variant?.costAmountMinor == null
-                      ? ""
-                      : fromMinorUnits(variant.costAmountMinor, currency),
-                  currency,
-                  taxable: variant?.taxable ?? true,
-                }}
-                errors={errors}
-                t={t}
-                locale={locale}
-              />
-              <InventoryCard
-                variant={variant}
-                stock={stock}
-                mode={mode}
-                errors={errors}
-                t={t}
-                drafts={drafts}
-                locale={locale}
-              />
-              <ShippingCard
-                requiresShipping={variant?.requiresShipping ?? true}
-                weightGrams={variant?.weightGrams ?? null}
-                weightUnit={weightUnit}
-                errors={errors}
-                t={t}
-              />
-            </>
+        {/* top-16: below the app shell's sticky 64px header (h-16, z-30). At top-0 the header
+          covered this bar once the page scrolled, so clicking Save hit the header instead. */}
+        <div className="bg-background/95 sticky top-16 z-20 flex flex-wrap items-center justify-end gap-3 py-2 backdrop-blur">
+          {product !== null && (
+            <div className="me-auto flex flex-wrap items-center gap-2">
+              {previewHref !== null && (
+                <Button variant="outline" size="sm" asChild>
+                  <a href={previewHref} target="_blank" rel="noopener noreferrer">
+                    <ExternalLinkIcon aria-hidden="true" />
+                    {editor.preview}
+                  </a>
+                </Button>
+              )}
+              <DuplicateForm productId={product.id} label={editor.duplicate} />
+            </div>
           )}
-          {mode === "edit" && product !== null ? (
-            <VariantsCard
-              key={variantsKey}
-              product={product}
-              stock={stock}
-              t={t}
-              locale={locale}
-              errors={errors}
-              onPlanChange={onPlanChange}
-              onOptionCountChange={setOptionCount}
-              weightUnit={weightUnit}
-              drafts={drafts}
-              chosenLocationId={chosenLocationId}
-              onLocationChange={setChosenLocationId}
-              onTrackingRequested={onTrackingRequested}
-            />
-          ) : (
-            <Card>
-              <CardContent className="text-muted-foreground py-6 text-sm">
-                {editor.optionsAfterCreate}
-              </CardContent>
-            </Card>
+          {state.status === "error" && (
+            <p role="alert" className="text-destructive text-sm">
+              {state.message}
+            </p>
           )}
-          <SeoCard
-            title={title}
-            description={description}
-            seoTitle={product?.seoTitle ?? ""}
-            seoDescription={product?.seoDescription ?? ""}
-            handle={product?.slug ?? ""}
-            isCreate={mode === "create"}
-            errors={errors}
-            t={t}
-          />
+          {dirty && <span className="text-muted-foreground text-sm">{editor.unsaved}</span>}
+          {imagesUploading && (
+            <span className="text-muted-foreground text-sm">{editor.imagesUploading}</span>
+          )}
+          <span role="status" className={showSaved ? "text-muted-foreground text-sm" : "sr-only"}>
+            {showSaved ? editor.saved : ""}
+          </span>
+          <Button
+            type="submit"
+            form={PRODUCT_FORM_ID}
+            loading={isPending}
+            disabled={!dirty || isPending || imagesUploading || created}
+          >
+            {saveLabel}
+          </Button>
         </div>
 
-        <div className="flex flex-col gap-6">
-          <StatusCard status={product?.status ?? "draft"} errors={errors} t={t} />
-          <OrganizationCard
-            productType={product?.productType ?? ""}
-            brandId={product?.brandId ?? null}
-            categoryIds={product?.categoryIds ?? []}
-            tags={product?.tags ?? []}
-            brands={brands}
-            categories={categories}
-            errors={errors}
-            t={t}
-          />
-          {slots.dangerZone}
+        {hint !== null && (
+          <p role="note" className="text-muted-foreground text-sm">
+            {hint === "quantity" ? editor.trackingOnQuantityHint : editor.stockUnavailable}
+          </p>
+        )}
+
+        <div className="grid gap-6 xl:grid-cols-3 [&>*]:min-w-0">
+          <div className="flex flex-col gap-6 xl:col-span-2">
+            <TitleDescriptionCard
+              title={title}
+              description={description}
+              onTitleChange={setTitle}
+              onDescriptionChange={setDescription}
+              errors={errors}
+              t={t}
+            />
+            <PageChangedContext.Provider value={compareLater}>
+              <HoldCreateContext.Provider value={setImagesUploading}>
+                {slots.media}
+              </HoldCreateContext.Provider>
+            </PageChangedContext.Provider>
+            {showSingleVariantCards && (
+              <>
+                <PricingCard
+                  initial={{
+                    price:
+                      variant === undefined
+                        ? ""
+                        : fromMinorUnits(variant.priceAmountMinor, currency),
+                    compareAtPrice:
+                      variant?.compareAtAmountMinor == null
+                        ? ""
+                        : fromMinorUnits(variant.compareAtAmountMinor, currency),
+                    costPerItem:
+                      variant?.costAmountMinor == null
+                        ? ""
+                        : fromMinorUnits(variant.costAmountMinor, currency),
+                    currency,
+                    taxable: variant?.taxable ?? true,
+                  }}
+                  errors={errors}
+                  t={t}
+                  locale={locale}
+                />
+                <InventoryCard
+                  variant={variant}
+                  stock={stock}
+                  mode={mode}
+                  errors={errors}
+                  t={t}
+                  drafts={drafts}
+                  locale={locale}
+                />
+                <ShippingCard
+                  requiresShipping={variant?.requiresShipping ?? true}
+                  weightGrams={variant?.weightGrams ?? null}
+                  weightUnit={weightUnit}
+                  errors={errors}
+                  t={t}
+                />
+              </>
+            )}
+            {mode === "edit" && product !== null ? (
+              <VariantsCard
+                key={variantsKey}
+                product={product}
+                stock={stock}
+                t={t}
+                locale={locale}
+                errors={errors}
+                onPlanChange={onPlanChange}
+                onOptionCountChange={setOptionCount}
+                weightUnit={weightUnit}
+                drafts={drafts}
+                chosenLocationId={chosenLocationId}
+                onLocationChange={setChosenLocationId}
+                onTrackingRequested={onTrackingRequested}
+              />
+            ) : (
+              <Card>
+                <CardContent className="text-muted-foreground py-6 text-sm">
+                  {editor.optionsAfterCreate}
+                </CardContent>
+              </Card>
+            )}
+            <SeoCard
+              title={title}
+              description={description}
+              seoTitle={product?.seoTitle ?? ""}
+              seoDescription={product?.seoDescription ?? ""}
+              handle={product?.slug ?? ""}
+              isCreate={mode === "create"}
+              errors={errors}
+              t={t}
+            />
+          </div>
+
+          <div className="flex flex-col gap-6">
+            <StatusCard status={product?.status ?? "draft"} errors={errors} t={t} />
+            <OrganizationCard
+              productType={product?.productType ?? ""}
+              brandId={product?.brandId ?? null}
+              categoryIds={product?.categoryIds ?? []}
+              tags={product?.tags ?? []}
+              brands={brands}
+              categories={categories}
+              errors={errors}
+              t={t}
+            />
+            {slots.dangerZone}
+          </div>
         </div>
       </div>
-    </div>
+    </>
   );
 }
 

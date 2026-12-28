@@ -9,6 +9,7 @@ import {
   transferStockAction,
 } from "@/app/inventory/actions";
 import { useKeptForm } from "@/components/use-kept-form";
+import { WakeWhilePending } from "@/components/wake-while-pending";
 import type { FormState } from "@/lib/api/mutation";
 import type { Dictionary } from "@/messages/en";
 
@@ -81,6 +82,7 @@ export function TransferStockForm({ t }: { readonly t: Dictionary }) {
 
   return (
     <form {...form} action={formAction} className="flex flex-col gap-2">
+      <WakeWhilePending pending={isPending} />
       <div className="flex flex-wrap items-end gap-2">
         <div className="flex flex-col gap-1">
           <Label htmlFor={`${formId}-productId`} className="text-xs">
@@ -134,6 +136,7 @@ export function ReserveStockForm({ t }: { readonly t: Dictionary }) {
 
   return (
     <form {...form} action={formAction} className="flex flex-col gap-2">
+      <WakeWhilePending pending={isPending} />
       <h3 className="text-sm font-medium">{t.inventoryPage.reserveTitle}</h3>
       <div className="flex flex-wrap items-end gap-2">
         <div className="flex flex-col gap-1">
@@ -188,6 +191,7 @@ export function ReleaseReservationForm({ t }: { readonly t: Dictionary }) {
 
   return (
     <form {...form} action={formAction} className="flex flex-col gap-2">
+      <WakeWhilePending pending={isPending} />
       <h3 className="text-sm font-medium">{t.inventoryPage.releaseTitle}</h3>
       <div className="flex flex-wrap items-end gap-2">
         <div className="flex flex-col gap-1">
@@ -241,6 +245,7 @@ export function CommitReservationForm({ t }: { readonly t: Dictionary }) {
 
   return (
     <form {...form} action={formAction} className="flex flex-col gap-2">
+      <WakeWhilePending pending={isPending} />
       <h3 className="text-sm font-medium">{t.inventoryPage.commitTitle}</h3>
       <div className="flex flex-wrap items-end gap-2">
         <div className="flex flex-col gap-1">

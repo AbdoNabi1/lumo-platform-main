@@ -1630,6 +1630,8 @@ export const en = {
     unsaved: "Unsaved changes",
     saved: "Saved",
     imagesUploading: "Images are still uploading",
+    createdNotice: "The product was saved.",
+    openProducts: "Open products",
     partiallySaved: "Some changes were saved before an error. Review and save again.",
     pageOutOfDate: "This page is out of date. Reload and try again.",
     shopLocation: "Shop location",

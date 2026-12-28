@@ -13,6 +13,7 @@ import {
   type CreateFormState,
 } from "@/app/pricing/actions";
 import { useKeptForm } from "@/components/use-kept-form";
+import { WakeWhilePending } from "@/components/wake-while-pending";
 import type { FormState } from "@/lib/api/mutation";
 import type { Dictionary } from "@/messages/en";
 
@@ -99,6 +100,7 @@ export function CreatePriceListForm({ t }: { readonly t: Dictionary }) {
 
   return (
     <form {...form} action={formAction} className="flex flex-col gap-2">
+      <WakeWhilePending pending={isPending} />
       <h3 className="text-sm font-medium">{t.pricingPage.createPriceListTitle}</h3>
       <div className="flex flex-wrap items-end gap-2">
         <div className="flex flex-col gap-1">
@@ -142,6 +144,7 @@ export function ActivatePriceListForm({ t }: { readonly t: Dictionary }) {
 
   return (
     <form {...form} action={formAction} className="flex flex-col gap-2">
+      <WakeWhilePending pending={isPending} />
       <h3 className="text-sm font-medium">{t.pricingPage.activatePriceListTitle}</h3>
       <div className="flex flex-wrap items-end gap-2">
         <div className="flex flex-col gap-1">
@@ -173,6 +176,7 @@ export function CreatePriceForm({ t }: { readonly t: Dictionary }) {
 
   return (
     <form {...form} action={formAction} className="flex flex-col gap-2">
+      <WakeWhilePending pending={isPending} />
       <h3 className="text-sm font-medium">{t.pricingPage.createPriceTitle}</h3>
       <div className="flex flex-wrap items-end gap-2">
         <div className="flex flex-col gap-1">
@@ -317,6 +321,7 @@ export function ChangePriceForm({ t }: { readonly t: Dictionary }) {
 
   return (
     <form {...form} action={formAction} className="flex flex-col gap-2">
+      <WakeWhilePending pending={isPending} />
       <h3 className="text-sm font-medium">{t.pricingPage.changePriceTitle}</h3>
       <div className="flex flex-wrap items-end gap-2">
         <div className="flex flex-col gap-1">
@@ -413,6 +418,7 @@ export function PublishPriceForm({ t }: { readonly t: Dictionary }) {
 
   return (
     <form {...form} action={formAction} className="flex flex-col gap-2">
+      <WakeWhilePending pending={isPending} />
       <h3 className="text-sm font-medium">{t.pricingPage.publishPriceTitle}</h3>
       <div className="flex flex-wrap items-end gap-2">
         <div className="flex flex-col gap-1">
@@ -444,6 +450,7 @@ export function CreateTaxClassForm({ t }: { readonly t: Dictionary }) {
 
   return (
     <form {...form} action={formAction} className="flex flex-col gap-2">
+      <WakeWhilePending pending={isPending} />
       <div className="flex flex-wrap items-end gap-2">
         <div className="flex flex-col gap-1">
           <Label htmlFor={`${formId}-code`} className="text-xs">
@@ -488,6 +495,7 @@ export function CreatePricingRuleForm({ t }: { readonly t: Dictionary }) {
 
   return (
     <form {...form} action={formAction} className="flex flex-col gap-2">
+      <WakeWhilePending pending={isPending} />
       <div className="flex flex-wrap items-end gap-2">
         <div className="flex flex-col gap-1">
           <Label htmlFor={`${formId}-type`} className="text-xs">

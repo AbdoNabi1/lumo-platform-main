@@ -12,6 +12,7 @@ import {
   resolveReturnAction,
 } from "@/app/orders/[orderId]/returns/actions";
 import { useKeptForm } from "@/components/use-kept-form";
+import { WakeWhilePending } from "@/components/wake-while-pending";
 import type { FormState } from "@/lib/api/mutation";
 import type { ReturnItemDto } from "@/lib/api/returns";
 import { advanceableReturnStatusesFrom } from "@/lib/return-lifecycle";
@@ -48,6 +49,7 @@ function DecisionForm({
 
   return (
     <form {...form} action={formAction} className="flex flex-col items-start gap-2">
+      <WakeWhilePending pending={isPending} />
       <input type="hidden" name="orderId" value={orderId} />
       <input type="hidden" name="returnId" value={returnId} />
       <div className="flex flex-col gap-1">
@@ -101,6 +103,7 @@ function RmaForm({
 
   return (
     <form {...form} action={formAction} className="flex flex-col items-start gap-1">
+      <WakeWhilePending pending={isPending} />
       <input type="hidden" name="orderId" value={orderId} />
       <input type="hidden" name="returnId" value={returnId} />
       <div className="flex items-end gap-2">
@@ -141,6 +144,7 @@ function ReceiveForm({
 
   return (
     <form {...form} action={formAction} className="flex flex-col items-start gap-1">
+      <WakeWhilePending pending={isPending} />
       <input type="hidden" name="orderId" value={orderId} />
       <input type="hidden" name="returnId" value={returnId} />
       <div className="flex items-end gap-2">
@@ -201,6 +205,7 @@ function InspectionForm({
       action={formAction}
       className="border-border flex flex-col items-start gap-2 rounded-xl border p-3"
     >
+      <WakeWhilePending pending={isPending} />
       <input type="hidden" name="orderId" value={orderId} />
       <input type="hidden" name="returnId" value={returnId} />
       <input type="hidden" name="itemRef" value={item.orderItemRef} />
@@ -267,6 +272,7 @@ function AcceptForm({
 
   return (
     <form {...form} action={formAction} className="flex flex-col gap-3">
+      <WakeWhilePending pending={isPending} />
       <input type="hidden" name="orderId" value={orderId} />
       <input type="hidden" name="returnId" value={returnId} />
       {fieldErrors["items"] !== undefined && (
@@ -319,6 +325,7 @@ function ResolutionForm({
 
   return (
     <form {...form} action={formAction} className="flex flex-col items-start gap-2">
+      <WakeWhilePending pending={isPending} />
       <input type="hidden" name="orderId" value={orderId} />
       <input type="hidden" name="returnId" value={returnId} />
       <div className="flex flex-wrap items-end gap-2">

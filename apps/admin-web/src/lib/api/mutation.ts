@@ -45,6 +45,8 @@ export type FormState =
   | { readonly status: "idle" }
   | {
       readonly status: "success";
+      /** Destination returned to the hydrated product editor after creation. */
+      readonly redirectTo?: string;
       /** Per-line outcomes of the stock quantities the save was given, when it was given any. */
       readonly stock?: readonly StockLineResult[];
     }

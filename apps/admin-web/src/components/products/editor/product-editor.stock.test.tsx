@@ -718,7 +718,7 @@ describe("ProductEditor posts only the quantities that were touched (R14)", () =
 
   it("create mode posts the opening quantity as typed and leaves a blank one alone", async () => {
     expect.hasAssertions();
-    renderEditor(single, noLocation, "create");
+    const view = renderEditor(single, noLocation, "create");
 
     fireEvent.change(screen.getByLabelText(t.title), { target: { value: "New thing" } });
     fireEvent.change(screen.getByLabelText(t.price), { target: { value: "10" } });
@@ -730,7 +730,12 @@ describe("ProductEditor posts only the quantities that were touched (R14)", () =
       timeout: 5000,
     });
 
+    view.unmount();
+    renderEditor(single, noLocation, "create");
+    fireEvent.change(screen.getByLabelText(t.title), { target: { value: "Another thing" } });
+    fireEvent.change(screen.getByLabelText(t.price), { target: { value: "10" } });
     fireEvent.change(screen.getByLabelText(t.quantity), { target: { value: "4" } });
+    await waitFor(() => expect(screen.getByRole("button", { name: t.create })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: t.create }));
     await waitFor(() => expect(createProductAction).toHaveBeenCalledTimes(2), { timeout: 5000 });
     expect(createProductAction.mock.calls[1]![1].get("available")).toBe("4");

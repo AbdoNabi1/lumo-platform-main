@@ -1495,6 +1495,8 @@ export const ar: Dictionary = {
     unsaved: "تغييرات غير محفوظة",
     saved: "اتحفظ",
     imagesUploading: "الصور لسه بتترفع",
+    createdNotice: "تم حفظ المنتج.",
+    openProducts: "افتح المنتجات",
     partiallySaved: "اتحفظ جزء من التغييرات قبل ما يحصل خطأ. راجع واحفظ تاني.",
     pageOutOfDate: "الصفحة دي قديمة. اعمل reload وجرّب تاني.",
     shopLocation: "موقع المتجر",

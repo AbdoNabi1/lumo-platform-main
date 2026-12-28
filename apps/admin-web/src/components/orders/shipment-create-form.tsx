@@ -5,6 +5,7 @@ import { AlertTriangleIcon, PlusIcon, XIcon } from "lucide-react";
 import { Button, Card, CardContent, CardHeader, CardTitle, Input, Label } from "@platform/ui";
 import { createShipmentAction } from "@/app/orders/[orderId]/shipment/actions";
 import { useKeptForm } from "@/components/use-kept-form";
+import { WakeWhilePending } from "@/components/wake-while-pending";
 import type { FormState } from "@/lib/api/mutation";
 import type { Dictionary } from "@/messages/en";
 
@@ -66,6 +67,7 @@ export function ShipmentCreateForm({
       </CardHeader>
       <CardContent>
         <form {...form} action={formAction} className="flex flex-col gap-6">
+          <WakeWhilePending pending={isPending} />
           <input type="hidden" name="orderId" value={orderId} />
           <input type="hidden" name="fulfillmentRef" value={fulfillmentOrderId} />
           <p className="text-muted-foreground text-sm">{t.shipmentCreateForm.subtitle}</p>

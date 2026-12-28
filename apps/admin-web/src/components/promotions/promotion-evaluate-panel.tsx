@@ -5,6 +5,7 @@ import { AlertTriangleIcon } from "lucide-react";
 import { Button, Input, Label } from "@platform/ui";
 import { evaluatePromotionsAction, type EvaluateFormState } from "@/app/promotions/actions";
 import { useKeptForm } from "@/components/use-kept-form";
+import { WakeWhilePending } from "@/components/wake-while-pending";
 import type { Dictionary } from "@/messages/en";
 
 const INITIAL_STATE: EvaluateFormState = { status: "idle" };
@@ -36,6 +37,7 @@ export function PromotionEvaluatePanel({ t }: { readonly t: Dictionary }) {
 
   return (
     <form {...form} action={formAction} className="flex flex-col gap-6">
+      <WakeWhilePending pending={isPending} />
       <p className="text-muted-foreground text-sm">{t.promotionEvaluate.subtitle}</p>
 
       {state.status === "error" && (

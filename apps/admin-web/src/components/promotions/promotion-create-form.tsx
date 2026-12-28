@@ -5,6 +5,7 @@ import { AlertTriangleIcon } from "lucide-react";
 import { Button, Input, Label } from "@platform/ui";
 import { createPromotionAction } from "@/app/promotions/actions";
 import { useKeptForm } from "@/components/use-kept-form";
+import { WakeWhilePending } from "@/components/wake-while-pending";
 import type { FormState } from "@/lib/api/mutation";
 import type { Dictionary } from "@/messages/en";
 
@@ -29,6 +30,7 @@ export function PromotionCreateForm({ t }: { readonly t: Dictionary }) {
 
   return (
     <form {...form} action={formAction} className="flex flex-col gap-6">
+      <WakeWhilePending pending={isPending} />
       {state.status === "error" && (
         <div
           role="alert"

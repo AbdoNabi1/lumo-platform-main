@@ -467,7 +467,7 @@ describe("ProductEditor while a new product is being created", () => {
     expect(frozen()).toBeNull();
   });
 
-  it("stays so after a success, until the next page replaces it", async () => {
+  it("unlocks after a success but does not allow creating twice", async () => {
     const answer = heldCreate();
     draw("create");
     await type(t.title, "New");
@@ -475,8 +475,42 @@ describe("ProductEditor while a new product is being created", () => {
 
     await answer({ status: "success" });
 
-    expect(frozen()).not.toBeNull();
+    expect(frozen()).toBeNull();
+    fireEvent.submit(document.getElementById(PRODUCT_FORM_ID)!);
+    expect(actions.createProductAction).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    ["en", "Open products"],
+    ["ar", "افتح المنتجات"],
+  ] as const)(
+    "shows a products link outside the lock ten seconds after success (%s)",
+    async (locale, label) => {
+      const answer = heldCreate();
+      draw("create", undefined, product, [], locale);
+      const title = locale === "ar" ? ar.productEditor.title : t.title;
+      await type(title, "New");
+      fireEvent.click(
+        screen.getByRole("button", { name: locale === "ar" ? ar.productEditor.create : t.create }),
+      );
+      await waitFor(() => expect(actions.createProductAction).toHaveBeenCalled());
+      vi.useFakeTimers();
+      try {
+        await answer({ status: "success" });
+        act(() => vi.advanceTimersByTime(9999));
+        expect(screen.queryByRole("link", { name: label })).toBeNull();
+        act(() => vi.advanceTimersByTime(1));
+        const link = screen.getByRole("link", { name: label });
+        expect(link).toHaveAttribute("href", "/products");
+        expect(link.closest("[inert]")).toBeNull();
+        expect(screen.getByLabelText(title).closest('[role="presentation"]')).not.toContainElement(
+          link,
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it("is not done to an existing product while it saves", async () => {
     const answer = heldSave();

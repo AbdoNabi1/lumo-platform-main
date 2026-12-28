@@ -350,6 +350,13 @@ describe("createProductAction", () => {
     return "";
   }
 
+  it("returns the destination to a hydrated editor after successful creation", async () => {
+    expect(await createProductAction(idle, createForm({ clientRedirect: "1" }))).toEqual({
+      status: "success",
+      redirectTo: "/products/new-1",
+    });
+  });
+
   it("generates the handle and SKUs, then redirects to the new product", async () => {
     const target = await redirectOf(createProductAction(idle, createForm()));
 

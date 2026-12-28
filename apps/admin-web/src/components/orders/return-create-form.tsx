@@ -5,6 +5,7 @@ import { AlertTriangleIcon } from "lucide-react";
 import { Button, Card, CardContent, CardHeader, CardTitle, Input, Label } from "@platform/ui";
 import { createReturnAction } from "@/app/orders/[orderId]/returns/actions";
 import { useKeptForm } from "@/components/use-kept-form";
+import { WakeWhilePending } from "@/components/wake-while-pending";
 import type { OrderDetailItemDto } from "@/lib/api/orders";
 import type { FormState } from "@/lib/api/mutation";
 import type { Dictionary } from "@/messages/en";
@@ -51,6 +52,7 @@ export function ReturnCreateForm({
           <p className="text-muted-foreground text-sm">{t.returnCreateForm.noItems}</p>
         ) : (
           <form {...form} action={formAction} className="flex flex-col gap-6">
+            <WakeWhilePending pending={isPending} />
             <input type="hidden" name="orderRef" value={orderId} />
             <p className="text-muted-foreground text-sm">{t.returnCreateForm.subtitle}</p>
 
