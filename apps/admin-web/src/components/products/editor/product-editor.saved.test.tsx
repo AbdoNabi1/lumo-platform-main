@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, createEvent, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { RouterContext } from "next/dist/shared/lib/router-context.shared-runtime";
+import type { NextRouter } from "next/router";
 import { ar } from "@/messages/ar";
 import { en } from "@/messages/en";
 import type { CategoryDto } from "@/lib/api/categories";
@@ -86,6 +88,14 @@ const stock: StockView = {
 
 const t = en.productEditor;
 
+const router = {
+  pathname: "/products/new",
+  asPath: "/products/new",
+  prefetch: vi.fn(),
+  push: vi.fn(),
+  replace: vi.fn(),
+} as unknown as NextRouter;
+
 function draw(
   mode: "create" | "edit" = "edit",
   media?: "existing" | "new",
@@ -95,7 +105,7 @@ function draw(
 ) {
   const dictionary = locale === "ar" ? ar : en;
   const page = (current: ProductDetailDto) => (
-    <>
+    <RouterContext.Provider value={router}>
       <button type="button">outside</button>
       <ProductEditor
         mode={mode}
@@ -124,7 +134,7 @@ function draw(
               }
         }
       />
-    </>
+    </RouterContext.Provider>
   );
   const view = render(page(first));
   return { refresh: (next: ProductDetailDto) => view.rerender(page(next)) };
@@ -505,6 +515,9 @@ describe("ProductEditor while a new product is being created", () => {
         act(() => vi.advanceTimersByTime(1));
         const link = screen.getByRole("link", { name: label });
         expect(link).toHaveAttribute("href", "/products");
+        const click = createEvent.click(link, { button: 0 });
+        fireEvent(link, click);
+        expect(click.defaultPrevented).toBe(false);
         expect(link.closest("[inert]")).toBeNull();
         expect(screen.getByLabelText(title).closest('[role="presentation"]')).not.toContainElement(
           link,
@@ -551,10 +564,11 @@ describe("ProductEditor while a new product is being created", () => {
     try {
       await answer({ status: "success", redirectTo: "/products/new-1" });
       act(() => vi.advanceTimersByTime(10_000));
-      expect(screen.getByRole("link", { name: "Open the product" })).toHaveAttribute(
-        "href",
-        "/products/new-1",
-      );
+      const link = screen.getByRole("link", { name: "Open the product" });
+      expect(link).toHaveAttribute("href", "/products/new-1");
+      const click = createEvent.click(link, { button: 0 });
+      fireEvent(link, click);
+      expect(click.defaultPrevented).toBe(false);
     } finally {
       vi.useRealTimers();
     }

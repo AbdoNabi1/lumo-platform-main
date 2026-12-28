@@ -10,7 +10,6 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
-import Link from "next/link";
 import { CopyIcon, ExternalLinkIcon } from "lucide-react";
 import { Button, Card, CardContent } from "@platform/ui";
 import {
@@ -597,11 +596,12 @@ export function ProductEditor(props: ProductEditorProps) {
       {showCreatedNotice && state.status === "success" && (
         <p role={state.partial ? "alert" : "status"}>
           {state.partial ? editor.partiallySaved : editor.createdNotice}{" "}
-          <Link href={state.redirectTo ?? "/products"}>
+          {/* A browser navigation still works if the router transition is suspended. */}
+          <a href={state.redirectTo ?? "/products"}>
             {state.redirectTo && state.redirectTo !== "/products"
               ? editor.openProduct
               : editor.openProducts}
-          </Link>
+          </a>
           .
         </p>
       )}
