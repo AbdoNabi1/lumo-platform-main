@@ -4,6 +4,7 @@ import { useActionState, useId, useState } from "react";
 import { Button, Card, CardContent, Input, Label } from "@platform/ui";
 import { createCollectionAction } from "@/app/collections/actions";
 import { useHandleAttempt } from "@/components/use-handle-attempt";
+import { WakeWhilePending } from "@/components/wake-while-pending";
 import type { FormState } from "@/lib/api/mutation";
 import { slugFromTitle } from "@/lib/collections/collection-helpers";
 import type { Dictionary } from "@/messages/en";
@@ -30,6 +31,7 @@ export function CollectionCreateForm({ t }: { readonly t: Dictionary }) {
   return (
     <form action={formAction} className="flex flex-col gap-4">
       <input type="hidden" name="handleAttempt" value={attempt} readOnly />
+      <WakeWhilePending pending={isPending} />
       <Card>
         <CardContent className="flex flex-col gap-4 pt-5">
           <div className="flex flex-col gap-1.5">

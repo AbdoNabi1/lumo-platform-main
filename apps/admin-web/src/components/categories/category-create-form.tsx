@@ -6,6 +6,7 @@ import { Button, Card, CardContent, CardHeader, CardTitle, Input, Label } from "
 import { createCategoryAction } from "@/app/categories/actions";
 import type { CategoryDto } from "@/lib/api/categories";
 import { useHandleAttempt } from "@/components/use-handle-attempt";
+import { WakeWhilePending } from "@/components/wake-while-pending";
 import type { FormState } from "@/lib/api/mutation";
 import type { Dictionary } from "@/messages/en";
 
@@ -36,6 +37,7 @@ export function CategoryCreateForm({
       <CardContent>
         <form action={formAction} className="flex flex-wrap items-end gap-3">
           <input type="hidden" name="handleAttempt" value={attempt} readOnly />
+          <WakeWhilePending pending={isPending} />
           <div className="flex flex-col gap-1">
             <Label htmlFor={`${formId}-name`}>{t.categoryCreateForm.name}</Label>
             <Input

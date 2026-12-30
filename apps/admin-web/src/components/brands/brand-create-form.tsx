@@ -5,6 +5,7 @@ import { CheckIcon } from "lucide-react";
 import { Button, Card, CardContent, CardHeader, CardTitle, Input, Label } from "@platform/ui";
 import { createBrandAction } from "@/app/brands/actions";
 import { useHandleAttempt } from "@/components/use-handle-attempt";
+import { WakeWhilePending } from "@/components/wake-while-pending";
 import type { FormState } from "@/lib/api/mutation";
 import type { Dictionary } from "@/messages/en";
 
@@ -24,6 +25,7 @@ export function BrandCreateForm({ t }: { readonly t: Dictionary }) {
       <CardContent>
         <form action={formAction} className="flex flex-wrap items-end gap-3">
           <input type="hidden" name="handleAttempt" value={attempt} readOnly />
+          <WakeWhilePending pending={isPending} />
           <div className="flex flex-col gap-1">
             <Label htmlFor={`${formId}-name`}>{t.brandCreateForm.name}</Label>
             <Input

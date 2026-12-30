@@ -2,6 +2,7 @@
 
 import { startTransition, useActionState, useCallback, useMemo, useRef, useState } from "react";
 import { Button } from "@platform/ui";
+import { WakeWhilePending } from "@/components/wake-while-pending";
 import { saveDiscountAction } from "@/app/discounts/actions";
 import type { DiscountDto } from "@/lib/discounts/model";
 import type { FormState } from "@/lib/api/mutation";
@@ -99,6 +100,7 @@ export function DiscountEditor({
           submitted.current = values;
         }}
       >
+        <WakeWhilePending pending={isPending} />
         <input type="hidden" name="payload" value={JSON.stringify(values)} />
         {discount !== null && <input type="hidden" name="discountId" value={discount.id} />}
       </form>

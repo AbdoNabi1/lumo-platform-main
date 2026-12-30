@@ -20,6 +20,7 @@ import {
   type MenuSaveState,
 } from "@/app/online-store/navigation/actions";
 import { useHandleAttempt } from "@/components/use-handle-attempt";
+import { WakeWhilePending } from "@/components/wake-while-pending";
 import type { MenuDto } from "@/lib/api/online-store";
 import type { Locale } from "@/lib/i18n";
 import { linkTargetText, menuDisplayTitle, menuIssueCopy } from "@/lib/online-store/menu-copy";
@@ -412,6 +413,7 @@ export function MenuEditor({
 
   return (
     <div className="flex flex-col gap-6">
+      <WakeWhilePending pending={pending} />
       {canEdit ? null : (
         <p role="note" className="text-muted-foreground text-sm">
           {n.readOnly}
