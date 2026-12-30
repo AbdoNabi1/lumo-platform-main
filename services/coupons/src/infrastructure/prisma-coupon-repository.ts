@@ -97,9 +97,12 @@ export class PrismaCouponRepository implements CouponRepository {
     tenantId: string,
     tx?: unknown,
   ): Promise<readonly string[]> {
+    const needle = normalizeCode(fragment);
+    // Every code contains the empty text.
+    if (needle === "") return [];
     const run = (client: TransactionClient) =>
       client.coupon.findMany({
-        where: { tenantId, code: { contains: normalizeCode(fragment) } },
+        where: { tenantId, code: { contains: needle } },
         select: { promotionRef: true },
         take: 50,
       });

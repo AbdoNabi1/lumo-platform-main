@@ -68,7 +68,7 @@ export default async function DiscountPage({ params }: DiscountPageProps) {
           </Button>
           <div className="flex flex-wrap items-center gap-3">
             <h1 className="text-2xl font-semibold tracking-tight">
-              {discount.code ?? discount.title}
+              <bdi>{discount.code ?? discount.title}</bdi>
             </h1>
             <DiscountStatusBadge status={discount.status} t={t} />
           </div>

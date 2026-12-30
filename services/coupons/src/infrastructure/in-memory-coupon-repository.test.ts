@@ -33,6 +33,26 @@ function wire() {
   return { repository, nextId };
 }
 
+describe("InMemoryCouponRepository code search", () => {
+  it.each(["", "  ", "ـ", "\u064b\u0651"])(
+    "finds nothing for %j, which normalizes to nothing",
+    async (fragment) => {
+      const { repository, nextId } = wire();
+      await repository.save(
+        Coupon.create(
+          UniqueEntityId.from(nextId()),
+          must(CouponCode.create("SAVE10")),
+          "promo-1",
+          false,
+        ),
+        "tenant-a",
+      );
+      expect(await repository.findPromotionRefsByCode("save", "tenant-a")).toEqual(["promo-1"]);
+      expect(await repository.findPromotionRefsByCode(fragment, "tenant-a")).toEqual([]);
+    },
+  );
+});
+
 describe("InMemoryCouponRepository tenant isolation (ADR-0014, WP-10 T10.5)", () => {
   it("does not let tenant A read tenant B's coupon by id, code, redemption, or list, through a single repository instance", async () => {
     const { repository, nextId } = wire();

@@ -59,6 +59,8 @@ export class InMemoryCouponRepository implements CouponRepository {
 
   async findPromotionRefsByCode(fragment: string, tenantId: string): Promise<readonly string[]> {
     const needle = normalizeCode(fragment);
+    // Every code contains the empty text.
+    if (needle === "") return [];
     const refs = [...this.store.values()]
       .filter((entry) => entry.tenantId === tenantId && entry.coupon.code.value.includes(needle))
       .map((entry) => entry.coupon.promotionRef);

@@ -2,7 +2,13 @@ import { describe, expect, it } from "vitest";
 import type { Clock, IdGenerator, Principal } from "@platform/contracts";
 import type { Coupon } from "@platform/coupons";
 import { InMemoryEventSerializer } from "@platform/domain-events/testing";
-import type { RouteDefinition } from "@platform/http";
+import {
+  createHttpServer,
+  headerTenantResolver,
+  registerRoutes,
+  type RouteDefinition,
+} from "@platform/http";
+import { HealthRegistry } from "@platform/health";
 import type { Order } from "@platform/orders";
 import type { Paginated } from "@platform/types";
 import { wireAdmin, type WiredAdmin } from "../composition";
@@ -203,6 +209,122 @@ async function readyCheckout(admin: WiredAdmin, sessionRef: string) {
       }),
   };
 }
+
+/** The checkout routes on the real server: parsing, limits, path decoding and error mapping included. */
+async function checkoutServer(admin: WiredAdmin) {
+  const cache = new Map<string, unknown>();
+  let requests = 0;
+  const deps = {
+    logger: { debug: noop, info: noop, warn: noop, error: noop },
+    idGenerator: { generate: () => `req-${(requests += 1)}` },
+    authenticator: { verify: () => Promise.resolve(null) },
+    guard: { ensure: () => Promise.resolve(null) },
+    tenantResolvers: [headerTenantResolver],
+    rateLimiter: {
+      consume: () => Promise.resolve({ allowed: true, remaining: 99, retryAfterMs: 0 }),
+    },
+    rateLimit: { limit: 300, windowMs: 60_000 },
+    idempotencyKeys: {
+      claim: (key: string) =>
+        Promise.resolve({ key, token: "t", release: () => Promise.resolve(true) }),
+    },
+    responseCache: {
+      get: <T>(key: string) => Promise.resolve((cache.get(key) as T | undefined) ?? null),
+      set: (key: string, value: unknown) => Promise.resolve(void cache.set(key, value)),
+      delete: (key: string) => Promise.resolve(void cache.delete(key)),
+      has: (key: string) => Promise.resolve(cache.has(key)),
+    },
+    health: new HealthRegistry(),
+    api: { title: "test", description: "test" },
+  } as unknown as Parameters<typeof registerRoutes>[1];
+  const app = createHttpServer(deps);
+  await registerRoutes(app, deps, publicCheckoutRoutes(admin));
+  return app;
+}
+const noop = () => undefined;
+
+describe("an Arabic code over HTTP", () => {
+  const LONGEST = "شيبنج".repeat(6) + "حر";
+  /** Every letter with a shadda and a fatha, as a phone's keyboard may send it: 96 characters. */
+  const MARKED = [...LONGEST].map((letter) => `${letter}\u0651\u064e`).join("");
+
+  async function shop(code = LONGEST) {
+    const admin = buildAdmin();
+    await createCode(admin, code);
+    const checkout = await readyCheckout(admin, "s-1");
+    const app = await checkoutServer(admin);
+    const base = `/api/v1/public/checkouts/${checkout.id.checkoutSessionId}/discount-codes`;
+    const headers = { "x-tenant-id": TENANT, "x-cart-session": "s-1" };
+    const add = (code: string) =>
+      app.inject({ method: "POST", url: base, headers, payload: { sessionRef: "s-1", code } });
+    const remove = (code: string) =>
+      app.inject({ method: "DELETE", url: `${base}/${encodeURIComponent(code)}`, headers });
+    const complete = () =>
+      app.inject({
+        method: "POST",
+        url: `/api/v1/public/checkouts/${checkout.id.checkoutSessionId}/complete`,
+        headers,
+        payload: { sessionRef: "s-1", idempotencyKey: "k-http" },
+      });
+    return { admin, app, add, remove, complete };
+  }
+
+  it("places the order of a shopper who typed the code with marks", async () => {
+    const { admin, app, add, complete } = await shop("شيبنج");
+    expect((await add("شِيبنج")).statusCode).toBe(200);
+    const completed = await complete();
+    expect(completed.statusCode).toBe(200);
+    const order = unwrap<Order>(
+      (await admin.orders.getOrder(staff, {
+        tenantId: TENANT,
+        orderId: completed.json<PublicCheckoutSessionDto>().orderRef ?? "",
+      })) as Response,
+      "order",
+    );
+    expect(order.totals?.discountMinor).toBe(199);
+    expect(order.totals?.discounts.map((d) => d.code)).toEqual(["شيبنج"]);
+    await app.close();
+  });
+
+  it("applies a code of 32 letters, however it is marked, and removes it by its path", async () => {
+    expect(LONGEST).toHaveLength(32);
+    const { app, add, remove } = await shop();
+    // 64 characters: one mark on each letter, the old bound of the body.
+    const once = [...LONGEST].map((letter) => `${letter}\u064e`).join("");
+    expect(once).toHaveLength(64);
+    for (const typed of [LONGEST, once, MARKED]) {
+      const added = await add(typed);
+      expect(added.statusCode).toBe(200);
+      const session = added.json<PublicCheckoutSessionDto>();
+      expect(session.discount.codes).toEqual([{ code: LONGEST, applicable: true, reason: null }]);
+      expect(session.totals?.discountMinor).toBe(199);
+
+      const removed = await remove(LONGEST);
+      expect(removed.statusCode).toBe(200);
+      expect(removed.json<PublicCheckoutSessionDto>().discount.codes).toEqual([]);
+      expect(removed.json<PublicCheckoutSessionDto>().totals?.discountMinor).toBe(0);
+    }
+    await app.close();
+  });
+
+  it.each([
+    ["129 characters", "ش".repeat(129)],
+    // One character that NFKC writes as 18.
+    ["a text that grows when it is normalized", "ﷺ".repeat(100)],
+    ["marks alone", "\u0651\u064e"],
+    ["33 letters", "ش".repeat(33)],
+  ])("refuses %s without a server error and without a discount", async (_what, code) => {
+    const { app, add } = await shop();
+    const answer = await add(code);
+    expect(answer.statusCode).toBeLessThan(500);
+    if (answer.statusCode === 200) {
+      const session = answer.json<PublicCheckoutSessionDto>();
+      expect(session.totals?.discountMinor).toBe(0);
+      expect(session.discount.codes.filter((entry) => entry.applicable)).toEqual([]);
+    }
+    await app.close();
+  });
+});
 
 describe("public checkout — discount codes (Phase 2)", () => {
   it("applies a code: the session shows it and the total drops", async () => {

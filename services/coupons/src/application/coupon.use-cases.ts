@@ -240,7 +240,8 @@ export class FindPromotionRefsByCode implements UseCase<
   }
 
   async execute(input: { readonly tenantId: string; readonly fragment: string }) {
-    if (input.fragment.trim() === "") return ok({ promotionRefs: [] as readonly string[] });
+    // Marks alone normalize to nothing, and nothing is part of every code.
+    if (normalizeCode(input.fragment) === "") return ok({ promotionRefs: [] as readonly string[] });
     return ok({
       promotionRefs: await this.deps.coupons.findPromotionRefsByCode(
         input.fragment,

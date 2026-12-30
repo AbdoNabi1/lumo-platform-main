@@ -98,6 +98,24 @@ async function renderCard(
   render(await OrderPaymentCard({ order: o, t: locale === "en" ? en : ar, locale }));
 }
 
+describe.each(["en", "ar"] as const)("a mixed code on the payment card (%s)", (locale) => {
+  it("is isolated from the direction of the line", async () => {
+    const base = order();
+    await renderCard(
+      order({
+        totals: {
+          ...base.totals!,
+          discountMinor: 1000,
+          discounts: [{ title: "خصم", code: "خصم-10", discountClass: "order", amountMinor: 1000 }],
+        },
+      }),
+      intent(),
+      locale,
+    );
+    expect(screen.getByText("خصم-10").tagName).toBe("BDI");
+  });
+});
+
 beforeEach(() => {
   fetchPaymentIntent.mockReset();
 });

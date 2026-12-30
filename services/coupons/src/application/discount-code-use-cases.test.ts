@@ -1,8 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Clock, IdGenerator } from "@platform/contracts";
 import { InMemoryEventSerializer } from "@platform/domain-events/testing";
 import { wireCoupons } from "../composition";
 import type { Coupon } from "../domain/coupon";
+import type { CouponRepository } from "../domain/coupon-repository";
+import { FindPromotionRefsByCode } from "./coupon.use-cases";
 
 const TENANT = "tenant-1";
 const clock: Clock = { now: () => new Date("2026-10-16T12:00:00.000Z") };
@@ -42,6 +44,27 @@ describe("coupons — discount code use cases (Phase 2)", () => {
     const found = await c.findPromotionRefsByCode({ tenantId: TENANT, fragment: "شِيب" });
     expect((found.body as { promotionRefs: string[] }).promotionRefs).toEqual(["p-1"]);
   });
+  it.each(["", "  ", "ـ", "ـــ", "\u064b\u0651"])(
+    "finds no code for the empty search %j",
+    async (fragment) => {
+      const c = build();
+      await create(c, "SALE10", "p-1");
+      const found = await c.findPromotionRefsByCode({ tenantId: TENANT, fragment });
+      expect((found.body as { promotionRefs: string[] }).promotionRefs).toEqual([]);
+    },
+  );
+
+  it("asks the store nothing for a search of marks alone", async () => {
+    const search = vi.fn(async () => ["p-1"]);
+    const coupons = { findPromotionRefsByCode: search } as unknown as CouponRepository;
+    const found = await new FindPromotionRefsByCode({ coupons }).execute({
+      tenantId: TENANT,
+      fragment: "\u064b\u0651",
+    });
+    expect(found).toEqual({ ok: true, value: { promotionRefs: [] } });
+    expect(search).not.toHaveBeenCalled();
+  });
+
   it("finds a coupon by its normalised code", async () => {
     const c = build();
     await create(c, "SALE10", "p-1");

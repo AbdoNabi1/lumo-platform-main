@@ -1666,7 +1666,7 @@ describe("CheckoutView — discount code field, chips and totals (Discounts Part
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   });
 
-  it("lets the browser pick the direction of the field and of each chip, and caps the length", () => {
+  it("lets the browser pick the direction of the field and of each chip, and cuts no paste short", () => {
     renderView({
       locale: "ar",
       session: discounted({
@@ -1678,10 +1678,34 @@ describe("CheckoutView — discount code field, chips and totals (Discounts Part
     const summary = within(screen.getByRole("complementary"));
     const input = summary.getByLabelText(ar.checkout.discount.label);
     expect(input).toHaveAttribute("dir", "auto");
-    expect(input).toHaveAttribute("maxlength", "64");
+    // A browser would cut a longer paste to a prefix that may be a code of its own.
+    expect(input).not.toHaveAttribute("maxlength");
     // <bdi>: an Arabic code and a Latin one each read in their own direction beside the button.
     expect(summary.getByText("SAVE10").tagName).toBe("BDI");
     expect(summary.getByText("SAVE10")).not.toHaveAttribute("dir");
+  });
+
+  it("refuses a paste longer than any code on screen and sends nothing; 128 characters are sent", async () => {
+    applyDiscountCode.mockResolvedValue({ ok: true, checkoutSessionId: "checkout-1" });
+    renderView({ session: discounted({ codes: [], applied: [] }) });
+    const paste = (value: string) => {
+      fireEvent.change(codeField(), { target: { value } });
+      fireEvent.click(applyButton());
+    };
+    // A code, padded with marks to one character over, then something else.
+    const long = `SAVE10${"\u064e".repeat(122)}X`;
+
+    paste(long);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      en.checkout.discount.reasons.not_found,
+    );
+    expect(codeField()).toHaveValue(long);
+    expect(applyDiscountCode).not.toHaveBeenCalled();
+
+    paste(long.slice(0, 128));
+    await waitFor(() =>
+      expect(applyDiscountCode).toHaveBeenCalledWith("checkout-1", long.slice(0, 128)),
+    );
   });
 
   it("names the chip list, and gives each remove button a 24px hit area", () => {

@@ -7,6 +7,9 @@ import { applyDiscountCode, removeDiscountCode } from "@/app/(store)/checkout/ac
 import type { CheckoutDiscountCodeSummary } from "@/lib/runtime-api";
 import type { Dictionary } from "@/messages/en";
 
+/** The runtime's bound on a typed code, marks included (`public-checkout-routes.ts`). */
+const TYPED_CODE_MAX = 128;
+
 /** The failures the checkout view words with its own error banner. */
 export type DiscountCodeFailure = "ownership" | "validation" | "unavailable" | "network";
 
@@ -63,6 +66,10 @@ export function CheckoutDiscountCode({
   function onApply(): void {
     const trimmed = code.trim();
     if (trimmed === "" || isPending || !isCurrent()) return;
+    if (trimmed.length > TYPED_CODE_MAX) {
+      setRejection("not_found");
+      return;
+    }
     startApply(async () => {
       if (!isCurrent()) return;
       const result = await applyDiscountCode(checkoutSessionId, trimmed);
@@ -117,7 +124,6 @@ export function CheckoutDiscountCode({
             placeholder={copy.placeholder}
             autoComplete="off"
             autoCapitalize="characters"
-            maxLength={64}
             // `auto`: the placeholder and a typed code, Arabic or Latin, each keep their direction.
             dir="auto"
             aria-invalid={rejection !== null ? "true" : undefined}

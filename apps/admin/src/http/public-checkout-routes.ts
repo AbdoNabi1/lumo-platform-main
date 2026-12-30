@@ -89,9 +89,12 @@ const sessionRefOnlyBody = z.object({ sessionRef: z.string().min(1) });
  * place a method — or a price — could be supplied at the moment money is about to move.
  */
 const initiatePaymentBody = z.object({ sessionRef: z.string().min(1) }).strict();
-/** Phase 2: a code the shopper typed — never an amount. Normalised by Checkout. */
+/**
+ * Phase 2: a code the shopper typed — never an amount. Normalised by Checkout, so it may be longer here than the 32
+ * characters of a stored code: every Arabic letter can carry two marks. The code in the path is the stored one.
+ */
 const discountCodeBody = z
-  .object({ sessionRef: z.string().min(1), code: z.string().trim().min(1).max(64) })
+  .object({ sessionRef: z.string().min(1), code: z.string().trim().min(1).max(128) })
   .strict();
 const discountCodeParams = z.object({
   checkoutSessionId: z.string().min(1),

@@ -140,7 +140,7 @@ export async function OrderPaymentCard({
                     <Line
                       key={`${discount.code ?? discount.title}-${index}`}
                       label={t.orderPage.paymentDiscount}
-                      note={discount.code ?? discount.title}
+                      note={<bdi>{discount.code ?? discount.title}</bdi>}
                       value={money(-discount.amountMinor)}
                     />
                   ))

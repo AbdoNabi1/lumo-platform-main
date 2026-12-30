@@ -20,6 +20,35 @@ describe.runIf(Boolean(databaseUrl))("PrismaCouponRepository (integration)", () 
   const clock: Clock = { now: () => new Date("2026-08-30T00:00:00.000Z") };
   const ids: IdGenerator = { generate: () => crypto.randomUUID() };
 
+  it("finds an Arabic code by a marked part of it, and nothing by marks alone", async () => {
+    const tenantId = `tenant-itest-coupons-${crypto.randomUUID()}`;
+    const prisma = createTestPrismaClient(databaseUrl);
+    const outbox = new OutboxWriter({
+      store: new PrismaOutboxStore(prisma),
+      translator: new CouponsEventTranslator(),
+      serializer: new InMemoryEventSerializer(),
+      clock,
+      producer: "coupons",
+    });
+    const coupons = new PrismaCouponRepository({ prisma, outbox, context: rootEventContext(ids) });
+    const promotionRef = ids.generate();
+    const created = await new CreateCoupon({
+      coupons,
+      unitOfWork: new PrismaUnitOfWork(prisma),
+      idGenerator: ids,
+      clock,
+    }).execute({ tenantId, code: "شيبنج", promotionRef, multiUse: true });
+    if (!created.ok) throw created.error;
+
+    expect(await coupons.findPromotionRefsByCode("شِيب", tenantId)).toEqual([promotionRef]);
+    for (const nothing of ["", "ـ", "\u064b\u0651"]) {
+      expect(await coupons.findPromotionRefsByCode(nothing, tenantId)).toEqual([]);
+    }
+    await prisma.coupon.deleteMany({ where: { tenantId } });
+    await prisma.outboxEntry.deleteMany({ where: { tenantId } });
+    await prisma.$disconnect();
+  });
+
   it("refuses the retirement of a code redeemed between its load and its save", async () => {
     const tenantId = `tenant-itest-coupons-${crypto.randomUUID()}`;
     const prisma = createTestPrismaClient(databaseUrl);
