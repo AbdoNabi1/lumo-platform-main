@@ -269,7 +269,7 @@ describe("a form sent before the page was ready", () => {
 
   it("has the new sentences in Arabic too", () => {
     expect(ar.formErrors.maybeSaved).toBe(
-      "مش متأكدين إنها اتحفظت. اضغط حفظ تاني من غير ما تغيّر حاجة، أو بص على القايمة الأول.",
+      "مش متأكدين إنها اتحفظت. اضغط الزرار تاني من غير ما تغيّر حاجة، أو بص على القايمة الأول.",
     );
     expect(ar.formErrors.handleTaken).not.toBe(en.formErrors.handleTaken);
     expect(ar.brandCreateForm.slugHint).toBe(ar.categoryCreateForm.slugHint);
