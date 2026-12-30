@@ -175,6 +175,45 @@ describe("menu actions", () => {
     });
   });
 
+  it("a taken handle reads the list again before it is said; the storefront is left", async () => {
+    api.createMenu.mockResolvedValue({ outcome: "conflict", message: "MENU_HANDLE_TAKEN: x" });
+    expect(await createMenuAction({ handle: "sale", title: "S", items: [] })).toMatchObject({
+      message: n.taken,
+    });
+    expect(revalidate.revalidatePath.mock.calls).toEqual([["/online-store/navigation"]]);
+    expect(revalidate.revalidateStorefront).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { outcome: "conflict", message: "MENU_LIMIT: x" },
+    { outcome: "conflict", message: "Idempotency-Key is in use" },
+    { outcome: "unauthorized" },
+    { outcome: "forbidden" },
+    { outcome: "invalid", message: "INVALID_CONTENT: x", fields: [] },
+    { outcome: "error", message: "fetch failed" },
+  ])("a create refused with %j revalidates nothing", async (result) => {
+    api.createMenu.mockResolvedValue(result);
+    expect(await createMenuAction({ handle: "sale", title: "S", items: [] })).toMatchObject({
+      status: "error",
+    });
+    expect(revalidate.revalidatePath).not.toHaveBeenCalled();
+    expect(revalidate.revalidateStorefront).not.toHaveBeenCalled();
+  });
+
+  it("says a new menu may have been saved after a lost answer; a save says what it did", async () => {
+    const lost = { outcome: "error", message: "fetch failed" };
+    api.createMenu.mockResolvedValue(lost);
+    expect(await createMenuAction({ handle: "sale", title: "S", items: [] })).toEqual({
+      status: "error",
+      message: en.formErrors.maybeSaved,
+      fieldErrors: {},
+    });
+    api.updateMenu.mockResolvedValue(lost);
+    expect(
+      await saveMenuAction({ handle: "footer", title: "F", items, expectedVersion: 1 }),
+    ).toMatchObject({ message: en.formErrors.unexpected });
+  });
+
   it("link-target search never throws: a failure is an empty list", async () => {
     api.searchLinkTargets.mockResolvedValue({ outcome: "error", message: "down" });
     expect(await searchLinkTargetsAction("collection", "sa")).toEqual([]);

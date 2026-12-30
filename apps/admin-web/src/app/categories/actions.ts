@@ -3,7 +3,13 @@
 import { cookies } from "next/headers";
 import { revalidatePath } from "next/cache";
 import { createCategory, deleteCategory, moveCategory } from "@/lib/api/categories";
-import { newIdempotencyKey, toCreateState, toFormState, type FormState } from "@/lib/api/mutation";
+import {
+  isTakenHandle,
+  newIdempotencyKey,
+  toCreateState,
+  toFormState,
+  type FormState,
+} from "@/lib/api/mutation";
 import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE } from "@/lib/i18n";
 
 /**
@@ -45,8 +51,9 @@ export async function createCategoryAction(
   }
 
   const result = await createCategory({ name, slug, parentId }, newIdempotencyKey());
-  // Whatever the answer: after a lost one the list shows whether the record is there.
-  revalidatePath("/categories");
+  // Only a confirmed record changes the list. After any other answer the draft stays, and reading
+  // the list again could fail.
+  if (result.outcome === "ok" || isTakenHandle(result)) revalidatePath("/categories");
   return toCreateState(result, t);
 }
 

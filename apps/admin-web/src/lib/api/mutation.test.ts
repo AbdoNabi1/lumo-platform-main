@@ -10,6 +10,7 @@ const t: FormErrorDictionary = {
   invalid: "Check the highlighted fields.",
   unexpected: "Something went wrong. Try again.",
   handleTaken: "This handle is already used.",
+  maybeSaved: "It may have been saved.",
 };
 
 describe("toCreateState", () => {
@@ -37,6 +38,14 @@ describe("toCreateState", () => {
     expect(toCreateState({ outcome: "conflict", message }, t)).toEqual({
       status: "error",
       message,
+      fieldErrors: {},
+    });
+  });
+
+  it("says after a lost answer that the record may be there", () => {
+    expect(toCreateState({ outcome: "error", message: "fetch failed" }, t)).toEqual({
+      status: "error",
+      message: t.maybeSaved,
       fieldErrors: {},
     });
   });

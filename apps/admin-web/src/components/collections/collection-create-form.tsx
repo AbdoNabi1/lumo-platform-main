@@ -25,7 +25,9 @@ export function CollectionCreateForm({ t }: { readonly t: Dictionary }) {
   /** What staff typed in the handle box; `null` while the handle follows the title. */
   const [typed, setTyped] = useState<string | null>(null);
   const handle = typed ?? suggestHandle("collection", title);
-  useTypedBeforeReady(form.ref, { name: setTitle, slug: setTyped });
+  useTypedBeforeReady(form.ref, { name: setTitle, slug: setTyped }, (box) =>
+    suggestHandle("collection", box("name")),
+  );
   const fieldErrors = state.status === "error" ? state.fieldErrors : {};
   const nameError = fieldErrors["name"];
   const slugError = fieldErrors["slug"];
@@ -41,6 +43,7 @@ export function CollectionCreateForm({ t }: { readonly t: Dictionary }) {
               id={`${formId}-name`}
               name="name"
               dir="auto"
+              autoComplete="off"
               maxLength={255}
               value={title}
               readOnly={isPending}
@@ -60,6 +63,7 @@ export function CollectionCreateForm({ t }: { readonly t: Dictionary }) {
               id={`${formId}-slug`}
               name="slug"
               dir="ltr"
+              autoComplete="off"
               maxLength={255}
               value={handle}
               readOnly={isPending}

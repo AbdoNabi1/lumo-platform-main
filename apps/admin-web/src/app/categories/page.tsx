@@ -57,28 +57,22 @@ async function CategoriesResults({
 }) {
   const result = await fetchCategoriesPage({ first, after });
 
-  if (result.outcome === "unauthorized") {
-    return (
-      <StatePanel
-        icon={<LockIcon aria-hidden="true" className="size-5" />}
-        message={t.categoriesPage.unauthorized}
-      />
-    );
-  }
-  if (result.outcome === "error") {
-    return (
-      <StatePanel
-        icon={<AlertTriangleIcon aria-hidden="true" className="size-5" />}
-        message={t.categoriesPage.error}
-      />
-    );
-  }
-
+  // The form keeps its place whatever the list read answers: moved or left out, it loses its draft.
   return (
     <div className="flex flex-col gap-6">
-      <CategoryCreateForm categories={result.items} t={t} />
+      <CategoryCreateForm categories={result.outcome === "ok" ? result.items : null} t={t} />
 
-      {result.items.length === 0 ? (
+      {result.outcome === "unauthorized" ? (
+        <StatePanel
+          icon={<LockIcon aria-hidden="true" className="size-5" />}
+          message={t.categoriesPage.unauthorized}
+        />
+      ) : result.outcome === "error" ? (
+        <StatePanel
+          icon={<AlertTriangleIcon aria-hidden="true" className="size-5" />}
+          message={t.categoriesPage.error}
+        />
+      ) : result.items.length === 0 ? (
         <StatePanel
           icon={<FolderTreeIcon aria-hidden="true" className="size-5" />}
           message={t.categoriesPage.empty}

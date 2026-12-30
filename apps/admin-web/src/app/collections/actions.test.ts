@@ -100,7 +100,7 @@ describe("createCollectionAction", () => {
     expect(redirect).not.toHaveBeenCalled();
   });
 
-  it("surfaces a duplicate handle (409) and still revalidates the list", async () => {
+  it("surfaces another 409 and reads no list again: nothing is confirmed", async () => {
     api.createCollection.mockResolvedValue({
       outcome: "conflict",
       message: "Slug already in use",
@@ -110,7 +110,21 @@ describe("createCollectionAction", () => {
     const state = await createCollectionAction(IDLE, form({ name: "Summer", slug: "summer" }));
 
     expect(state).toEqual({ status: "error", message: "Slug already in use", fieldErrors: {} });
-    expect(revalidatePath).toHaveBeenCalledWith("/collections");
+    expect(revalidatePath).not.toHaveBeenCalled();
+    expect(redirect).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [{ outcome: "error", message: "fetch failed" }, en.formErrors.maybeSaved],
+    [{ outcome: "unauthorized" }, en.formErrors.unauthorized],
+    [{ outcome: "forbidden" }, en.formErrors.forbidden],
+  ])("revalidates nothing and stays after %j", async (result, message) => {
+    api.createCollection.mockResolvedValue(result);
+
+    const state = await createCollectionAction(IDLE, form({ name: "Summer", slug: "summer" }));
+
+    expect(state).toEqual({ status: "error", message, fieldErrors: {} });
+    expect(revalidatePath).not.toHaveBeenCalled();
     expect(redirect).not.toHaveBeenCalled();
   });
 
@@ -126,6 +140,7 @@ describe("createCollectionAction", () => {
       message: taken,
       fieldErrors: { slug: taken },
     });
+    expect(revalidatePath).toHaveBeenCalledWith("/collections");
   });
 
   it("keeps the API's field issues next to the inputs (422)", async () => {

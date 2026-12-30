@@ -17,6 +17,7 @@ import type { MutationResult } from "@/lib/api/client";
 import { newIdempotencyKey, type LiveSaveState } from "@/lib/api/mutation";
 import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE } from "@/lib/i18n";
 import { isVersion } from "@/lib/online-store/action-args";
+import { codeOf } from "@/lib/online-store/codes";
 import { saveErrorState } from "@/lib/online-store/save-errors";
 import { revalidateStorefront } from "@/lib/storefront-revalidate";
 import type { Dictionary } from "@/messages/en";
@@ -105,7 +106,17 @@ export async function createMenuAction(input: {
     { handle: input.handle, title: input.title, items: input.items },
     newIdempotencyKey(),
   );
-  if (result.outcome !== "ok") return failure(result, t);
+  // The same editor, sent again unchanged, cannot make a second menu.
+  if (result.outcome === "error") {
+    return { status: "error", message: t.formErrors.maybeSaved, fieldErrors: {} };
+  }
+  if (result.outcome !== "ok") {
+    // The menu is there, maybe from this editor's lost save: the list behind it must show it.
+    if (result.outcome === "conflict" && codeOf(result.message) === "MENU_HANDLE_TAKEN") {
+      revalidatePath(LIST_PATH);
+    }
+    return failure(result, t);
+  }
   await revalidated(result.data.handle);
   redirect(`${LIST_PATH}/${encodeURIComponent(result.data.handle)}`);
 }

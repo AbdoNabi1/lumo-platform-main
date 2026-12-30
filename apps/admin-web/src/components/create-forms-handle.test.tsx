@@ -88,13 +88,15 @@ describe.each(forms)("creating a $kind", ({ kind, path, create, copy, form }) =>
     expect(screen.getByLabelText(copy.slug)).toHaveValue(suggestHandle(kind, NAME));
 
     await press();
-    expect(await screen.findByText(en.formErrors.unexpected)).toBeVisible();
-    // The list is read again: it shows whether the lost save arrived.
-    expect(revalidatePath).toHaveBeenCalledWith(path);
+    expect(await screen.findByText(en.formErrors.maybeSaved)).toBeVisible();
+    // Nothing is confirmed: a list read now could fail and take the draft with it.
+    expect(revalidatePath).not.toHaveBeenCalled();
     expect(screen.getByLabelText(copy.name)).toHaveValue(NAME);
 
     await press();
     expect(await screen.findByText(en.formErrors.handleTaken)).toBeVisible();
+    // A taken handle is confirmed: the list is read again and shows the record.
+    expect(revalidatePath).toHaveBeenCalledWith(path);
     expect(sent(0)[0]).toMatchObject({ name: NAME, slug: suggestHandle(kind, NAME) });
     expect(sent(1)[0]).toEqual(sent(0)[0]);
     // A refusal must not be replayed later: every press has a key of its own.
@@ -106,7 +108,7 @@ describe.each(forms)("creating a $kind", ({ kind, path, create, copy, form }) =>
     const first = render(form());
     type(copy.name, NAME);
     await press();
-    expect(await screen.findByText(en.formErrors.unexpected)).toBeVisible();
+    expect(await screen.findByText(en.formErrors.maybeSaved)).toBeVisible();
     first.unmount();
 
     render(form());
@@ -143,7 +145,28 @@ describe.each(forms)("creating a $kind", ({ kind, path, create, copy, form }) =>
   });
 });
 
-describe.each(forms.slice(0, 2))("a $kind once stored", ({ create, copy, form }) => {
+describe.each(forms)("an answer that confirms nothing about a $kind", ({ create, copy, form }) => {
+  it.each([
+    ["a lost session", { outcome: "unauthorized" }],
+    ["denied access", { outcome: "forbidden" }],
+    ["a missing route", { outcome: "not_found" }],
+    ["a refused field", { outcome: "invalid", message: "no", fields: [] }],
+    ["another conflict", { outcome: "conflict", message: "Idempotency-Key is in use" }],
+    ["no answer", lost],
+  ])("reads no list again after %s", async (_what, answer) => {
+    create.mockResolvedValue(answer);
+    render(form());
+    type(copy.name, NAME);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: copy.submit }));
+    });
+    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(revalidatePath).not.toHaveBeenCalled();
+    expect(screen.getByLabelText(copy.name)).toHaveValue(NAME);
+  });
+});
+
+describe.each(forms.slice(0, 2))("a $kind once stored", ({ path, create, copy, form }) => {
   const press = () =>
     act(async () => {
       fireEvent.click(screen.getByRole("button", { name: copy.submit }));
@@ -160,8 +183,10 @@ describe.each(forms.slice(0, 2))("a $kind once stored", ({ create, copy, form })
     expect(screen.getByLabelText(copy.slug)).toHaveValue("my-handle");
 
     type(copy.slug, "my-handle-2");
+    revalidatePath.mockClear();
     await press();
     expect(await screen.findByRole("status")).toBeVisible();
+    expect(revalidatePath).toHaveBeenCalledWith(path);
     expect(sent(1)[0]).toMatchObject({ name: NAME, slug: "my-handle-2" });
     await waitFor(() => expect(screen.getByLabelText(copy.name)).toHaveValue(""));
     expect(screen.getByLabelText(copy.slug)).toHaveValue("");
@@ -179,7 +204,7 @@ describe("a category under a parent", () => {
       await act(async () => {
         fireEvent.click(screen.getByRole("button", { name: copy.submit }));
       });
-      expect(await screen.findByText(en.formErrors.unexpected)).toBeVisible();
+      expect(await screen.findByText(en.formErrors.maybeSaved)).toBeVisible();
       expect(api.createCategory).toHaveBeenCalledTimes(n);
       expect(screen.getByLabelText(copy.parentId)).toHaveValue(PARENT);
     }
@@ -243,6 +268,9 @@ describe("a form sent before the page was ready", () => {
   });
 
   it("has the new sentences in Arabic too", () => {
+    expect(ar.formErrors.maybeSaved).toBe(
+      "مش متأكدين إنها اتحفظت. اضغط حفظ تاني من غير ما تغيّر حاجة، أو بص على القايمة الأول.",
+    );
     expect(ar.formErrors.handleTaken).not.toBe(en.formErrors.handleTaken);
     expect(ar.brandCreateForm.slugHint).toBe(ar.categoryCreateForm.slugHint);
     expect(ar.brandCreateForm.slugHint).not.toBe(en.brandCreateForm.slugHint);

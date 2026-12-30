@@ -59,6 +59,62 @@ describe.each([
   });
 });
 
+/** A browser that restores a page fills the boxes with what they held, the handle too. */
+const change = (element: Element, value: string) =>
+  act(async () => {
+    fireEvent.change(element, { target: { value } });
+  });
+
+describe.each([
+  ["brand", <BrandCreateForm key="b" t={en} />],
+  ["collection", <CollectionCreateForm key="k" t={en} />],
+] as const)("a restored %s", (kind, element) => {
+  it("goes on following the name when its handle was the suggested one", async () => {
+    const box = await filledBeforeReady(element, {
+      name: NAME,
+      slug: suggestHandle(kind, NAME),
+    });
+    await change(box("name"), "عطور");
+    expect(box("slug").value).toBe(suggestHandle(kind, "عطور"));
+  });
+
+  it("asks the browser to fill neither box", async () => {
+    const box = await filledBeforeReady(element, {});
+    expect(box("name")).toHaveAttribute("autocomplete", "off");
+    expect(box("slug")).toHaveAttribute("autocomplete", "off");
+  });
+});
+
+describe("a restored category", () => {
+  const form = <CategoryCreateForm categories={parents} t={en} />;
+
+  it("goes on following the name and the parent when its handle was the suggested one", async () => {
+    const box = await filledBeforeReady(form, {
+      name: NAME,
+      parentId: "parent-1",
+      slug: suggestHandle("category", NAME, { scope: "parent-1" }),
+    });
+    await change(box("name"), "عطور");
+    expect(box("slug").value).toBe(suggestHandle("category", "عطور", { scope: "parent-1" }));
+    await change(box("parentId"), "");
+    expect(box("slug").value).toBe(suggestHandle("category", "عطور"));
+  });
+
+  it("keeps a handle that is not the suggestion for the restored parent", async () => {
+    const atRoot = suggestHandle("category", NAME);
+    const box = await filledBeforeReady(form, { name: NAME, parentId: "parent-1", slug: atRoot });
+    await change(box("name"), "عطور");
+    expect(box("slug").value).toBe(atRoot);
+  });
+
+  it("asks the browser to fill none of its boxes", async () => {
+    const box = await filledBeforeReady(form, {});
+    for (const name of ["name", "slug", "parentId"]) {
+      expect(box(name)).toHaveAttribute("autocomplete", "off");
+    }
+  });
+});
+
 describe("a parent chosen before the page was ready", () => {
   it("is still chosen after the name is typed", async () => {
     const box = await filledBeforeReady(<CategoryCreateForm categories={parents} t={en} />, {

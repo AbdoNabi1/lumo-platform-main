@@ -15,6 +15,7 @@ export type FormErrorDictionary = {
   readonly invalid: string;
   readonly unexpected: string;
   readonly handleTaken: string;
+  readonly maybeSaved: string;
 };
 
 /**
@@ -113,13 +114,22 @@ export function toFormState(result: MutationResult<unknown>, t: FormErrorDiction
   }
 }
 
+/** The server's own word that the handle is held: the one refusal that confirms a record. */
+export function isTakenHandle(result: MutationResult<unknown>): boolean {
+  return result.outcome === "conflict" && /slug already exists/i.test(result.message);
+}
+
 /**
  * The answer to creating a record with a handle. A taken handle gets its own sentence: the record
  * may be the one this very form stored before its answer was lost, so staff are sent to the list.
+ * A lost answer says so: the same form, sent again unchanged, cannot make a second record.
  */
 export function toCreateState(result: MutationResult<unknown>, t: FormErrorDictionary): FormState {
-  if (result.outcome === "conflict" && /slug already exists/i.test(result.message)) {
+  if (isTakenHandle(result)) {
     return { status: "error", message: t.handleTaken, fieldErrors: { slug: t.handleTaken } };
+  }
+  if (result.outcome === "error") {
+    return { status: "error", message: t.maybeSaved, fieldErrors: {} };
   }
   return toFormState(result, t);
 }

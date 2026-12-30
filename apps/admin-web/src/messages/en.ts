@@ -6581,6 +6581,8 @@ export const en = {
     number: "Enter the number without commas, like 1500 or 1.5.",
     wholeNumber: "Enter a whole number",
     unexpected: "Something went wrong. Try again.",
+    maybeSaved:
+      "It may have been saved. Press Save again without changing anything, or check the list first.",
     handleTaken:
       "This handle is already used, maybe by the one you just saved or by one you deleted. Check the list first. To add another one, change the handle.",
   },

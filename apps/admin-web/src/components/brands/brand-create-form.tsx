@@ -20,7 +20,9 @@ export function BrandCreateForm({ t }: { readonly t: Dictionary }) {
   /** What staff typed in the handle box; `null` while the handle follows the name. */
   const [typed, setTyped] = useState<string | null>(null);
   const slug = typed ?? suggestHandle("brand", name);
-  useTypedBeforeReady(form.ref, { name: setName, slug: setTyped });
+  useTypedBeforeReady(form.ref, { name: setName, slug: setTyped }, (box) =>
+    suggestHandle("brand", box("name")),
+  );
   useEffect(() => {
     if (state.status !== "success") return;
     setName("");
@@ -43,6 +45,7 @@ export function BrandCreateForm({ t }: { readonly t: Dictionary }) {
               id={`${formId}-name`}
               name="name"
               dir="auto"
+              autoComplete="off"
               value={name}
               readOnly={isPending}
               onChange={(event) => setName(event.target.value)}
@@ -56,6 +59,7 @@ export function BrandCreateForm({ t }: { readonly t: Dictionary }) {
               id={`${formId}-slug`}
               name="slug"
               dir="ltr"
+              autoComplete="off"
               value={slug}
               readOnly={isPending}
               onChange={(event) => setTyped(event.target.value)}

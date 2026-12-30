@@ -3,7 +3,13 @@
 import { cookies } from "next/headers";
 import { revalidatePath } from "next/cache";
 import { createBrand, deleteBrand, updateBrand } from "@/lib/api/brands";
-import { newIdempotencyKey, toCreateState, toFormState, type FormState } from "@/lib/api/mutation";
+import {
+  isTakenHandle,
+  newIdempotencyKey,
+  toCreateState,
+  toFormState,
+  type FormState,
+} from "@/lib/api/mutation";
 import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE } from "@/lib/i18n";
 
 /**
@@ -39,8 +45,9 @@ export async function createBrandAction(
   }
 
   const result = await createBrand({ name, slug }, newIdempotencyKey());
-  // Whatever the answer: after a lost one the list shows whether the record is there.
-  revalidatePath("/brands");
+  // Only a confirmed record changes the list. After any other answer the draft stays, and reading
+  // the list again could fail.
+  if (result.outcome === "ok" || isTakenHandle(result)) revalidatePath("/brands");
   return toCreateState(result, t);
 }
 

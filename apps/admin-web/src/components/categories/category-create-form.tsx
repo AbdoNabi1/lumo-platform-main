@@ -17,13 +17,14 @@ const INITIAL_STATE: FormState = { status: "idle" };
 /**
  * Inline create form for the Categories list screen (T5.7). `parentId` is a `<select>` populated
  * from the categories already on the current page — a full tree picker is explicitly out of scope
- * per the brief ("do not build a tree widget").
+ * per the brief ("do not build a tree widget"). `categories` is `null` when the list could not be
+ * read.
  */
 export function CategoryCreateForm({
   categories,
   t,
 }: {
-  readonly categories: readonly CategoryDto[];
+  readonly categories: readonly CategoryDto[] | null;
   readonly t: Dictionary;
 }) {
   const [state, formAction, isPending] = useActionState(createCategoryAction, INITIAL_STATE);
@@ -33,7 +34,16 @@ export function CategoryCreateForm({
   const [typed, setTyped] = useState<string | null>(null);
   const [parentId, setParentId] = useState("");
   const slug = typed ?? suggestHandle("category", name, { scope: parentId });
-  useTypedBeforeReady(form.ref, { name: setName, slug: setTyped, parentId: setParentId });
+  useTypedBeforeReady(form.ref, { name: setName, slug: setTyped, parentId: setParentId }, (box) =>
+    suggestHandle("category", box("name"), { scope: box("parentId") }),
+  );
+  /** The last list that was read: a failed read does not take the parents away. */
+  const [known, setKnown] = useState(categories);
+  if (categories !== null && categories !== known) setKnown(categories);
+  /** The chosen parent as last listed: a fresh list, one page long, may no longer hold it. */
+  const [chosen, setChosen] = useState<CategoryDto>();
+  const listed = known?.find((category) => category.id === parentId);
+  if (listed !== undefined && listed !== chosen) setChosen(listed);
   useEffect(() => {
     if (state.status !== "success") return;
     setName("");
@@ -42,6 +52,14 @@ export function CategoryCreateForm({
   }, [state]);
   const formId = useId();
   const fieldErrors = state.status === "error" ? state.fieldErrors : {};
+
+  // No list was ever read: the parents are unknown, and "No parent" alone is not the choice.
+  if (known === null) return null;
+  // A select whose value has no option sends an empty parent, and the category lands at the root.
+  const parents =
+    listed === undefined && chosen !== undefined && chosen.id === parentId
+      ? [...known, chosen]
+      : known;
 
   return (
     <Card>
@@ -57,6 +75,7 @@ export function CategoryCreateForm({
               id={`${formId}-name`}
               name="name"
               dir="auto"
+              autoComplete="off"
               value={name}
               readOnly={isPending}
               onChange={(event) => setName(event.target.value)}
@@ -70,6 +89,7 @@ export function CategoryCreateForm({
               id={`${formId}-slug`}
               name="slug"
               dir="ltr"
+              autoComplete="off"
               value={slug}
               readOnly={isPending}
               onChange={(event) => setTyped(event.target.value)}
@@ -84,13 +104,14 @@ export function CategoryCreateForm({
             <select
               id={`${formId}-parentId`}
               name="parentId"
+              autoComplete="off"
               className="border-input bg-card text-foreground hover:border-foreground/40 duration-(--duration-fast) h-9 rounded-xl border px-3.5 text-sm transition-colors ease-out"
               value={parentId}
               disabled={isPending}
               onChange={(event) => setParentId(event.target.value)}
             >
               <option value="">{t.categoryCreateForm.parentIdNone}</option>
-              {categories.map((category) => (
+              {parents.map((category) => (
                 <option key={category.id} value={category.id}>
                   {category.name}
                 </option>

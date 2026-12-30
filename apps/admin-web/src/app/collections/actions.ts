@@ -13,7 +13,13 @@ import {
   reorderCollectionProducts,
   unpublishCollection,
 } from "@/lib/api/collections";
-import { newIdempotencyKey, toCreateState, toFormState, type FormState } from "@/lib/api/mutation";
+import {
+  isTakenHandle,
+  newIdempotencyKey,
+  toCreateState,
+  toFormState,
+  type FormState,
+} from "@/lib/api/mutation";
 import { fetchProductsPage } from "@/lib/api/products";
 import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE } from "@/lib/i18n";
 import type { Dictionary } from "@/messages/en";
@@ -21,9 +27,9 @@ import type { Dictionary } from "@/messages/en";
 /**
  * Shopify parity Wave 1a — the Collections write actions, in the shape of `app/brands/actions.ts`:
  * parse `FormData` defensively, mint one `Idempotency-Key` per invocation, call
- * `lib/api/collections.ts`, then — for EVERY write that reached the API, whatever its outcome —
- * revalidate the list and the collection's own page (a conflict or a 403 may still mean the screen
- * is stale), and finally map the result with `toFormState`.
+ * `lib/api/collections.ts`, then — for EVERY write to an existing collection that reached the API,
+ * whatever its outcome — revalidate the list and the collection's own page (a conflict or a 403 may
+ * still mean the screen is stale), and finally map the result with `toFormState`.
  */
 
 const NAME_MAX = 255;
@@ -65,7 +71,8 @@ export async function createCollectionAction(
   }
 
   const result = await createCollection({ name, slug }, newIdempotencyKey());
-  revalidatePath("/collections");
+  // Unlike the writes below, only a confirmed record revalidates: the draft must survive the rest.
+  if (result.outcome === "ok" || isTakenHandle(result)) revalidatePath("/collections");
   if (result.outcome === "ok") {
     revalidatePath(`/collections/${result.data.id}`);
     redirect(`/collections/${encodeURIComponent(result.data.id)}`);
