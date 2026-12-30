@@ -1,4 +1,4 @@
-import { getAdminApi, mutateAdminApi, type MutationResult } from "./client";
+import { getAdminApi, isNamedPage, mutateAdminApi, type MutationResult } from "./client";
 
 export interface CategoryDto {
   readonly id: string;
@@ -18,11 +18,7 @@ interface CategoriesPageDto {
 }
 
 function isCategoriesPageDto(value: unknown): value is CategoriesPageDto {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    Array.isArray((value as { items?: unknown }).items)
-  );
+  return isNamedPage(value);
 }
 
 export interface CategoriesListQuery {

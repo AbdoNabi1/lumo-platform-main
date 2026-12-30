@@ -1,4 +1,4 @@
-import { getAdminApi, mutateAdminApi, type MutationResult } from "./client";
+import { getAdminApi, isNamedPage, mutateAdminApi, type MutationResult } from "./client";
 
 export interface BrandDto {
   readonly id: string;
@@ -17,11 +17,7 @@ interface BrandsPageDto {
 }
 
 function isBrandsPageDto(value: unknown): value is BrandsPageDto {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    Array.isArray((value as { items?: unknown }).items)
-  );
+  return isNamedPage(value);
 }
 
 export interface BrandsListQuery {
@@ -71,7 +67,11 @@ export function createBrand(
   input: CreateBrandInput,
   idempotencyKey: string,
 ): Promise<MutationResult<unknown>> {
-  return mutateAdminApi("/api/v1/brands", { method: "POST", body: input, idempotencyKey }, isUnknown);
+  return mutateAdminApi(
+    "/api/v1/brands",
+    { method: "POST", body: input, idempotencyKey },
+    isUnknown,
+  );
 }
 
 /** `POST /brands/:brandId` (`idempotent: true`, `brands:update`) — rename. */

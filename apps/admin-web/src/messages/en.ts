@@ -6582,9 +6582,9 @@ export const en = {
     wholeNumber: "Enter a whole number",
     unexpected: "Something went wrong. Try again.",
     maybeSaved:
-      "It may have been saved. Press the button again without changing anything, or check the list first.",
+      "It may have been saved. Press the button again without changing anything. To check first, open the list in a new tab and keep this page as it is.",
     handleTaken:
-      "This handle is already used, maybe by the one you just saved or by one you deleted. Check the list first. To add another one, change the handle.",
+      "This handle is already used, maybe by the one you just saved or by one you deleted. Open the list in a new tab and look for it first. To add another one, change the handle.",
   },
 } as const;
 

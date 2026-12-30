@@ -182,11 +182,28 @@ export async function getAdminApi<T>(
     };
   }
 
-  const body: unknown = await response.json();
+  // A 200 can still break off in the middle of its body; that is an error outcome like any other.
+  const body: unknown = await response.json().catch(() => undefined);
   if (!isValid(body)) {
     return { outcome: "error", message: "Admin API returned an unexpected response shape" };
   }
   return { outcome: "ok", data: body };
+}
+
+/** One page of named records with everything the lists and pickers read from it. */
+export function isNamedPage(value: unknown): boolean {
+  const page = value as
+    { readonly items?: unknown; readonly pageInfo?: unknown } | null | undefined;
+  const info = page?.pageInfo as
+    { readonly hasNextPage?: unknown; readonly endCursor?: unknown } | null | undefined;
+  return (
+    Array.isArray(page?.items) &&
+    page.items.every((item: { readonly id?: unknown; readonly name?: unknown } | null) => {
+      return typeof item?.id === "string" && typeof item.name === "string";
+    }) &&
+    typeof info?.hasNextPage === "boolean" &&
+    (info.endCursor === null || typeof info.endCursor === "string")
+  );
 }
 
 function fieldIssuesOf(value: unknown): readonly FieldIssue[] {

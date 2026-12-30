@@ -251,6 +251,14 @@ describe("getAdminApi error branch carries status and code (Wave 1c)", () => {
     });
   });
 
+  it.each(['{"items":[{"id":', "", "<html>"])(
+    "a 200 whose body cannot be read (%j) is an error outcome, not a throw",
+    async (body) => {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(body, { status: 200 })));
+      expect(await getAdminApi("/api/v1/x", isRecord)).toMatchObject({ outcome: "error" });
+    },
+  );
+
   it("a non-string code is ignored", async () => {
     expect.hasAssertions();
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse(503, { code: 7 })));

@@ -30,6 +30,24 @@ afterEach(() => {
 });
 
 describe("fetchBrandsPage", () => {
+  const item = { id: "1", name: "A", slug: "a" };
+  const pageInfo = { hasNextPage: false, endCursor: null };
+  it.each([
+    ["no pageInfo", { items: [item] }],
+    ["a pageInfo of null", { items: [item], pageInfo: null }],
+    ["no hasNextPage", { items: [item], pageInfo: { endCursor: null } }],
+    [
+      "an endCursor that is no text",
+      { items: [item], pageInfo: { hasNextPage: true, endCursor: 7 } },
+    ],
+    ["an item of null", { items: [null], pageInfo }],
+    ["an item without a name", { items: [{ ...item, name: undefined }], pageInfo }],
+    ["an item without an id", { items: [{ ...item, id: undefined }], pageInfo }],
+  ])("answers an error for a page with %s", async (_what, body) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse(200, body)));
+    expect(await fetchBrandsPage({})).toMatchObject({ outcome: "error" });
+  });
+
   it("returns items and pageInfo on success", async () => {
     const page = {
       items: [{ id: "brand-1", name: "Acme", slug: "acme" }],
