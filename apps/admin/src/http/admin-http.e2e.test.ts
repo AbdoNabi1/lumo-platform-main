@@ -75,6 +75,33 @@ describe("Admin HTTP API (end to end, in-process)", () => {
     await app.close();
   });
 
+  it("routes a 32-letter Arabic discount code to the checkout handler", async () => {
+    const code = "ش".repeat(32);
+    const response = await app.inject({
+      method: "DELETE",
+      url: `/api/v1/public/checkouts/missing/discount-codes/${encodeURIComponent(code)}?sessionRef=guest`,
+      headers: { "x-tenant-id": "t-1" },
+    });
+    const latin = await app.inject({
+      method: "DELETE",
+      url: "/api/v1/public/checkouts/missing/discount-codes/SAVE10?sessionRef=guest",
+      headers: { "x-tenant-id": "t-1" },
+    });
+    // The same handler answered both: a parameter over the router's limit never reaches it.
+    const answer = (r: typeof latin) => [
+      r.statusCode,
+      r.json<{ code: string; message: string }>().message,
+    ];
+    expect(answer(response)).toEqual(answer(latin));
+    // The control: a value the router does refuse is answered differently, so the line above can fail.
+    const overlong = await app.inject({
+      method: "DELETE",
+      url: `/api/v1/public/checkouts/missing/discount-codes/${encodeURIComponent("ش".repeat(101))}?sessionRef=guest`,
+      headers: { "x-tenant-id": "t-1" },
+    });
+    expect(answer(overlong)).not.toEqual(answer(latin));
+  });
+
   it("places and refunds an order through transport → facade → use case → domain", async () => {
     const placed = await app.inject({
       method: "POST",

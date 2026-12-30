@@ -48,7 +48,7 @@ export function DiscountsTable({
                     href={`/discounts/${encodeURIComponent(discount.id)}`}
                     className="font-medium hover:underline"
                   >
-                    {discount.code ?? discount.title}
+                    <bdi>{discount.code ?? discount.title}</bdi>
                   </Link>
                   {summary !== "" && (
                     <span className="text-muted-foreground text-xs">{summary}</span>

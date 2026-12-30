@@ -1,6 +1,7 @@
 import type { EventContext, OutboxWriter } from "@platform/messaging";
 import { buildPaginatedPage, normalizePageSize } from "@platform/repository";
 import type { CursorPage, Paginated } from "@platform/types";
+import { normalizeCode } from "@platform/utils";
 import type { Coupon } from "../domain/coupon";
 import type { CouponRepository } from "../domain/coupon-repository";
 
@@ -57,7 +58,7 @@ export class InMemoryCouponRepository implements CouponRepository {
   }
 
   async findPromotionRefsByCode(fragment: string, tenantId: string): Promise<readonly string[]> {
-    const needle = fragment.trim().toUpperCase();
+    const needle = normalizeCode(fragment);
     const refs = [...this.store.values()]
       .filter((entry) => entry.tenantId === tenantId && entry.coupon.code.value.includes(needle))
       .map((entry) => entry.coupon.promotionRef);

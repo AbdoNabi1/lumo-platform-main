@@ -1972,7 +1972,7 @@ function SummaryBody({
           .map((applied, index) => (
             <SummaryRow
               key={`${applied.code ?? applied.title}-${index}`}
-              label={applied.code ?? applied.title}
+              label={<bdi>{applied.code ?? applied.title}</bdi>}
               value={`${MINUS}${formatCurrency(locale, applied.amountMinor, session.currency)}`}
             />
           ))}

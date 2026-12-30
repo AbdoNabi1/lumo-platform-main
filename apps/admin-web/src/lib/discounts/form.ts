@@ -7,6 +7,7 @@ import {
   type TargetScope,
 } from "@/lib/discounts/model";
 import { fromMinorUnits, plainAmount, toMinorUnits } from "@/lib/products/money";
+import { DISCOUNT_CODE_PATTERN, normalizeCode } from "./normalize-code";
 import { isoToZoned, zonedToIso } from "./zoned-time";
 
 /**
@@ -85,8 +86,6 @@ export type DiscountErrorKey =
   | "endBeforeStart";
 
 export type DiscountFieldErrors = Readonly<Record<string, DiscountErrorKey>>;
-
-const CODE_PATTERN = /^[A-Z0-9_-]{3,32}$/;
 
 /** "10", "12.5", "١٠" → the percentage; null unless it is a number with at most two decimals. */
 export function parsePercent(text: string): number | null {
@@ -259,9 +258,9 @@ export function toDiscountInput(
   };
 
   if (isCode) {
-    const code = values.code.trim().toUpperCase();
+    const code = normalizeCode(values.code);
     if (code === "") errors["code"] = "required";
-    else if (!CODE_PATTERN.test(code)) errors["code"] = "codeFormat";
+    else if (!DISCOUNT_CODE_PATTERN.test(code)) errors["code"] = "codeFormat";
     else input.code = code;
   } else {
     const title = values.title.trim();

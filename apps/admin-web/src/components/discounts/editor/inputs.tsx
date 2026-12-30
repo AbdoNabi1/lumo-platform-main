@@ -131,8 +131,8 @@ export function TextField({
   /** Something after the input on the same line (a "%" sign, a button). */
   readonly end?: ReactNode;
   readonly maxLength?: number;
-  /** "ltr" for Latin-only values (codes) that stay left to right in the Arabic UI. */
-  readonly dir?: "ltr" | "rtl";
+  /** "auto" for a value that may be Arabic or Latin whatever the UI language (codes). */
+  readonly dir?: "ltr" | "rtl" | "auto";
   readonly autoCapitalize?: ComponentProps<"input">["autoCapitalize"];
   readonly spellCheck?: boolean;
 }) {

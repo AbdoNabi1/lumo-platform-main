@@ -71,7 +71,7 @@ export function MethodCard({
           value={values.code}
           onValueChange={(code) => set({ code })}
           maxLength={MAX_TEXT_LENGTH}
-          dir="ltr"
+          dir="auto"
           autoCapitalize="characters"
           spellCheck={false}
           error={errors["code"]}

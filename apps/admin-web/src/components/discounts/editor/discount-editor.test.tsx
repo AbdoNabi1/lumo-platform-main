@@ -148,10 +148,13 @@ describe("DiscountEditor — create", () => {
     expect(container.querySelector('input[name="discountId"]')).toBeNull();
   });
 
-  it("types codes left to right in capitals, and caps the code and title at 255", () => {
+  it("lets a code keep its own direction, in capitals, and caps the code and title at 255", () => {
     renderCreate("free_shipping", ar, "ar");
     const code = screen.getByRole("textbox", { name: ar.discounts.form.code });
-    expect(code).toHaveAttribute("dir", "ltr");
+    expect(code).toHaveAttribute("dir", "auto");
+    fireEvent.change(code, { target: { value: "شِيبنج-١٠" } });
+    const summary = screen.getByRole("region", { name: ar.discounts.summary.title });
+    expect(within(summary).getByText("شيبنج-10")).toBeInTheDocument();
     expect(code).toHaveAttribute("autocapitalize", "characters");
     expect(code).toHaveAttribute("spellcheck", "false");
     expect(code).toHaveAttribute("maxlength", "255");

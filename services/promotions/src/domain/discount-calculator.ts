@@ -1,3 +1,4 @@
+import { normalizeCode } from "@platform/utils";
 import type { Promotion } from "./promotion";
 import {
   canCombine,
@@ -24,7 +25,7 @@ export const MAX_DISCOUNT_CODES = 5;
 
 /** The form every code is compared in: trimmed, upper case — the same rule as `CouponCode`. */
 export function normalizeDiscountCode(code: string): string {
-  return code.trim().toUpperCase();
+  return normalizeCode(code);
 }
 
 export interface DiscountLine {

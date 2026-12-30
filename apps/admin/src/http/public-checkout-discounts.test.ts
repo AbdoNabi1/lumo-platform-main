@@ -6,6 +6,7 @@ import type { RouteDefinition } from "@platform/http";
 import type { Order } from "@platform/orders";
 import type { Paginated } from "@platform/types";
 import { wireAdmin, type WiredAdmin } from "../composition";
+import { discountInputSchema } from "../interfaces/discounts/discount-input";
 import { publicCartRoutes } from "./public-cart-routes";
 import { publicCheckoutRoutes, type PublicCheckoutSessionDto } from "./public-checkout-routes";
 import { controllerDriver, seedSingleVariantProduct } from "./testing/seed-catalog";
@@ -234,6 +235,50 @@ describe("public checkout — discount codes (Phase 2)", () => {
     const session = unwrap<PublicCheckoutSessionDto>(await checkout.removeCode("SALE10"), "remove");
     expect(session.discount.codes).toEqual([]);
     expect(session.totals?.discountMinor).toBe(0);
+  });
+
+  it("takes an Arabic code from the discount form to the order, however the shopper types it", async () => {
+    const admin = buildAdmin();
+    unwrap(
+      await admin.discounts.create(staff, {
+        tenantId: TENANT,
+        input: discountInputSchema.parse({
+          type: "amount_off_order",
+          method: "code",
+          code: "شيبنج-10",
+          value: { kind: "percentage", amount: 10 },
+          minimumRequirement: { kind: "none" },
+          customerEligibility: { kind: "all" },
+          oncePerCustomer: false,
+          combinesWith: { product: false, order: false, shipping: false },
+          startsAt: "2026-01-01T00:00:00.000Z",
+        }),
+      }),
+      "create discount",
+    );
+    const checkout = await readyCheckout(admin, "s-1");
+
+    const added = unwrap<PublicCheckoutSessionDto>(await checkout.addCode(" شِيبنج-١٠ "), "add");
+    expect(added.discount.codes).toEqual([{ code: "شيبنج-10", applicable: true, reason: null }]);
+    expect(added.totals?.discountMinor).toBe(199);
+
+    const removed = unwrap<PublicCheckoutSessionDto>(
+      await checkout.removeCode("شيبنج-10"),
+      "remove",
+    );
+    expect(removed.discount.codes).toEqual([]);
+    expect(removed.totals?.discountMinor).toBe(0);
+
+    unwrap(await checkout.addCode("شيبنج-10"), "add again");
+    const completed = unwrap<PublicCheckoutSessionDto>(await checkout.complete(), "complete");
+    const order = unwrap<Order>(
+      (await admin.orders.getOrder(staff, {
+        tenantId: TENANT,
+        orderId: completed.orderRef ?? "",
+      })) as Response,
+      "order",
+    );
+    expect(order.totals?.discounts.map((d) => d.code)).toEqual(["شيبنج-10"]);
   });
 
   it("does not let another session add a code to this checkout", async () => {

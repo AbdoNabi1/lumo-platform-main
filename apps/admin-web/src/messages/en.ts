@@ -2379,7 +2379,7 @@ export const en = {
     },
     errors: {
       required: "Required.",
-      codeFormat: "Use 3 to 32 letters, digits, _ or -.",
+      codeFormat: "Use 3 to 32 Arabic or English letters, digits, _ or -, without spaces.",
       percentRange: "Enter a percentage above 0 and up to 100.",
       amountInvalid: "Enter a valid amount.",
       wholeNumber: "Enter a whole number above 0.",

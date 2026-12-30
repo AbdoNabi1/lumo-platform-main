@@ -2,7 +2,7 @@ import { runReadScoped, type Database, type TransactionClient } from "@platform/
 import type { EventContext, OutboxWriter } from "@platform/messaging";
 import { buildPaginatedPage, decodeCursor, normalizePageSize } from "@platform/repository";
 import type { CursorPage, Paginated } from "@platform/types";
-import { ConcurrencyError } from "@platform/utils";
+import { ConcurrencyError, normalizeCode } from "@platform/utils";
 import type { Coupon } from "../domain/coupon";
 import type { CouponRepository } from "../domain/coupon-repository";
 import { CouponMapper, type CouponRow } from "./coupon.mapper";
@@ -99,7 +99,7 @@ export class PrismaCouponRepository implements CouponRepository {
   ): Promise<readonly string[]> {
     const run = (client: TransactionClient) =>
       client.coupon.findMany({
-        where: { tenantId, code: { contains: fragment.trim().toUpperCase() } },
+        where: { tenantId, code: { contains: normalizeCode(fragment) } },
         select: { promotionRef: true },
         take: 50,
       });

@@ -1,3 +1,4 @@
+import { normalizeCode } from "@platform/utils";
 import type { Coupon } from "@platform/coupons";
 import type { Promotion } from "@platform/promotions";
 import type { DiscountInput } from "./discount-input";
@@ -146,7 +147,7 @@ export function toDiscountDto(
  */
 export function toPromotionFields(input: DiscountInput) {
   const name =
-    input.method === "code" ? (input.code ?? "").trim().toUpperCase() : (input.title ?? "").trim();
+    input.method === "code" ? normalizeCode(input.code ?? "") : (input.title ?? "").trim();
   const minimum =
     input.type === "buy_x_get_y" || input.minimumRequirement.kind === "none"
       ? {}

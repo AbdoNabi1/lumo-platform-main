@@ -1,3 +1,5 @@
+import { normalizeCode } from "@platform/utils";
+
 /**
  * Phase 2 (Shopify-style discounts): what Promotions decided for a session — stored verbatim and
  * never computed here, like the tax and shipping snapshots. Plain data so Checkout imports nothing
@@ -36,5 +38,5 @@ export const DISCOUNT_ATTEMPT_WINDOW_MS = 15 * 60 * 1000;
 
 /** Trimmed and upper case — the same rule Coupons stores codes with. */
 export function normalizeDiscountCode(code: string): string {
-  return code.trim().toUpperCase();
+  return normalizeCode(code);
 }

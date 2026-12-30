@@ -1666,7 +1666,7 @@ describe("CheckoutView — discount code field, chips and totals (Discounts Part
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   });
 
-  it("lets the browser pick the field's direction, keeps chips left-to-right and caps the length", () => {
+  it("lets the browser pick the direction of the field and of each chip, and caps the length", () => {
     renderView({
       locale: "ar",
       session: discounted({
@@ -1679,7 +1679,9 @@ describe("CheckoutView — discount code field, chips and totals (Discounts Part
     const input = summary.getByLabelText(ar.checkout.discount.label);
     expect(input).toHaveAttribute("dir", "auto");
     expect(input).toHaveAttribute("maxlength", "64");
-    expect(summary.getByText("SAVE10")).toHaveAttribute("dir", "ltr");
+    // <bdi>: an Arabic code and a Latin one each read in their own direction beside the button.
+    expect(summary.getByText("SAVE10").tagName).toBe("BDI");
+    expect(summary.getByText("SAVE10")).not.toHaveAttribute("dir");
   });
 
   it("names the chip list, and gives each remove button a 24px hit area", () => {

@@ -3,7 +3,7 @@ import type { Clock, IdGenerator } from "@platform/contracts";
 import { Guard, isDomainError, UniqueEntityId } from "@platform/domain";
 import type { TransactionalUnitOfWork } from "@platform/repository";
 import { err, ok, type CursorPage, type Paginated, type Result } from "@platform/types";
-import { ConflictError, DomainError, NotFoundError } from "@platform/utils";
+import { ConflictError, DomainError, normalizeCode, NotFoundError } from "@platform/utils";
 import { Coupon } from "../domain/coupon";
 import type { CouponRepository } from "../domain/coupon-repository";
 import { CouponCode } from "../domain/value-objects/coupon-code";
@@ -136,7 +136,7 @@ export class RedeemCoupon implements UseCase<RedeemCouponInput, RedeemCouponOutp
 
     return this.deps.unitOfWork.run<Result<RedeemCouponOutput, DomainError>>(async (tx) => {
       const coupon = await this.deps.coupons.findByCode(
-        input.code.trim().toUpperCase(),
+        normalizeCode(input.code),
         input.tenantId,
         tx,
       );
@@ -203,10 +203,7 @@ export class GetCouponByCode implements UseCase<
     readonly tenantId: string;
     readonly code: string;
   }): Promise<Result<Coupon, DomainError>> {
-    const coupon = await this.deps.coupons.findByCode(
-      input.code.trim().toUpperCase(),
-      input.tenantId,
-    );
+    const coupon = await this.deps.coupons.findByCode(normalizeCode(input.code), input.tenantId);
     return coupon === null ? err(new NotFoundError("Coupon not found")) : ok(coupon);
   }
 }

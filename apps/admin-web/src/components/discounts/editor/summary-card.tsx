@@ -5,6 +5,7 @@ import { Card, CardContent } from "@platform/ui";
 import type { DiscountDto, DiscountInput } from "@/lib/discounts/model";
 import { discountSummary, pluralCount } from "@/lib/discounts/summary";
 import type { DiscountFormValues } from "@/lib/discounts/form";
+import { normalizeCode } from "@/lib/discounts/normalize-code";
 import type { Locale } from "@/lib/i18n";
 import type { Dictionary } from "@/messages/en";
 import { DiscountStatusBadge } from "../discount-status-badge";
@@ -31,7 +32,7 @@ export function SummaryCard({
   const copy = t.discounts.summary;
   const name =
     values.method === "code"
-      ? values.code.trim().toUpperCase() || copy.noCode
+      ? normalizeCode(values.code) || copy.noCode
       : values.title.trim() || copy.noTitle;
   const lines = discountSummary(input, { t: copy, locale, currency, timeZone });
   return (
@@ -41,7 +42,7 @@ export function SummaryCard({
           {copy.title}
         </h2>
         <div className="flex flex-wrap items-center gap-2">
-          <span className="font-medium">{name}</span>
+          <bdi className="font-medium">{name}</bdi>
           {status !== null && <DiscountStatusBadge status={status} t={t} />}
         </div>
         <div className="text-muted-foreground text-sm">

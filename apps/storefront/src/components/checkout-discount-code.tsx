@@ -118,7 +118,7 @@ export function CheckoutDiscountCode({
             autoComplete="off"
             autoCapitalize="characters"
             maxLength={64}
-            // `auto`, not `ltr`: the Arabic placeholder keeps its direction; a typed code reads LTR.
+            // `auto`: the placeholder and a typed code, Arabic or Latin, each keep their direction.
             dir="auto"
             aria-invalid={rejection !== null ? "true" : undefined}
             aria-describedby={rejection !== null ? messageId : undefined}
@@ -163,7 +163,7 @@ export function CheckoutDiscountCode({
             >
               <span className="flex items-center gap-1.5">
                 <TagIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                <span dir="ltr">{entry.code}</span>
+                <bdi>{entry.code}</bdi>
                 <button
                   type="button"
                   aria-label={copy.removeLabel.replace("{code}", entry.code)}

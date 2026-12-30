@@ -44,6 +44,11 @@ describe("emptyFormValues", () => {
 });
 
 describe("toDiscountInput", () => {
+  it("accepts and normalizes marked Arabic codes", () => {
+    const result = toDiscountInput(values({ code: "شِيبنج-١٠", valueAmount: "10" }), "EGP", ZONE);
+    expect(result.fieldErrors).toEqual({});
+    expect(result.input.code).toBe("شيبنج-10");
+  });
   it("builds SALE10: 10% off the order over EGP 200", () => {
     const { input, fieldErrors } = toDiscountInput(
       values({

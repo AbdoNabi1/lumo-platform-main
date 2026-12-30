@@ -1,3 +1,4 @@
+import { DISCOUNT_CODE_PATTERN, normalizeCode } from "@platform/utils";
 import { z } from "zod";
 
 const refs = z.array(z.string().min(1)).min(1).max(250);
@@ -15,8 +16,15 @@ export const discountInputSchema = z
     title: z.string().trim().min(1).max(255).optional(),
     code: z
       .string()
-      .trim()
-      .regex(/^[A-Za-z0-9_-]{3,32}$/, "3-32 letters, digits, _ or -")
+      .transform(normalizeCode)
+      .pipe(
+        z
+          .string()
+          .regex(
+            DISCOUNT_CODE_PATTERN,
+            "Use 3 to 32 Arabic or English letters, digits, _ or -, without spaces.",
+          ),
+      )
       .optional(),
     value: z
       .object({ kind: z.enum(["percentage", "fixed_amount"]), amount: z.number().positive() })

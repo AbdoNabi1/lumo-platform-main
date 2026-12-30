@@ -25,6 +25,23 @@ async function create(
 }
 
 describe("coupons — discount code use cases (Phase 2)", () => {
+  it("finds and redeems marked Arabic variants of a stored code", async () => {
+    const c = build();
+    await create(c, "شيبنج-10", "p-1");
+    expect((await c.getByCode({ tenantId: TENANT, code: "شِيبنج-١٠" })).status).toBe(200);
+    expect(
+      (
+        await c.redeem({
+          tenantId: TENANT,
+          code: "شِيبنج-١٠",
+          customerRef: "guest",
+          idempotencyKey: "order-ar",
+        })
+      ).status,
+    ).toBe(200);
+    const found = await c.findPromotionRefsByCode({ tenantId: TENANT, fragment: "شِيب" });
+    expect((found.body as { promotionRefs: string[] }).promotionRefs).toEqual(["p-1"]);
+  });
   it("finds a coupon by its normalised code", async () => {
     const c = build();
     await create(c, "SALE10", "p-1");
