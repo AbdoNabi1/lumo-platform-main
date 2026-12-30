@@ -520,8 +520,24 @@ describe("MenuEditor (spec 2.7)", () => {
       handle: "summer-sale",
       title: "Sale",
       items: [],
+      attempt: expect.stringMatching(/^[a-z0-9]{16}$/),
     });
     expect(actions.saveMenuAction).not.toHaveBeenCalled();
+  });
+
+  it("a new menu with an Arabic title needs no handle; a second Save is the same attempt", async () => {
+    actions.createMenuAction.mockResolvedValue({ status: "error", message: "x", fieldErrors: {} });
+    render(<MenuEditor t={en} locale="en" menu={null} canEdit />);
+    fireEvent.change(screen.getByLabelText(n.menuTitle), { target: { value: "عروض" } });
+    for (let press = 1; press <= 2; press += 1) {
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: n.save }));
+      });
+      expect(actions.createMenuAction).toHaveBeenCalledTimes(press);
+    }
+    const [first, second] = actions.createMenuAction.mock.calls;
+    expect(first?.[0]).toMatchObject({ handle: "", title: "عروض" });
+    expect(second).toEqual(first);
   });
 
   it("deletes a custom menu after confirming; the default menus offer no delete", async () => {

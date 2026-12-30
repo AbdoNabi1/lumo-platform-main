@@ -5,6 +5,7 @@ import { CheckIcon } from "lucide-react";
 import { Button, Card, CardContent, CardHeader, CardTitle, Input, Label } from "@platform/ui";
 import { createCategoryAction } from "@/app/categories/actions";
 import type { CategoryDto } from "@/lib/api/categories";
+import { useHandleAttempt } from "@/components/use-handle-attempt";
 import type { FormState } from "@/lib/api/mutation";
 import type { Dictionary } from "@/messages/en";
 
@@ -23,6 +24,7 @@ export function CategoryCreateForm({
   readonly t: Dictionary;
 }) {
   const [state, formAction, isPending] = useActionState(createCategoryAction, INITIAL_STATE);
+  const attempt = useHandleAttempt(state);
   const formId = useId();
   const fieldErrors = state.status === "error" ? state.fieldErrors : {};
 
@@ -33,11 +35,13 @@ export function CategoryCreateForm({
       </CardHeader>
       <CardContent>
         <form action={formAction} className="flex flex-wrap items-end gap-3">
+          <input type="hidden" name="handleAttempt" value={attempt} readOnly />
           <div className="flex flex-col gap-1">
             <Label htmlFor={`${formId}-name`}>{t.categoryCreateForm.name}</Label>
             <Input
               id={`${formId}-name`}
               name="name"
+              dir="auto"
               className="h-9 w-48"
               aria-invalid={fieldErrors["name"] !== undefined || undefined}
             />
@@ -47,7 +51,9 @@ export function CategoryCreateForm({
             <Input
               id={`${formId}-slug`}
               name="slug"
+              dir="ltr"
               className="h-9 w-48"
+              placeholder={t.categoryCreateForm.slugHint}
               aria-invalid={fieldErrors["slug"] !== undefined || undefined}
             />
           </div>

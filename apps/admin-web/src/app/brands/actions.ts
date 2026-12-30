@@ -5,6 +5,7 @@ import { revalidatePath } from "next/cache";
 import { createBrand, deleteBrand, updateBrand } from "@/lib/api/brands";
 import { newIdempotencyKey, toFormState, type FormState } from "@/lib/api/mutation";
 import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE } from "@/lib/i18n";
+import { createWithHandle } from "@/lib/new-handle";
 
 /**
  * T5.7 — same shape as `app/products/actions.ts`'s reference write actions: parse `FormData`
@@ -29,16 +30,16 @@ export async function createBrandAction(
 ): Promise<FormState> {
   const t = await formErrorDictionary();
   const name = stringField(formData, "name");
-  const slug = stringField(formData, "slug");
+  const typed = stringField(formData, "slug").trim();
 
-  if (name.length === 0 || slug.length === 0) {
-    const fieldErrors: Record<string, string> = {};
-    if (name.length === 0) fieldErrors["name"] = t.invalid;
-    if (slug.length === 0) fieldErrors["slug"] = t.invalid;
-    return { status: "error", message: t.invalid, fieldErrors };
+  if (name.trim().length === 0) {
+    return { status: "error", message: t.invalid, fieldErrors: { name: t.invalid } };
   }
 
-  const result = await createBrand({ name, slug }, newIdempotencyKey());
+  const result = await createWithHandle(
+    { kind: "brand", typed, name, attempt: formData.get("handleAttempt") },
+    (slug, key) => createBrand({ name, slug }, key),
+  );
   if (result.outcome === "ok") {
     revalidatePath("/brands");
     return { status: "success" };

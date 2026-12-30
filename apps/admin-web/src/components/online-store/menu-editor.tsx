@@ -19,6 +19,7 @@ import {
   saveMenuAction,
   type MenuSaveState,
 } from "@/app/online-store/navigation/actions";
+import { useHandleAttempt } from "@/components/use-handle-attempt";
 import type { MenuDto } from "@/lib/api/online-store";
 import type { Locale } from "@/lib/i18n";
 import { linkTargetText, menuDisplayTitle, menuIssueCopy } from "@/lib/online-store/menu-copy";
@@ -44,6 +45,9 @@ type DialogState =
 type Control = "edit" | "up" | "down" | "row";
 /** Where focus goes once the next render lands: one row's control, or the Add button. */
 type FocusTarget = { readonly id: string; readonly control: Control } | "add";
+
+/** One attempt for the whole life of the page: a created menu opens on a page of its own. */
+const NEW_MENU = { status: "idle" };
 
 const fill = (template: string, label: string) => template.replace("{label}", label);
 
@@ -78,6 +82,7 @@ export function MenuEditor({
   const isNew = menu === null;
   const initialTitle = menu === null ? "" : menuDisplayTitle(t, menu);
   const [handle, setHandle] = useState("");
+  const attempt = useHandleAttempt(NEW_MENU);
   const [title, setTitle] = useState(initialTitle);
   const [titleTouched, setTitleTouched] = useState(false);
   const [items, setItems] = useState<readonly EditableItem[]>(menu?.items ?? []);
@@ -134,10 +139,11 @@ export function MenuEditor({
       : normalizedTitle.length > MENU_TITLE_MAX
         ? t.onlineStorePreferences.tooLong
         : undefined);
+  // Empty is fine: the create action makes one from the title.
   const handleOk =
-    isMenuHandle(handle) && !(RESERVED_MENU_HANDLES as readonly string[]).includes(handle);
-  const handleError =
-    serverErrors["handle"] ?? (handle !== "" && !handleOk ? n.handleError : undefined);
+    handle === "" ||
+    (isMenuHandle(handle) && !(RESERVED_MENU_HANDLES as readonly string[]).includes(handle));
+  const handleError = serverErrors["handle"] ?? (handleOk ? undefined : n.handleError);
   const canSave =
     canEdit &&
     !pending &&
@@ -227,7 +233,7 @@ export function MenuEditor({
     if (!canSave) return;
     await run(() =>
       menu === null
-        ? createMenuAction({ handle, title: normalizedTitle, items: menuItems })
+        ? createMenuAction({ handle, title: normalizedTitle, items: menuItems, attempt })
         : saveMenuAction({
             handle: menu.handle,
             title: normalizedTitle,

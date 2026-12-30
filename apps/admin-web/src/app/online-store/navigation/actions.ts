@@ -3,7 +3,13 @@
 import { cookies } from "next/headers";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { isMenuHandle, LINK_TARGET_QUERY_MAX, type MenuItem } from "@platform/storefront-content";
+import {
+  DEFAULT_MENU_HANDLES,
+  isMenuHandle,
+  LINK_TARGET_QUERY_MAX,
+  RESERVED_MENU_HANDLES,
+  type MenuItem,
+} from "@platform/storefront-content";
 import {
   createMenu,
   deleteMenu,
@@ -16,6 +22,7 @@ import {
 import type { MutationResult } from "@/lib/api/client";
 import { newIdempotencyKey, type LiveSaveState } from "@/lib/api/mutation";
 import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE } from "@/lib/i18n";
+import { createWithHandle } from "@/lib/new-handle";
 import { isVersion } from "@/lib/online-store/action-args";
 import { saveErrorState } from "@/lib/online-store/save-errors";
 import { revalidateStorefront } from "@/lib/storefront-revalidate";
@@ -90,20 +97,32 @@ export async function saveMenuAction(input: {
     : { status: "success", menu: result.data, liveDelayed: true };
 }
 
-/** `POST /online-store/menus`; on success, opens the new menu. */
+/** `POST /online-store/menus`; on success, opens the new menu. An empty handle: one is made from the title. */
 export async function createMenuAction(input: {
   handle: string;
   title: string;
   items: readonly MenuItem[];
+  /** The editor's attempt id, for an empty handle (`lib/new-handle.ts`). */
+  attempt?: string;
 }): Promise<MenuSaveState> {
   const t = await dictionary();
   if (!isMenuInput(input)) return invalid(t);
-  if (!isMenuHandle(input.handle) || input.handle === "new") {
+  if (input.handle !== "" && (!isMenuHandle(input.handle) || input.handle === "new")) {
     return invalid(t, { handle: t.onlineStoreNavigation.handleError });
   }
-  const result = await createMenu(
-    { handle: input.handle, title: input.title, items: input.items },
-    newIdempotencyKey(),
+  const { handle: typed, title, items } = input;
+  const result = await createWithHandle(
+    {
+      kind: "menu",
+      typed,
+      name: title,
+      attempt: input.attempt,
+      rest: items,
+      // A menu titled "Footer" must not become the store's own footer menu.
+      reserved: [...DEFAULT_MENU_HANDLES, ...RESERVED_MENU_HANDLES],
+      isTaken: (message) => message.startsWith("MENU_HANDLE_TAKEN"),
+    },
+    (handle, key) => createMenu({ handle, title, items }, key),
   );
   if (result.outcome !== "ok") return failure(result, t);
   await revalidated(result.data.handle);

@@ -4,6 +4,7 @@ import { useActionState, useId } from "react";
 import { CheckIcon } from "lucide-react";
 import { Button, Card, CardContent, CardHeader, CardTitle, Input, Label } from "@platform/ui";
 import { createBrandAction } from "@/app/brands/actions";
+import { useHandleAttempt } from "@/components/use-handle-attempt";
 import type { FormState } from "@/lib/api/mutation";
 import type { Dictionary } from "@/messages/en";
 
@@ -11,6 +12,7 @@ const INITIAL_STATE: FormState = { status: "idle" };
 
 export function BrandCreateForm({ t }: { readonly t: Dictionary }) {
   const [state, formAction, isPending] = useActionState(createBrandAction, INITIAL_STATE);
+  const attempt = useHandleAttempt(state);
   const formId = useId();
   const fieldErrors = state.status === "error" ? state.fieldErrors : {};
 
@@ -21,11 +23,13 @@ export function BrandCreateForm({ t }: { readonly t: Dictionary }) {
       </CardHeader>
       <CardContent>
         <form action={formAction} className="flex flex-wrap items-end gap-3">
+          <input type="hidden" name="handleAttempt" value={attempt} readOnly />
           <div className="flex flex-col gap-1">
             <Label htmlFor={`${formId}-name`}>{t.brandCreateForm.name}</Label>
             <Input
               id={`${formId}-name`}
               name="name"
+              dir="auto"
               className="h-9 w-48"
               aria-invalid={fieldErrors["name"] !== undefined || undefined}
             />
@@ -35,7 +39,9 @@ export function BrandCreateForm({ t }: { readonly t: Dictionary }) {
             <Input
               id={`${formId}-slug`}
               name="slug"
+              dir="ltr"
               className="h-9 w-48"
+              placeholder={t.brandCreateForm.slugHint}
               aria-invalid={fieldErrors["slug"] !== undefined || undefined}
             />
           </div>

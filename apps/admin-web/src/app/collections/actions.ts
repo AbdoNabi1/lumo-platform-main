@@ -16,6 +16,7 @@ import {
 import { newIdempotencyKey, toFormState, type FormState } from "@/lib/api/mutation";
 import { fetchProductsPage } from "@/lib/api/products";
 import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE } from "@/lib/i18n";
+import { createWithHandle } from "@/lib/new-handle";
 import type { Dictionary } from "@/messages/en";
 
 /**
@@ -56,15 +57,18 @@ export async function createCollectionAction(
 ): Promise<FormState> {
   const t = await dictionary();
   const name = stringField(formData, "name").trim();
-  const slug = stringField(formData, "slug").trim();
-  if (name.length === 0 || slug.length === 0 || name.length > NAME_MAX || slug.length > NAME_MAX) {
+  const typed = stringField(formData, "slug").trim();
+  if (name.length === 0 || name.length > NAME_MAX || typed.length > NAME_MAX) {
     const fieldErrors: Record<string, string> = {};
     if (name.length === 0 || name.length > NAME_MAX) fieldErrors["name"] = t.formErrors.invalid;
-    if (slug.length === 0 || slug.length > NAME_MAX) fieldErrors["slug"] = t.formErrors.invalid;
+    if (typed.length > NAME_MAX) fieldErrors["slug"] = t.formErrors.invalid;
     return invalid(t, fieldErrors);
   }
 
-  const result = await createCollection({ name, slug }, newIdempotencyKey());
+  const result = await createWithHandle(
+    { kind: "collection", typed, name, attempt: formData.get("handleAttempt") },
+    (slug, key) => createCollection({ name, slug }, key),
+  );
   revalidatePath("/collections");
   if (result.outcome === "ok") {
     revalidatePath(`/collections/${result.data.id}`);

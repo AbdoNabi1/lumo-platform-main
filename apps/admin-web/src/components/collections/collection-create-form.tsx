@@ -3,6 +3,7 @@
 import { useActionState, useId, useState } from "react";
 import { Button, Card, CardContent, Input, Label } from "@platform/ui";
 import { createCollectionAction } from "@/app/collections/actions";
+import { useHandleAttempt } from "@/components/use-handle-attempt";
 import type { FormState } from "@/lib/api/mutation";
 import { slugFromTitle } from "@/lib/collections/collection-helpers";
 import type { Dictionary } from "@/messages/en";
@@ -11,12 +12,13 @@ const INITIAL_STATE: FormState = { status: "idle" };
 
 /**
  * Title + Handle. The Handle follows the title (lowercase, dashes, `[a-z0-9-]` only) until the
- * merchant types in it themselves; an Arabic title suggests nothing, so they type it. Saving
- * creates the collection and opens it.
+ * merchant types in it themselves; an Arabic title suggests nothing, and an empty handle is made
+ * by the create action. Saving creates the collection and opens it.
  */
 export function CollectionCreateForm({ t }: { readonly t: Dictionary }) {
   const k = t.collections.form;
   const [state, formAction, isPending] = useActionState(createCollectionAction, INITIAL_STATE);
+  const attempt = useHandleAttempt(state);
   const formId = useId();
   const [title, setTitle] = useState("");
   const [handle, setHandle] = useState("");
@@ -27,6 +29,7 @@ export function CollectionCreateForm({ t }: { readonly t: Dictionary }) {
 
   return (
     <form action={formAction} className="flex flex-col gap-4">
+      <input type="hidden" name="handleAttempt" value={attempt} readOnly />
       <Card>
         <CardContent className="flex flex-col gap-4 pt-5">
           <div className="flex flex-col gap-1.5">

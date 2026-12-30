@@ -152,6 +152,19 @@ describe("menu actions", () => {
     expect(revalidate.revalidateStorefront).toHaveBeenCalledTimes(1);
   });
 
+  it("create makes a handle when none was typed, never a default menu's; the limit asks once", async () => {
+    api.createMenu.mockResolvedValue({ outcome: "conflict", message: "MENU_LIMIT: x" });
+    const attempt = "abcdefgh12345678";
+    expect(
+      await createMenuAction({ handle: "", title: "Footer", items: [], attempt }),
+    ).toMatchObject({ message: n.limit });
+    expect(api.createMenu).toHaveBeenCalledTimes(1);
+    expect(api.createMenu).toHaveBeenCalledWith(
+      { handle: expect.stringMatching(/^footer-[0-9a-f]{6}$/), title: "Footer", items: [] },
+      expect.any(String),
+    );
+  });
+
   it("create maps a taken handle and the menu limit to their copy", async () => {
     api.createMenu.mockResolvedValue({ outcome: "conflict", message: "MENU_HANDLE_TAKEN: x" });
     expect(await createMenuAction({ handle: "sale", title: "S", items: [] })).toMatchObject({

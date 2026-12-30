@@ -3,7 +3,7 @@ export const MEMBERS_PAGE_SIZE = 50;
 
 /**
  * The Handle a title suggests: lowercase, spaces to `-`, everything outside `[a-z0-9-]` dropped, repeated and edge dashes trimmed.
- * An Arabic title therefore yields an empty handle that the merchant types themselves.
+ * An Arabic title therefore yields an empty handle; the create action then makes one.
  */
 export function slugFromTitle(title: string): string {
   return title

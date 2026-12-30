@@ -3,7 +3,7 @@ import { runReadScoped, type Database, type TransactionClient } from "@platform/
 import type { EventContext, OutboxWriter } from "@platform/messaging";
 import { buildPaginatedPage, decodeCursor, normalizePageSize } from "@platform/repository";
 import type { CursorPage, Paginated } from "@platform/types";
-import { ConcurrencyError } from "@platform/utils";
+import { ConcurrencyError, ConflictError } from "@platform/utils";
 import type { Brand } from "../domain/brand";
 import type { BrandRepository } from "../domain/brand-repository";
 import type { Category } from "../domain/category";
@@ -401,6 +401,23 @@ export class PrismaProductRepository
   }
 }
 
+/**
+ * A create whose slug the unique index refuses: held by a deleted record, or taken since the use
+ * case looked. The caller gets the ordinary "already exists" conflict instead of a failure.
+ */
+async function createWithFreeSlug(what: string, create: () => Promise<unknown>): Promise<void> {
+  try {
+    await create();
+  } catch (error) {
+    const slugTaken =
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === "P2002" &&
+      JSON.stringify(error.meta?.["target"] ?? null).includes("slug");
+    if (!slugTaken) throw error;
+    throw new ConflictError(`A ${what} with this slug already exists`, { cause: error });
+  }
+}
+
 /** Production `CategoryRepository` on the `catalog` schema (ADR-0003 locking + same-tx outbox). */
 export class PrismaCategoryRepository implements CategoryRepository {
   private readonly deps: PrismaCatalogRepositoryDeps;
@@ -413,7 +430,9 @@ export class PrismaCategoryRepository implements CategoryRepository {
     const client = requireTx(tx, "PrismaCategoryRepository");
 
     if (category.version === 0) {
-      await client.category.create({ data: CategoryMapper.toRow(category, tenantId) });
+      await createWithFreeSlug("category", () =>
+        client.category.create({ data: CategoryMapper.toRow(category, tenantId) }),
+      );
     } else {
       const updated = await client.category.updateMany({
         where: { id: category.id.toString(), tenantId, version: category.version },
@@ -495,7 +514,9 @@ export class PrismaBrandRepository implements BrandRepository {
     const client = requireTx(tx, "PrismaBrandRepository");
 
     if (brand.version === 0) {
-      await client.brand.create({ data: BrandMapper.toRow(brand, tenantId) });
+      await createWithFreeSlug("brand", () =>
+        client.brand.create({ data: BrandMapper.toRow(brand, tenantId) }),
+      );
     } else {
       const updated = await client.brand.updateMany({
         where: { id: brand.id.toString(), tenantId, version: brand.version },
@@ -568,7 +589,7 @@ export class PrismaCollectionRepository implements CollectionRepository {
     const row = CollectionMapper.toRow(collection, tenantId);
 
     if (collection.version === 0) {
-      await client.collection.create({ data: row });
+      await createWithFreeSlug("collection", () => client.collection.create({ data: row }));
     } else {
       const updated = await client.collection.updateMany({
         where: { id: row.id, tenantId, version: collection.version },

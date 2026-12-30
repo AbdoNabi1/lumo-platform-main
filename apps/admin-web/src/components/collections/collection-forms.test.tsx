@@ -31,7 +31,7 @@ describe("CollectionCreateForm", () => {
     expect(screen.getByLabelText(k.form.handle)).toHaveValue("summer-sale-2026");
   });
 
-  it("leaves the handle empty for an Arabic title, for the merchant to type", () => {
+  it("leaves the handle empty for an Arabic title, and says it may stay so", () => {
     render(<CollectionCreateForm t={en} />);
 
     fireEvent.change(screen.getByLabelText(k.form.title), { target: { value: "مجموعة الصيف" } });
