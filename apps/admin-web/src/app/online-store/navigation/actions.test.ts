@@ -152,17 +152,16 @@ describe("menu actions", () => {
     expect(revalidate.revalidateStorefront).toHaveBeenCalledTimes(1);
   });
 
-  it("create makes a handle when none was typed, never a default menu's; the limit asks once", async () => {
-    api.createMenu.mockResolvedValue({ outcome: "conflict", message: "MENU_LIMIT: x" });
-    const attempt = "abcdefgh12345678";
-    expect(
-      await createMenuAction({ handle: "", title: "Footer", items: [], attempt }),
-    ).toMatchObject({ message: n.limit });
-    expect(api.createMenu).toHaveBeenCalledTimes(1);
-    expect(api.createMenu).toHaveBeenCalledWith(
-      { handle: expect.stringMatching(/^footer-[0-9a-f]{6}$/), title: "Footer", items: [] },
-      expect.any(String),
-    );
+  it("asks with a key of its own after the limit: a menu deleted elsewhere frees the room", async () => {
+    api.createMenu
+      .mockResolvedValueOnce({ outcome: "conflict", message: "MENU_LIMIT: x" })
+      .mockResolvedValueOnce({ outcome: "ok", data: { ...menuDto, handle: "sale" } });
+    const input = { handle: "sale", title: "Sale", items: [] };
+    expect(await createMenuAction(input)).toMatchObject({ message: n.limit });
+    await expect(createMenuAction(input)).rejects.toThrow("REDIRECT:");
+    const [first, second] = api.createMenu.mock.calls;
+    expect(second?.[0]).toEqual(first?.[0]);
+    expect(second?.[1]).not.toBe(first?.[1]);
   });
 
   it("create maps a taken handle and the menu limit to their copy", async () => {

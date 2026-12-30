@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MutationResult } from "./client";
-import { toFormState, type FormErrorDictionary } from "./mutation";
+import { toCreateState, toFormState, type FormErrorDictionary } from "./mutation";
 
 const t: FormErrorDictionary = {
   unauthorized: "Sign in to continue.",
@@ -9,7 +9,52 @@ const t: FormErrorDictionary = {
   conflict: "That didn't go through — try again.",
   invalid: "Check the highlighted fields.",
   unexpected: "Something went wrong. Try again.",
+  handleTaken: "This handle is already used.",
 };
+
+describe("toCreateState", () => {
+  it.each(["brand", "category", "collection"])(
+    "says at the handle that the %s's one is taken",
+    (what) => {
+      const result: MutationResult<unknown> = {
+        outcome: "conflict",
+        message: `A ${what} with this slug already exists`,
+        retryable: false,
+      };
+      expect(toCreateState(result, t)).toEqual({
+        status: "error",
+        message: t.handleTaken,
+        fieldErrors: { slug: t.handleTaken },
+      });
+    },
+  );
+
+  it.each([
+    ["another conflict", "A request with this Idempotency-Key is already in flight"],
+    // What the client makes of a 409 whose body was lost.
+    ["an unreadable 409", "Conflict"],
+  ])("does not call %s a taken handle", (_what, message) => {
+    expect(toCreateState({ outcome: "conflict", message }, t)).toEqual({
+      status: "error",
+      message,
+      fieldErrors: {},
+    });
+  });
+
+  it("maps ok to success and keeps a 422's field issues", () => {
+    expect(toCreateState({ outcome: "ok", data: { id: "1" } }, t)).toEqual({ status: "success" });
+    const invalid: MutationResult<unknown> = {
+      outcome: "invalid",
+      message: "Invalid input",
+      fields: [{ field: "slug", message: "must be lower kebab-case" }],
+    };
+    expect(toCreateState(invalid, t)).toEqual({
+      status: "error",
+      message: t.invalid,
+      fieldErrors: { slug: "must be lower kebab-case" },
+    });
+  });
+});
 
 describe("toFormState", () => {
   it("maps ok to success", () => {
@@ -111,7 +156,11 @@ describe("toFormState", () => {
   });
 
   it("falls back to the generic invalid message when there are no field issues at all", () => {
-    const result: MutationResult<unknown> = { outcome: "invalid", message: "Invalid input", fields: [] };
+    const result: MutationResult<unknown> = {
+      outcome: "invalid",
+      message: "Invalid input",
+      fields: [],
+    };
     expect(toFormState(result, t)).toEqual({
       status: "error",
       message: t.invalid,

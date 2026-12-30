@@ -1,19 +1,6 @@
 /** Members shown per page on the collection screen (the API's default page size). */
 export const MEMBERS_PAGE_SIZE = 50;
 
-/**
- * The Handle a title suggests: lowercase, spaces to `-`, everything outside `[a-z0-9-]` dropped, repeated and edge dashes trimmed.
- * An Arabic title therefore yields an empty handle; the create action then makes one.
- */
-export function slugFromTitle(title: string): string {
-  return title
-    .toLowerCase()
-    .replace(/\s+/g, "-")
-    .replace(/[^a-z0-9-]/g, "")
-    .replace(/-{2,}/g, "-")
-    .replace(/^-|-$/g, "");
-}
-
 /** `?membersPage=` — an integer ≥ 1; anything else (absent, 0, 2.5, "x", repeated) is page 1. */
 export function parseMembersPage(value: string | readonly string[] | undefined): number {
   if (typeof value !== "string" || !/^\d+$/.test(value)) return 1;

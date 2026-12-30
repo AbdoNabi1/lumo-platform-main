@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { suggestHandle } from "@/lib/suggest-handle";
 import { ar } from "@/messages/ar";
 import { en } from "@/messages/en";
 
@@ -31,12 +32,14 @@ describe("CollectionCreateForm", () => {
     expect(screen.getByLabelText(k.form.handle)).toHaveValue("summer-sale-2026");
   });
 
-  it("leaves the handle empty for an Arabic title, and says it may stay so", () => {
+  it("fills the handle in for an Arabic title too", () => {
     render(<CollectionCreateForm t={en} />);
 
     fireEvent.change(screen.getByLabelText(k.form.title), { target: { value: "مجموعة الصيف" } });
 
-    expect(screen.getByLabelText(k.form.handle)).toHaveValue("");
+    expect(screen.getByLabelText(k.form.handle)).toHaveValue(
+      suggestHandle("collection", "مجموعة الصيف"),
+    );
   });
 
   it("stops following the title once the handle was edited by hand", () => {

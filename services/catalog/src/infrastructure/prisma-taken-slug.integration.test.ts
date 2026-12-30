@@ -30,6 +30,7 @@ describe.runIf(Boolean(databaseUrl))("a slug that is already taken (integration)
   afterAll(async () => {
     await prisma.category.deleteMany({ where: { tenantId } });
     await prisma.brand.deleteMany({ where: { tenantId } });
+    await prisma.collection.deleteMany({ where: { tenantId } });
     await prisma.outboxEntry.deleteMany({ where: { tenantId } });
     await prisma.$disconnect();
   });
@@ -38,13 +39,27 @@ describe.runIf(Boolean(databaseUrl))("a slug that is already taken (integration)
     const input = { tenantId, name: "أحذية", slug: "shoes" };
     expect((await catalog.categories.create(input)).status).toBe(201);
     await expect(catalog.categories.create(input)).rejects.toBeInstanceOf(ConflictError);
-    expect(await prisma.category.count({ where: { tenantId } })).toBe(1);
+    expect(await prisma.category.count({ where: { tenantId, slug: "shoes" } })).toBe(1);
   });
 
-  it("refuses the slug of a deleted brand as a conflict", async () => {
-    const input = { tenantId, name: "Nike", slug: "nike" };
-    expect((await catalog.brands.create(input)).status).toBe(201);
-    await prisma.brand.updateMany({ where: { tenantId }, data: { deletedAt: new Date() } });
-    await expect(catalog.brands.create(input)).rejects.toBeInstanceOf(ConflictError);
-  });
+  // The sentences the admin screens read as "this handle is taken" (`toCreateState`).
+  it.each(["brand", "category", "collection"] as const)(
+    "refuses the slug of a deleted %s as a conflict that says so",
+    async (kind) => {
+      const controller = {
+        brand: catalog.brands,
+        category: catalog.categories,
+        collection: catalog.collections,
+      }[kind];
+      const input = { tenantId, name: "Nike", slug: `deleted-${kind}` };
+      expect((await controller.create(input)).status).toBe(201);
+      const gone = { where: { tenantId, slug: input.slug }, data: { deletedAt: new Date() } };
+      if (kind === "brand") await prisma.brand.updateMany(gone);
+      else if (kind === "category") await prisma.category.updateMany(gone);
+      else await prisma.collection.updateMany(gone);
+      const again = controller.create(input);
+      await expect(again).rejects.toBeInstanceOf(ConflictError);
+      await expect(again).rejects.toThrow(`A ${kind} with this slug already exists`);
+    },
+  );
 });

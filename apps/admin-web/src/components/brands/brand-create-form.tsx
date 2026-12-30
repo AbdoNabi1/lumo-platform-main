@@ -1,19 +1,31 @@
 "use client";
 
-import { useActionState, useId } from "react";
+import { useActionState, useEffect, useId, useState } from "react";
 import { CheckIcon } from "lucide-react";
 import { Button, Card, CardContent, CardHeader, CardTitle, Input, Label } from "@platform/ui";
 import { createBrandAction } from "@/app/brands/actions";
-import { useHandleAttempt } from "@/components/use-handle-attempt";
+import { useKeptForm } from "@/components/use-kept-form";
+import { useTypedBeforeReady } from "@/components/use-typed-before-ready";
 import { WakeWhilePending } from "@/components/wake-while-pending";
 import type { FormState } from "@/lib/api/mutation";
+import { suggestHandle } from "@/lib/suggest-handle";
 import type { Dictionary } from "@/messages/en";
 
 const INITIAL_STATE: FormState = { status: "idle" };
 
 export function BrandCreateForm({ t }: { readonly t: Dictionary }) {
   const [state, formAction, isPending] = useActionState(createBrandAction, INITIAL_STATE);
-  const attempt = useHandleAttempt(state);
+  const form = useKeptForm(formAction, state);
+  const [name, setName] = useState("");
+  /** What staff typed in the handle box; `null` while the handle follows the name. */
+  const [typed, setTyped] = useState<string | null>(null);
+  const slug = typed ?? suggestHandle("brand", name);
+  useTypedBeforeReady(form.ref, { name: setName, slug: setTyped });
+  useEffect(() => {
+    if (state.status !== "success") return;
+    setName("");
+    setTyped(null);
+  }, [state]);
   const formId = useId();
   const fieldErrors = state.status === "error" ? state.fieldErrors : {};
 
@@ -23,8 +35,7 @@ export function BrandCreateForm({ t }: { readonly t: Dictionary }) {
         <CardTitle>{t.brandCreateForm.title}</CardTitle>
       </CardHeader>
       <CardContent>
-        <form action={formAction} className="flex flex-wrap items-end gap-3">
-          <input type="hidden" name="handleAttempt" value={attempt} readOnly />
+        <form action={formAction} {...form} className="flex flex-wrap items-end gap-3">
           <WakeWhilePending pending={isPending} />
           <div className="flex flex-col gap-1">
             <Label htmlFor={`${formId}-name`}>{t.brandCreateForm.name}</Label>
@@ -32,6 +43,9 @@ export function BrandCreateForm({ t }: { readonly t: Dictionary }) {
               id={`${formId}-name`}
               name="name"
               dir="auto"
+              value={name}
+              readOnly={isPending}
+              onChange={(event) => setName(event.target.value)}
               className="h-9 w-48"
               aria-invalid={fieldErrors["name"] !== undefined || undefined}
             />
@@ -42,6 +56,10 @@ export function BrandCreateForm({ t }: { readonly t: Dictionary }) {
               id={`${formId}-slug`}
               name="slug"
               dir="ltr"
+              value={slug}
+              readOnly={isPending}
+              onChange={(event) => setTyped(event.target.value)}
+              onBlur={() => setTyped((now) => (now === "" ? null : now))}
               className="h-9 w-48"
               placeholder={t.brandCreateForm.slugHint}
               aria-invalid={fieldErrors["slug"] !== undefined || undefined}

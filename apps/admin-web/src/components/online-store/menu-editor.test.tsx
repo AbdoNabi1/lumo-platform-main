@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { POLICY_TITLES } from "@platform/storefront-content";
 import type { MenuDto, MenuItemViewDto } from "@/lib/api/online-store";
+import { suggestHandle } from "@/lib/suggest-handle";
 import { ar } from "@/messages/ar";
 import { en, type Dictionary } from "@/messages/en";
 
@@ -520,24 +521,63 @@ describe("MenuEditor (spec 2.7)", () => {
       handle: "summer-sale",
       title: "Sale",
       items: [],
-      attempt: expect.stringMatching(/^[a-z0-9]{16}$/),
     });
     expect(actions.saveMenuAction).not.toHaveBeenCalled();
   });
 
-  it("a new menu with an Arabic title needs no handle; a second Save is the same attempt", async () => {
+  it("fills the handle in from the title, and a second Save asks for the same one", async () => {
     actions.createMenuAction.mockResolvedValue({ status: "error", message: "x", fieldErrors: {} });
     render(<MenuEditor t={en} locale="en" menu={null} canEdit />);
-    fireEvent.change(screen.getByLabelText(n.menuTitle), { target: { value: "عروض" } });
+    const title = screen.getByLabelText(n.menuTitle);
+    const handle = screen.getByLabelText(n.handle);
+    fireEvent.change(title, { target: { value: "Footer" } });
+    expect(handle).toHaveValue(suggestHandle("menu", "Footer", { reserved: ["footer"] }));
+    expect(handle).not.toHaveValue("footer");
+    fireEvent.change(title, { target: { value: "عروض" } });
     for (let press = 1; press <= 2; press += 1) {
       await act(async () => {
         fireEvent.click(screen.getByRole("button", { name: n.save }));
       });
       expect(actions.createMenuAction).toHaveBeenCalledTimes(press);
+      expect(actions.createMenuAction).toHaveBeenLastCalledWith({
+        handle: suggestHandle("menu", "عروض"),
+        title: "عروض",
+        items: [],
+      });
     }
-    const [first, second] = actions.createMenuAction.mock.calls;
-    expect(first?.[0]).toMatchObject({ handle: "", title: "عروض" });
-    expect(second).toEqual(first);
+  });
+
+  it("asks for the same handle from a new page (Back, reload, a second tab)", async () => {
+    actions.createMenuAction.mockResolvedValue({ status: "error", message: "x", fieldErrors: {} });
+    const send = async (title: string) => {
+      const view = render(<MenuEditor t={en} locale="en" menu={null} canEdit />);
+      fireEvent.change(screen.getByLabelText(n.menuTitle), { target: { value: title } });
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: n.save }));
+      });
+      view.unmount();
+    };
+    await send("عروض");
+    await send(" عروض  ");
+    const [first, second] = actions.createMenuAction.mock.calls.map(([input]) => input.handle);
+    expect(first).toBe(suggestHandle("menu", "عروض"));
+    expect(second).toBe(first);
+  });
+
+  it("lets staff clear the handle and type their own; a box left empty follows the title", () => {
+    render(<MenuEditor t={en} locale="en" menu={null} canEdit />);
+    fireEvent.change(screen.getByLabelText(n.menuTitle), { target: { value: "عروض" } });
+    const box = screen.getByLabelText(n.handle);
+    const type = (value: string) => fireEvent.change(box, { target: { value } });
+    fireEvent.focus(box);
+    type("");
+    expect(box).toHaveValue("");
+    expect(screen.getByRole("button", { name: n.save })).toBeDisabled();
+    type("s");
+    expect(box).toHaveValue("s");
+    type("");
+    fireEvent.blur(box);
+    expect(box).toHaveValue(suggestHandle("menu", "عروض"));
   });
 
   it("deletes a custom menu after confirming; the default menus offer no delete", async () => {

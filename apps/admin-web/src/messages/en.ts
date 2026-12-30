@@ -1795,7 +1795,7 @@ export const en = {
     title: "New category",
     name: "Name",
     slug: "Slug",
-    slugHint: "Empty: we make one",
+    slugHint: "Follows the name",
     parentId: "Parent",
     parentIdNone: "No parent",
     submit: "Create category",
@@ -1833,7 +1833,7 @@ export const en = {
       title: "Title",
       handle: "Handle",
       handleHint:
-        "Used in the collection's web address: lowercase letters, numbers and dashes. Leave empty and we make one.",
+        "Used in the collection's web address: lowercase letters, numbers and dashes. We fill it in from the title; change it if you like.",
       save: "Save",
       saving: "Saving…",
       saved: "Saved.",
@@ -1892,7 +1892,7 @@ export const en = {
     title: "New brand",
     name: "Name",
     slug: "Slug",
-    slugHint: "Empty: we make one",
+    slugHint: "Follows the name",
     submit: "Create brand",
     submitting: "Creating…",
   },
@@ -5769,7 +5769,8 @@ export const en = {
     columnItems: "Menu items",
     noItems: "No items",
     handle: "Handle",
-    handleHelp: "Lower-case letters, numbers and hyphens. Leave empty and we make one.",
+    handleHelp:
+      "Lower-case letters, numbers and hyphens. We fill it in from the title; change it if you like.",
     handleError: "Use lower-case letters, numbers and single hyphens, and not “new”.",
     menuTitle: "Title",
     titleRequired: "Give the menu a title.",
@@ -5814,7 +5815,8 @@ export const en = {
     confirmDelete: "Delete this menu? This can't be undone.",
     protected: "The main menu and the footer can't be deleted.",
     inUse: "Your theme uses this menu. Pick another menu in the theme first.",
-    taken: "A menu with this handle already exists.",
+    taken:
+      "A menu with this handle already exists, maybe the one you just saved. Check the list first. To add another one, change the handle.",
     limit:
       "You've reached 50 custom menus. The main menu and the footer don't count toward this limit.",
     tooDeep: "A sub-item can't have its own sub-items.",
@@ -6579,6 +6581,8 @@ export const en = {
     number: "Enter the number without commas, like 1500 or 1.5.",
     wholeNumber: "Enter a whole number",
     unexpected: "Something went wrong. Try again.",
+    handleTaken:
+      "This handle is already used, maybe by the one you just saved or by one you deleted. Check the list first. To add another one, change the handle.",
   },
 } as const;
 

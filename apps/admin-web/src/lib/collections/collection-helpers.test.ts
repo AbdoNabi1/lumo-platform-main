@@ -1,25 +1,8 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import {
-  MEMBERS_PAGE_SIZE,
-  membersCursor,
-  parseMembersPage,
-  slugFromTitle,
-} from "./collection-helpers";
+import { MEMBERS_PAGE_SIZE, membersCursor, parseMembersPage } from "./collection-helpers";
 
 beforeEach(() => {
   expect.hasAssertions();
-});
-
-describe("slugFromTitle", () => {
-  it("lowercases, turns spaces into dashes and strips everything outside [a-z0-9-]", () => {
-    expect(slugFromTitle("Summer  Sale 2026!")).toBe("summer-sale-2026");
-    expect(slugFromTitle("Men's T-Shirts")).toBe("mens-t-shirts");
-  });
-
-  it("gives an empty handle for an Arabic title, which the merchant must type", () => {
-    expect(slugFromTitle("مجموعة الصيف")).toBe("");
-    expect(slugFromTitle("صيف")).toBe("");
-  });
 });
 
 describe("parseMembersPage / membersCursor", () => {

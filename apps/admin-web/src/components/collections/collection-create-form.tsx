@@ -3,34 +3,35 @@
 import { useActionState, useId, useState } from "react";
 import { Button, Card, CardContent, Input, Label } from "@platform/ui";
 import { createCollectionAction } from "@/app/collections/actions";
-import { useHandleAttempt } from "@/components/use-handle-attempt";
+import { useKeptForm } from "@/components/use-kept-form";
+import { useTypedBeforeReady } from "@/components/use-typed-before-ready";
 import { WakeWhilePending } from "@/components/wake-while-pending";
 import type { FormState } from "@/lib/api/mutation";
-import { slugFromTitle } from "@/lib/collections/collection-helpers";
+import { suggestHandle } from "@/lib/suggest-handle";
 import type { Dictionary } from "@/messages/en";
 
 const INITIAL_STATE: FormState = { status: "idle" };
 
 /**
- * Title + Handle. The Handle follows the title (lowercase, dashes, `[a-z0-9-]` only) until the
- * merchant types in it themselves; an Arabic title suggests nothing, and an empty handle is made
- * by the create action. Saving creates the collection and opens it.
+ * Title + Handle. The Handle follows the title (`suggestHandle`, also for an Arabic one) until the
+ * merchant types in it themselves. Saving creates the collection and opens it.
  */
 export function CollectionCreateForm({ t }: { readonly t: Dictionary }) {
   const k = t.collections.form;
   const [state, formAction, isPending] = useActionState(createCollectionAction, INITIAL_STATE);
-  const attempt = useHandleAttempt(state);
+  const form = useKeptForm(formAction, state);
   const formId = useId();
   const [title, setTitle] = useState("");
-  const [handle, setHandle] = useState("");
-  const [handleEdited, setHandleEdited] = useState(false);
+  /** What staff typed in the handle box; `null` while the handle follows the title. */
+  const [typed, setTyped] = useState<string | null>(null);
+  const handle = typed ?? suggestHandle("collection", title);
+  useTypedBeforeReady(form.ref, { name: setTitle, slug: setTyped });
   const fieldErrors = state.status === "error" ? state.fieldErrors : {};
   const nameError = fieldErrors["name"];
   const slugError = fieldErrors["slug"];
 
   return (
-    <form action={formAction} className="flex flex-col gap-4">
-      <input type="hidden" name="handleAttempt" value={attempt} readOnly />
+    <form action={formAction} {...form} className="flex flex-col gap-4">
       <WakeWhilePending pending={isPending} />
       <Card>
         <CardContent className="flex flex-col gap-4 pt-5">
@@ -42,12 +43,10 @@ export function CollectionCreateForm({ t }: { readonly t: Dictionary }) {
               dir="auto"
               maxLength={255}
               value={title}
+              readOnly={isPending}
               aria-invalid={nameError !== undefined || undefined}
               aria-describedby={nameError !== undefined ? `${formId}-name-error` : undefined}
-              onChange={(event) => {
-                setTitle(event.target.value);
-                if (!handleEdited) setHandle(slugFromTitle(event.target.value));
-              }}
+              onChange={(event) => setTitle(event.target.value)}
             />
             {nameError !== undefined && (
               <p id={`${formId}-name-error`} className="text-destructive text-sm">
@@ -63,6 +62,7 @@ export function CollectionCreateForm({ t }: { readonly t: Dictionary }) {
               dir="ltr"
               maxLength={255}
               value={handle}
+              readOnly={isPending}
               className="text-start"
               aria-invalid={slugError !== undefined || undefined}
               aria-describedby={
@@ -70,10 +70,8 @@ export function CollectionCreateForm({ t }: { readonly t: Dictionary }) {
                   ? `${formId}-slug-hint ${formId}-slug-error`
                   : `${formId}-slug-hint`
               }
-              onChange={(event) => {
-                setHandleEdited(true);
-                setHandle(event.target.value);
-              }}
+              onChange={(event) => setTyped(event.target.value)}
+              onBlur={() => setTyped((now) => (now === "" ? null : now))}
             />
             <p id={`${formId}-slug-hint`} className="text-muted-foreground text-sm">
               {k.handleHint}

@@ -1,13 +1,15 @@
 "use client";
 
-import { useActionState, useId } from "react";
+import { useActionState, useEffect, useId, useState } from "react";
 import { CheckIcon } from "lucide-react";
 import { Button, Card, CardContent, CardHeader, CardTitle, Input, Label } from "@platform/ui";
 import { createCategoryAction } from "@/app/categories/actions";
 import type { CategoryDto } from "@/lib/api/categories";
-import { useHandleAttempt } from "@/components/use-handle-attempt";
+import { useKeptForm } from "@/components/use-kept-form";
+import { useTypedBeforeReady } from "@/components/use-typed-before-ready";
 import { WakeWhilePending } from "@/components/wake-while-pending";
 import type { FormState } from "@/lib/api/mutation";
+import { suggestHandle } from "@/lib/suggest-handle";
 import type { Dictionary } from "@/messages/en";
 
 const INITIAL_STATE: FormState = { status: "idle" };
@@ -25,7 +27,19 @@ export function CategoryCreateForm({
   readonly t: Dictionary;
 }) {
   const [state, formAction, isPending] = useActionState(createCategoryAction, INITIAL_STATE);
-  const attempt = useHandleAttempt(state);
+  const form = useKeptForm(formAction, state);
+  const [name, setName] = useState("");
+  /** What staff typed in the handle box; `null` while the handle follows the name. */
+  const [typed, setTyped] = useState<string | null>(null);
+  const [parentId, setParentId] = useState("");
+  const slug = typed ?? suggestHandle("category", name, { scope: parentId });
+  useTypedBeforeReady(form.ref, { name: setName, slug: setTyped, parentId: setParentId });
+  useEffect(() => {
+    if (state.status !== "success") return;
+    setName("");
+    setTyped(null);
+    setParentId("");
+  }, [state]);
   const formId = useId();
   const fieldErrors = state.status === "error" ? state.fieldErrors : {};
 
@@ -35,8 +49,7 @@ export function CategoryCreateForm({
         <CardTitle>{t.categoryCreateForm.title}</CardTitle>
       </CardHeader>
       <CardContent>
-        <form action={formAction} className="flex flex-wrap items-end gap-3">
-          <input type="hidden" name="handleAttempt" value={attempt} readOnly />
+        <form action={formAction} {...form} className="flex flex-wrap items-end gap-3">
           <WakeWhilePending pending={isPending} />
           <div className="flex flex-col gap-1">
             <Label htmlFor={`${formId}-name`}>{t.categoryCreateForm.name}</Label>
@@ -44,6 +57,9 @@ export function CategoryCreateForm({
               id={`${formId}-name`}
               name="name"
               dir="auto"
+              value={name}
+              readOnly={isPending}
+              onChange={(event) => setName(event.target.value)}
               className="h-9 w-48"
               aria-invalid={fieldErrors["name"] !== undefined || undefined}
             />
@@ -54,6 +70,10 @@ export function CategoryCreateForm({
               id={`${formId}-slug`}
               name="slug"
               dir="ltr"
+              value={slug}
+              readOnly={isPending}
+              onChange={(event) => setTyped(event.target.value)}
+              onBlur={() => setTyped((now) => (now === "" ? null : now))}
               className="h-9 w-48"
               placeholder={t.categoryCreateForm.slugHint}
               aria-invalid={fieldErrors["slug"] !== undefined || undefined}
@@ -65,7 +85,9 @@ export function CategoryCreateForm({
               id={`${formId}-parentId`}
               name="parentId"
               className="border-input bg-card text-foreground hover:border-foreground/40 duration-(--duration-fast) h-9 rounded-xl border px-3.5 text-sm transition-colors ease-out"
-              defaultValue=""
+              value={parentId}
+              disabled={isPending}
+              onChange={(event) => setParentId(event.target.value)}
             >
               <option value="">{t.categoryCreateForm.parentIdNone}</option>
               {categories.map((category) => (

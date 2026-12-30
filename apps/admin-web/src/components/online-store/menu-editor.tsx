@@ -10,6 +10,7 @@ import {
   normalizePlainText,
   pickText,
   RESERVED_MENU_HANDLES,
+  DEFAULT_MENU_HANDLES,
   validateMenuItems,
   type ContentIssue,
 } from "@platform/storefront-content";
@@ -19,10 +20,10 @@ import {
   saveMenuAction,
   type MenuSaveState,
 } from "@/app/online-store/navigation/actions";
-import { useHandleAttempt } from "@/components/use-handle-attempt";
 import { WakeWhilePending } from "@/components/wake-while-pending";
 import type { MenuDto } from "@/lib/api/online-store";
 import type { Locale } from "@/lib/i18n";
+import { suggestHandle } from "@/lib/suggest-handle";
 import { linkTargetText, menuDisplayTitle, menuIssueCopy } from "@/lib/online-store/menu-copy";
 import {
   addItem,
@@ -47,8 +48,8 @@ type Control = "edit" | "up" | "down" | "row";
 /** Where focus goes once the next render lands: one row's control, or the Add button. */
 type FocusTarget = { readonly id: string; readonly control: Control } | "add";
 
-/** One attempt for the whole life of the page: a created menu opens on a page of its own. */
-const NEW_MENU = { status: "idle" };
+/** A menu titled "Footer" must not become the store's own footer menu. */
+const NOT_FOR_NEW = [...DEFAULT_MENU_HANDLES, ...RESERVED_MENU_HANDLES];
 
 const fill = (template: string, label: string) => template.replace("{label}", label);
 
@@ -82,9 +83,10 @@ export function MenuEditor({
   const n = t.onlineStoreNavigation;
   const isNew = menu === null;
   const initialTitle = menu === null ? "" : menuDisplayTitle(t, menu);
-  const [handle, setHandle] = useState("");
-  const attempt = useHandleAttempt(NEW_MENU);
+  /** What staff typed in the handle box; `null` while the handle follows the title. */
+  const [typedHandle, setTypedHandle] = useState<string | null>(null);
   const [title, setTitle] = useState(initialTitle);
+  const handle = typedHandle ?? suggestHandle("menu", title, { reserved: NOT_FOR_NEW });
   const [titleTouched, setTitleTouched] = useState(false);
   const [items, setItems] = useState<readonly EditableItem[]>(menu?.items ?? []);
   const [saved, setSaved] = useState({ title: initialTitle, items: menu?.items ?? [] });
@@ -140,11 +142,10 @@ export function MenuEditor({
       : normalizedTitle.length > MENU_TITLE_MAX
         ? t.onlineStorePreferences.tooLong
         : undefined);
-  // Empty is fine: the create action makes one from the title.
   const handleOk =
-    handle === "" ||
-    (isMenuHandle(handle) && !(RESERVED_MENU_HANDLES as readonly string[]).includes(handle));
-  const handleError = serverErrors["handle"] ?? (handleOk ? undefined : n.handleError);
+    isMenuHandle(handle) && !(RESERVED_MENU_HANDLES as readonly string[]).includes(handle);
+  const handleError =
+    serverErrors["handle"] ?? (handle !== "" && !handleOk ? n.handleError : undefined);
   const canSave =
     canEdit &&
     !pending &&
@@ -234,7 +235,7 @@ export function MenuEditor({
     if (!canSave) return;
     await run(() =>
       menu === null
-        ? createMenuAction({ handle, title: normalizedTitle, items: menuItems, attempt })
+        ? createMenuAction({ handle, title: normalizedTitle, items: menuItems })
         : saveMenuAction({
             handle: menu.handle,
             title: normalizedTitle,
@@ -455,10 +456,11 @@ export function MenuEditor({
                 aria-invalid={handleError === undefined ? undefined : true}
                 aria-describedby={handleError === undefined ? undefined : "menu-handle-error"}
                 onChange={(e) => {
-                  setHandle(e.currentTarget.value);
+                  setTypedHandle(e.currentTarget.value);
                   setServerErrors({});
                   setStatus(null);
                 }}
+                onBlur={() => setTypedHandle((now) => (now === "" ? null : now))}
               />,
               n.handleHelp,
             )

@@ -3,9 +3,8 @@
 import { cookies } from "next/headers";
 import { revalidatePath } from "next/cache";
 import { createCategory, deleteCategory, moveCategory } from "@/lib/api/categories";
-import { newIdempotencyKey, toFormState, type FormState } from "@/lib/api/mutation";
+import { newIdempotencyKey, toCreateState, toFormState, type FormState } from "@/lib/api/mutation";
 import { DEFAULT_LOCALE, dictionaryFor, isLocale, LOCALE_COOKIE } from "@/lib/i18n";
-import { createWithHandle } from "@/lib/new-handle";
 
 /**
  * T5.7 — same shape as `app/products/actions.ts`'s reference write actions: parse `FormData`
@@ -35,22 +34,20 @@ export async function createCategoryAction(
 ): Promise<FormState> {
   const t = await formErrorDictionary();
   const name = stringField(formData, "name");
-  const typed = stringField(formData, "slug").trim();
+  const slug = stringField(formData, "slug");
   const parentId = optionalStringField(formData, "parentId");
 
-  if (name.trim().length === 0) {
-    return { status: "error", message: t.invalid, fieldErrors: { name: t.invalid } };
+  if (name.length === 0 || slug.length === 0) {
+    const fieldErrors: Record<string, string> = {};
+    if (name.length === 0) fieldErrors["name"] = t.invalid;
+    if (slug.length === 0) fieldErrors["slug"] = t.invalid;
+    return { status: "error", message: t.invalid, fieldErrors };
   }
 
-  const result = await createWithHandle(
-    { kind: "category", typed, name, attempt: formData.get("handleAttempt"), rest: parentId },
-    (slug, key) => createCategory({ name, slug, parentId }, key),
-  );
-  if (result.outcome === "ok") {
-    revalidatePath("/categories");
-    return { status: "success" };
-  }
-  return toFormState(result, t);
+  const result = await createCategory({ name, slug, parentId }, newIdempotencyKey());
+  // Whatever the answer: after a lost one the list shows whether the record is there.
+  revalidatePath("/categories");
+  return toCreateState(result, t);
 }
 
 export async function moveCategoryAction(

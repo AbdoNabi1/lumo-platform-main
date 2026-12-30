@@ -87,23 +87,13 @@ describe("createCollectionAction", () => {
     expect(redirect).toHaveBeenCalledWith("/collections/c-9");
   });
 
-  it("makes a handle for an Arabic title when the box was left empty", async () => {
-    api.createCollection.mockResolvedValue({ outcome: "ok", data: { id: "c-9" } });
-    await createCollectionAction(IDLE, form({ name: "مجموعة الصيف", slug: " " }));
-    expect(api.createCollection).toHaveBeenCalledWith(
-      { name: "مجموعة الصيف", slug: expect.stringMatching(/^collection-[0-9a-f]{6}$/) },
-      expect.stringMatching(UUID),
-    );
-    expect(redirect).toHaveBeenCalledWith("/collections/c-9");
-  });
-
-  it("makes no API call and no revalidation for an empty title", async () => {
+  it("makes no API call and no revalidation for an empty title or handle", async () => {
     const state = await createCollectionAction(IDLE, form({ name: "", slug: "" }));
 
     expect(state).toEqual({
       status: "error",
       message: en.formErrors.invalid,
-      fieldErrors: { name: en.formErrors.invalid },
+      fieldErrors: { name: en.formErrors.invalid, slug: en.formErrors.invalid },
     });
     expect(api.createCollection).not.toHaveBeenCalled();
     expect(revalidatePath).not.toHaveBeenCalled();
@@ -122,6 +112,20 @@ describe("createCollectionAction", () => {
     expect(state).toEqual({ status: "error", message: "Slug already in use", fieldErrors: {} });
     expect(revalidatePath).toHaveBeenCalledWith("/collections");
     expect(redirect).not.toHaveBeenCalled();
+  });
+
+  it("sends staff to the list for a handle that exists, in their language", async () => {
+    api.createCollection.mockResolvedValue({
+      outcome: "conflict",
+      message: "A collection with this slug already exists",
+      retryable: false,
+    });
+    const taken = en.formErrors.handleTaken;
+    expect(await createCollectionAction(IDLE, form({ name: "Summer", slug: "summer" }))).toEqual({
+      status: "error",
+      message: taken,
+      fieldErrors: { slug: taken },
+    });
   });
 
   it("keeps the API's field issues next to the inputs (422)", async () => {
