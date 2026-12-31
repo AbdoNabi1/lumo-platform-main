@@ -22,7 +22,8 @@ overrides:
   "@fastify/static": ">=10.1.2"
   postcss: ">=8.5.23"
   nanoid: ">=3.3.18 <4"
-  js-yaml: ">=4.3.2 <5"
+  # 2026-12-31: GHSA-2xrw-5p2q-h55j (high, js-yaml >=4.0.0 <4.3.3, resource consumption) via eslint.
+  js-yaml: ">=4.3.3 <5"
   "@grpc/grpc-js": ">=1.14.5 <2"
   fast-uri: ">=3.1.7 <4"
   source-map-js: ">=1.2.2 <2"
@@ -35,7 +36,8 @@ overrides:
   "cross-spawn@7": ">=7.1.0 <8"
   # 2026-12-02: GHSA-37g9-w4hg-h9qr (high, ws >=8.0.0 <8.23.0, pong memory exhaustion) via jsdom and
   # other ws 8 consumers; 8.23.x is the patched same-major line.
-  "ws@8": ">=8.23.0 <9"
+  # 2026-12-31: raised to 8.23.4 for GHSA-8862-65x6-997w and GHSA-25qv-j4h4-x525 (high, ws >=8.0.0 <8.23.4).
+  "ws@8": ">=8.23.4 <9"
   # 2026-12-22: GHSA-wp8c-jm64-5g84 (high, parse5 >=7.0.0 <8.1.1, crash on two consecutive low surrogates).
   # Test tooling only (vitest > jsdom 25). No patched 7.x exists; 8.x is ESM-only, which jsdom's require()
   # loads on Node >=22.12.
